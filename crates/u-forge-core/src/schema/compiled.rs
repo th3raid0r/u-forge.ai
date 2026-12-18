@@ -22,7 +22,14 @@ pub(super) fn compile(
     fields: &HashMap<String, PropertySchema>,
     required: &[String],
 ) -> Result<Validator> {
-    let schema = object(fields, required_in_properties(required));
+    compile_fields(fields, required_in_properties(required))
+}
+
+pub(super) fn compile_fields<'a>(
+    fields: &HashMap<String, PropertySchema>,
+    required: impl Iterator<Item = &'a String>,
+) -> Result<Validator> {
+    let schema = object(fields, required);
     draft202012::options()
         .with_pattern_options(PatternOptions::regex())
         .with_keyword("minBytes", |_, n, _| {

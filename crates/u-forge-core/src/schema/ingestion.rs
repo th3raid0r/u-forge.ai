@@ -21,6 +21,8 @@ struct JsonSchemaFile {
     properties: Map<String, Value>,
     #[serde(default)]
     anchors: std::collections::BTreeMap<String, super::AnchorDefinition>,
+    #[serde(default, rename = "edgeRules")]
+    edge_rules: std::collections::BTreeMap<String, Value>,
     #[serde(default, rename = "anchoredEdges")]
     anchored_edges: Vec<super::AnchoredRelationship>,
     #[serde(default, rename = "additionalProperties")]
@@ -77,9 +79,16 @@ impl SchemaIngestion {
         for path in Self::list_schema_files(dir_path)? {
             let json_schema = Self::load_json_schema_file(&path)
                 .with_context(|| format!("Invalid schema file '{}'", path.display()))?;
-            let object_type_schema = Self::convert_json_to_object_schema(json_schema)
-                .with_context(|| format!("Invalid schema file '{}'", path.display()))?;
-            let object_type_name = Self::extract_object_type_name(&object_type_schema.name);
+            let object_type_schema =
+                Self::convert_json_to_object_schema(json_schema, &mut schema_definition)
+                    .with_context(|| format!("Invalid schema file '{}'", path.display()))?;
+            let object_type_name = object_type_schema.name.clone();
+            anyhow::ensure!(
+                !schema_definition
+                    .object_types
+                    .contains_key(&object_type_name),
+                "Duplicate definition: {object_type_name}"
+            );
             schema_definition.add_object_type(object_type_name, object_type_schema);
         }
 
@@ -88,6 +97,7 @@ impl SchemaIngestion {
         // optional relationship.targetType narrows the target endpoint.
         Self::add_relationship_edge_types(&mut schema_definition);
         schema_definition.check_anchor_definitions()?;
+        schema_definition.check_rules()?;
 
         println!(
             "✅ Loaded {} object types from schema directory",
@@ -127,12 +137,15 @@ impl SchemaIngestion {
     }
 
     /// Compile an editable source declaration without losing the original JSON.
-    pub(super) fn source_object(source: &Value) -> Result<ObjectTypeSchema> {
+    pub(super) fn source_object(
+        source: &Value,
+        schema: &mut SchemaDefinition,
+    ) -> Result<ObjectTypeSchema> {
         if !source.is_object() {
             bail!("Schema file root must be a JSON object");
         }
         let file: JsonSchemaFile = serde_json::from_value(source.clone())?;
-        let object = Self::convert_json_to_object_schema(file)?;
+        let object = Self::convert_json_to_object_schema(file, schema)?;
         if object.name.trim().is_empty() {
             bail!("Empty object type after removing add_ prefix");
         }
@@ -140,9 +153,13 @@ impl SchemaIngestion {
     }
 
     /// Convert a JSON schema to an ObjectTypeSchema
-    fn convert_json_to_object_schema(json_schema: JsonSchemaFile) -> Result<ObjectTypeSchema> {
+    fn convert_json_to_object_schema(
+        json_schema: JsonSchemaFile,
+        schema: &mut SchemaDefinition,
+    ) -> Result<ObjectTypeSchema> {
         let object_type_name = Self::extract_object_type_name(&json_schema.name);
         let mut object_schema = ObjectTypeSchema::new(object_type_name, json_schema.description);
+        Self::add_rules(schema, &object_schema.name, json_schema.edge_rules)?;
         object_schema.anchors = json_schema.anchors;
         object_schema.anchored_edges = json_schema.anchored_edges;
 
@@ -151,10 +168,15 @@ impl SchemaIngestion {
                 .as_object()
                 .ok_or_else(|| anyhow::anyhow!("Property '{}' must be an object", prop_name))?;
 
-            let property_schema = Self::convert_json_property_to_schema(
-                &format!("property '{prop_name}'"),
-                prop_obj,
-            )?;
+            let mut fields = prop_obj.clone();
+            let visibility = fields
+                .remove("visibility")
+                .map(serde_json::from_value)
+                .transpose()
+                .with_context(|| format!("property '{prop_name}'.visibility"))?;
+            let mut property_schema =
+                Self::convert_json_property_to_schema(&format!("property '{prop_name}'"), &fields)?;
+            property_schema.visibility = visibility;
 
             // Check if this property is required
             if property_schema
@@ -177,7 +199,7 @@ impl SchemaIngestion {
     }
 
     /// Convert a JSON property definition to a PropertySchema
-    fn convert_json_property_to_schema(
+    pub(super) fn convert_json_property_to_schema(
         property_path: &str,
         prop_obj: &Map<String, Value>,
     ) -> Result<PropertySchema> {
@@ -724,14 +746,24 @@ impl SchemaIngestion {
         let schema_files = Self::list_schema_files(&directory)?;
         let mut errors = Vec::new();
 
+        let mut schema = SchemaDefinition::new("validation".into(), "1".into(), String::new());
         for file_path in schema_files {
             let result = Self::load_json_schema_file(&file_path)
-                .and_then(Self::convert_json_to_object_schema);
-            if let Err(error) = result {
-                errors.push(format!("{}: {error:#}", file_path.display()));
+                .and_then(|f| Self::convert_json_to_object_schema(f, &mut schema));
+            match result {
+                Ok(object) => schema.add_object_type(object.name.clone(), object),
+                Err(error) => errors.push(format!("{}: {error:#}", file_path.display())),
             }
         }
-
+        if errors.is_empty() {
+            Self::add_relationship_edge_types(&mut schema);
+            if let Err(error) = schema
+                .check_anchor_definitions()
+                .and_then(|_| schema.check_rules())
+            {
+                errors.push(format!("{error:#}"));
+            }
+        }
         Ok(errors)
     }
 }

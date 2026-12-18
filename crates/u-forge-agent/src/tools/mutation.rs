@@ -480,9 +480,15 @@ impl Tool for UpsertEdgeTool {
                 .map_err(no_write)?;
 
         let weight = args.weight.unwrap_or(1.0);
-        edit.edges.push(EdgeEdit::Put(
-            Edge::new(source_id, target_id, EdgeType::new(&args.edge_type)).with_weight(weight),
-        ));
+        let mut edge =
+            Edge::new(source_id, target_id, EdgeType::new(&args.edge_type)).with_weight(weight);
+        if let Some(old) = edit
+            .original()
+            .and_then(|s| s.edges().get(&u_forge_core::EdgeKey::from(&edge)))
+        {
+            edge.metadata.clone_from(&old.metadata);
+        }
+        edit.edges.push(EdgeEdit::Put(edge));
         let receipt = self
             .graph
             .commit_mutation(&request, &edit, &self.cancellation)

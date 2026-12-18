@@ -21,7 +21,7 @@ use parking_lot::Mutex;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use std::path::Path;
 use std::sync::{Arc, Once};
-use tracing::{debug, warn};
+use tracing::warn;
 
 mod migrations;
 
@@ -331,18 +331,8 @@ impl RawEdgeRow {
     }
 
     pub(super) fn into_edge(self) -> Result<Edge> {
-        let metadata = serde_json::from_str(&self.metadata).unwrap_or_else(|error| {
-            debug!("Edge metadata JSON parse failed (using empty): {error}");
-            Default::default()
-        });
-        self.with_metadata(metadata)
-    }
-
-    /// The tolerant display reader must never turn unreadable evidence into
-    /// an empty-map baseline that can be silently replaced by an edit.
-    pub(super) fn into_edit_edge(self) -> Result<Edge> {
         let metadata = serde_json::from_str(&self.metadata)
-            .context("Cannot edit unreadable relationship metadata; repair or restore it first")?;
+            .context("Cannot use unreadable relationship metadata; repair or restore it first")?;
         self.with_metadata(metadata)
     }
 
@@ -1212,7 +1202,7 @@ mod tests {
     }
 
     #[test]
-    fn corrupt_edge_metadata_falls_back_but_timestamps_fail_closed() {
+    fn corrupt_edge_metadata_and_timestamps_fail_closed() {
         let (storage, _dir) = create_test_storage();
         let source = ObjectMetadata::new("character".to_string(), "Source".to_string());
         let target = ObjectMetadata::new("location".to_string(), "Target".to_string());
@@ -1230,17 +1220,19 @@ mod tests {
             )
             .unwrap();
         }
-        let incident = storage.get_edges(source.id).unwrap();
-        assert_eq!(incident.len(), 1);
-        assert!(incident[0].metadata.is_empty());
-        let all = storage.get_all_edges().unwrap();
-        assert_eq!(all.len(), 1);
-        assert!(all[0].metadata.is_empty());
+        for result in [storage.get_edges(source.id), storage.get_all_edges()] {
+            assert!(
+                result
+                    .unwrap_err()
+                    .to_string()
+                    .contains("unreadable relationship metadata")
+            );
+        }
 
         {
             let conn = storage.conn.lock();
             conn.execute(
-                "UPDATE edges SET created_at = 'broken-edge-time' WHERE source_id = ?1",
+                "UPDATE edges SET metadata = '{}', created_at = 'broken-edge-time' WHERE source_id = ?1",
                 params![source.id.hyphenated().to_string()],
             )
             .unwrap();

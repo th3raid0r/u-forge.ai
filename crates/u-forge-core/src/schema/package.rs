@@ -204,7 +204,7 @@ impl Candidate {
             self.ontology.clone(),
         );
         for (label, declaration) in &self.definitions {
-            let mut object = SchemaIngestion::source_object(declaration)
+            let mut object = SchemaIngestion::source_object(declaration, &mut definition)
                 .with_context(|| format!("Invalid definition '{label}'"))?;
             ensure!(
                 object.name == *label,

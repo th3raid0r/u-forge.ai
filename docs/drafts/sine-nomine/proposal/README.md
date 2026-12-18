@@ -5,15 +5,18 @@ an actor could know using the agent or the graph's Viewpoint toggle.
 Neither changes what the GM can inspect or edit.
 
 These [eight definitions](schemas/) are design inputs for
-[#354](https://github.com/th3raid0r/u-forge.ai/issues/354), **not importable
-today**. They start from the [first trial's v1](https://github.com/th3raid0r/u-forge.ai/tree/923deaa476115cc6b4ef3b3610f50caf1203a56d/docs/drafts/sine-nomine/schemas)
+[#354](https://github.com/th3raid0r/u-forge.ai/issues/354). Core accepts them as a fresh
+schema directory or package source, not a populated upgrade. They start from the [first trial's v1](https://github.com/th3raid0r/u-forge.ai/tree/923deaa476115cc6b4ef3b3610f50caf1203a56d/docs/drafts/sine-nomine/schemas)
 and follow the [new brief](../DESIGN.md). They keep the keyed items that
 worked in [Draft 5](../README.md), not its compatibility fields or release
 history. No predecessor, migration, generated package or change to defaults.
 
 From the repository root, `node docs/drafts/sine-nomine/proposal/verify.mjs`
 checks the vocabulary, endpoint references, shared declarations and example
-below. It doesn't install a world or test runtime support.
+below. It doesn't install a world or test runtime support. The [offline core
+suite](../../../../crates/u-forge-core/tests/narrative.rs) loads these files,
+activates them in temporary worlds and exercises the reads and writes below.
+The editor and agent interactions describe the intended consumers.
 
 ## Who acts and who plays them?
 

@@ -377,7 +377,7 @@ impl KnowledgeGraph {
             } else if edit
                 .ontology
                 .edge(edge.edge_type.as_str())
-                .is_some_and(|s| !s.pairs.is_empty())
+                .is_some_and(|s| !s.pairs.is_empty() || s.definition.rule.is_some())
             {
                 let source = endpoint(tx, edge.from)?;
                 super::edges::check_outgoing(tx, &edit.ontology, edge, &source.object_type)
@@ -484,12 +484,10 @@ impl GraphEdit {
 }
 
 fn incident(conn: &Connection, id: ObjectId) -> Result<HashMap<EdgeKey, Edge>, EditError> {
-    Ok(
-        Storage::get_edges_on(conn, id, super::storage::RawEdgeRow::into_edit_edge)?
-            .into_iter()
-            .map(|edge| (EdgeKey::from(&edge), edge))
-            .collect(),
-    )
+    Ok(Storage::get_edges_on(conn, id)?
+        .into_iter()
+        .map(|edge| (EdgeKey::from(&edge), edge))
+        .collect())
 }
 
 pub(super) fn endpoint(conn: &Connection, id: ObjectId) -> Result<ObjectMetadata, EditError> {

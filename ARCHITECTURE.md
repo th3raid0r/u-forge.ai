@@ -589,6 +589,23 @@ reusing an existing node does not rebind it. Preflight and final writes
 resolve against the current graph. Selection is independent of coercion,
 import drop diagnostics, strict mutation rules and legacy endpoint checks.
 
+Exact [narrative rules](.rulesdir/schema-system.mdc#exact-narrative-relationships)
+are compiled from loose definitions and package source alike. Both endpoints
+must belong to the selected relationship namespace. Edits, batch writes and
+activation use the same metadata and selector contract. Retired items remain
+valid references on retained edges, not on new or changed puts.
+
+`KnowledgeGraph::viewpoint(viewpoint, subject, offset, limit)` returns
+serializable complete records from one read transaction checked against the
+immutable ontology. Use IDs, not names. No viewpoint means public availability;
+with a viewpoint but no subject the query pages the immediate neighborhood.
+Availability precedes connectivity. Public background is not proof of knowledge;
+attributed speech is not evidence for the underlying private note. The companion
+`viewpoint_canvas(viewpoint)` returns complete GM rows (including anchored edges)
+and non-transport cues by object, property and full EdgeKey. A connected speech
+cue does not make the private row available. Neither query changes ordinary
+reads, editing, search, layout or stored facts.
+
 Assistant search results identify bound nodes. For duplicate object labels,
 the new/unbound rule and all namespace-specific alternatives share a single
 budgeted record. The Assistant never merges their fields. Agent schema

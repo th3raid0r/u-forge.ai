@@ -1,0 +1,569 @@
+use anyhow::Result;
+use serde_json::{Value, json};
+use std::{
+    fs,
+    path::Path,
+    sync::{Arc, Barrier},
+};
+use tempfile::TempDir;
+use u_forge_core::{
+    Edge, EdgeAnchor, EdgeEdit, EdgeKey, EdgeType, GraphMutation, KnowledgeGraph, ObjectId,
+    ObjectMetadata, SchemaDefinition, SchemaIngestion, queue::CancellationToken,
+    schema::package::Candidate,
+};
+
+fn proposal() -> &'static Path {
+    Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../docs/drafts/sine-nomine/proposal/schemas"
+    ))
+}
+
+fn candidate() -> Result<Candidate> {
+    let mut c = Candidate::initial("sine-nomine");
+    for path in SchemaIngestion::list_schema_files(proposal())? {
+        let v: Value = serde_json::from_slice(&fs::read(path)?)?;
+        c.definitions.insert(v["name"].as_str().unwrap().into(), v);
+    }
+    Ok(c)
+}
+
+fn schema() -> Result<SchemaDefinition> {
+    SchemaIngestion::load_schemas_from_directory(proposal(), "imported_schemas", "1")
+}
+
+fn world() -> Result<(TempDir, KnowledgeGraph)> {
+    let dir = TempDir::new()?;
+    let g = KnowledgeGraph::new(dir.path())?;
+    let preview = g.preview_imported_schemas(schema()?)?;
+    g.activate_schemas(&preview, &CancellationToken::new())?;
+    Ok((dir, g))
+}
+
+fn add(g: &KnowledgeGraph, kind: &str, name: &str) -> Result<ObjectId> {
+    g.add_object(ObjectMetadata::new(kind.into(), name.into()))
+}
+
+fn edge(from: ObjectId, label: &str, to: ObjectId) -> Edge {
+    Edge::new(from, to, EdgeType::new(label))
+}
+
+fn put(g: &KnowledgeGraph, e: Edge) -> Result<()> {
+    g.apply_mutation(GraphMutation::UpsertEdge(e))?;
+    Ok(())
+}
+
+#[test]
+fn fresh_source_matches_loose_and_defines_identity() -> Result<()> {
+    let loose = schema()?;
+    let c = candidate()?;
+    let release = c.clone().validate(None)?;
+    let roundtrip: Candidate = serde_json::from_slice(&serde_json::to_vec(release.source())?)?;
+    assert_eq!(release.identity(), roundtrip.validate(None)?.identity());
+    assert_eq!(loose.object_types.len(), 8);
+    assert_eq!(loose.edge_types.len(), 25);
+    assert_eq!(release.definition().edge_types, loose.edge_types);
+    assert_eq!(release.definition().object_types, loose.object_types);
+    for (path, value) in [
+        ("/edgeRules/member_of/inverseLabel", "other"),
+        ("/properties/role/visibility", "private"),
+    ] {
+        let mut edited = c.clone();
+        *edited
+            .definitions
+            .get_mut("actor")
+            .unwrap()
+            .pointer_mut(path)
+            .unwrap() = json!(value);
+        assert_ne!(release.identity(), edited.validate(None)?.identity());
+    }
+    let (_dir, g) = world()?;
+    let view = g.ontology();
+    let within = view.edge("within").unwrap();
+    assert!(
+        within.allows_endpoints("event", "event")
+            && within.allows_endpoints("temporal", "temporal")
+    );
+    assert!(!within.allows_endpoints("event", "temporal"));
+    let (event, span) = (add(&g, "event", "Siege")?, add(&g, "temporal", "Winter")?);
+    assert!(put(&g, edge(event, "within", span)).is_err());
+    assert!(
+        !view
+            .edge("scene_result")
+            .unwrap()
+            .allows_endpoints("event", "place")
+    );
+    Ok(())
+}
+
+#[test]
+fn conflicting_mixed_or_dangling_rules_fail_load() -> Result<()> {
+    let c = candidate()?;
+    for (key, value) in [
+        ("edgeRules.located_at.description", json!("conflict")),
+        ("edgeRules.member_of.endpoints", json!([])),
+        (
+            "edgeRules.member_of.endpoints",
+            json!([{"targetType":"actor","targetCollection":"missing"}]),
+        ),
+        ("edgeRules.member_of.properties.role.type", json!("object")),
+        ("edgeRules.member_of.properties.role.type", json!("number")),
+        (
+            "properties.role.relationship",
+            json!({"edgeType":"member_of","targetType":"faction"}),
+        ),
+        (
+            "properties.role.relationship",
+            json!({"edgeType":"member_of","targetType":"faction","idField":{"cardinality":"one","inverseLabel":"owner"}}),
+        ),
+        (
+            "anchoredEdges",
+            json!([{"edgeType":"member_of","sourceCollection":"secrets","targetType":"faction"}]),
+        ),
+        ("properties.name.visibility", json!("secret")),
+        ("properties.secrets.visibility", json!("public")),
+        ("edgeRules.shared_with.visibility", json!("public")),
+        ("edgeRules.shared_with.disclosure.when", json!("unknown")),
+        (
+            "edgeRules.shared_with.properties.message.required",
+            json!(false),
+        ),
+        (
+            "edgeRules.shared_with.endpoints",
+            json!([{"targetType":"actor","sourceCollection":"secrets","targetCollection":"secrets"}]),
+        ),
+    ] {
+        let mut edited = c.clone();
+        let mut field = edited.definitions.get_mut("actor").unwrap();
+        for segment in key.split('.') {
+            field = &mut field[segment];
+        }
+        *field = value;
+        assert!(edited.validate(None).is_err(), "{key}");
+    }
+    Ok(())
+}
+
+#[test]
+fn validate_empty_unknown_enum_and_retained_payloads() -> Result<()> {
+    let (_dir, g) = world()?;
+    let a = add(&g, "event", "Siege")?;
+    let b = add(&g, "temporal", "Winter")?;
+    let plain = edge(a, "marks_boundary", b);
+    for bad in [
+        plain.clone(),
+        plain
+            .clone()
+            .with_metadata("boundary".into(), "maybe".into()),
+        plain
+            .clone()
+            .with_metadata("boundary".into(), "begins".into())
+            .with_metadata("extra".into(), "x".into()),
+    ] {
+        assert!(put(&g, bad).unwrap_err().to_string().contains("metadata."));
+    }
+    let mut edit = g.begin_patch(a)?;
+    edit.node.name = "Changed".into();
+    edit.edges.push(EdgeEdit::Put(edge(a, "during", b)));
+    edit.edges.push(EdgeEdit::Put(plain.clone()));
+    assert!(g.commit_edit(&edit, &CancellationToken::new()).is_err());
+    assert_eq!(g.get_object(a)?.unwrap().name, "Siege");
+    assert!(g.get_all_edges()?.is_empty());
+    let valid = plain.with_metadata("boundary".into(), "begins".into());
+    put(&g, valid.clone())?;
+    let mut c = candidate()?;
+    c.definitions.get_mut("event").unwrap()["edgeRules"]["marks_boundary"]["properties"]["boundary"]
+        ["validation"]["allowed_values"] = json!(["ends"]);
+    let release = c.validate(None)?;
+    let preview = g.preview_imported_schemas(release.definition().clone())?;
+    assert!(!preview.conflicts().is_empty());
+    assert!(
+        g.activate_schemas(&preview, &CancellationToken::new())
+            .is_err()
+    );
+    assert!(
+        g.get_schema_manager()
+            .save_schema(release.definition())
+            .is_err()
+    );
+    assert_eq!(g.get_all_edges()?, [valid]);
+    Ok(())
+}
+
+#[test]
+fn single_target_reserved_even_when_edited_from_recipient() -> Result<()> {
+    let (dir, g) = world()?;
+    let source = add(&g, "asset", "Seal")?;
+    let a = add(&g, "actor", "A")?;
+    let b = add(&g, "actor", "B")?;
+    let barrier = Arc::new(Barrier::new(2));
+    let writers = [a, b].map(|id| {
+        let graph = KnowledgeGraph::new(dir.path()).unwrap();
+        let barrier = barrier.clone();
+        std::thread::spawn(move || {
+            let mut edit = graph.begin_patch(id).unwrap();
+            edit.edges
+                .push(EdgeEdit::Put(edge(source, "carried_by", id)));
+            barrier.wait();
+            graph.commit_edit(&edit, &CancellationToken::new()).is_ok()
+        })
+    });
+    assert_eq!(
+        writers
+            .into_iter()
+            .map(|w| w.join().unwrap())
+            .filter(|ok| *ok)
+            .count(),
+        1
+    );
+    assert_eq!(g.get_all_edges()?.len(), 1);
+    Ok(())
+}
+
+fn mara(g: &KnowledgeGraph) -> Result<ObjectId> {
+    let mut n = ObjectMetadata::new("actor".into(), "Mara".into());
+    n.properties = json!({"role":"miller","secrets":[
+        {"id":"entrance","fact":"latch to west bank"},
+        {"id":"password","fact":"Nine crows."}
+    ]});
+    g.add_object(n)
+}
+
+fn disclosure(a: ObjectId, b: ObjectId, key: &str) -> Edge {
+    edge(a, "shared_with", b)
+        .with_from_anchor(EdgeAnchor::new("secrets", key))
+        .with_metadata("message".into(), "Look beneath the mill".into())
+        .with_metadata("when".into(), "During the siege".into())
+}
+
+#[test]
+fn parallel_payloads_reopen_and_preserve_revision_and_retirement() -> Result<()> {
+    let (dir, g) = world()?;
+    let a = mara(&g)?;
+    let b = add(&g, "actor", "Ivo")?;
+    let group = add(&g, "faction", "Guild")?;
+    let membership = edge(a, "member_of", group).with_metadata("role".into(), "master".into());
+    let first = disclosure(a, b, "entrance");
+    let second = disclosure(a, b, "password");
+    let mut edit = g.begin_patch(a)?;
+    edit.edges
+        .extend([first.clone(), second.clone(), membership.clone()].map(EdgeEdit::Put));
+    let token = CancellationToken::new();
+    g.commit_edit(&edit, &token)?;
+    drop(g);
+    let g = KnowledgeGraph::new(dir.path())?;
+    for e in [&first, &second, &membership] {
+        for id in [e.from, e.to] {
+            assert!(g.get_relationships(id)?.contains(e));
+        }
+    }
+    let mut stale = g.begin_patch(b)?;
+    stale.edges.push(EdgeEdit::Remove(EdgeKey::from(&first)));
+    let changed = first
+        .clone()
+        .with_metadata("message".into(), "Correction".into());
+    put(&g, changed.clone())?;
+    assert!(g.commit_edit(&stale, &token).is_err());
+    let mut retire = g.begin_patch(a)?;
+    retire.node.properties["secrets"][0]["retired"] = json!(true);
+    g.commit_edit(&retire, &token)?;
+    assert!(put(&g, first.clone()).is_err());
+    let mut unlink = g.begin_patch(b)?;
+    assert_eq!(
+        unlink.original().unwrap().edges()[&EdgeKey::from(&first)],
+        changed
+    );
+    unlink.edges.push(EdgeEdit::Remove(EdgeKey::from(&first)));
+    g.commit_edit(&unlink, &token)?;
+    assert_eq!(g.get_relationships(b)?, [second]);
+    assert!(put(&g, first).is_err());
+    Ok(())
+}
+
+#[test]
+fn disclosure_projects_speech_not_private_notes_or_link_identity() -> Result<()> {
+    use u_forge_core::graph::viewpoint::{Availability::*, Basis};
+    let (dir, g) = world()?;
+    let a = mara(&g)?;
+    let b = add(&g, "actor", "Ivo")?;
+    let stranger = add(&g, "actor", "Ivo")?;
+    let group = add(&g, "faction", "Guild")?;
+    let link = disclosure(a, b, "entrance");
+    let other = disclosure(a, group, "password");
+    assert!(put(&g, other).is_err()); // not a plain actor recipient
+    put(&g, link.clone())?;
+    put(&g, edge(b, "member_of", group))?;
+    put(&g, edge(stranger, "member_of", group))?;
+    let before = g.get_all_edges()?;
+    let context =
+        |id| -> Result<String> { Ok(serde_json::to_string(&g.viewpoint(id, Some(a), 0, 100)?)?) };
+    let own = context(Some(a))?;
+    assert!(
+        own.contains("Nine crows.") && own.contains("west bank") && own.contains("shared_with")
+    );
+    let tip = context(Some(b))?;
+    for word in [
+        "Mara",
+        "Ivo",
+        "miller",
+        "Look beneath the mill",
+        "During the siege",
+        "speech",
+    ] {
+        assert!(tip.contains(word), "{word}");
+    }
+    for word in [
+        "entrance",
+        "password",
+        "west bank",
+        "Nine crows",
+        "secrets",
+        "shared_with",
+        "anchor",
+    ] {
+        assert!(!tip.contains(word), "{word}");
+    }
+    let public = context(None)?;
+    assert_eq!(public, context(Some(stranger))?);
+    assert!(
+        public.contains("miller") && !public.contains("speech") && !public.contains("disclosure")
+    );
+    let (rows, cues) = g.viewpoint_canvas(Some(b))?;
+    assert!(rows.edges.contains(&link));
+    assert_eq!(cues.nodes[&a].strongest.availability, Connected);
+    assert_eq!(cues.nodes[&a].properties["role"].availability, Background);
+    assert_eq!(
+        cues.nodes[&a].properties["secrets"].availability,
+        Unavailable
+    );
+    assert_eq!(cues.nodes[&stranger].strongest.availability, Background);
+    let cue = &cues.edges[&EdgeKey::from(&link)];
+    assert_eq!(cue.row.availability, Unavailable);
+    assert_eq!(cue.speech.unwrap().basis, Basis::Disclosure);
+    assert_eq!(cues.nodes[&group].strongest.basis, Basis::Direct);
+    assert_eq!(g.get_all_edges()?, before);
+    assert!(g.viewpoint(Some(ObjectId::new_v4()), None, 0, 10).is_err());
+    assert!(
+        g.viewpoint(Some(b), Some(ObjectId::new_v4()), 0, 10)
+            .is_err()
+    );
+    let all = g.viewpoint(Some(b), None, 0, 100)?;
+    assert!(!serde_json::to_string(&all)?.contains(&stranger.to_string()));
+    for (i, expected) in all.records.iter().enumerate() {
+        let page = g.viewpoint(Some(b), None, i, 1)?;
+        assert_eq!(page.records, std::slice::from_ref(expected));
+        assert_eq!(
+            page.next_offset,
+            (i + 1 < all.records.len()).then_some(i + 1)
+        );
+    }
+    let mut node = g.get_object(a)?.unwrap();
+    node.properties["secrets"][1]["fact"] = json!("Changed password");
+    g.update_object(node.clone())?;
+    assert_eq!(tip, context(Some(b))?);
+    node.properties["secrets"][0]["fact"] = json!("Changed source");
+    node.properties["secrets"][0]["retired"] = json!(true);
+    node.properties["secrets"].as_array_mut().unwrap().reverse();
+    g.update_object(node)?;
+    drop(g);
+    let g = KnowledgeGraph::new(dir.path())?;
+    assert_eq!(
+        tip,
+        serde_json::to_string(&g.viewpoint(Some(b), Some(a), 0, 100)?)?
+    );
+    let mut edit = g.begin_patch(b)?;
+    edit.edges.push(EdgeEdit::Remove(EdgeKey::from(&link)));
+    g.commit_edit(&edit, &CancellationToken::new())?;
+    assert_eq!(
+        g.viewpoint(Some(b), Some(a), 0, 100)?,
+        g.viewpoint(None, Some(a), 0, 100)?
+    );
+    assert_eq!(
+        g.get_object(a)?.unwrap().properties["secrets"][1]["fact"],
+        "Changed source"
+    );
+    Ok(())
+}
+
+#[test]
+fn exact_selectors_and_own_private_rows_do_not_transfer_to_neighbor() -> Result<()> {
+    use u_forge_core::graph::viewpoint::{Availability::*, Basis, ContextRecord};
+    let (_dir, g) = world()?;
+    let a = mara(&g)?;
+    let b = add(&g, "actor", "Ivo")?;
+    let c = add(&g, "actor", "Rae")?;
+    let first = disclosure(a, b, "entrance");
+    let sibling = disclosure(a, c, "password");
+    put(&g, first.clone())?;
+    put(&g, sibling.clone())?;
+    let private = edge(a, "stance_toward", b).with_metadata("stance".into(), "uneasy".into());
+    put(&g, private.clone())?;
+    let (_, cues) = g.viewpoint_canvas(Some(b))?;
+    assert!(cues.edges[&EdgeKey::from(&sibling)].speech.is_none());
+    assert!(cues.edges[&EdgeKey::from(&first)].speech.is_some());
+    assert_eq!(
+        cues.edges[&EdgeKey::from(&private)].row.availability,
+        Unavailable
+    );
+    let (_, own) = g.viewpoint_canvas(Some(a))?;
+    assert_eq!(
+        own.edges[&EdgeKey::from(&private)].row.basis,
+        Basis::OwnPrivate
+    );
+    let new = first.with_metadata("message".into(), "Different words".into());
+    put(&g, new)?;
+    let page = g.viewpoint(Some(b), Some(a), 0, 100)?;
+    assert!(
+        page.records
+            .iter()
+            .any(|r| matches!(r,ContextRecord::Speech{message,..} if message=="Different words"))
+    );
+    assert!(!serde_json::to_string(&page)?.contains("uneasy"));
+    Ok(())
+}
+
+#[test]
+fn bindings_private_names_unmarked_and_stale_ontology_fail_closed() -> Result<()> {
+    use u_forge_core::schema::Visibility;
+    let (dir, g) = world()?;
+    let a = mara(&g)?;
+    let mut other = schema()?;
+    other.name = "alternate".into();
+    let actor = other.object_types.get_mut("actor").unwrap();
+    actor.properties.get_mut("role").unwrap().visibility = None;
+    actor.properties.get_mut("name").unwrap().visibility = Some(Visibility::Private);
+    g.get_schema_manager().save_schema(&other)?;
+    let bound = g.add_object(
+        ObjectMetadata::new("actor".into(), "Hidden".into())
+            .with_schema("alternate".into())
+            .with_json_property("role".into(), json!("unmarked")),
+    )?;
+    assert!(g.viewpoint(Some(a), Some(bound), 0, 10)?.records.is_empty());
+    let own = serde_json::to_string(&g.viewpoint(Some(bound), Some(bound), 0, 10)?)?;
+    assert!(own.contains("Hidden") && !own.contains("unmarked"));
+    assert!(
+        put(
+            &g,
+            edge(a, "stance_toward", bound).with_metadata("stance".into(), "intent".into())
+        )
+        .is_err()
+    );
+    let stale = KnowledgeGraph::new(dir.path())?;
+    other
+        .object_types
+        .get_mut("actor")
+        .unwrap()
+        .properties
+        .get_mut("name")
+        .unwrap()
+        .visibility = Some(Visibility::Public);
+    g.get_schema_manager().save_schema(&other)?;
+    assert!(stale.viewpoint(Some(a), None, 0, 5).is_err());
+    assert!(stale.viewpoint_canvas(Some(a)).is_err());
+    let bare = TempDir::new()?;
+    let unsupported = KnowledgeGraph::new(bare.path())?;
+    assert!(unsupported.viewpoint(None, None, 0, 5).is_err());
+    Ok(())
+}
+
+#[test]
+fn one_per_source_item_across_target_types_and_raw_batches() -> Result<()> {
+    let mut candidate = candidate()?;
+    let actor = candidate.definitions.get_mut("actor").unwrap();
+    actor["edgeRules"]["assign"] = json!({
+        "endpoints":[{"targetType":"actor","sourceCollection":"secrets"},{"targetType":"place","sourceCollection":"secrets"}],
+        "cardinality":"one","visibility":"public",
+        "properties":{"name":{"type":"string","required":true,"validation":{"min_length":2}}}
+    });
+    let release = candidate.validate(None)?;
+    let dir = TempDir::new()?;
+    let g = KnowledgeGraph::new(dir.path())?;
+    let preview = g.preview_imported_schemas(release.definition().clone())?;
+    assert!(preview.changes().iter().any(|s| s.contains("assign")
+        && s.contains("actor.secrets[]")
+        && s.contains("name: string required")));
+    g.activate_schemas(&preview, &CancellationToken::new())?;
+    let a = mara(&g)?;
+    let b = add(&g, "actor", "Ivo")?;
+    let place = add(&g, "place", "Mill")?;
+    let assign =
+        |key: &str, to| edge(a, "assign", to).with_from_anchor(EdgeAnchor::new("secrets", key));
+    let named = |key: &str, to| assign(key, to).with_metadata("name".into(), "same words".into());
+    let storage = u_forge_core::KnowledgeGraphStorage::new(dir.path())?;
+    assert!(storage.upsert_edge(assign("entrance", b)).is_err());
+    assert!(
+        storage
+            .upsert_edges(&[named("entrance", b), named("entrance", place)])
+            .is_err()
+    );
+    assert!(g.get_all_edges()?.is_empty());
+    storage.upsert_edges(&[named("entrance", b), named("password", place)])?;
+    assert_eq!(g.get_all_edges()?.len(), 2);
+    // Public row, private selector. Even direct incident availability requires the selector.
+    let (_, cues) = g.viewpoint_canvas(Some(b))?;
+    let key = EdgeKey::from(&assign("entrance", b));
+    assert_eq!(
+        cues.edges[&key].row.basis,
+        u_forge_core::graph::viewpoint::Basis::HiddenEndpoint
+    );
+    assert!(
+        !serde_json::to_string(&g.viewpoint(Some(b), Some(a), 0, 100)?)?.contains("same words")
+    );
+    assert!(serde_json::to_string(&g.viewpoint(Some(a), Some(b), 0, 100)?)?.contains("same words"));
+    Ok(())
+}
+
+#[test]
+fn parallel_edges_with_the_same_owners_obey_individual_selector_visibility() -> Result<()> {
+    use u_forge_core::graph::viewpoint::{Availability::*, ContextRecord};
+    let mut c = candidate()?;
+    let actor = c.definitions.get_mut("actor").unwrap();
+    actor["properties"]["rumors"]["visibility"] = json!("public");
+    actor["edgeRules"]["mentions"] = json!({
+        "endpoints":[
+            {"targetType":"actor","sourceCollection":"rumors"},
+            {"targetType":"actor","sourceCollection":"secrets"}
+        ],"visibility":"public"
+    });
+    let dir = TempDir::new()?;
+    let g = KnowledgeGraph::new(dir.path())?;
+    g.get_schema_manager()
+        .save_schema(c.validate(None)?.definition())?;
+    let a = mara(&g)?;
+    let b = add(&g, "actor", "Ivo")?;
+    let mut actor = g.get_object(a)?.unwrap();
+    actor.properties["rumors"] = json!([{"id":"entrance","claim":"public tale"}]);
+    g.update_object(actor)?;
+    let link = |collection: &str| {
+        edge(a, "mentions", b).with_from_anchor(EdgeAnchor::new(collection, "entrance"))
+    };
+    let public = link("rumors");
+    let private = link("secrets");
+    put(&g, public.clone())?;
+    put(&g, private.clone())?;
+    let (rows, cues) = g.viewpoint_canvas(Some(b))?;
+    assert_eq!(rows.edges.len(), 2);
+    assert_eq!(
+        cues.edges[&EdgeKey::from(&public)].row.availability,
+        Connected
+    );
+    assert_eq!(
+        cues.edges[&EdgeKey::from(&private)].row.availability,
+        Unavailable
+    );
+    let page = g.viewpoint(Some(b), Some(a), 0, 100)?;
+    assert!(page.records.iter().any(|r|matches!(r, ContextRecord::Property{field,value,..} if field=="rumors" && value[0]["claim"]=="public tale")));
+    let projected = page
+        .records
+        .iter()
+        .filter_map(|r| {
+            if let ContextRecord::Relationship { key, .. } = r {
+                Some(key.clone())
+            } else {
+                None
+            }
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(projected, [EdgeKey::from(&public)]);
+    Ok(())
+}

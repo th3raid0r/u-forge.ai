@@ -194,6 +194,8 @@ impl Workspace {
                 if edges.contains_key(&added) {
                     return Err(duplicate_edge(added.clone()));
                 }
+                // The legacy retarget request cannot author a replacement payload.
+                edge.metadata.clone_from(&old.metadata);
                 edit.edges.push(EdgeEdit::Remove(removed.clone()));
                 edit.edges.push(EdgeEdit::Put(edge));
                 Ok(())
