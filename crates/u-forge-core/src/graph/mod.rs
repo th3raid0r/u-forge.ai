@@ -36,6 +36,7 @@ mod projection;
 mod storage;
 mod traversal;
 mod vector_space;
+pub mod viewpoint;
 
 pub(crate) use fts::{Rebuild, RepairGuard};
 pub(crate) use vector_space::EmbeddingLaneAccess;
