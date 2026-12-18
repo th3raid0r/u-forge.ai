@@ -1,6 +1,14 @@
 //! Keyed collections are part of the owning tab, not independent graph edits.
 use super::*;
-use gpui::div;
+mod editor;
+use crate::ui::theme::UiTheme;
+pub(super) use editor::ItemForm;
+use editor::{Action, Control};
+use gpui::{
+    Window,
+    component::{Sizable, button::Button, checkbox::Checkbox, select::Select},
+    div,
+};
 use serde_json::Value;
 use u_forge_core::{EdgeAnchor, EdgeKey, schema::AnchorDefinition};
 
@@ -22,24 +30,27 @@ impl EditorTab {
             .flat_map(|s| s.edges().keys())
             .filter(|key| incident(key, self.node_id, item))
             .collect();
-        links.sort_by_cached_key(|key| occasion(key));
+        links.sort_by_cached_key(|key| occasion(key, None));
         links
     }
 
     pub(super) fn render_items(
         &self,
         collection: &str,
-        _cx: &Context<NodeEditorPanel>,
+        snapshot: &RwLock<GraphSnapshot>,
+        window: &mut Window,
+        cx: &mut Context<NodeEditorPanel>,
     ) -> impl IntoElement {
         let definition = self.anchor(collection).unwrap();
-        let mut list = div().flex().flex_col().gap_1();
-        for row in self
+        let owner = self.node_id;
+        let form = self.item_forms.get(collection);
+        let mut list = div().flex().flex_col().min_w_0().gap_2();
+        let rows = self
             .edited_values
             .get(collection)
             .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-        {
+            .map_or(&[][..], Vec::as_slice);
+        for (index, row) in rows.iter().enumerate() {
             let Some(id) = row.get(&definition.key).and_then(Value::as_str) else {
                 list = list.child("Missing item key");
                 continue;
@@ -48,19 +59,185 @@ impl EditorTab {
             let retired = definition.retired.as_ref().is_some_and(|r| row[r] == true);
             let links = self.occasions(&item);
             let status = if retired { "Retired · " } else { "" };
-            list = list
+            let mut card = div()
+                .flex()
+                .flex_col()
+                .flex_none()
+                .gap_1()
+                .min_w_0()
                 .child(format!(
                     "{status}{} · {} links",
                     summary(row, definition),
                     links.len()
                 ))
-                .child(id.to_owned());
-            for key in links {
-                list = list.child(occasion(key));
+                .child(
+                    div()
+                        .text_color(UiTheme::get(cx).colors.text_muted)
+                        .child(id.to_owned()),
+                );
+            let focus = trigger(owner, &item, window, cx);
+            if let Some(open) = form.filter(|f| f.item == item) {
+                let cancel = item.clone();
+                let target = focus.clone();
+                card = card.on_key_down(cx.listener(
+                    move |panel, event: &gpui::KeyDownEvent, window, cx| {
+                        if event.keystroke.key == "escape"
+                            && let Some(tab) = panel.item_tab(owner)
+                        {
+                            tab.item_action(
+                                cancel.clone(),
+                                Action::Cancel,
+                                target.clone(),
+                                window,
+                                cx,
+                            );
+                            cx.stop_propagation();
+                            cx.notify();
+                        }
+                    },
+                ));
+                if !links.is_empty() {
+                    card = card.child("Linked items cannot be deleted. Corrections keep these links; a new item starts unlinked.");
+                    let snapshot = snapshot.read();
+                    for key in links {
+                        card = card.child(occasion(key, Some(&snapshot)));
+                    }
+                }
+                let mut actions = div().flex().flex_wrap().gap_1();
+                let button = |label, action| item_button(owner, &item, label, action, &focus, cx);
+                if open.controls.is_none() {
+                    actions = actions
+                        .child(button("Collapse", Action::Done))
+                        .child(button("Correct", Action::Correct));
+                    if !retired && definition.retired.is_some() {
+                        actions = actions.child(button("Retire + new", Action::Replace));
+                    }
+                    if !retired && self.occasions(&item).is_empty() {
+                        actions = actions.child(button("Delete", Action::Delete));
+                    }
+                } else {
+                    actions = actions
+                        .child(button("Done", Action::Done))
+                        .child(button("Cancel", Action::Cancel));
+                }
+                if index > 0 {
+                    actions = actions.child(button("Up", Action::Move(-1)));
+                }
+                if index + 1 < rows.len() {
+                    actions = actions.child(button("Down", Action::Move(1)));
+                }
+                card = card.child(actions);
+                for (name, field) in self.fields(collection) {
+                    let value = &row[name];
+                    let required = field.validation.as_ref().is_some_and(|v| v.required);
+                    let label = if required {
+                        format!("{name} *")
+                    } else {
+                        name.clone()
+                    };
+                    let control = open.controls.as_ref().and_then(|map| map.get(name));
+                    card = match control {
+                        Some(Control::Text { field, .. }) => card.child(label).child(field.clone()),
+                        Some(Control::Choice((state, _))) => card
+                            .child(label.clone())
+                            .child(Select::new(state).accessibility_label(label)),
+                        None if open.controls.is_some()
+                            && field.property_type == PropertyType::Boolean =>
+                        {
+                            let key = name.clone();
+                            let item = item.clone();
+                            card.child(
+                                Checkbox::new(gpui::SharedString::from(format!(
+                                    "item-{item:?}-{name}"
+                                )))
+                                .label(label)
+                                .checked(value == true)
+                                .on_change(cx.listener(
+                                    move |panel, checked: &bool, _, cx| {
+                                        if let Some(tab) = panel.item_tab(owner) {
+                                            tab.set_item_field(&item, &key, Value::Bool(*checked));
+                                            cx.notify();
+                                        }
+                                    },
+                                )),
+                            )
+                        }
+                        None => {
+                            let text = match value {
+                                Value::String(s) => s.clone(),
+                                Value::Number(_) | Value::Bool(_) => value.to_string(),
+                                Value::Null => "—".into(),
+                                _ => "Structured value retained".into(),
+                            };
+                            card.child(format!("{label}: {text}"))
+                        }
+                    };
+                }
+            } else if form.is_none() {
+                card = card.child(
+                    item_button(owner, &item, "Inspect", Action::Inspect, &focus, cx)
+                        .track_focus(&focus),
+                );
             }
+            list = list.child(card);
+        }
+        let add = EdgeAnchor::new(collection, "");
+        let focus = trigger(owner, &add, window, cx);
+        if form.is_none() {
+            list = list.child(
+                item_button(owner, &add, "Add item", Action::Add, &focus, cx).track_focus(&focus),
+            );
         }
         list
     }
+}
+
+fn trigger(
+    owner: ObjectId,
+    item: &EdgeAnchor,
+    window: &mut Window,
+    cx: &mut Context<NodeEditorPanel>,
+) -> FocusHandle {
+    window
+        .use_keyed_state(format!("item-trigger-{owner}-{item:?}"), cx, |_, cx| {
+            cx.focus_handle()
+        })
+        .read(cx)
+        .clone()
+}
+
+impl NodeEditorPanel {
+    fn item_tab(&mut self, owner: ObjectId) -> Option<&mut EditorTab> {
+        self.tabs
+            .get_mut(self.active_tab?)
+            .filter(|tab| tab.node_id == owner)
+    }
+}
+
+fn item_button(
+    owner: ObjectId,
+    item: &EdgeAnchor,
+    label: &'static str,
+    action: Action,
+    focus: &FocusHandle,
+    cx: &Context<NodeEditorPanel>,
+) -> Button {
+    let item = item.clone();
+    let focus = focus.clone();
+    Button::new(format!("item-{owner}-{item:?}-{label}"))
+        .xsmall()
+        .label(label)
+        .accessibility_label(
+            format!("{label} {} {}", item.collection, item.key)
+                .trim_end()
+                .to_owned(),
+        )
+        .on_click(cx.listener(move |panel, _, window, cx| {
+            if let Some(tab) = panel.item_tab(owner) {
+                tab.item_action(item.clone(), action, focus.clone(), window, cx);
+                cx.notify();
+            }
+        }))
 }
 
 fn incident(key: &EdgeKey, owner: ObjectId, item: &EdgeAnchor) -> bool {
@@ -68,10 +245,15 @@ fn incident(key: &EdgeKey, owner: ObjectId, item: &EdgeAnchor) -> bool {
         || (key.to == owner && key.to_anchor.as_deref() == Some(item))
 }
 
-fn occasion(key: &EdgeKey) -> String {
-    let endpoint = |id: ObjectId, anchor: Option<&EdgeAnchor>| match anchor {
-        Some(a) => format!("{id} · {} [{}]", a.collection, a.key),
-        None => id.to_string(),
+fn occasion(key: &EdgeKey, snapshot: Option<&GraphSnapshot>) -> String {
+    let endpoint = |id: ObjectId, anchor: Option<&EdgeAnchor>| {
+        let name = snapshot
+            .and_then(|s| s.id_to_idx.get(&id).map(|i| s.nodes[*i].name.as_str()))
+            .unwrap_or_default();
+        match anchor {
+            Some(a) => format!("{name} [{id}] · {} [{}]", a.collection, a.key),
+            None => format!("{name} [{id}]"),
+        }
     };
     format!(
         "{} → {} → {}",

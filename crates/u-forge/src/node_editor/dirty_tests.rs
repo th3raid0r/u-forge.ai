@@ -1,4 +1,5 @@
 use super::*;
+mod items;
 use crate::ui::theme::UiTheme;
 use gpui::{Modifiers, TestAppContext, VisualTestContext};
 use serde_json::json;

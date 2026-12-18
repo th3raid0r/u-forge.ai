@@ -300,10 +300,11 @@ impl Render for NodeEditorPanel {
             let warning = div()
                 .id("details-save-error")
                 .flex_none()
-                .h(theme.metrics.control_height_small)
+                .max_h(theme.metrics.control_height * 3.)
+                .overflow_y_scroll()
                 .px(px(8.0))
                 .text_color(theme.colors.danger)
-                .truncate()
+                .whitespace_normal()
                 .tooltip({
                     let text = message.clone();
                     move |window, cx| Tooltip::new(text.clone()).build(window, cx)
@@ -479,9 +480,9 @@ impl Render for NodeEditorPanel {
                         self.enum_fields.insert(key, (state, sub));
                         select.into_any_element()
                     }
-                    PropertyType::Array(_) if tab.anchor(&spec.key).is_some() => {
-                        tab.render_items(&spec.key, cx).into_any_element()
-                    }
+                    PropertyType::Array(_) if tab.anchor(&spec.key).is_some() => tab
+                        .render_items(&spec.key, &self.snapshot, window, cx)
+                        .into_any_element(),
                     PropertyType::Array(_) => {
                         let key = spec.key.clone();
                         let mut array_div = div()

@@ -274,9 +274,10 @@ impl NodeEditorPanel {
 
         let specs = new_tab.field_specs();
         let edited_values = &new_tab.edited_values;
-        let field_entities = &mut new_tab.field_entities;
+
         for spec in &specs {
             match &spec.field_kind {
+                PropertyType::Array(_) if new_tab.anchor(&spec.key).is_some() => continue,
                 PropertyType::Array(_) => {
                     let items = edited_values
                         .get(&spec.key)
@@ -307,7 +308,7 @@ impl NodeEditorPanel {
                         tf.set_content(&val_str, cx);
                         tf
                     });
-                    field_entities.insert(spec.key.clone(), entity);
+                    new_tab.field_entities.insert(spec.key.clone(), entity);
                 }
                 _ => {}
             }
