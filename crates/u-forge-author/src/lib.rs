@@ -77,8 +77,7 @@ impl WorkspaceBinding {
     }
 }
 
-const MARKER: &str = "scratch-world-id";
-const PACKAGES: &str = "packages";
+use u_forge_core::graph::handoff::{MARKER, PACKAGES};
 
 // The SQLite marker selects the chain; never infer "latest" from disk.
 fn chain_path(root: &Path, id: &Identity) -> Result<PathBuf> {
@@ -154,6 +153,17 @@ impl Workspace {
             release,
             world,
         })
+    }
+
+    /// Export to the fixed host grant, never a path from MCP arguments.
+    pub fn export_world(
+        &self,
+        destination: &Path,
+        cancel: &CancellationToken,
+    ) -> Result<u_forge_core::graph::handoff::Summary, Issue> {
+        self.graph
+            .export_world(&self.release, destination, cancel)
+            .map_err(|error| Issue::new("export_failed", format!("{error:#}")))
     }
 
     /// Accept only our own single-package scratch layout. Never let the graph's

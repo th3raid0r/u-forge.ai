@@ -22,6 +22,13 @@ pub struct CreateWorld {
     sha256: String,
 }
 
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ImportWorld {
+    /// Exact SHA-256 of manifest.json supplied by the sender.
+    sha256: String,
+}
+
 pub struct Creation {
     storage: StorageConfig,
     validated: Option<Box<Release>>,
@@ -40,6 +47,31 @@ impl Creation {
             storage,
             validated: None,
         }
+    }
+
+    pub fn import_world(
+        &self,
+        source: &std::path::Path,
+        input: ImportWorld,
+        cancel: &u_forge_core::queue::CancellationToken,
+    ) -> Result<(WorkspaceBinding, Value), Issue> {
+        let (summary, id) = u_forge_core::graph::handoff::import_world(
+            source,
+            &input.sha256,
+            &self.storage,
+            cancel,
+        )
+        .map_err(|error| Issue::new("import_failed", format!("{error:#}")))?;
+        let binding = WorkspaceBinding {
+            storage: self.storage.clone(),
+            world: id.to_string(),
+        };
+        let revision = binding.reopen()?.status()?.revision;
+        let result = json!({
+            "package": summary.package, "revision": revision,
+            "node_count": summary.node_count, "edge_count": summary.edge_count
+        });
+        Ok((binding, result))
     }
 
     pub fn validate(&mut self, input: ValidateWorld) -> Result<Value, Issue> {
