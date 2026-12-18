@@ -83,9 +83,10 @@ live `knowledge.db` as a backup. A committed edit can still be in the WAL.
   retry with a new path. No automatic cutover, retention or repair.
 - Backup and both restore modes check the [same catalogs as the graph
   opener](../ARCHITECTURE.md#opening-and-upgrading-a-world): exact v0.1.1
-  (`31acc767`) and `35eac3e` at SQLite `user_version=0`, versions 2 and 3,
-  or current version 4. Versions 3 and 4 also seal `mutation_receipts` as
+  (`31acc767`) and `35eac3e` at SQLite `user_version=0`, versions 2–4,
+  or current version 5. Versions 3 onward also seal `mutation_receipts` as
   authoritative retry evidence. Version 4 adds endpoint selectors to edges.
+  Version 5 adds node visibility overrides, empty on upgrade.
   Restore upgrades older edges as whole-node links; restore-original keeps
   the original schema and version.
   Missing widths, other partial schemas, version 1 and newer formats fail

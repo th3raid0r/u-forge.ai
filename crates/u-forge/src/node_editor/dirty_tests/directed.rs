@@ -80,6 +80,64 @@ fn save(panel: &Entity<NodeEditorPanel>, cx: &mut VisualTestContext) {
 }
 
 #[gpui::test]
+fn whole_list_visibility_stays_in_the_draft_until_save(cx: &mut TestAppContext) {
+    let (_temp, graph) = proposal();
+    let values = json!({"traits":["watchful"], "secrets":[
+        {"id":"a","fact":"Door"}, {"id":"b","fact":"Password"}
+    ]});
+    let id = add(&graph, "actor", "Mara", values.clone());
+    let (panel, cx) = open_panel(graph.clone(), id, cx);
+    let reopen = |cx: &mut VisualTestContext| {
+        panel.update(cx, |p, cx| {
+            p.close_tab(0, cx);
+            p.open_or_focus_tab(id, cx);
+            cx.notify();
+        });
+        cx.run_until_parked();
+    };
+    cx.simulate_resize(size(px(550.), px(3600.)));
+    cx.run_until_parked();
+    panel.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    click_control(cx, "Entire list for traits: Private");
+    assert!(cx.update(|window, _| {
+        snapshots(window).iter().any(|item| {
+            item.role() == Some(gpui::Role::MenuItem)
+                && item.label() == Some("All current and future items")
+                && item.disabled() == Some(true)
+        })
+    }));
+    click_control(cx, "Public · entire list");
+    assert!(contains(cx, "Entire list, including future items"));
+    assert!(contains(cx, "traits · Public"));
+    assert!(contains(cx, "secrets · Private"));
+    assert!(
+        graph
+            .get_object(id)
+            .unwrap()
+            .unwrap()
+            .visibility_overrides
+            .is_empty()
+    );
+    save(&panel, cx);
+    reopen(cx);
+    assert!(contains(cx, "traits · Public"));
+    click_control(cx, "Entire list for traits: Public");
+    click_control(cx, "Private · entire list");
+    assert!(contains(cx, "traits · Private"));
+    reopen(cx); // discard
+    assert!(contains(cx, "traits · Public"));
+    click_control(cx, "Entire list for traits: Public");
+    click_control(cx, "Use schema default");
+    save(&panel, cx);
+    reopen(cx);
+    assert!(contains(cx, "traits · Private"));
+    let saved = graph.get_object(id).unwrap().unwrap();
+    assert_eq!(saved.properties, values);
+    assert!(saved.visibility_overrides.is_empty());
+}
+
+#[gpui::test]
 fn incoming_disclosure_and_item_navigation_share_one_draft(cx: &mut TestAppContext) {
     let (_temp, g) = proposal();
     let mara = add(

@@ -642,6 +642,21 @@ fn save_and_reopen(
 }
 
 #[gpui::test]
+fn visibility_revert_restores_unmarked_and_keeps_the_boolean(cx: &mut TestAppContext) {
+    let (_temp, panel, cx) = open_bound_service(cx);
+    click_control(cx, "Visibility for description: Unmarked");
+    click_control(cx, "Private");
+    panel.read_with(cx, |p, _| assert!(p.has_dirty_tabs()));
+    click_control(cx, "Visibility for description: Private");
+    click_control(cx, "Use schema default");
+    panel.read_with(cx, |p, _| {
+        assert!(!p.has_dirty_tabs());
+        assert_eq!(p.tabs[0].visibility("description"), "Unmarked");
+        assert_eq!(p.tabs[0].edited_values["description"], false);
+    });
+}
+
+#[gpui::test]
 fn invalid_name_keeps_editable_draft_until_corrected(cx: &mut TestAppContext) {
     let (_temp, panel, cx) = open_bound_service(cx);
     let field = panel.read_with(cx, |p, _| p.tabs[0].field_entities["name"].clone());

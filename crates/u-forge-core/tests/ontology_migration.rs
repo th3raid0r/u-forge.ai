@@ -73,6 +73,37 @@ fn ship(name: &str) -> ObjectMetadata {
 }
 
 #[test]
+fn rename_cannot_strand_a_visibility_override_on_an_absent_field() -> Result<()> {
+    let dir = tempdir()?;
+    let graph = KnowledgeGraph::new(dir.path())?;
+    let base = root()?;
+    install(&graph, dir.path(), &base)?;
+    let mut vessel = ship("Wren");
+    vessel
+        .visibility_overrides
+        .insert("flag".into(), u_forge_core::schema::Visibility::Private);
+    let id = graph.add_object(vessel.clone())?;
+    let moved = rename(&base)?;
+    moved.publish(dir.path())?;
+    let preview = graph.preview_migration(dir.path(), moved.identity(), None)?;
+    assert!(
+        preview.report().steps[0]
+            .conflicts
+            .iter()
+            .any(|c| c.node == Some(id)
+                && c.field.as_deref() == Some("flag")
+                && c.reason.contains("visibility"))
+    );
+    assert!(
+        graph
+            .apply_migration(&preview, &CancellationToken::new())
+            .is_err()
+    );
+    assert_eq!(graph.get_object(id)?, Some(vessel));
+    Ok(())
+}
+
+#[test]
 fn preview_explains_wider_rules_without_affected_facts() -> Result<()> {
     let dir = tempdir()?;
     let world = tempdir()?;

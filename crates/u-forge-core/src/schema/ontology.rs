@@ -69,6 +69,21 @@ pub struct EffectiveOntology {
 }
 
 impl EffectiveOntology {
+    /// Resolve against this snapshot's exact binding. A missing declaration
+    /// cannot be made public by a stale choice.
+    pub fn property_visibility(
+        &self,
+        node: &crate::ObjectMetadata,
+        key: &str,
+    ) -> Option<super::Visibility> {
+        let selected = self.object(&node.object_type, node.schema_name.as_deref())?;
+        let field = selected.definition.properties.get(key)?;
+        node.visibility_overrides
+            .get(key)
+            .copied()
+            .or(field.visibility)
+    }
+
     pub(crate) fn new(definitions: Vec<SchemaDefinition>) -> Result<Self> {
         let mut schemas = HashMap::new();
         for schema in definitions {

@@ -313,6 +313,7 @@ impl NodeEditorPanel {
                     .w_full()
                     .whitespace_normal(),
                 )
+                .children(tab.visibility_control(&field.field, cx))
                 .child(review);
             if let Some(archive) = field
                 .evidence
@@ -320,12 +321,15 @@ impl NodeEditorPanel {
                 .and_then(|key| props.get(key))
                 .and_then(|v| v.as_str())
             {
-                let visibility = tab.visibility(field.evidence.as_deref().unwrap());
-                row = row.child(
-                    Label::new(format!("Original evidence · {visibility}: {archive}"))
-                        .w_full()
-                        .whitespace_normal(),
-                );
+                let evidence = field.evidence.as_deref().unwrap();
+                let visibility = tab.visibility(evidence);
+                row = row
+                    .child(
+                        Label::new(format!("Original evidence · {visibility}: {archive}"))
+                            .w_full()
+                            .whitespace_normal(),
+                    )
+                    .children(tab.visibility_control(evidence, cx));
             }
             row = row.child(self.object_fields.select(
                 Target::Field(label.to_owned()),

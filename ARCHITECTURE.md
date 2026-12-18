@@ -73,10 +73,11 @@ only difference is `pending_import_index`: step 1 creates an empty journal
 for the release and preserves existing development tickets. Both require
 matching triggers, FTS, both vec0 definitions and both stored widths.
 The baseline step (1), explicit chunk identity/ownership step (2),
-Assistant mutation receipts (3) and embedded endpoint selectors (4) commit
-together. Recognized version 2 and 3 worlds apply only later steps. Step 4
-copies existing edges as plain node relationships, preserving raw payloads
-and rowids. Only version 4 reopens as current.
+Assistant mutation receipts (3), embedded endpoint selectors (4) and local
+property visibility (5) commit together. Recognized versions 2–4 apply only
+later steps. Step 4 copies existing edges as plain node relationships,
+preserving raw payloads and rowids. Step 5 adds an empty override map without
+rewriting property values. Only version 5 reopens as current.
 Unknown, incomplete or newer schemas stop without attempted repair.
 Connection pragmas, sqlite-vec registration and embedding compatibility
 are separate from ordered DDL.
@@ -95,7 +96,8 @@ or repair any pre-existing inconsistency.
 ```
 id TEXT PRIMARY KEY, object_type TEXT NOT NULL, schema_name TEXT,
 name TEXT NOT NULL, properties TEXT NOT NULL DEFAULT '{}',
-created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+visibility_overrides TEXT NOT NULL DEFAULT '{}'
 ```
 `properties` is a JSON object storing all schema fields including `"description"` and `"tags"`. No separate columns. Atomic single-property updates use SQLite's `json_set()` via `set_node_property()`.
 
@@ -594,6 +596,13 @@ are compiled from loose definitions and package source alike. Both endpoints
 must belong to the selected relationship namespace. Edits, batch writes and
 activation use the same metadata and selector contract. Retired items remain
 valid references on retained edges, not on new or changed puts.
+
+Details stages `visibility_overrides` in the tab's GraphEdit, separate from
+values and captured definitions. The map participates in node equality,
+revision digests and [world handoff](docs/world-handoff.md); empty maps are
+omitted on the wire. `EffectiveOntology::property_visibility` checks the exact
+binding and applies a local choice before the default for each declared
+top-level property, including name and [whole collections](docs/scratch-authoring.md#narrative-facts-and-viewpoint).
 
 `KnowledgeGraph::viewpoint(viewpoint, subject, offset, limit)` returns
 serializable complete records from one read transaction checked against the

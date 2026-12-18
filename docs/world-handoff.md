@@ -67,13 +67,19 @@ not an existing world. Check `status` if the import reply was lost. For a lost
 export reply inspect the published directory and manifest; choose a different
 new destination for a new export. Never retry by deleting an existing path.
 
-## Format: u-forge.world 1
+## Format: u-forge.world 1 and 2
 
 The four example files are normative. A directory wins over a single JSON
 document and portable SQLite for [inspection, diffs and streaming](drafts/sine-nomine/proposal/handoff-comparison.md).
 There is **no archive layer**. Neither extraction nor network resolution is
-part of the reader. The independent format and ontology versions are both 1.
-This is a closed profile: reject unknown versions, features, extra or missing
+part of the reader. The ontology stays at version 1. The writer emits format
+**1** unchanged for worlds without local visibility choices. If any node has
+a choice, it emits format **2** with `property-visibility` appended to
+`requires`. Only nodes with choices carry `visibility_overrides`, a nonempty
+map from declared top-level property names to `public` or `private`, beside
+`properties`. The reader checks this exact pairing of records, version and
+features. Older readers reject the world rather than losing the choices.
+These are closed profiles: reject unknown versions, features, extra or missing
 fields and files. A changed contract needs a new version, not silent defaults.
 
 | Source | Portable representation |

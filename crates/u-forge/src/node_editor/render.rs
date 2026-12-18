@@ -15,7 +15,7 @@ use crate::ui::icons::{Icon, IconName, IconSize};
 use crate::ui::popup::{Popup, context_items};
 use crate::ui::theme::UiTheme;
 
-use u_forge_core::PropertyType;
+use u_forge_core::{PropertyType, schema::Visibility};
 
 use super::field_spec::SubTab;
 use super::{
@@ -429,6 +429,13 @@ impl Render for NodeEditorPanel {
                 };
 
                 let label_text = format!("{label_text} · {}", tab.visibility(&spec.key));
+                let visibility = tab.visibility_control(&spec.key, cx);
+                let show_list_scope = matches!(spec.field_kind, PropertyType::Array(_))
+                    && tab
+                        .baseline
+                        .node
+                        .visibility_overrides
+                        .contains_key(&spec.key);
                 let label = (!matches!(spec.field_kind, PropertyType::Boolean)).then(|| {
                     gpui::component::label::Label::new(label_text.clone())
                         .w_full()
@@ -620,7 +627,25 @@ impl Render for NodeEditorPanel {
                     .flex()
                     .flex_col()
                     .gap(px(2.0))
-                    .children(label)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .justify_between()
+                            .children(label.map(|label| div().flex_1().min_w_0().child(label)))
+                            .children(visibility),
+                    )
+                    .when(show_list_scope, |field| {
+                        field.child(
+                            gpui::component::label::Label::new(
+                                "Entire list, including future items",
+                            )
+                            .w_full()
+                            .whitespace_normal()
+                            .text_color(theme.colors.text_muted),
+                        )
+                    })
                     .child(widget);
 
                 col = col.child(field_div);
@@ -699,6 +724,106 @@ impl Render for NodeEditorPanel {
         root.when_some(self.tab_context_menu.as_ref(), |root, menu| {
             root.child(menu.layer(window))
         })
+    }
+}
+
+impl super::EditorTab {
+    pub(super) fn visibility_control(
+        &self,
+        field: &str,
+        cx: &mut Context<NodeEditorPanel>,
+    ) -> Option<gpui::AnyElement> {
+        use gpui::component::menu::PopupMenuItem;
+        let node = &self.baseline.node;
+        let schema = self
+            .baseline
+            .ontology()
+            .object(&node.object_type, node.schema_name.as_deref())?;
+        let property = schema.definition.properties.get(field)?;
+        let list = matches!(property.property_type, PropertyType::Array(_));
+        let current = node.visibility_overrides.get(field).copied();
+        let owner = node.id;
+        let key = field.to_owned();
+        let scope = if list { "Entire list" } else { "Visibility" };
+        let label = format!("{scope} for {field}: {}", self.visibility(field));
+        let button = Button::new(format!("visibility-{field}"))
+            .xsmall()
+            .ghost()
+            .label(if current.is_some() {
+                "Local ▾"
+            } else {
+                "Schema ▾"
+            })
+            .accessibility_label(label.clone())
+            .tooltip(format!(
+                "{label}. Applies to this entity until reset, even if cleared."
+            ))
+            .on_click(
+                cx.listener(move |panel, event: &gpui::ClickEvent, window, cx| {
+                    let items = [
+                        (None, "Use schema default"),
+                        (
+                            Some(Visibility::Public),
+                            if list {
+                                "Public · entire list"
+                            } else {
+                                "Public"
+                            },
+                        ),
+                        (
+                            Some(Visibility::Private),
+                            if list {
+                                "Private · entire list"
+                            } else {
+                                "Private"
+                            },
+                        ),
+                    ]
+                    .map(|(choice, title)| {
+                        let key = key.clone();
+                        PopupMenuItem::new(title)
+                            .checked(choice == current)
+                            .on_click(cx.listener(move |panel, _, _, cx| {
+                                let Some(tab) = panel
+                                    .active_tab
+                                    .and_then(|i| panel.tabs.get_mut(i))
+                                    .filter(|tab| {
+                                        tab.node_id == owner
+                                            && tab.active_subtab == SubTab::Properties
+                                    })
+                                else {
+                                    return;
+                                };
+                                let overrides = &mut tab.baseline.node.visibility_overrides;
+                                if let Some(choice) = choice {
+                                    overrides.insert(key.clone(), choice);
+                                } else {
+                                    overrides.remove(&key);
+                                }
+                                tab.recompute_dirty();
+                                cx.notify();
+                            }))
+                    });
+                    panel.tab_context_menu = Some(Popup::open(
+                        event.position(),
+                        window.focused(cx).unwrap_or_else(|| panel.focus.clone()),
+                        window,
+                        cx,
+                        |panel| &mut panel.tab_context_menu,
+                        |menu| {
+                            let menu = menu.accessibility_label(label.clone()).when(list, |menu| {
+                                menu.item(
+                                    PopupMenuItem::new("All current and future items")
+                                        .disabled(true),
+                                )
+                                .separator()
+                            });
+                            items.into_iter().fold(menu, |menu, item| menu.item(item))
+                        },
+                    ));
+                }),
+            );
+        Some(button.into_any_element())
     }
 }
 

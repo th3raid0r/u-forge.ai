@@ -252,9 +252,7 @@ impl EditorTab {
         match self
             .baseline
             .ontology()
-            .object(&self.object_type, self.baseline.node.schema_name.as_deref())
-            .and_then(|s| s.definition.properties.get(field))
-            .and_then(|p| p.visibility)
+            .property_visibility(&self.baseline.node, field)
         {
             Some(Visibility::Private) => "Private",
             Some(Visibility::Public) => "Public",
@@ -382,6 +380,9 @@ impl EditorTab {
         });
 
         self.dirty = self.baseline.original().is_none()
+            || self.baseline.original().is_some_and(|saved| {
+                saved.node().visibility_overrides != orig.visibility_overrides
+            })
             || !self.baseline.confirmations().is_empty()
             || self.relationship.is_some()
             || !self.baseline.edges.is_empty()

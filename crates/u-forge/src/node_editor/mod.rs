@@ -162,7 +162,7 @@ pub(crate) struct NodeEditorPanel {
     pub(crate) active_tab: Option<usize>,
     /// Keeps the active tab visible when tabs are opened, selected, or moved.
     tab_bar_scroll: ScrollHandle,
-    /// Right-click actions for a Details tab.
+    /// One popup at a time: tab actions or a property visibility choice.
     tab_context_menu: Option<crate::ui::popup::Popup>,
     #[allow(dead_code)]
     selection: Entity<SelectionModel>,
@@ -845,7 +845,12 @@ fn persist_editor_values(
     // Preserve authored properties not represented by a control.
     let mut properties = metadata.properties.as_object().cloned().unwrap_or_default();
     for (key, value) in edited_values {
-        if key == "name" {
+        // Don't materialize synthetic controls on a visibility-only save.
+        if key == "name"
+            || (key == "tags"
+                && !properties.contains_key(key)
+                && value.as_array().is_some_and(Vec::is_empty))
+        {
             continue;
         }
         if key == "description" && value.as_str().is_some_and(str::is_empty) {

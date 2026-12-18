@@ -364,6 +364,12 @@ impl SchemaManager {
                     object.object_type
                 )
             })?;
+        for key in object.visibility_overrides.keys() {
+            anyhow::ensure!(
+                selected.definition.properties.contains_key(key),
+                "Visibility override for undeclared property '{key}'"
+            );
+        }
         let properties = object
             .properties
             .as_object()
