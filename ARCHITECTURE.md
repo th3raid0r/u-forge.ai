@@ -13,7 +13,7 @@ wiring and the separation between graph and inference.
 | `u-forge-core` | lib | Complete | Storage, AI traits, Lemonade integration, queue, search, schema, ingest |
 | `u-forge-graph-view` | lib | Complete | Graph snapshots, force-directed layout, R-tree queries, viewport transforms and zoom levels |
 | `u-forge` | lib + bin | Alpha | Authoritative application package; currently the GPUI native desktop app — DM workspace, World Canvas, Details editing, search, chat, and managed setup |
-| `u-forge-agent` | lib | Complete | Rig-based LLM agent with five graph tools and streaming event loop |
+| `u-forge-agent` | lib | Complete | Rig-based LLM agent with six graph tools and streaming event loop |
 | `u-forge-author` | lib + bins | Development only | [Scratch graph operations and opt-in schema drafting, JSON CLI and stdio MCP for Pi](docs/scratch-authoring.md); not a desktop dependency |
 
 All first-party crates are internal workspace packages with `publish = false`.
@@ -620,6 +620,16 @@ explicitly; schema records and JSON are never sliced to fit.
 ## Agent Tool Dispatch (`crates/u-forge-agent`)
 
 Tool arguments emitted by the LLM are validated against each tool's JSON Schema (derived via `schemars::JsonSchema` and strict against unknown fields via `#[serde(deny_unknown_fields)]`) before deserialization. Each tool accepts `serde_json::Value` as its rig `Args` type, calls `tool_validation::validate_tool_args` first, and only then runs `serde_json::from_value` into the typed struct. Validators are compiled once per process via `std::sync::LazyLock` and reused across all calls. Validation failures return a `ToolError` whose message names the offending field path (JSON Pointer format), so the LLM can self-correct without burning extra turns. See `crates/u-forge-agent/src/lib.rs` — `tool_validation` module.
+
+For a question about fictional evidence, call `viewpoint` with a required
+`viewpoint_id` UUID and optional `subject_id` UUID. Without a subject, the read
+covers the immediate neighborhood only. Pass `next_offset` as `offset` to
+continue the same question (1–16 complete records per page, default 16).
+The tool serializes only core's `KnowledgeGraph::viewpoint` result, never
+canvas rows or GM search chunks. Public context is an opportunity, not
+proof of knowledge. Attribute speech to its sender, distinguish connections
+from inference, and leave missing evidence unknown. This is not an access
+mode: the three searches and two writes retain their ordinary GM behavior.
 
 [Schema ingestion](.rulesdir/schema-system.mdc#schema-file-contract) translates
 a selected schema directory into graph types and declared edge constraints.

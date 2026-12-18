@@ -1,6 +1,7 @@
 //! Ordinary GraphAgent through Rig's real HTTP, hooks and tools. No CPU pilot.
 mod backfill;
 mod remote;
+mod viewpoint;
 use super::*;
 use crate::AgentRunRequest;
 use serde_json::Value;

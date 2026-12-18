@@ -139,7 +139,8 @@ async fn exercise_backfill() {
                 "search_hybrid",
                 "search_semantic",
                 "upsert_node",
-                "upsert_edge"
+                "upsert_edge",
+                "viewpoint"
             ])
         );
         let search = call(0, "search_hybrid", json!({"query":"Guardian bell"}));
