@@ -186,6 +186,7 @@ async fn tool_catalog_matches_validation_budget_and_rig_registration() {
         "search_semantic",
         "upsert_node",
         "upsert_edge",
+        "viewpoint",
     ];
     let catalog = validation::catalog();
     let catalog_names = catalog.iter().map(|spec| spec.name).collect::<Vec<_>>();

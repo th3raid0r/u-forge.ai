@@ -233,7 +233,7 @@ async fn rig_retains_the_slot_across_tools_and_revalidates_before_resuming() {
         health(&listener, WARM).await;
         let (mut socket, first) = receive(&listener, "/v1/chat/completions").await;
         graph.add_text_chunk(guardian, "Guardian keeps the bell.".into(), u_forge_core::ChunkType::Description).unwrap();
-        assert_eq!(first["tools"].as_array().unwrap().len(), 5);
+        assert_eq!(first["tools"].as_array().unwrap().len(), 6);
         assert_eq!(first["top_k"], 13);
         assert_eq!(first["stream_options"]["include_usage"], true);
         assert_eq!(first["enable_thinking"], true);

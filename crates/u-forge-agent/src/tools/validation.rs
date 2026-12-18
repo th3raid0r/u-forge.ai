@@ -6,8 +6,10 @@ use serde::de::DeserializeOwned;
 
 use super::{
     FtsSearchArgs, HybridSearchArgs, SemanticSearchArgs, ToolError, UpsertEdgeArgs, UpsertNodeArgs,
+    ViewpointArgs,
 };
 
+pub(crate) const VIEWPOINT_NAME: &str = "viewpoint";
 pub(crate) const FTS_NAME: &str = "search_fts";
 pub(crate) const SEMANTIC_NAME: &str = "search_semantic";
 pub(crate) const HYBRID_NAME: &str = "search_hybrid";
@@ -75,7 +77,9 @@ schema_accessors!(hybrid_schema, hybrid_validator, HybridSearchArgs);
 schema_accessors!(upsert_node_schema, upsert_node_validator, UpsertNodeArgs);
 schema_accessors!(upsert_edge_schema, upsert_edge_validator, UpsertEdgeArgs);
 
-static TOOL_CATALOG: [ToolSpec; 5] = [
+schema_accessors!(viewpoint_schema, viewpoint_validator, ViewpointArgs);
+
+static TOOL_CATALOG: [ToolSpec; 6] = [
     ToolSpec {
         name: HYBRID_NAME,
         description: HYBRID_DESCRIPTION,
@@ -110,6 +114,13 @@ static TOOL_CATALOG: [ToolSpec; 5] = [
         mutates_graph: true,
         schema: upsert_edge_schema,
         validator: upsert_edge_validator,
+    },
+    ToolSpec {
+        name: VIEWPOINT_NAME,
+        description: "Read available evidence from a fictional viewpoint in this world, with basis and attributed speech. Not a GM search.",
+        mutates_graph: false,
+        schema: viewpoint_schema,
+        validator: viewpoint_validator,
     },
 ];
 

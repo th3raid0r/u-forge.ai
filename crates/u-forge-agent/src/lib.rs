@@ -1,6 +1,6 @@
 //! Rig-based agent tools for the u-forge knowledge graph.
 //!
-//! The crate exposes three search tools and two mutation tools, plus
+//! The crate exposes three searches, viewpoint and two mutations, plus
 //! [`GraphAgent`] for running them through Lemonade's OpenAI-compatible API.
 //! Tool metadata and argument validation are defined once in the internal tool
 //! catalog so prompt-visible definitions, budget accounting, and Rig
@@ -22,6 +22,7 @@ pub use stream::{AgentRunRequest, MutationDelivery};
 pub use tools::{
     FtsSearchArgs, FtsSearchTool, HybridSearchArgs, HybridSearchTool, SemanticSearchArgs,
     SemanticSearchTool, ToolError, UpsertEdgeArgs, UpsertEdgeTool, UpsertNodeArgs, UpsertNodeTool,
+    ViewpointArgs, ViewpointTool,
 };
 
 #[cfg(test)]
