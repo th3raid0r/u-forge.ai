@@ -125,8 +125,26 @@ fn whole_list_visibility_stays_in_the_draft_until_save(cx: &mut TestAppContext) 
     click_control(cx, "Entire list for traits: Public");
     click_control(cx, "Private · entire list");
     assert!(contains(cx, "traits · Private"));
-    reopen(cx); // discard
+    click_control(cx, "Remove traits item 1");
+    reopen(cx); // discard both the value change and the visibility change
     assert!(contains(cx, "traits · Public"));
+    assert_eq!(graph.get_object(id).unwrap().unwrap().properties, values);
+
+    // Clearing a value must not reset the field's visibility, or hide its control.
+    click_control(cx, "Remove traits item 1");
+    save(&panel, cx);
+    reopen(cx);
+    assert_eq!(
+        graph.get_object(id).unwrap().unwrap().properties["traits"],
+        json!([])
+    );
+    assert!(contains(cx, "traits · Public"));
+    assert!(contains(cx, "Entire list, including future items"));
+    click_control(cx, "Add to traits");
+    cx.simulate_input("watchful");
+    cx.simulate_keystrokes("enter");
+    save(&panel, cx);
+    reopen(cx);
     click_control(cx, "Entire list for traits: Public");
     click_control(cx, "Use schema default");
     save(&panel, cx);
@@ -135,6 +153,62 @@ fn whole_list_visibility_stays_in_the_draft_until_save(cx: &mut TestAppContext) 
     let saved = graph.get_object(id).unwrap().unwrap();
     assert_eq!(saved.properties, values);
     assert!(saved.visibility_overrides.is_empty());
+}
+
+#[gpui::test]
+fn whole_list_visibility_includes_later_secrets_but_disclosure_stays_keyed(
+    cx: &mut TestAppContext,
+) {
+    use u_forge_core::graph::viewpoint::ContextRecord;
+
+    let (_temp, graph) = proposal();
+    let owner = add(
+        &graph,
+        "actor",
+        "Mara",
+        json!({"secrets":[{"id":"door","fact":"Hidden latch"}]}),
+    );
+    let recipient = add(&graph, "actor", "Ivo", json!({}));
+    let observer = add(&graph, "actor", "Rae", json!({}));
+    let disclosure = Edge::new(owner, recipient, EdgeType::new("shared_with"))
+        .with_from_anchor(EdgeAnchor::new("secrets", "door"))
+        .with_metadata("message".into(), "Look below the mill".into());
+    put(&graph, disclosure.clone());
+    let page = |viewer| graph.viewpoint(Some(viewer), Some(owner), 0, 100).unwrap();
+    let heard = page(recipient);
+    let background = page(observer);
+    assert!(heard.records.iter().any(|r| matches!(r,
+        ContextRecord::Speech { message, .. } if message == "Look below the mill")));
+    for view in [&heard, &background] {
+        assert!(!view.records.iter().any(|r| matches!(r,
+            ContextRecord::Property { field, .. } if field == "secrets")));
+    }
+
+    let (panel, cx) = open_panel(graph.clone(), owner, cx);
+    cx.simulate_resize(size(px(550.), px(3600.)));
+    cx.run_until_parked();
+    panel.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    click_control(cx, "Entire list for secrets: Private");
+    click_control(cx, "Public · entire list");
+    assert_eq!(page(observer), background);
+    save(&panel, cx);
+    assert!(contains(cx, "Entire list, including future items"));
+    click_control(cx, "Add item secrets");
+    cx.simulate_input("Nine crows");
+    save(&panel, cx);
+    let saved = graph.get_object(owner).unwrap().unwrap().properties;
+    assert_eq!(saved["secrets"][1]["fact"], "Nine crows");
+    assert!(page(observer).records.iter().any(|r| matches!(r,
+        ContextRecord::Property { field, value, .. } if field == "secrets" && value == &saved["secrets"])));
+
+    click_control(cx, "Entire list for secrets: Public");
+    click_control(cx, "Private · entire list");
+    save(&panel, cx);
+    assert_eq!(page(recipient), heard);
+    assert_eq!(page(observer), background);
+    assert_eq!(graph.get_relationships(owner).unwrap(), [disclosure]);
+    assert_eq!(graph.get_object(owner).unwrap().unwrap().properties, saved);
 }
 
 #[gpui::test]
