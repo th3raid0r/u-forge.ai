@@ -114,6 +114,13 @@ impl ObjectTypeSchema {
         self
     }
 
+    // These derived vectors are sets. Loose files and canonical JSON may
+    // visit fields in different orders with serde_json's preserve_order.
+    pub(super) fn sort_memberships(&mut self) {
+        self.required_properties.sort();
+        self.allowed_edges.sort();
+    }
+
     pub fn with_required_property(mut self, name: String) -> Self {
         if !self.required_properties.contains(&name) {
             self.required_properties.push(name);
@@ -295,6 +302,8 @@ impl ObjectTypeSchema {
 /// Schema definition for a property within an object type
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PropertySchema {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visibility: Option<super::Visibility>,
     pub property_type: PropertyType,
     pub description: String,
     pub validation: Option<ValidationRule>,
@@ -307,6 +316,7 @@ impl PropertySchema {
     pub fn new(property_type: PropertyType, description: String) -> Self {
         Self {
             property_type,
+            visibility: None,
             description,
             validation: None,
             relationship: None,
@@ -501,6 +511,8 @@ pub enum Cardinality {
 /// Schema definition for edge types
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EdgeTypeSchema {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule: Option<super::EdgeRule>,
     pub name: String,
     pub description: String,
     pub allowed_source_types: Vec<String>,
@@ -523,6 +535,7 @@ impl EdgeTypeSchema {
             properties: HashMap::new(),
             bidirectional: false,
             anchor_only: false,
+            rule: None,
             metadata: HashMap::new(),
         }
     }
@@ -533,6 +546,19 @@ impl EdgeTypeSchema {
         source: &str,
         target: &str,
     ) -> Vec<(&'static str, String)> {
+        if let Some(rule) = &self.rule {
+            return if rule.allows(source, None, target, None) {
+                Vec::new()
+            } else {
+                vec![(
+                    "endpoint_pair",
+                    format!(
+                        "Edge type '{}' does not allow directed pair {source} → {target}",
+                        self.name
+                    ),
+                )]
+            };
+        }
         if self.anchor_only {
             return vec![(
                 "endpoint_pair",

@@ -21,7 +21,7 @@ use parking_lot::Mutex;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use std::path::Path;
 use std::sync::{Arc, Once};
-use tracing::{debug, warn};
+use tracing::warn;
 
 mod migrations;
 
@@ -331,18 +331,8 @@ impl RawEdgeRow {
     }
 
     pub(super) fn into_edge(self) -> Result<Edge> {
-        let metadata = serde_json::from_str(&self.metadata).unwrap_or_else(|error| {
-            debug!("Edge metadata JSON parse failed (using empty): {error}");
-            Default::default()
-        });
-        self.with_metadata(metadata)
-    }
-
-    /// The tolerant display reader must never turn unreadable evidence into
-    /// an empty-map baseline that can be silently replaced by an edit.
-    pub(super) fn into_edit_edge(self) -> Result<Edge> {
         let metadata = serde_json::from_str(&self.metadata)
-            .context("Cannot edit unreadable relationship metadata; repair or restore it first")?;
+            .context("Cannot use unreadable relationship metadata; repair or restore it first")?;
         self.with_metadata(metadata)
     }
 
@@ -646,23 +636,19 @@ impl KnowledgeGraphStorage {
 
     /// Persist a schema definition, inserting or replacing by name.
     pub fn save_schema(&self, schema: &SchemaDefinition) -> Result<()> {
-        let conn = self.conn.lock();
-        let json = serde_json::to_string(schema)
-            .context("Failed to serialise SchemaDefinition to JSON")?;
-        conn.execute(
-            "INSERT OR REPLACE INTO schemas (name, definition) VALUES (?1, ?2)",
-            params![schema.name, json],
-        )
-        .context("Failed to save schema")?;
-        Ok(())
+        self.replace_schema(&schema.name, Some(Arc::new(schema.clone())))
     }
 
     /// Delete a schema by name.  No-ops silently if the name does not exist.
     pub fn delete_schema(&self, name: &str) -> Result<()> {
-        let conn = self.conn.lock();
-        conn.execute("DELETE FROM schemas WHERE name = ?1", params![name])
-            .context("Failed to delete schema")?;
-        Ok(())
+        self.replace_schema(name, None)
+    }
+
+    fn replace_schema(&self, name: &str, schema: Option<Arc<SchemaDefinition>>) -> Result<()> {
+        let before = crate::schema::EffectiveOntology::new(self.load_schemas()?)?;
+        let after = before.replacing(name, schema)?;
+        // Publication compares this snapshot again under the writer reservation.
+        self.publish_schema(&before, &after, name)
     }
 
     /// Return the names of all stored schemas, sorted alphabetically.
@@ -1212,7 +1198,7 @@ mod tests {
     }
 
     #[test]
-    fn corrupt_edge_metadata_falls_back_but_timestamps_fail_closed() {
+    fn corrupt_edge_metadata_and_timestamps_fail_closed() {
         let (storage, _dir) = create_test_storage();
         let source = ObjectMetadata::new("character".to_string(), "Source".to_string());
         let target = ObjectMetadata::new("location".to_string(), "Target".to_string());
@@ -1230,17 +1216,19 @@ mod tests {
             )
             .unwrap();
         }
-        let incident = storage.get_edges(source.id).unwrap();
-        assert_eq!(incident.len(), 1);
-        assert!(incident[0].metadata.is_empty());
-        let all = storage.get_all_edges().unwrap();
-        assert_eq!(all.len(), 1);
-        assert!(all[0].metadata.is_empty());
+        for result in [storage.get_edges(source.id), storage.get_all_edges()] {
+            assert!(
+                result
+                    .unwrap_err()
+                    .to_string()
+                    .contains("unreadable relationship metadata")
+            );
+        }
 
         {
             let conn = storage.conn.lock();
             conn.execute(
-                "UPDATE edges SET created_at = 'broken-edge-time' WHERE source_id = ?1",
+                "UPDATE edges SET metadata = '{}', created_at = 'broken-edge-time' WHERE source_id = ?1",
                 params![source.id.hyphenated().to_string()],
             )
             .unwrap();

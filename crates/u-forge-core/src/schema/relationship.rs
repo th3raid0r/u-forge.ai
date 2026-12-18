@@ -60,7 +60,11 @@ impl IdField {
 
 impl Selected<'_, EdgeTypeSchema> {
     pub(crate) fn single_target(&self, source: &str) -> bool {
-        self.pairs.iter().any(|p| p.source == source && p.single)
+        self.definition
+            .rule
+            .as_ref()
+            .is_some_and(|r| r.cardinality == super::Outgoing::One)
+            || self.pairs.iter().any(|p| p.source == source && p.single)
     }
 
     /// Type-level discovery uses the same directed-pair policy as validation.
@@ -198,7 +202,8 @@ impl EffectiveOntology {
                 anyhow::ensure!(
                     other.from != edge.from
                         || other.edge_type != edge.edge_type
-                        || other.to == edge.to,
+                        || other.from_anchor != edge.from_anchor
+                        || (other.to == edge.to && other.to_anchor == edge.to_anchor),
                     "{label}: only one target allowed for {} ({} and {})",
                     edge.from,
                     edge.to,

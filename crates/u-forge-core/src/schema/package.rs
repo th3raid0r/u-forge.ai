@@ -98,7 +98,7 @@ impl Release {
     pub fn matches_legacy(&self, installed: &SchemaDefinition) -> bool {
         let mut objects = installed.object_types.clone();
         for object in objects.values_mut() {
-            sort_memberships(object);
+            object.sort_memberships();
         }
         matches!(self.source.origin, Origin::Legacy)
             && installed.name == self.definition.name
@@ -204,14 +204,13 @@ impl Candidate {
             self.ontology.clone(),
         );
         for (label, declaration) in &self.definitions {
-            let mut object = SchemaIngestion::source_object(declaration)
+            let object = SchemaIngestion::source_object(declaration, &mut definition)
                 .with_context(|| format!("Invalid definition '{label}'"))?;
             ensure!(
                 object.name == *label,
                 "Definition '{label}' declares '{}'",
                 object.name
             );
-            sort_memberships(&mut object);
             definition.add_object_type(label.clone(), object);
         }
         for (label, object) in &definition.object_types {
@@ -256,13 +255,6 @@ impl Candidate {
             definition,
         })
     }
-}
-
-// These two derived vectors are sets in the runtime contract. With serde_json's
-// preserve_order feature, loose files and canonical JSON visit fields differently.
-fn sort_memberships(object: &mut super::ObjectTypeSchema) {
-    object.required_properties.sort();
-    object.allowed_edges.sort();
 }
 
 fn check_id(id: &str) -> Result<()> {

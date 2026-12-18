@@ -48,6 +48,20 @@ impl KnowledgeGraph {
             self.schema_manager
                 .validate_edge_strict(&ontology, edge, &source, &target)?;
             check_outgoing(&tx, &ontology, edge, &source.object_type)?;
+            // Triple-only callers (including JSONL) cannot express a reviewed
+            // deletion of existing fields. Use a revision-checked edit for that.
+            if edge.metadata.is_empty() && !edge.is_anchored() {
+                let occupied: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM edges WHERE source_id=?1 AND target_id=?2 AND edge_type=?3
+                    AND source_collection='' AND target_collection='' AND metadata <> '{}')",
+                    params![edge.from.to_string(), edge.to.to_string(), edge.edge_type.as_str()],
+                    |row| row.get(0),
+                )?;
+                anyhow::ensure!(
+                    !occupied,
+                    "Cannot replace saved relationship metadata without an explicit edit"
+                );
+            }
             KnowledgeGraphStorage::upsert_edge_on(&tx, edge)?;
         }
         tx.commit().context("Failed to commit validated edges")
@@ -67,8 +81,7 @@ pub(super) fn check_outgoing(
         ontology.check_cardinality(
             edge,
             source,
-            KnowledgeGraphStorage::get_edges_on(conn, edge.from, RawEdgeRow::into_edit_edge)?
-                .iter(),
+            KnowledgeGraphStorage::get_edges_on(conn, edge.from)?.iter(),
         )?;
     }
     Ok(())
@@ -113,8 +126,28 @@ impl KnowledgeGraphStorage {
     /// Atomically insert or update a batch of edges.
     pub fn upsert_edges(&self, edges: &[Edge]) -> Result<()> {
         let mut conn = self.conn.lock();
-        let tx = conn.transaction().context("Failed to begin edge batch")?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .context("Failed to begin edge batch")?;
+        // Raw storage historically permits ungoverned legacy rows. Exact
+        // contracts opt in even here; compile the persisted view under lock.
+        let schemas = Self::load_schemas_on(&tx)?;
+        let view = schemas
+            .iter()
+            .any(|s| s.edge_types.values().any(|e| e.rule.is_some()))
+            .then(|| crate::EffectiveOntology::new(schemas))
+            .transpose()?;
         for edge in edges {
+            if let Some(ontology) = &view
+                && ontology
+                    .edge(edge.edge_type.as_str())
+                    .is_some_and(|s| s.definition.rule.is_some())
+            {
+                let source = endpoint(&tx, edge.from)?;
+                let target = endpoint(&tx, edge.to)?;
+                crate::SchemaManager::check_edge(ontology, edge, &source, &target, false)?;
+                check_outgoing(&tx, ontology, edge, &source.object_type)?;
+            }
             Self::upsert_edge_on(&tx, edge)?;
         }
         tx.commit().context("Failed to commit edge batch")?;
@@ -130,7 +163,7 @@ impl KnowledgeGraphStorage {
     /// `EdgeType` is stored via `as_str()` and read back via `EdgeType::new(s)`,
     /// which round-trips correctly.
     pub fn upsert_edge(&self, edge: Edge) -> Result<()> {
-        Self::upsert_edge_on(&self.conn.lock(), &edge)
+        self.upsert_edges(&[edge])
     }
 
     pub(super) fn upsert_edge_on(conn: &Connection, edge: &Edge) -> Result<()> {
@@ -169,14 +202,10 @@ impl KnowledgeGraphStorage {
     /// direction as stored; the caller should check both fields when the
     /// direction matters.
     pub fn get_edges(&self, node_id: ObjectId) -> Result<Vec<Edge>> {
-        Self::get_edges_on(&self.conn.lock(), node_id, RawEdgeRow::into_edge)
+        Self::get_edges_on(&self.conn.lock(), node_id)
     }
 
-    pub(super) fn get_edges_on(
-        conn: &Connection,
-        node_id: ObjectId,
-        decode: fn(RawEdgeRow) -> Result<Edge>,
-    ) -> Result<Vec<Edge>> {
+    pub(super) fn get_edges_on(conn: &Connection, node_id: ObjectId) -> Result<Vec<Edge>> {
         let id_str = node_id.hyphenated().to_string();
         let mut stmt = conn.prepare(
             "SELECT source_id, target_id, edge_type, weight, metadata, created_at,
@@ -188,7 +217,7 @@ impl KnowledgeGraphStorage {
 
         let mut edges = Vec::new();
         for row in rows {
-            edges.push(decode(row?)?);
+            edges.push(row?.into_edge()?);
         }
         Ok(edges)
     }

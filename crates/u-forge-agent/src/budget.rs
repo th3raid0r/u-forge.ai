@@ -217,7 +217,12 @@ pub fn bounded_schema_summary(
         let edge = selected.definition;
         #[cfg(test)]
         record_work(|work| work.schema_records += 1);
-        let text = if edge.anchor_only {
+        let text = if let Some(rule) = &edge.rule {
+            let pairs = rule.display_pairs();
+            format!(
+                "- edge `{name}`: exact pairs {pairs}; use Details for item selectors or narrative fields\n"
+            )
+        } else if edge.anchor_only {
             format!("- edge `{name}`: embedded endpoints only; unavailable to upsert_edge\n")
         } else if !selected.pairs.is_empty() {
             let pairs = selected

@@ -33,7 +33,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use tracing::{error, info, warn};
 
 #[derive(Debug, Serialize, Deserialize)]
-#[serde(tag = "entitytype")]
+#[serde(tag = "entitytype", deny_unknown_fields)]
 pub enum JsonEntry {
     #[serde(rename = "node")]
     Node {
@@ -56,13 +56,17 @@ pub enum JsonEntry {
 /// Endpoints refer to the exported node IDs, not display names. These IDs
 /// are import-local aliases; this format does not preserve graph identity,
 /// schemas, edge weights or metadata. Fail before touching the destination if
-/// an embedded endpoint cannot be represented by this node-only format.
+/// an embedded endpoint or narrative payload would be lost.
 pub fn export_json_data(graph: &KnowledgeGraph, path: impl AsRef<Path>) -> Result<(usize, usize)> {
     let objects = graph.get_all_objects()?;
     let edges = graph.get_all_edges()?;
     anyhow::ensure!(
         !edges.iter().any(Edge::is_anchored),
         "JSONL cannot preserve embedded edge anchors; use a graph checkpoint instead"
+    );
+    anyhow::ensure!(
+        edges.iter().all(|edge| edge.metadata.is_empty()),
+        "JSONL cannot preserve edge metadata; use a graph checkpoint instead"
     );
     let counts = (objects.len(), edges.len());
 
@@ -1720,6 +1724,45 @@ mod tests {
                 .with_target_types(vec!["location".to_string()]),
         );
         graph.get_schema_manager().save_schema(&schema).unwrap();
+    }
+
+    #[test]
+    fn triple_import_cannot_erase_payload_or_partially_commit() -> Result<()> {
+        let (_temp, graph) = create_test_graph();
+        let a = graph.add_object(ObjectMetadata::new("actor".into(), "A".into()))?;
+        let b = graph.add_object(ObjectMetadata::new("actor".into(), "B".into()))?;
+        let original =
+            Edge::new(a, b, EdgeType::new("calls")).with_metadata("role".into(), "miller".into());
+        graph.import_edges(vec![original.clone()])?;
+        let batch = vec![
+            Edge::new(b, a, EdgeType::new("calls")),
+            Edge::new(a, b, EdgeType::new("calls")),
+        ];
+        assert!(graph.import_edges(batch).is_err());
+        assert_eq!(graph.get_all_edges()?, [original]);
+        assert!(serde_json::from_value::<JsonEntry>(json!({"entitytype":"edge","from":"A","to":"B","edgeType":"calls","metadata":{"role":"miller"}})).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn export_refuses_narrative_before_touching_destination() -> Result<()> {
+        let (temp, graph) = create_test_graph();
+        let from = graph.add_object(ObjectMetadata::new("npc".into(), "Mara".into()))?;
+        let to = graph.add_object(ObjectMetadata::new("npc".into(), "Ivo".into()))?;
+        graph.import_edges(vec![
+            Edge::new(from, to, EdgeType::new("told"))
+                .with_metadata("message".into(), "Look beneath the mill".into()),
+        ])?;
+        let path = temp.path().join("exchange.jsonl");
+        fs::write(&path, "keep")?;
+        assert!(
+            export_json_data(&graph, &path)
+                .unwrap_err()
+                .to_string()
+                .contains("metadata")
+        );
+        assert_eq!(fs::read_to_string(path)?, "keep");
+        Ok(())
     }
 
     #[tokio::test]

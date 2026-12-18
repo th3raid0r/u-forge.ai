@@ -62,7 +62,8 @@ same-type, same-name nodes even when their source UUIDs differ. Export omits
 schemas, schema bindings, timestamps, edge weights and edge metadata. New
 edges get the default weight (1.0) and empty metadata.
 The format has no embedded endpoint selector. Export rejects worlds with
-[anchored relationships](../docs/edge-anchor-design.md) before writing;
+[anchored relationships](../docs/edge-anchor-design.md) or nonempty edge
+metadata before writing;
 use a [checkpoint](../docs/graph-checkpoint.md) to preserve such facts.
 
 ## Legacy Format (pre-conversion)
