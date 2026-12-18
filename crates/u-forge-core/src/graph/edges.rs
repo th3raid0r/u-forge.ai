@@ -67,8 +67,7 @@ pub(super) fn check_outgoing(
         ontology.check_cardinality(
             edge,
             source,
-            KnowledgeGraphStorage::get_edges_on(conn, edge.from, RawEdgeRow::into_edit_edge)?
-                .iter(),
+            KnowledgeGraphStorage::get_edges_on(conn, edge.from)?.iter(),
         )?;
     }
     Ok(())
@@ -169,14 +168,10 @@ impl KnowledgeGraphStorage {
     /// direction as stored; the caller should check both fields when the
     /// direction matters.
     pub fn get_edges(&self, node_id: ObjectId) -> Result<Vec<Edge>> {
-        Self::get_edges_on(&self.conn.lock(), node_id, RawEdgeRow::into_edge)
+        Self::get_edges_on(&self.conn.lock(), node_id)
     }
 
-    pub(super) fn get_edges_on(
-        conn: &Connection,
-        node_id: ObjectId,
-        decode: fn(RawEdgeRow) -> Result<Edge>,
-    ) -> Result<Vec<Edge>> {
+    pub(super) fn get_edges_on(conn: &Connection, node_id: ObjectId) -> Result<Vec<Edge>> {
         let id_str = node_id.hyphenated().to_string();
         let mut stmt = conn.prepare(
             "SELECT source_id, target_id, edge_type, weight, metadata, created_at,
@@ -188,7 +183,7 @@ impl KnowledgeGraphStorage {
 
         let mut edges = Vec::new();
         for row in rows {
-            edges.push(decode(row?)?);
+            edges.push(row?.into_edge()?);
         }
         Ok(edges)
     }
