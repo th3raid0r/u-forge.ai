@@ -156,7 +156,23 @@ impl From<AnchorInput> for Box<u_forge_core::EdgeAnchor> {
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct Viewpoint {
+    #[schemars(with = "uuid::Uuid")]
+    pub viewpoint_id: ObjectId,
+    #[schemars(with = "Option<uuid::Uuid>")]
+    pub subject_id: Option<ObjectId>,
+    #[serde(default)]
+    pub offset: usize,
+}
+
+#[derive(Debug, Deserialize, Serialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct Connect {
+    /// Optional UUID for replay after a lost reply.
+    pub request_id: Option<uuid::Uuid>,
+    /// Declared string fields only; inspect relationship before writing.
+    #[serde(default)]
+    pub metadata: Metadata,
     pub from_anchor: Option<AnchorInput>,
     pub to_anchor: Option<AnchorInput>,
     pub expected_revision: String,
@@ -190,6 +206,20 @@ impl<T> std::ops::Deref for VersionedFact<T> {
 }
 
 impl Workspace {
+    pub fn viewpoint(
+        &self,
+        request: Viewpoint,
+    ) -> Result<u_forge_core::graph::viewpoint::ContextPage, Issue> {
+        self.graph
+            .viewpoint(
+                Some(request.viewpoint_id),
+                request.subject_id,
+                request.offset,
+                32,
+            )
+            .map_err(|e| Issue::new("viewpoint", format!("{e:#}")))
+    }
+
     pub fn find(&self, request: Find) -> Result<Lookup, Issue> {
         let mut nodes = self.graph.find_by_name_only(&request.name)?;
         nodes.sort_by_key(|node| node.id.0);
@@ -276,22 +306,56 @@ impl Workspace {
         })
     }
 
-    pub fn connect(&self, request: Connect) -> Result<Committed<EdgeKey>, Issue> {
-        let mut edit = self.graph.begin_patch(request.from)?;
-        let mut edge = Edge::new(request.from, request.to, request.edge_type);
-        edge.from_anchor = request.from_anchor.map(Into::into);
-        edge.to_anchor = request.to_anchor.map(Into::into);
+    pub fn connect(&self, input: Connect, token: &CancellationToken) -> Result<Connected, Issue> {
+        let request = input
+            .request_id
+            .map(|id| self.graph.explicit_mutation_request(id, "connect", &input))
+            .transpose()?;
+        let mut edge = Edge::new(input.from, input.to, input.edge_type);
+        edge.from_anchor = input.from_anchor.map(Into::into);
+        edge.to_anchor = input.to_anchor.map(Into::into);
         let key = EdgeKey::from(&edge);
-        if edit
-            .original()
-            .is_some_and(|snapshot| snapshot.edges().contains_key(&key))
-        {
-            return Err(duplicate_edge(key));
-        }
-        edit.edges.push(EdgeEdit::Put(edge));
-        self.commit(&edit, &request.expected_revision)?;
-        Ok(Committed { committed: key })
+        let prepare = |edit: &mut GraphEdit| {
+            if edit
+                .original()
+                .is_some_and(|snapshot| snapshot.edges().contains_key(&key))
+            {
+                return Err(duplicate_edge(key.clone()));
+            }
+            apply_metadata(edit, &mut edge, input.metadata)?;
+            edit.edges.push(EdgeEdit::Put(edge));
+            Ok(())
+        };
+        let replayed = if let Some(request) = request {
+            let receipt = self.commit_once(
+                &request,
+                &input.expected_revision,
+                input.from,
+                token,
+                prepare,
+            )?;
+            Some(receipt.publication.is_none())
+        } else {
+            let mut edit = self.graph.begin_patch(input.from)?;
+            prepare(&mut edit)?;
+            self.commit(&edit, &input.expected_revision)?;
+            None
+        };
+        Ok(Connected {
+            committed: key,
+            request_id: input.request_id,
+            replayed,
+        })
     }
+}
+
+#[derive(Debug, Serialize)]
+pub struct Connected {
+    pub committed: EdgeKey,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<uuid::Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub replayed: Option<bool>,
 }
 
 fn duplicate_edge(key: EdgeKey) -> Issue {

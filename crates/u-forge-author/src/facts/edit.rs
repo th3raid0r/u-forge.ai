@@ -59,6 +59,9 @@ impl PropertyChange {
 #[derive(Debug, Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ReplaceRelationship {
+    /// Full reviewed payload. Required when moving a disclosure; otherwise omission preserves metadata.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<Metadata>,
     /// New UUID per intent. Use the same UUID and arguments to recover a lost reply.
     pub request_id: Uuid,
     pub expected_revision: String,
@@ -96,8 +99,70 @@ pub struct ReplacedRelationship {
     pub added: EdgeKey,
 }
 
+pub type Metadata = std::collections::BTreeMap<String, String>;
+
+pub(super) fn apply_metadata(
+    edit: &GraphEdit,
+    edge: &mut Edge,
+    metadata: Metadata,
+) -> Result<(), Issue> {
+    // Core tolerates opaque legacy metadata on existing rows. This interface
+    // authors only declared fields; rich contracts are validated at commit.
+    if let Some(selected) = edit.ontology().edge(edge.edge_type.as_str())
+        && selected.definition.rule.is_none()
+        && let Some(field) = metadata
+            .keys()
+            .find(|key| !selected.definition.properties.contains_key(*key))
+    {
+        return Err(Issue::new(
+            "invalid_edge",
+            format!("metadata.{field}: undeclared field"),
+        ));
+    }
+    edge.metadata = metadata.into_iter().collect();
+    Ok(())
+}
+
+#[derive(Debug, Deserialize, Serialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ExactRelationship {
+    pub request_id: Uuid,
+    pub expected_revision: String,
+    pub expected_fact_version: String,
+    #[schemars(with = "Uuid")]
+    pub from: ObjectId,
+    #[schemars(with = "Uuid")]
+    pub to: ObjectId,
+    #[schemars(with = "String")]
+    pub edge_type: EdgeType,
+    pub from_anchor: Option<AnchorInput>,
+    pub to_anchor: Option<AnchorInput>,
+}
+
+#[derive(Debug, Deserialize, Serialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateRelationship {
+    #[serde(flatten)]
+    pub exact: ExactRelationship,
+    /// Complete replacement; include any optional fields to keep.
+    pub metadata: Metadata,
+}
+
+fn guarded_edge(edit: &GraphEdit, key: &EdgeKey, version: &str) -> Result<Edge, Issue> {
+    let old = edit
+        .original()
+        .expect("patch has a baseline")
+        .edges()
+        .get(key)
+        .ok_or_else(|| EditError::EdgeChanged(key.clone()))?;
+    if hex::encode(old.revision_digest()?) != version {
+        return Err(EditError::EdgeChanged(key.clone()).into());
+    }
+    Ok(old.clone())
+}
+
 impl Workspace {
-    fn commit_once(
+    pub(super) fn commit_once(
         &self,
         request: &MutationRequest,
         expected: &str,
@@ -153,6 +218,66 @@ impl Workspace {
         })
     }
 
+    pub fn update_relationship(
+        &self,
+        input: UpdateRelationship,
+        token: &CancellationToken,
+    ) -> Result<FactCommit<EdgeKey>, Issue> {
+        let request = self.graph.explicit_mutation_request(
+            input.exact.request_id,
+            "update_relationship",
+            &input,
+        )?;
+        self.edit_relationship(input.exact, Some(input.metadata), request, token)
+    }
+
+    pub fn unlink(
+        &self,
+        input: ExactRelationship,
+        token: &CancellationToken,
+    ) -> Result<FactCommit<EdgeKey>, Issue> {
+        let request = self
+            .graph
+            .explicit_mutation_request(input.request_id, "unlink", &input)?;
+        self.edit_relationship(input, None, request, token)
+    }
+
+    fn edit_relationship(
+        &self,
+        input: ExactRelationship,
+        metadata: Option<Metadata>,
+        request: MutationRequest,
+        token: &CancellationToken,
+    ) -> Result<FactCommit<EdgeKey>, Issue> {
+        let key = EdgeKey {
+            from_anchor: input.from_anchor.map(Into::into),
+            to_anchor: input.to_anchor.map(Into::into),
+            ..EdgeKey::plain(input.from, input.to, input.edge_type)
+        };
+        let receipt = self.commit_once(
+            &request,
+            &input.expected_revision,
+            input.from,
+            token,
+            |edit| {
+                let mut edge = guarded_edge(edit, &key, &input.expected_fact_version)?;
+                let change = if let Some(metadata) = metadata {
+                    apply_metadata(edit, &mut edge, metadata)?;
+                    EdgeEdit::Put(edge)
+                } else {
+                    EdgeEdit::Remove(key.clone())
+                };
+                edit.edges.push(change);
+                Ok(())
+            },
+        )?;
+        Ok(FactCommit {
+            request_id: input.request_id,
+            committed: key,
+            replayed: receipt.publication.is_none(),
+        })
+    }
+
     pub fn replace_relationship(
         &self,
         input: ReplaceRelationship,
@@ -185,17 +310,27 @@ impl Workspace {
                     ));
                 }
                 let edges = edit.original().expect("patch has a baseline").edges();
-                let old = edges
-                    .get(&removed)
-                    .ok_or_else(|| EditError::EdgeChanged(removed.clone()))?;
-                if hex::encode(old.revision_digest()?) != input.expected_fact_version {
-                    return Err(EditError::EdgeChanged(removed.clone()).into());
-                }
+                let old = guarded_edge(edit,&removed,&input.expected_fact_version)?;
                 if edges.contains_key(&added) {
                     return Err(duplicate_edge(added.clone()));
                 }
-                // The legacy retarget request cannot author a replacement payload.
-                edge.metadata.clone_from(&old.metadata);
+                let rule = edit.ontology().edge(edge.edge_type.as_str())
+                    .and_then(|e| e.definition.rule.as_ref());
+                // Legacy replacement creates a fresh row with default weight.
+                if rule.is_some() {
+                    edge.weight = old.weight;
+                    edge.created_at = old.created_at;
+                }
+                if let Some(metadata) = input.metadata {
+                    apply_metadata(edit, &mut edge, metadata)?;
+                } else if rule.is_some_and(|r| r.disclosure.is_some()) {
+                    return Err(Issue::new(
+                        "review_required",
+                        "Moving a disclosure requires explicit reviewed metadata for the new recipient",
+                    ));
+                } else {
+                    edge.metadata = old.metadata;
+                }
                 edit.edges.push(EdgeEdit::Remove(removed.clone()));
                 edit.edges.push(EdgeEdit::Put(edge));
                 Ok(())

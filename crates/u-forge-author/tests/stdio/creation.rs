@@ -17,7 +17,7 @@ fn validate_create_author_and_reopen_through_mcp() -> Result<()> {
     let mut client = Client::create(&root);
     let catalog = client.request("tools/list", json!({}));
     let tools = catalog["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 21);
+    assert_eq!(tools.len(), 24);
     for name in ["validate_world", "create_world"] {
         let schema = &tools.iter().find(|t| t["name"] == name).unwrap()["inputSchema"];
         assert_eq!(schema["additionalProperties"], false);
