@@ -143,6 +143,14 @@ fn stale_item_edit_stays_in_its_own_tab(cx: &mut TestAppContext) {
     cx.run_until_parked();
     click_control(cx, "Inspect secrets a");
     click_control(cx, "Delete secrets a");
+    cx.run_until_parked();
+    cx.update(|window, _| {
+        assert!(
+            gpui::base::test_support::snapshots(window)
+                .iter()
+                .any(|s| { s.label() == Some("Add item secrets") && s.focused() == Some(true) })
+        );
+    });
     panel.update(cx, |p, cx| {
         assert_eq!(p.tabs[1].edited_values["secrets"][0]["token"], "b");
         assert_eq!(p.tabs[0].edited_values["secrets"][0]["token"], "a");
@@ -189,7 +197,45 @@ fn keyed_number_and_checkbox_use_schema_types_on_save(cx: &mut TestAppContext) {
     );
 }
 
+#[gpui::test]
+fn add_and_replace_initialize_required_retirement_flags(cx: &mut TestAppContext) {
+    let (_temp, graph, id, edge) = world_with_retirement(true);
+    let (panel, cx) = open_panel(graph.clone(), id, cx);
+    cx.simulate_resize(gpui::size(gpui::px(440.), gpui::px(1600.)));
+    cx.run_until_parked();
+    for (action, fact) in [
+        ("Add item secrets", "Added"),
+        ("Retire + new secrets a", "Replacement"),
+    ] {
+        if action.starts_with("Retire") {
+            click_control(cx, "Inspect secrets a");
+        }
+        click_control(cx, action);
+        cx.simulate_input(fact);
+        panel.update(cx, |p, cx| {
+            let result = p.save_active_tab(cx);
+            assert_eq!(result.saved_ids, [id], "{result:?}");
+            p.close_tab(0, cx);
+            p.open_or_focus_tab(id, cx);
+        });
+        cx.run_until_parked();
+    }
+    let saved = graph.get_object(id).unwrap().unwrap();
+    let rows = saved.properties["secrets"].as_array().unwrap();
+    assert_eq!(rows.len(), 4);
+    assert_eq!(rows[0]["token"], "a");
+    assert_eq!(rows[0]["archived"], true);
+    assert!(rows[1..].iter().all(|row| row["archived"] == false));
+    assert_eq!(rows[1]["fact"], "Replacement");
+    assert_eq!(rows[3]["fact"], "Added");
+    assert_eq!(graph.get_relationships(id).unwrap(), [edge]);
+}
+
 fn world() -> (TempDir, Arc<KnowledgeGraph>, ObjectId, Edge) {
+    world_with_retirement(false)
+}
+
+fn world_with_retirement(required: bool) -> (TempDir, Arc<KnowledgeGraph>, ObjectId, Edge) {
     let temp = TempDir::new().unwrap();
     let graph = Arc::new(KnowledgeGraph::new(temp.path()).unwrap());
     let dir = TempDir::new().unwrap();
@@ -201,7 +247,7 @@ fn world() -> (TempDir, Arc<KnowledgeGraph>, ObjectId, Edge) {
                 "title":{"type":"string"},
                 "fact":{"type":"text","required":true,"validation":{"pattern":"\\S"}},
                 "details":{"type":"object","properties":{"note":{"type":"text"}}},
-                "archived":{"type":"boolean"}
+                "archived":{"type":"boolean","required":required}
             }}},
             "rumors":{"type":"array","items":{"type":"object","properties":{
                 "id":{"type":"string","required":true},"claim":{"type":"text"},
@@ -223,6 +269,11 @@ fn world() -> (TempDir, Arc<KnowledgeGraph>, ObjectId, Edge) {
                        {"token":"b","title":"Same","fact":"Passphrase"}],
             "rumors":[{"id":"a","claim":"Door"}]
         });
+        if required {
+            for row in actor.properties["secrets"].as_array_mut().unwrap() {
+                row["archived"] = json!(false);
+            }
+        }
         graph.add_object(actor).unwrap()
     };
     let owner = add("Mara");

@@ -32,21 +32,26 @@ pub(super) enum Action {
 }
 
 impl EditorTab {
-    pub(super) fn fields(&self, collection: &str) -> Vec<(&String, &u_forge_core::PropertySchema)> {
+    fn item_schema(&self, collection: &str) -> &HashMap<String, u_forge_core::PropertySchema> {
         let object = self
             .baseline
             .ontology()
             .object(&self.object_type, self.baseline.node.schema_name.as_deref())
             .unwrap()
             .definition;
-        let anchor = &object.anchors[collection];
         let PropertyType::Array(kind) = &object.properties[collection].property_type else {
             unreachable!()
         };
         let PropertyType::Object(fields) = kind.as_ref() else {
             unreachable!()
         };
-        let mut fields: Vec<_> = fields
+        fields
+    }
+
+    pub(super) fn fields(&self, collection: &str) -> Vec<(&String, &u_forge_core::PropertySchema)> {
+        let anchor = self.anchor(collection).unwrap();
+        let mut fields: Vec<_> = self
+            .item_schema(collection)
             .iter()
             .filter(|(k, _)| **k != anchor.key && Some(*k) != anchor.retired.as_ref())
             .collect();
@@ -160,7 +165,11 @@ impl EditorTab {
                         self.edited_values.remove(&collection);
                     }
                 }
-                form.return_to.focus(window, cx);
+                if matches!(action, Action::Delete) {
+                    trigger.focus(window, cx);
+                } else {
+                    form.return_to.focus(window, cx);
+                }
                 if !matches!(action, Action::Done) {
                     self.recompute_dirty();
                 }
@@ -184,7 +193,7 @@ impl EditorTab {
                 return;
             }
             Action::Replace => {
-                let (Some(index), Some(flag)) = (index, definition.retired) else {
+                let (Some(index), Some(flag)) = (index, definition.retired.as_ref()) else {
                     return;
                 };
                 self.edited_values.get_mut(&collection).unwrap()[index][flag] = true.into();
@@ -193,16 +202,22 @@ impl EditorTab {
         }
         if matches!(action, Action::Add | Action::Replace) {
             item.key = uuid::Uuid::new_v4().to_string();
+            let mut row = serde_json::json!({(definition.key): item.key});
+            if let Some(flag) = definition.retired
+                && self.item_schema(&collection)[&flag]
+                    .validation
+                    .as_ref()
+                    .is_some_and(|v| v.required)
+            {
+                row[flag] = false.into();
+            }
             let rows = self
                 .edited_values
                 .entry(collection.clone())
                 .or_insert_with(|| Value::Array(vec![]))
                 .as_array_mut()
                 .unwrap();
-            rows.insert(
-                index.map_or(rows.len(), |i| i + 1),
-                serde_json::json!({(definition.key): item.key}),
-            );
+            rows.insert(index.map_or(rows.len(), |i| i + 1), row);
             self.recompute_dirty();
         }
         let Some(index) = self.index(&item) else {

@@ -49,6 +49,8 @@ impl EditorTab {
         let definition = self.anchor(collection).unwrap();
         let owner = self.node_id;
         let form = self.item_forms.get(collection);
+        let add = EdgeAnchor::new(collection, "");
+        let add_focus = trigger(owner, &add, window, cx);
         let occasions = self.occasions();
         let fields = self.fields(collection);
         let mut list = div().flex().flex_col().min_w_0().gap_2();
@@ -131,7 +133,15 @@ impl EditorTab {
                         actions = actions.child(button("Retire + new", Action::Replace));
                     }
                     if !retired && links.is_empty() {
-                        actions = actions.child(button("Delete", Action::Delete));
+                        // After deletion the item's Inspect trigger no longer exists.
+                        actions = actions.child(item_button(
+                            owner,
+                            &item,
+                            "Delete",
+                            Action::Delete,
+                            &add_focus,
+                            cx,
+                        ));
                     }
                 } else {
                     actions = actions
@@ -207,11 +217,10 @@ impl EditorTab {
             }
             list = list.child(card);
         }
-        let add = EdgeAnchor::new(collection, "");
-        let focus = trigger(owner, &add, window, cx);
         if form.is_none() {
             list = list.child(
-                item_button(owner, &add, "Add item", Action::Add, &focus, cx).track_focus(&focus),
+                item_button(owner, &add, "Add item", Action::Add, &add_focus, cx)
+                    .track_focus(&add_focus),
             );
         }
         list
