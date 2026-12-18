@@ -1007,6 +1007,7 @@ fn assert_matches_fresh(actual: &GraphSnapshot, graph: &KnowledgeGraph) {
         assert_eq!(node.id, expected.id);
         assert_eq!(node.name, expected.name);
         assert_eq!(node.object_type, expected.object_type);
+        assert_eq!(node.icon, expected.icon);
         assert_eq!(node.properties, expected.properties);
         assert_eq!(node.position, expected.position);
     }
@@ -1045,6 +1046,64 @@ fn assert_matches_fresh(actual: &GraphSnapshot, graph: &KnowledgeGraph) {
     }
     assert_eq!(actual.type_counts, fresh.type_counts);
     assert_eq!(actual.legend_types, fresh.legend_types);
+    assert_eq!(actual.legend_icons, fresh.legend_icons);
+}
+
+#[gpui::test]
+fn graph_refresh_resolves_icons_after_rebinding_and_restore(cx: &mut TestAppContext) {
+    use u_forge_core::{ObjectTypeSchema, SchemaDefinition, SchemaIngestion};
+    let fixture = Fixture::new();
+    let graph = &fixture.graph;
+    let proposal = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../docs/drafts/sine-nomine/proposal");
+    let mut other = SchemaDefinition::new("other".into(), "1".into(), String::new());
+    other.add_object_type(
+        "actor".into(),
+        ObjectTypeSchema::new("actor".into(), String::new()),
+    );
+    graph.get_schema_manager().save_schema(&other).unwrap();
+    let token = CancellationToken::new();
+    let activate = |folder: &str| {
+        let schema = SchemaIngestion::load_import_directory(&proposal.join(folder)).unwrap();
+        let preview = graph.preview_imported_schemas(schema).unwrap();
+        graph.activate_schemas(&preview, &token).unwrap()
+    };
+    activate("package");
+    let add = |kind: &str, schema: &str| {
+        graph
+            .add_object(ObjectMetadata::new(kind.into(), schema.into()).with_schema(schema.into()))
+            .unwrap()
+    };
+    let actor = add("actor", "imported_schemas");
+    let peer = add("actor", "other");
+    let place = add("place", "imported_schemas");
+    graph
+        .save_layout(&[(actor, 0., 0.), (peer, 50., 0.), (place, 100., 0.)])
+        .unwrap();
+    let view = fixture.start(build_snapshot(graph).unwrap(), cx);
+    let check = |cx: &mut TestAppContext, actor_icon, place_icon| {
+        flush_debounce(cx);
+        cx.read(|cx| {
+            let snap = view.read(cx).state.snapshot.read();
+            assert_matches_fresh(&snap, graph);
+            let has_icon = |id| snap.nodes[snap.id_to_idx[&id]].icon.is_some();
+            assert_eq!(has_icon(actor), actor_icon);
+            assert!(!has_icon(peer));
+            assert!(!snap.legend_icons.contains_key("actor"));
+            assert_eq!(has_icon(place), place_icon);
+            assert_eq!(snap.legend_icons.contains_key("place"), place_icon);
+        });
+    };
+    check(cx, true, true);
+    let previous = activate("schemas");
+    check(cx, false, false);
+    let restore = graph.preview_previous_schemas(&previous).unwrap();
+    graph.activate_schemas(&restore, &token).unwrap();
+    check(cx, true, true);
+    let mut edit = graph.begin_patch(actor).unwrap();
+    edit.node.schema_name = Some("other".into());
+    graph.commit_edit(&edit, &token).unwrap();
+    check(cx, false, true);
 }
 
 #[gpui::test]

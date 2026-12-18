@@ -53,6 +53,40 @@ impl SchemaIngestion {
         Self::load_schemas_from_directory(&schema_dir, "default", "1.0")
     }
 
+    /// Desktop import is a definition snapshot, not package installation.
+    /// Only an unambiguous, standalone initial release can stand in for
+    /// the loose files. Never guess a target in a history or skip siblings.
+    pub fn load_import_directory(directory: &Path) -> Result<SchemaDefinition> {
+        let files = Self::list_schema_files(directory)?;
+        if let [file] = files.as_slice()
+            && let Some(id) = file
+                .file_name()
+                .and_then(|s| s.to_str())
+                .and_then(|s| s.strip_suffix(".v1.ontology.json"))
+        {
+            // The loose format has always accepted any .json filename.
+            // Its strict root fields are disjoint from the package envelope.
+            let chain = match super::package::load_chain(directory, id, 1) {
+                Ok(chain) => chain,
+                Err(error) => {
+                    return Self::load_schemas_from_directory(
+                        directory,
+                        "imported_schemas",
+                        "1.0.0",
+                    )
+                    .map_err(|_| error);
+                }
+            };
+            let release = &chain[0];
+            anyhow::ensure!(
+                matches!(release.source().origin, super::package::Origin::Initial),
+                "Select a standalone initial release or loose schema files"
+            );
+            return release.canvas_definition();
+        }
+        Self::load_schemas_from_directory(directory, "imported_schemas", "1.0.0")
+    }
+
     /// Load all JSON schema files from a directory and create a SchemaDefinition
     pub fn load_schemas_from_directory<P: AsRef<Path>>(
         directory: P,

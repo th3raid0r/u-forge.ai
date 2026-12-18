@@ -296,6 +296,7 @@ mod tests {
             name: name.to_string(),
             object_type: "test".to_string(),
             position: Vec2::ZERO,
+            icon: None,
             properties: serde_json::Value::Object(Default::default()),
         }
     }

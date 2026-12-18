@@ -20,6 +20,7 @@ use u_forge_graph_view::{GraphSnapshot, Viewport, ViewportError};
 
 use crate::selection_model::SelectionModel;
 use crate::ui::graph_colors::node_type_color;
+use crate::ui::graph_icon::{paint_icon, paint_swatch};
 use scene::{NODE_RADIUS, prepare_scene};
 
 // ── Graph canvas ─────────────────────────────────────────────────────────────
@@ -339,11 +340,15 @@ impl Render for GraphCanvas {
                             font_scale,
                             lens.as_deref(),
                         );
-                        Some((commands, snap.legend_types.clone()))
+                        Some((
+                            commands,
+                            snap.legend_types.clone(),
+                            snap.legend_icons.clone(),
+                        ))
                     },
                     move |bounds, scene, window, cx| {
                         window.paint_quad(fill(bounds, rgb(0x1e1e2e)));
-                        let Some((commands, legend_types)) = scene else {
+                        let Some((commands, legend_types, legend_icons)) = scene else {
                             return;
                         };
                         let ox = f32::from(bounds.origin.x);
@@ -412,6 +417,14 @@ impl Render for GraphCanvas {
                                 );
                             }
                             window.paint_quad(fill(node_bounds, rgb(col)).corner_radii(radius));
+                            if let Some(icon) = &node.icon {
+                                paint_icon(
+                                    window,
+                                    point(px(icon.center.x + ox), px(icon.center.y + oy)),
+                                    icon.side,
+                                    &icon.artwork,
+                                );
+                            }
                             // A cap above the node stays separate from the white selection ring.
                             if node.emphasis == Availability::Connected {
                                 let y = c.y - r * 1.45 - px(5.);
@@ -461,7 +474,7 @@ impl Render for GraphCanvas {
                         // ── Color legend (bottom-right of canvas pane) ───────────────
                         if !legend_types.is_empty() {
                             let entry_h = 20.0_f32;
-                            let swatch = 12.0_f32;
+                            let swatch = if legend_icons.is_empty() { 12. } else { 16. };
                             let pad = 8.0_f32;
                             let legend_w = 160.0_f32;
                             let legend_h = legend_types.len() as f32 * entry_h + pad * 2.0;
@@ -484,16 +497,14 @@ impl Render for GraphCanvas {
                                 let row_y = ly + pad + i as f32 * entry_h;
                                 let center_y = row_y + entry_h / 2.0;
 
-                                let color_hex = node_type_color(type_name);
-                                window.paint_quad(
-                                    fill(
-                                        Bounds::new(
-                                            point(px(lx + pad), px(center_y - swatch / 2.0)),
-                                            size(px(swatch), px(swatch)),
-                                        ),
-                                        rgb(color_hex),
-                                    )
-                                    .corner_radii(px(3.0)),
+                                paint_swatch(
+                                    window,
+                                    Bounds::new(
+                                        point(px(lx + pad), px(center_y - swatch / 2.0)),
+                                        size(px(swatch), px(swatch)),
+                                    ),
+                                    node_type_color(type_name),
+                                    legend_icons.get(type_name).map(Arc::as_ref),
                                 );
 
                                 let run = TextRun {

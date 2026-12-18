@@ -8,20 +8,10 @@ use u_forge_core::{
 };
 
 pub fn proposal() -> Result<u_forge_core::SchemaDefinition> {
-    // The loose reader prints progress to stdout, which belongs to the
-    // driver protocol. Compile the same files through the package reader.
-    let mut candidate = u_forge_core::schema::package::Candidate::initial("sine-nomine");
-    let path = Path::new(concat!(
+    SchemaIngestion::load_import_directory(Path::new(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../docs/drafts/sine-nomine/proposal/schemas"
-    ));
-    for file in SchemaIngestion::list_schema_files(path)? {
-        let value: serde_json::Value = serde_json::from_slice(&std::fs::read(file)?)?;
-        candidate
-            .definitions
-            .insert(value["name"].as_str().unwrap().to_owned(), value);
-    }
-    Ok(candidate.validate(None)?.definition().clone())
+        "/../../docs/drafts/sine-nomine/proposal/package"
+    )))
 }
 
 pub fn seed(graph: &KnowledgeGraph) -> Result<[ObjectId; 5]> {

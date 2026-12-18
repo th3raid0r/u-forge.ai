@@ -58,6 +58,16 @@ fn fresh_source_matches_loose_and_defines_identity() -> Result<()> {
     let loose = schema()?;
     let c = candidate()?;
     let release = c.clone().validate(None)?;
+    let chain = u_forge_core::schema::package::load_chain(
+        &proposal().join("../package"),
+        "sine-nomine",
+        1,
+    )?;
+    let packaged = &chain[0];
+    assert_eq!(packaged.source().definitions, c.definitions);
+    for label in c.definitions.keys() {
+        assert!(packaged.resolve_icon(label).key.is_some(), "{label}");
+    }
     let roundtrip: Candidate = serde_json::from_slice(&serde_json::to_vec(release.source())?)?;
     assert_eq!(release.identity(), roundtrip.validate(None)?.identity());
     assert_eq!(loose.object_types.len(), 8);
@@ -93,6 +103,65 @@ fn fresh_source_matches_loose_and_defines_identity() -> Result<()> {
             .unwrap()
             .allows_endpoints("event", "place")
     );
+    Ok(())
+}
+
+#[test]
+fn a_loose_declaration_can_have_a_package_like_filename() -> Result<()> {
+    let files = TempDir::new()?;
+    fs::write(
+        files.path().join("town.v1.ontology.json"),
+        r#"{"name":"add_town","properties":{}}"#,
+    )?;
+    let schema = SchemaIngestion::load_import_directory(files.path())?;
+    assert!(schema.object_types.contains_key("town"));
+    Ok(())
+}
+
+#[test]
+fn desktop_import_keeps_the_icon_not_a_package_installation() -> Result<()> {
+    let files = TempDir::new()?;
+    let name = "sine-nomine.v1.ontology.json";
+    let package = files.path().join(name);
+    fs::copy(proposal().join("../package").join(name), &package)?;
+    let load = || SchemaIngestion::load_import_directory(files.path());
+    let schema = load()?;
+    assert_eq!(schema.object_types.len(), 8);
+    assert!(schema.metadata.is_empty());
+    let bust = schema.object_types["actor"].canvas_icon().unwrap();
+    assert_ne!(bust, schema.object_types["place"].canvas_icon().unwrap());
+    let sibling = files.path().join("other.json");
+    fs::write(&sibling, "{}")?;
+    assert!(load().is_err());
+    fs::remove_file(sibling)?;
+    let bytes = fs::read_to_string(&package)?;
+    fs::write(&package, bytes.replace("\"bust\"", "\"other\""))?;
+    assert!(load().is_err());
+    drop(files);
+
+    let dir = TempDir::new()?;
+    {
+        let graph = KnowledgeGraph::new(dir.path())?;
+        let preview = graph.preview_imported_schemas(schema)?;
+        graph.activate_schemas(&preview, &CancellationToken::new())?;
+    }
+    let graph = KnowledgeGraph::new(dir.path())?;
+    let icon = || {
+        graph
+            .ontology()
+            .object("actor", None)
+            .unwrap()
+            .definition
+            .canvas_icon()
+    };
+    assert_eq!(icon(), Some(bust));
+    let loose = SchemaIngestion::load_import_directory(proposal())?;
+    let preview = graph.preview_imported_schemas(loose)?;
+    let previous = graph.activate_schemas(&preview, &CancellationToken::new())?;
+    assert_eq!(icon(), None);
+    let restore = graph.preview_previous_schemas(&previous)?;
+    graph.activate_schemas(&restore, &CancellationToken::new())?;
+    assert!(icon().is_some());
     Ok(())
 }
 

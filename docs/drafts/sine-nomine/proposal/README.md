@@ -4,19 +4,51 @@
 an actor could know using the agent or the graph's Viewpoint toggle.
 Neither changes what the GM can inspect or edit.
 
-These [eight definitions](schemas/) are design inputs for
-[#354](https://github.com/th3raid0r/u-forge.ai/issues/354). Core accepts them as a fresh
-schema directory or package source, not a populated upgrade. They start from the [first trial's v1](https://github.com/th3raid0r/u-forge.ai/tree/923deaa476115cc6b4ef3b3610f50caf1203a56d/docs/drafts/sine-nomine/schemas)
+These [eight definitions](schemas/) are the fresh candidate for
+[#354](https://github.com/th3raid0r/u-forge.ai/issues/354). The
+[blind playtest](playtest/README.md) used every relationship name and
+two readings of the same story with only three item keys changed.
+The definitions build on the [first trial's v1](https://github.com/th3raid0r/u-forge.ai/tree/923deaa476115cc6b4ef3b3610f50caf1203a56d/docs/drafts/sine-nomine/schemas)
 and follow the [new brief](../DESIGN.md). They keep the keyed items that
 worked in [Draft 5](../README.md), not its compatibility fields or release
-history. No predecessor, migration, generated package or change to defaults.
+history. No predecessor, populated migration or change to defaults.
+
+## Try the candidate
+
+![Actor bust, asset crate, event bolt, faction keep, homebrew flask, place peaks, rule book and temporal hourglass](icons.svg)
+
+The [fresh v1 package](package/sine-nomine.v1.ontology.json) includes the
+same definitions and eight filled silhouettes. The bust now belongs to Actor.
+The crate and book use cutouts rather than retraced strokes. The SVG is only
+a preview; the [package](../../../ontology-packages.md#type-icons) stores
+closed polygons. The loose `schemas/` directory has no icons.
+
+In the desktop, point **Create your world** or **File → Import Schema** at
+[`package/`](package/) rather than `schemas/` for icons in the World
+groups, graph and legend. World shows the filled silhouettes above in
+each type's color, without a tile. This imports a snapshot of the rules
+and artwork, not package ancestry. Loose files still show type colors.
+
+For a [scratch world](../../../scratch-authoring.md#using-a-selected-ruleset)
+use a **new** destination. Don't mix this candidate with earlier playtest
+packages: even the old `sine-nomine` v1 has a different digest.
+
+```bash
+pkg=docs/drafts/sine-nomine/proposal/package
+world=$(mktemp -d)/world
+source_json=$(jq -c --arg directory "$pkg" '{source:"package",directory:$directory,
+  target:{ontology:.release.ontology, version:.release.version, sha256}}' "$pkg/sine-nomine.v1.ontology.json")
+cargo run --locked --quiet -p u-forge-author --bin u-forge-author -- \
+  --workspace "$world" init "$source_json"
+```
 
 From the repository root, `node docs/drafts/sine-nomine/proposal/verify.mjs`
-checks the vocabulary, endpoint references, shared declarations and example
+checks the embedded definitions, icons, vocabulary, endpoints and example
 below. It doesn't install a world or test runtime support. The [offline core
 suite](../../../../crates/u-forge-core/tests/narrative.rs) loads these files,
 activates them in temporary worlds and exercises the reads and writes below.
-The editor and agent interactions describe the intended consumers.
+Run `make test-ui-viewpoint` for a [headless desktop check](../../../ui-driver.md#inspect-the-world-canvas-from-an-actors-viewpoint)
+of the icons and viewpoint example.
 
 ## Who acts and who plays them?
 

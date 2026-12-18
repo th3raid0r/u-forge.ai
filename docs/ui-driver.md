@@ -30,9 +30,12 @@ for inspection; delete it when finished. Don't commit generated PNGs.
 ## Inspect the World Canvas from an actor’s viewpoint
 
 Run `make test-ui-viewpoint` to seed the fresh Sine Nomine proposal in the
-isolated profile. In `choose.png`, the two Ivos have different IDs. In
-`pinned.png`, caps mark Ivo, Mara and the Mill, but not the Yard one hop
-farther away. A diamond identifies an item link; a cross marks a private
+isolated profile from its standalone initial package. In `choose.png`, the
+two Ivos have different IDs. In `pinned.png` the driver checks the filled
+bust in the type color directly on the World group, and in dark ink on
+Mara's node and the color legend. Look for peaks on the place group and
+nodes. Caps mark Ivo, Mara and the Mill, but not the Yard one hop farther
+away. A diamond identifies an item link; a cross marks a private
 row. Selecting Mara adds a white ring without moving the pin.
 
 Compare `why.png` at 1200×800 and `narrow.png` at 800×700. The attributed

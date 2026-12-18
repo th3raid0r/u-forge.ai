@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use anyhow::{Result, ensure};
 use glam::{DVec2, Vec2};
@@ -9,12 +10,30 @@ use u_forge_core::{KnowledgeGraph, ObjectId};
 use crate::layout::force_directed_layout_with_fixed;
 use crate::spatial::NodeEntry;
 
+/// The package format also accepts line art. A return to an earlier
+/// vertex can trace interior details that would disappear inside a fill.
+#[derive(Debug, PartialEq, Eq)]
+pub struct NodeIcon {
+    pub points: Vec<[u8; 2]>,
+    pub filled: bool,
+}
+
+impl NodeIcon {
+    fn new(points: Vec<[u8; 2]>) -> Arc<Self> {
+        let mut seen = HashSet::new();
+        let filled = points.iter().all(|p| seen.insert(*p));
+        Arc::new(Self { points, filled })
+    }
+}
+
 /// A single node ready for rendering.
 #[derive(Debug, Clone)]
 pub struct NodeView {
     pub id: ObjectId,
     pub name: String,
     pub object_type: String,
+    /// Shared by nodes of the same type in the same schema revision.
+    pub icon: Option<Arc<NodeIcon>>,
     pub position: Vec2,
     /// All schema-defined properties, including `"description"` and `"tags"`.
     pub properties: JsonValue,
@@ -43,6 +62,8 @@ pub struct GraphSnapshot {
     /// at snapshot build time so renderers can draw the color legend without
     /// iterating `nodes` every paint frame.
     pub legend_types: Vec<String>,
+    /// Only show a type-wide symbol when its label is unambiguous.
+    pub legend_icons: HashMap<String, Arc<NodeIcon>>,
     /// Maps each node's `ObjectId` to its index in `nodes`. Used by
     /// `nodes_in_viewport` to resolve spatial-index entries to `nodes` indices,
     /// and by `refresh_node_metadata` to locate existing nodes cheaply.
@@ -65,6 +86,7 @@ impl GraphSnapshot {
         graph: &KnowledgeGraph,
         ids: &HashSet<ObjectId>,
     ) -> Result<bool> {
+        let ontology = graph.ontology();
         let mut updates = Vec::with_capacity(ids.len());
         for id in ids {
             let Some(&idx) = self.id_to_idx.get(id) else {
@@ -74,7 +96,12 @@ impl GraphSnapshot {
             let Some(metadata) = graph.get_object(*id)? else {
                 return Ok(false);
             };
-            if self.nodes[idx].object_type != metadata.object_type {
+            let icon = ontology
+                .object(&metadata.object_type, metadata.schema_name.as_deref())
+                .and_then(|selected| selected.definition.canvas_icon());
+            if self.nodes[idx].object_type != metadata.object_type
+                || self.nodes[idx].icon.as_ref().map(|i| &i.points) != icon.as_ref()
+            {
                 return Ok(false);
             }
             updates.push((idx, metadata.name, metadata.properties));
@@ -196,6 +223,7 @@ fn build_spatial_index(nodes: &[NodeView]) -> RTree<NodeEntry> {
 pub fn build_snapshot(graph: &KnowledgeGraph) -> Result<GraphSnapshot> {
     let total_start = std::time::Instant::now();
     let read_start = std::time::Instant::now();
+    let ontology = graph.ontology();
     let u_forge_core::CanvasRows {
         objects,
         edges: raw_edges,
@@ -204,7 +232,6 @@ pub fn build_snapshot(graph: &KnowledgeGraph) -> Result<GraphSnapshot> {
         // Use one transaction for both kinds of line in narrative worlds.
         // Do not require classification for legacy or invalid worlds: the
         // GM must still be able to open them and repair their definitions.
-        let ontology = graph.ontology();
         let narrative = ontology.edge_names().any(|name| {
             ontology
                 .edge(name)
@@ -232,9 +259,21 @@ pub fn build_snapshot(graph: &KnowledgeGraph) -> Result<GraphSnapshot> {
         .collect();
 
     // Convert to NodeViews (positions will be set below)
+    let mut icons = HashMap::new();
     let mut nodes: Vec<NodeView> = objects
         .into_iter()
         .map(|obj| NodeView {
+            icon: ontology
+                .object(&obj.object_type, obj.schema_name.as_deref())
+                .and_then(|selected| {
+                    icons
+                        .entry((
+                            selected.schema.name.as_str(),
+                            selected.definition.name.as_str(),
+                        ))
+                        .or_insert_with(|| selected.definition.canvas_icon().map(NodeIcon::new))
+                        .clone()
+                }),
             id: obj.id,
             name: obj.name,
             object_type: obj.object_type,
@@ -276,6 +315,12 @@ pub fn build_snapshot(graph: &KnowledgeGraph) -> Result<GraphSnapshot> {
     // Precompute type counts and the sorted unique type list for the legend.
     let legend_start = std::time::Instant::now();
     let (legend_types, type_counts) = build_legend(&nodes);
+    let legend_icons = icons
+        .into_iter()
+        .filter_map(|((_, label), icon)| Some((label, icon?)))
+        .filter(|(label, _)| ontology.object_variants(label).len() == 1)
+        .map(|(label, icon)| (label.to_owned(), icon))
+        .collect();
     let legend_duration_us = legend_start.elapsed().as_micros() as u64;
 
     tracing::info!(
@@ -296,6 +341,7 @@ pub fn build_snapshot(graph: &KnowledgeGraph) -> Result<GraphSnapshot> {
         item_links,
         spatial_index,
         legend_types,
+        legend_icons,
         id_to_idx,
         type_counts,
     })
@@ -443,6 +489,30 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let graph = KnowledgeGraph::new(dir.path()).unwrap();
         (dir, graph)
+    }
+
+    #[test]
+    fn draft_line_details_survive_but_new_silhouettes_fill() -> Result<()> {
+        let dir =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/drafts/sine-nomine");
+        let draft = u_forge_core::SchemaIngestion::load_import_directory(&dir.join("package"))?;
+        for label in ["asset", "rule", "homebrew"] {
+            let icon = NodeIcon::new(draft.object_types[label].canvas_icon().unwrap());
+            assert!(!icon.filled, "{label}");
+        }
+        let release = u_forge_core::schema::package::load_chain(
+            &dir.join("proposal/package"),
+            "sine-nomine",
+            1,
+        )?;
+        let schema =
+            u_forge_core::SchemaIngestion::load_import_directory(&dir.join("proposal/package"))?;
+        for (label, object) in schema.object_types {
+            let icon = NodeIcon::new(object.canvas_icon().unwrap());
+            assert_eq!(icon.points, release[0].resolve_icon(&label).points);
+            assert!(icon.filled, "{label}");
+        }
+        Ok(())
     }
 
     #[test]

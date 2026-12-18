@@ -20,7 +20,31 @@ impl ResolvedIcon<'static> {
     };
 }
 
+// Only desktop definition snapshots carry this display metadata. Never
+// change package compilation, migration identity, or the objects' lore.
+const CANVAS_ICON: &str = "u-forge.canvas.icon";
+
+impl crate::schema::ObjectTypeSchema {
+    pub fn canvas_icon(&self) -> Option<Vec<[u8; 2]>> {
+        let points: Vec<_> = serde_json::from_str(self.metadata.get(CANVAS_ICON)?).ok()?;
+        ((3..=256).contains(&points.len()) && spans_plane(&points)).then_some(points)
+    }
+}
+
 impl Release {
+    pub(in crate::schema) fn canvas_definition(&self) -> Result<crate::schema::SchemaDefinition> {
+        let mut schema = self.definition().clone();
+        for (label, object) in &mut schema.object_types {
+            let icon = self.resolve_icon(label);
+            if icon.key.is_some() {
+                object
+                    .metadata
+                    .insert(CANVAS_ICON.to_owned(), serde_json::to_string(icon.points)?);
+            }
+        }
+        Ok(schema)
+    }
+
     /// Resolve an internal object label in this release only. Unknown and
     /// unbound types share the fallback; dangling bindings fail validation.
     pub fn resolve_icon(&self, object: &str) -> ResolvedIcon<'_> {

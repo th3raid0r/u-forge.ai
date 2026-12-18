@@ -182,6 +182,20 @@ make test-ci WORKSPACE_TESTS='cargo test --locked --offline -p u-forge-core --te
 
 ## Type icons
 
+Desktop **Create your world** and **File → Import Schema** can take a
+directory whose only JSON file is a canonical `<id>.v1.ontology.json` with
+`initial` origin. This imports a **snapshot**, not a migration or a package
+installation. The normal schema preview and fact checks apply. The desktop
+copies each bound polygon into its object type's `u-forge.canvas.icon`
+metadata so reopening doesn't need the original directory. It doesn't set
+the installed-package marker or choose a version from a history. Keep the
+source package for versioned scratch work. The loose loader is unchanged.
+
+Graph nodes use the artwork of their selected namespace. World group
+headings and graph legend entries use the same type color and icon. For
+labels defined by multiple namespaces the shared heading and legend show
+only the color rather than guessing which icon represents every row.
+
 `assets.icons` maps internal object labels to keys in the same release's
 `assets.polygons`. Both maps are required and can be empty. For example:
 
@@ -203,7 +217,10 @@ up to 256 UTF-8 bytes each). Polygon keys are 1–80 ASCII letters, digits,
 `-`, `_` or `.`, excluding `.` and `..` alone. Dotted keys such as `peak.v1`
 are preserved verbatim because they contribute to the release digest.
 Each polygon has 3–256 points including at least three that are not collinear.
-Self-crossings are fine; this is a stroke, not a fill rule.
+Self-crossings are valid. For the desktop canvas, use a simple silhouette
+without repeating the closing point. The canvas fills these shapes with
+the even-odd rule. It strokes paths with repeated vertices to preserve
+retraced details such as the older draft's crate seams.
 `Candidate::validate` checks these limits even for unused polygons. These
 are limits on accepted assets, not on the size of the JSON input to parse.
 

@@ -153,7 +153,7 @@ impl WorldSetupModal {
 
     fn next(&mut self, cx: &mut Context<Self>) {
         let path = PathBuf::from(self.schema_dir.read(cx).value(cx).trim());
-        match SchemaIngestion::load_schemas_from_directory(&path, "onboarding", "1.0.0") {
+        match SchemaIngestion::load_import_directory(&path) {
             Ok(_) => {
                 self.invalidate_browse();
                 self.page = WorldSetupPage::Data;
