@@ -196,7 +196,10 @@ test-flm-preparation:
 	$(call run_tests,offline speech selection,$(CI_OFFLINE_ENV) $(CARGO) test --locked --offline -p u-forge-core --lib -- lemonade::transcription::tests lemonade::selector::tests::test_select_stt lemonade::topology::tests test_helpers::live_speech reject_llamacpp_chat_as_standalone_transcription buffered_audio_requires_decoded_samples)
 	$(call run_silent,owned runner lint,$(CI_OFFLINE_ENV) $(CARGO) clippy --locked --offline -p u-forge-core --example with_embedded_lemonade -- -D warnings)
 
-.PHONY: test-handoff
+.PHONY: test-handoff compare-handoff
+compare-handoff:
+	$(CI_OFFLINE_ENV) $(CARGO) run --quiet --locked -p u-forge-core --example handoff_comparison
+
 test-handoff:
 	$(call run_silent,world handoff,$(CI_OFFLINE_ENV) $(CARGO) test --locked -p u-forge-core -p u-forge-author handoff)
 

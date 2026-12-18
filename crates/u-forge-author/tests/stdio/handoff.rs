@@ -71,6 +71,41 @@ fn transfer_client(root: &Path, directory: &Path, importing: bool) -> Client {
 }
 
 #[test]
+fn shipped_example_opens_in_a_new_workspace() -> Result<()> {
+    let tmp = tempdir()?;
+    let root = tmp.path().join("fresh");
+    let mut client = transfer_client(&root, Path::new("../../examples/eel-gate"), true);
+    let args = json!({"sha256":"a1e6c81f5c83bdad421e9d6d325ffdf6a99127cc7631e2750d26e2d7405518ad"});
+    client.ok("import_world", args.clone());
+    client.reject("import_world", args, "already_created");
+    let ids = [
+        "siv",
+        "orra",
+        "oars",
+        "eel",
+        "flax",
+        "reed",
+        "iron",
+        "chime",
+        "pledge",
+        "ruling",
+        "rule",
+        "exception",
+        "a",
+        "b",
+        "17",
+        "18",
+    ]
+    .into_iter()
+    .zip((1..=14).chain([17, 18]))
+    .map(|(key, n)| (key, json!(Uuid::from_u128(0x4000_8000_0000_0000_0000 + n))))
+    .collect();
+    Facts::read(&mut client, &ids).check(true);
+    client.finish();
+    Ok(())
+}
+
+#[test]
 fn eel_gate_survives_offline_handoff_with_and_without_recording_evidence() -> Result<()> {
     for enriched in [false, true] {
         let tmp = tempdir()?;

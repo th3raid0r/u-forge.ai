@@ -15,6 +15,9 @@ history. No predecessor, populated migration or change to defaults.
 
 ## Try the candidate
 
+For a populated world, [open the Eel Gate handoff](../../../world-handoff.md)
+through the authoring MCP. It includes this exact initial package and icons.
+
 ![Actor bust, asset crate, event bolt, faction keep, homebrew flask, place peaks, rule book and temporal hourglass](icons.svg)
 
 The [fresh v1 package](package/sine-nomine.v1.ontology.json) includes the

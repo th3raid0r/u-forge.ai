@@ -133,6 +133,9 @@ name. Two items with the same type and name can become one. Schemas, edge
 weights and edge metadata are not included. For recovery, use the
 [graph checkpoint procedure](BUILD.md#offline-graph-checkpoint-and-recovery-drill).
 
+To try a complete Sine Nomine campaign, [open Eel Gate with the authoring MCP](docs/world-handoff.md).
+Its two *Witness* shells keep their separate identities and histories.
+
 ### Read and copy Assistant replies
 
 Assistant replies show Markdown headings, lists, tables and code as the

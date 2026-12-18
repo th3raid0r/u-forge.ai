@@ -701,6 +701,15 @@ then maps validator failures to ordered world field diagnostics. Tool DTOs
 remain separate from these runtime constraints; graph policy owns endpoints
 and cross-record checks.
 
+## Logical world handoff (`src/graph/handoff.rs`)
+
+[World handoff](docs/world-handoff.md) moves committed GM facts and the pinned
+initial Sine Nomine package together. Core captures both tables under one
+schema-checked read transaction. It restores retained relationships, including
+historical anchors, only inside private staging, then reopens and checks the
+world before no-replace publication. The MCP host grants paths at launch;
+tool calls cannot select them. This does not use the name-matching importer.
+
 ## Data Ingestion (`src/ingest/`)
 
 **JSONL exchange**: desktop export delegates to `ingest::export_json_data`,
