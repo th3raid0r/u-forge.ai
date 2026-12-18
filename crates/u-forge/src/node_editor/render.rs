@@ -424,6 +424,8 @@ impl Render for NodeEditorPanel {
                 let label_text = format!("{label_text} · {}", tab.visibility(&spec.key));
                 let label = (!matches!(spec.field_kind, PropertyType::Boolean)).then(|| {
                     gpui::component::label::Label::new(label_text.clone())
+                        .w_full()
+                        .whitespace_normal()
                         .text_color(theme.colors.text_muted)
                 });
 
@@ -683,7 +685,7 @@ impl Render for NodeEditorPanel {
             base.child(form_area)
         } else {
             // ── Edges sub-tab: edge editor fills remaining height ─────────────
-            let edges_section = self.render_edges_section(active_idx, window, cx);
+            let edges_section = self.render_edges_section(active_idx, incident, window, cx);
             base.child(edges_section)
         };
 
@@ -773,6 +775,7 @@ impl NodeEditorPanel {
     fn render_edges_section(
         &mut self,
         active_idx: usize,
+        incident: std::collections::HashMap<u_forge_core::EdgeKey, u_forge_core::Edge>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
@@ -819,7 +822,7 @@ impl NodeEditorPanel {
                 )),
         );
 
-        section = section.child(self.directed_rows(active_idx, cx));
+        section = section.child(self.directed_rows(active_idx, incident, cx));
         // ── Edge rows ─────────────────────────────────────────────────────
         let snapshot = self.snapshot.read();
         if has_edges {

@@ -111,6 +111,18 @@ fn incoming_disclosure_and_item_navigation_share_one_draft(cx: &mut TestAppConte
     click_control(cx, "Stage");
     assert!(contains(cx, "message is required"));
     type_field(cx, "relationship-message", "Look below the mill");
+    cx.simulate_resize(size(px(900.), px(1800.)));
+    cx.run_until_parked();
+    panel.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    let input = cx.debug_bounds("relationship-message").unwrap();
+    cx.update(|window, _| {
+        let fact = texts(window)
+            .into_iter()
+            .find(|t| t.text().contains("third floorboard"))
+            .unwrap();
+        assert!(fact.bounds().right() <= input.left());
+    });
     click_control(cx, "Stage");
     assert!(g.get_relationships(mara).unwrap().is_empty());
     panel.update(cx, |p, cx| {
@@ -156,6 +168,9 @@ fn incoming_disclosure_and_item_navigation_share_one_draft(cx: &mut TestAppConte
     assert_eq!(e.from_anchor.as_ref().unwrap().key, "entrance");
     assert_eq!(e.metadata["message"], "Look below the mill");
     assert_eq!(e.metadata["when"], "During the siege");
+    panel.update(cx, |p, cx| {
+        assert!(p.save_dirty_tabs(cx).saved_ids.is_empty())
+    });
     panel.update(cx, |p, cx| p.activate_tab(1, cx));
     cx.run_until_parked();
     click_control(cx, "Relationships");

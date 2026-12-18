@@ -116,7 +116,7 @@ impl EditorTab {
         cx: &mut Context<NodeEditorPanel>,
     ) -> Option<Button> {
         let key = EdgeKey::from(edge);
-        let route = self.route_for(edge, snapshot, Some(item))?;
+        let route = self.route_for(&self.routes(), edge, snapshot, Some(item))?;
         Some(self.opener(
             route,
             Some(edge.clone()),
@@ -133,6 +133,7 @@ impl EditorTab {
 
     fn route_for(
         &self,
+        routes: &[Route],
         edge: &Edge,
         snapshot: &GraphSnapshot,
         item: Option<&EdgeAnchor>,
@@ -147,17 +148,20 @@ impl EditorTab {
         } else {
             &snapshot.nodes[*snapshot.id_to_idx.get(&peer)?].object_type
         };
-        self.routes().into_iter().find(|r| {
-            r.matches(self.node_id, edge)
-                && &r.peer_type == kind
-                && item.is_none_or(|a| {
-                    (if r.incoming {
-                        edge.to_anchor.as_deref()
-                    } else {
-                        edge.from_anchor.as_deref()
-                    }) == Some(a)
-                })
-        })
+        routes
+            .iter()
+            .find(|r| {
+                r.matches(self.node_id, edge)
+                    && &r.peer_type == kind
+                    && item.is_none_or(|a| {
+                        (if r.incoming {
+                            edge.to_anchor.as_deref()
+                        } else {
+                            edge.from_anchor.as_deref()
+                        }) == Some(a)
+                    })
+            })
+            .cloned()
     }
 }
 
@@ -165,39 +169,56 @@ impl NodeEditorPanel {
     pub(in crate::node_editor) fn directed_rows(
         &self,
         index: usize,
+        incident: HashMap<EdgeKey, Edge>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let tab = &self.tabs[index];
         let snapshot = self.snapshot.read();
         let mut rows = div().flex().flex_col().flex_none().min_w_0().gap_1();
-        let mut existing = self
-            .incident(index)
+        let choices = tab.routes();
+        let mut existing = incident
             .into_iter()
             .filter(|(k, _)| k.is_anchored() || exact(&tab.baseline, k.edge_type.as_str()))
             .collect::<Vec<_>>();
         existing.sort_by_cached_key(|(k, _)| items::occasion(k, &snapshot));
         for (key, edge) in existing {
             let sentence = items::occasion(&key, &snapshot);
-            if let Some(route) = tab.route_for(&edge, &snapshot, None) {
-                let caption = if route.incoming {
-                    format!("Incoming · {}", route.caption(tab))
+            if let Some(route) = tab.route_for(&choices, &edge, &snapshot, None) {
+                let (direction, peer, local_item, remote_item) = if route.incoming {
+                    ("Incoming", key.from, &key.to_anchor, &key.from_anchor)
                 } else {
-                    "Outgoing".into()
+                    ("Outgoing", key.to, &key.from_anchor, &key.to_anchor)
                 };
-                rows = rows
-                    .child(line(format!("{caption} · {sentence}")))
-                    .child(tab.opener(
-                        route,
-                        Some(edge),
-                        format!("Edit {sentence}"),
-                        "Edit relationship",
-                        cx,
-                    ));
+                let name = snapshot
+                    .id_to_idx
+                    .get(&peer)
+                    .map(|i| snapshot.nodes[*i].name.as_str())
+                    .unwrap_or(&tab.name);
+                let item = |anchor: &Option<Box<EdgeAnchor>>| {
+                    anchor
+                        .as_ref()
+                        .map(|a| format!(" · {} [{}]", a.collection, a.key))
+                        .unwrap_or_default()
+                };
+                let arrow = if route.incoming { "←" } else { "→" };
+                let caption = format!(
+                    "{direction} · {}{} {arrow} {} {arrow} {name} [{peer}]{}",
+                    tab.name,
+                    item(local_item),
+                    route.display_label(tab),
+                    item(remote_item)
+                );
+                rows = rows.child(line(caption)).child(tab.opener(
+                    route,
+                    Some(edge),
+                    format!("Edit {sentence}"),
+                    "Edit relationship",
+                    cx,
+                ));
             } else {
                 rows = rows.child(line(format!("{sentence} · retained")));
             }
         }
-        let choices = tab.routes();
         for incoming in [false, true] {
             let heading = if incoming { "Incoming" } else { "Outgoing" };
             let mut routes = choices.iter().filter(|r| r.incoming == incoming).peekable();
@@ -228,7 +249,7 @@ impl NodeEditorPanel {
         let form = tab.relationship.as_ref().unwrap();
         let route = &form.route;
         let snapshot = self.snapshot.read();
-        let mut root = div()
+        let root = div()
             .id("relationship-panel")
             .flex()
             .flex_col()
@@ -311,7 +332,11 @@ impl NodeEditorPanel {
         let mut owners = snapshot
             .nodes
             .iter()
-            .filter(|n| n.object_type == route.peer_type && n.id != tab.node_id)
+            .filter(|n| {
+                n.object_type == route.peer_type
+                    && n.id != tab.node_id
+                    && form.eligible.as_ref().is_none_or(|ids| ids.contains(&n.id))
+            })
             .map(|n| (n.id, n.name.clone()))
             .collect::<Vec<_>>();
         if route.peer_type == tab.object_type {
@@ -373,6 +398,7 @@ impl NodeEditorPanel {
             );
         }
         body = body.child(list);
+        let mut previews = Vec::new();
         for local in [!route.incoming, route.incoming] {
             let (collection, chosen) = if local {
                 (&route.local, &form.local)
@@ -411,7 +437,10 @@ impl NodeEditorPanel {
                 let summary = fact.description.chars().take(64).collect::<String>();
                 if selected {
                     let status = if fact.retired { "Retired" } else { "Selected" };
-                    body = body.child(line(format!("{status} [{id}] · {}", fact.description)));
+                    previews.push(line(format!(
+                        "{side} · {collection} · {status} [{id}]\n{}",
+                        fact.description
+                    )));
                 } else {
                     body = body.child(line(format!("{summary} [{id}]"))).child(
                         Button::new(format!("fact-{side}-{id}"))
@@ -430,7 +459,52 @@ impl NodeEditorPanel {
                 }
             }
         }
-        for (i, field) in form.fields.iter().enumerate() {
+        let fields = form.payload_fields(index, cx);
+        if previews.is_empty() {
+            body = body.child(fields);
+        } else {
+            let wide = self.panel_size.width >= px(super::super::field_spec::COLUMN_W * 2.)
+                && !form.fields.is_empty();
+            let facts = div().flex().flex_col().min_w_0().gap_1().children(previews);
+            body = body.child(if wide {
+                div()
+                    .flex()
+                    .gap_3()
+                    .child(facts.flex_1())
+                    .child(fields.flex_1())
+            } else {
+                div().flex().flex_col().gap_2().child(facts).child(fields)
+            });
+        }
+        if let (Some(edge), Some(old)) = (&form.review, &form.original) {
+            body = body.child(line(format!(
+                "Replace {}\nwith {}? Review the text to carry over:",
+                items::occasion(&old.into(), &snapshot),
+                items::occasion(&edge.into(), &snapshot)
+            )));
+            for (name, text) in &edge.metadata {
+                body = body.child(line(format!("{name}: {text}")));
+            }
+        }
+        if let Some(error) = &form.error {
+            body = body.child(line(error));
+        }
+        body = body.child(action(
+            if form.review.is_some() {
+                "Confirm replacement"
+            } else {
+                "Stage"
+            },
+            Finish::Stage,
+        ));
+        root.child(body).into_any_element()
+    }
+}
+
+impl Form {
+    fn payload_fields(&self, index: usize, cx: &Context<NodeEditorPanel>) -> gpui::Div {
+        let mut body = div().flex().flex_col().min_w_0().gap_1();
+        for (i, field) in self.fields.iter().enumerate() {
             let name = &field.name;
             body = body.child(line(if field.required {
                 format!("{name} *")
@@ -475,28 +549,6 @@ impl NodeEditorPanel {
                 }
             }
         }
-        if let (Some(edge), Some(old)) = (&form.review, &form.original) {
-            body = body.child(line(format!(
-                "Replace {}\nwith {}? Review the text to carry over:",
-                items::occasion(&old.into(), &snapshot),
-                items::occasion(&edge.into(), &snapshot)
-            )));
-            for (name, text) in &edge.metadata {
-                body = body.child(line(format!("{name}: {text}")));
-            }
-        }
-        if let Some(error) = &form.error {
-            body = body.child(line(error));
-        }
-        body = body.child(action(
-            if form.review.is_some() {
-                "Confirm replacement"
-            } else {
-                "Stage"
-            },
-            Finish::Stage,
-        ));
-        root = root.child(body);
-        root.into_any_element()
+        body
     }
 }

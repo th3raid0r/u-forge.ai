@@ -30,6 +30,11 @@ impl EditorTab {
         for label in ontology.edge_names() {
             let Some(rule) = ontology
                 .edge(label)
+                .filter(|s| {
+                    ontology
+                        .object(&self.object_type, self.baseline.node.schema_name.as_deref())
+                        .is_some_and(|o| o.schema.name == s.schema.name)
+                })
                 .and_then(|s| s.definition.rule.as_ref())
             else {
                 continue;
@@ -81,7 +86,7 @@ fn operation_key(op: &EdgeEdit) -> EdgeKey {
 }
 
 impl Route {
-    fn caption(&self, tab: &EditorTab) -> String {
+    fn display_label(&self, tab: &EditorTab) -> String {
         let rule = tab
             .baseline
             .ontology()
@@ -96,7 +101,11 @@ impl Route {
         } else {
             &self.label
         };
-        let mut caption = format!("{} · {}", label.replace('_', " "), self.peer_type);
+        label.replace('_', " ")
+    }
+
+    fn caption(&self, tab: &EditorTab) -> String {
+        let mut caption = format!("{} · {}", self.display_label(tab), self.peer_type);
         if let Some(name) = &self.local {
             caption.push_str(&format!(" · here: {name}"))
         }
@@ -143,6 +152,9 @@ pub(super) struct Form {
     error: Option<String>,
     review: Option<Edge>,
     focus: FocusHandle,
+    // GraphSnapshot intentionally lacks explicit schema bindings. Only
+    // ambiguous object types need a saved namespace lookup at open time.
+    eligible: Option<std::collections::HashSet<ObjectId>>,
 }
 
 impl Form {
@@ -152,14 +164,33 @@ impl Form {
         original: Option<Edge>,
         peer: Option<ObjectMetadata>,
         origin: String,
+        graph: &KnowledgeGraph,
         cx: &mut Context<NodeEditorPanel>,
     ) -> Self {
-        let def = tab
-            .baseline
-            .ontology()
-            .edge(&route.label)
-            .unwrap()
-            .definition;
+        let ontology = tab.baseline.ontology();
+        let selected = ontology.edge(&route.label).unwrap();
+        let def = selected.definition;
+        let mut error = None;
+        let eligible = tab
+            .routes()
+            .iter()
+            .any(|r| r.label == route.label && ontology.object_variants(&r.peer_type).len() > 1)
+            .then(|| {
+                graph
+                    .get_all_objects()
+                    .unwrap_or_else(|e| {
+                        error = Some(format!("Cannot load saved schema bindings: {e}"));
+                        Vec::new()
+                    })
+                    .into_iter()
+                    .filter(|node| {
+                        ontology
+                            .object(&node.object_type, node.schema_name.as_deref())
+                            .is_some_and(|o| o.schema.name == selected.schema.name)
+                    })
+                    .map(|node| node.id)
+                    .collect()
+            });
         let mut fields = Vec::new();
         for (name, property) in &def.properties {
             let value = original
@@ -208,9 +239,10 @@ impl Form {
             search,
             _search: sub,
             origin,
-            error: None,
+            error,
             review: None,
             focus: cx.focus_handle(),
+            eligible,
         }
     }
 
@@ -230,28 +262,20 @@ impl Form {
         let Some(anchor) = &self.remote else {
             return true;
         };
-        let Some(def) = tab
-            .baseline
-            .ontology()
-            .object(&before.object_type, before.schema_name.as_deref())
-            .and_then(|s| s.definition.anchors.get(&anchor.collection))
-        else {
-            return false;
-        };
-        let find = |properties: &serde_json::Value| {
-            properties
-                .get(&anchor.collection)
-                .and_then(serde_json::Value::as_array)
-                .and_then(|rows| rows.iter().find(|row| row[&def.key] == anchor.key))
-                .cloned()
-        };
-        find(&before.properties) == find(&after.properties)
+        let ontology = tab.baseline.ontology();
+        matches!((ontology.anchor_item(before,anchor),ontology.anchor_item(after,anchor)),(Ok(a),Ok(b)) if a==b)
     }
 
     fn candidate(&self, tab: &EditorTab, cx: &gpui::App) -> Result<Edge, String> {
         let peer = self.peer.as_ref().ok_or("Choose the opposite owner")?;
-        if peer.object_type != self.route.peer_type {
-            return Err("This owner changed type. Choose a compatible owner.".into());
+        let ontology = tab.baseline.ontology();
+        let namespace = &ontology.edge(&self.route.label).unwrap().schema.name;
+        if peer.object_type != self.route.peer_type
+            || ontology
+                .object(&peer.object_type, peer.schema_name.as_deref())
+                .is_none_or(|o| &o.schema.name != namespace)
+        {
+            return Err("This owner changed type or schema. Choose a compatible owner.".into());
         }
         let (from, to, source, target) = if self.route.incoming {
             (peer.id, tab.node_id, &self.remote, &self.local)
@@ -385,7 +409,7 @@ impl NodeEditorPanel {
         } else {
             route
         };
-        let form = Form::open(tab, route, existing, peer, origin.clone(), cx);
+        let form = Form::open(tab, route, existing, peer, origin.clone(), &self.graph, cx);
         window.focus(&form.focus, cx);
         tab.return_focus = (owner == index).then_some((origin, trigger));
         tab.relationship = Some(form);
