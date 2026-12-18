@@ -108,7 +108,12 @@ impl Snapshot {
         let mut previous = None;
         for edge in &self.edges {
             cancel.check_cancelled()?;
-            ensure!(edge.weight.is_finite(), "Invalid edge weight");
+            // SQLite REAL affinity can store -0.0 as integer zero. Reject that
+            // spelling rather than publish a world with a different digest.
+            ensure!(
+                edge.weight.is_finite() && edge.weight.to_bits() != (-0.0_f32).to_bits(),
+                "Invalid edge weight: expected finite f32; use positive zero"
+            );
             let source = owners.get(&edge.from).context("Missing source")?;
             let target = owners.get(&edge.to).context("Missing target")?;
             crate::SchemaManager::check_edge(

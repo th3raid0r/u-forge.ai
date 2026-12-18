@@ -163,6 +163,31 @@ fn handoff_rejects_rehashed_invalid_facts_before_publication() -> Result<()> {
     reject(|s| s.nodes.push(s.nodes[1].clone()), "Duplicate")?;
     reject(|s| s.edges.push(s.edges[1].clone()), "Duplicate")?;
     reject(
+        |s| {
+            let shell = ObjectMetadata::new("asset".into(), "Witness".into());
+            let peer = ObjectMetadata::new("actor".into(), "Orra".into());
+            let other = s.edges[0].to;
+            s.edges = [peer.id, other]
+                .map(|id| Edge::new(shell.id, id, EdgeType::new("carried_by")))
+                .into();
+            s.edges.sort_by_key(|e| e.to.0);
+            s.nodes.extend([peer, shell]);
+            s.nodes.sort_by_key(|n| n.id.0);
+        },
+        "only one target",
+    )?;
+    reject(
+        |s| {
+            let peer = ObjectMetadata::new("actor".into(), "Siv".into());
+            for edge in &mut s.edges {
+                edge.to = peer.id;
+            }
+            s.nodes.push(peer);
+            s.nodes.sort_by_key(|n| n.id.0);
+        },
+        "Missing anchor",
+    )?;
+    reject(
         |s| s.edges[0].to = crate::ObjectId::new_v4(),
         "Missing target",
     )?;
@@ -195,6 +220,7 @@ fn handoff_rejects_rehashed_invalid_facts_before_publication() -> Result<()> {
         },
         "validation",
     )?;
+    reject(|s| s.edges[0].weight = -0.0, "weight")?;
     Ok(())
 }
 
@@ -223,18 +249,30 @@ fn handoff_corruption_and_unsupported_features_never_reach_publication() -> Resu
         fs::write(&manifest, &changed)?;
         reject(&format!("{:x}", Sha256::digest(changed)));
     }
-    fs::write(&manifest, original)?;
+    fs::write(&manifest, &original)?;
     let edges = source.join("edges.jsonl");
     let data = fs::read_to_string(&edges)?;
+    fs::write(&edges, data.replace("two seals", "one seal"))?;
+    reject(&summary.sha256);
+    // Supply matching lengths, file hashes and trusted manifest hashes. The
+    // reader must reject the records themselves, not just damaged transport.
     for changed in [
         data.trim_end().to_owned(),
-        data.replace("two seals", "one seal"),
         data.replace("\"outcome\":", "\"outcome\":\"ignored\",\"outcome\":"),
+        data.replace("\"weight\":", "\"extra\":0,\"weight\":"),
         " ".repeat(256 * 1024 + 1),
     ] {
+        let mut sealed: serde_json::Value = serde_json::from_str(&original)?;
+        sealed["files"]["edges.jsonl"] = json!({
+            "bytes": changed.len(), "sha256":format!("{:x}", Sha256::digest(&changed))
+        });
+        sealed.sort_all_objects();
+        let bytes = format!("{sealed}\n");
+        fs::write(&manifest, &bytes)?;
         fs::write(&edges, changed)?;
-        reject(&summary.sha256);
+        reject(&format!("{:x}", Sha256::digest(bytes)));
     }
+    fs::write(&manifest, original)?;
     fs::write(&edges, data)?;
     let artifact = source.join("ontology").join(wire::PACKAGE_FILE);
     fs::remove_file(&artifact)?;
@@ -280,7 +318,13 @@ fn handoff_no_clobber_even_if_destination_appears_during_build() -> Result<()> {
     assert!(result.is_err());
     assert_eq!(path.read_dir()?.count(), 0);
     let other = dir.path().join("cancelled");
-    assert!(publish(&other, &cancel, |_| Ok(cancel.cancel())).is_err());
+    assert!(
+        publish(&other, &cancel, |_| {
+            cancel.cancel();
+            Ok(())
+        })
+        .is_err()
+    );
     assert!(!other.exists());
     Ok(())
 }
