@@ -101,6 +101,26 @@ impl GraphCanvas {
         )
     }
 
+    fn finish_gesture(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.panning = false;
+        let Some(node_id) = self.dragging_node.take() else {
+            return;
+        };
+        let position = {
+            let snapshot = self.snapshot.read();
+            snapshot
+                .id_to_idx
+                .get(&node_id)
+                .map(|&i| snapshot.nodes[i].position)
+        };
+        if let Some(position) = position
+            && let Err(error) = self.graph.save_layout(&[(node_id, position.x, position.y)])
+        {
+            tracing::warn!(%node_id, %error, "Dragged node position was not saved");
+        }
+        cx.notify();
+    }
+
     /// Persist all current node positions to the database.
     pub(crate) fn save_layout(&self) {
         let snap = self.snapshot.read();
@@ -231,29 +251,9 @@ impl Render for GraphCanvas {
                     }
                 }),
             )
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, _event: &MouseUpEvent, _window, cx| {
-                    if let Some(node_id) = this.dragging_node.take() {
-                        let position = {
-                            let snapshot = this.snapshot.read();
-                            snapshot
-                                .id_to_idx
-                                .get(&node_id)
-                                .map(|&i| snapshot.nodes[i].position)
-                        };
-                        if let Some(position) = position
-                            && let Err(error) =
-                                this.graph.save_layout(&[(node_id, position.x, position.y)])
-                        {
-                            tracing::warn!(%node_id, %error, "Dragged node position was not saved");
-                        }
-                        cx.notify();
-                    } else {
-                        this.panning = false;
-                    }
-                }),
-            )
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::finish_gesture))
+            // The viewpoint panel can occlude the graph partway through a drag.
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::finish_gesture))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _window, cx| {
                 let delta = event.position - this.last_mouse;
                 this.last_mouse = event.position;

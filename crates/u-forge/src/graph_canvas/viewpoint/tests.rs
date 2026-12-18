@@ -4,6 +4,57 @@ use u_forge_core::{EdgeEdit, queue::CancellationToken};
 use u_forge_graph_view::build_snapshot;
 
 #[gpui::test]
+fn releasing_over_explanation_finishes_canvas_gestures(cx: &mut gpui::TestAppContext) {
+    cx.update(crate::UiTheme::init);
+    let dir = tempfile::tempdir().unwrap();
+    let graph = Arc::new(KnowledgeGraph::new(dir.path()).unwrap());
+    let [mara, ivo, ..] = super::super::viewpoint_fixture::seed(&graph).unwrap();
+    let snapshot = Arc::new(RwLock::new(build_snapshot(&graph).unwrap()));
+    let selection = cx.new(|_| SelectionModel::new(snapshot.clone()));
+    let canvas = cx.new(|cx| GraphCanvas::new(snapshot.clone(), graph.clone(), selection, cx));
+    let (_, cx) =
+        cx.add_window_view(|window, cx| gpui::component::Root::new(canvas.clone(), window, cx));
+    cx.simulate_resize(size(px(800.), px(700.)));
+    canvas.update(cx, |c, cx| c.pin(ivo, cx));
+    cx.run_until_parked();
+    click_control(cx, "Why?");
+    let center = canvas.read_with(cx, |c, _| c.canvas_bounds.get().center());
+    let state = |cx: &mut gpui::VisualTestContext| {
+        canvas.read_with(cx, |c, _| {
+            let snap = c.snapshot.read();
+            (c.camera, snap.nodes[snap.id_to_idx[&mara]].position)
+        })
+    };
+    let left = MouseButton::Left;
+    let mods = gpui::Modifiers::default();
+    for (start, node) in [(center, true), (center + point(px(230.), px(160.)), false)] {
+        let before = state(cx);
+        cx.simulate_mouse_down(start, left, mods);
+        cx.simulate_mouse_move(start + point(px(24.), px(15.)), Some(left), mods);
+        cx.run_until_parked();
+        let over_panel = canvas.read_with(cx, |c, _| {
+            let reasons = c.lens.reasons.bounds();
+            assert!(reasons.size.height > px(0.));
+            reasons.center()
+        });
+        cx.simulate_mouse_move(over_panel, Some(left), mods);
+        cx.simulate_mouse_up(over_panel, left, mods);
+        cx.run_until_parked();
+        let released = state(cx);
+        assert_eq!(before.1 != released.1, node);
+        assert_eq!(before.0 != released.0, !node);
+        cx.simulate_mouse_move(start, None, mods);
+        cx.run_until_parked();
+        assert_eq!(state(cx), released, "unpressed hover moved the graph");
+        assert!(canvas.read_with(cx, |c, _| !c.panning && c.dragging_node.is_none()));
+        assert_eq!(
+            graph.load_layout().unwrap()[&mara],
+            (released.1.x, released.1.y)
+        );
+    }
+}
+
+#[gpui::test]
 fn pin_inspect_switch_unlink_and_clear(cx: &mut gpui::TestAppContext) {
     cx.update(|cx| {
         crate::UiTheme::init(cx);
