@@ -479,6 +479,9 @@ impl Render for NodeEditorPanel {
                         self.enum_fields.insert(key, (state, sub));
                         select.into_any_element()
                     }
+                    PropertyType::Array(_) if tab.anchor(&spec.key).is_some() => {
+                        tab.render_items(&spec.key, cx).into_any_element()
+                    }
                     PropertyType::Array(_) => {
                         let key = spec.key.clone();
                         let mut array_div = div()
