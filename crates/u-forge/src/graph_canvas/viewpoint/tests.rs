@@ -122,6 +122,36 @@ fn pin_inspect_switch_unlink_and_clear(cx: &mut gpui::TestAppContext) {
     refresh(cx);
     assert_eq!(view(cx).nodes[&mara].cue.identity.basis, Basis::Public);
     assert!(view(cx).nodes[&mara].incident.is_empty());
+    let mut updated = graph.get_object(mara).unwrap().unwrap();
+    updated.set_property("role".into(), "baker".into());
+    graph.update_object(updated).unwrap();
+    refresh(cx);
+    assert!(
+        explain(&view(cx), mara)
+            .iter()
+            .any(|(cue, text)| cue.basis == Basis::Public && text.contains("baker"))
+    );
+    let mut schema = super::super::viewpoint_fixture::proposal().unwrap();
+    schema
+        .object_types
+        .get_mut("actor")
+        .unwrap()
+        .properties
+        .get_mut("role")
+        .unwrap()
+        .visibility = Some(u_forge_core::schema::Visibility::Private);
+    graph
+        .activate_schemas(
+            &graph.preview_imported_schemas(schema).unwrap(),
+            &CancellationToken::new(),
+        )
+        .unwrap();
+    refresh(cx);
+    assert!(
+        explain(&view(cx), mara)
+            .iter()
+            .any(|(cue, text)| cue.basis == Basis::Private && text.contains("baker"))
+    );
     graph.delete_object(ivo).unwrap();
     refresh(cx);
     assert!(canvas.read_with(cx, |c, _| c.lens.pin.is_none()));

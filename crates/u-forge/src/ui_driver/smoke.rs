@@ -52,6 +52,57 @@ pub(super) fn run(command: Command, artifacts: &Path) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn viewpoint(command: Command, artifacts: &Path) -> Result<()> {
+    use Check::*;
+    let ivo = "click id:viewpoint-00000002-0000-4000-8000-000000000000";
+    let stranger = "click id:viewpoint-00000003-0000-4000-8000-000000000000";
+    execute(
+        command,
+        artifacts,
+        [
+            ("frame 2", Success),
+            ("click id:viewpoint-toggle", Success),
+            ("frame 2", Success),
+            ("screenshot choose.png", Capture),
+            (ivo, Success),
+            ("frame 3", Success),
+            ("screenshot pinned.png", Capture),
+            ("click label:Mara", Success),
+            ("frame 3", Success),
+            ("click id:viewpoint-why", Success),
+            ("frame 3", Success),
+            ("screenshot why.png", Capture),
+            ("resize 800 700", Resize(800, 700)),
+            ("frame 3", Success),
+            ("find id:viewpoint-why", Button("Hide", None)),
+            ("screenshot narrow.png", Capture),
+            ("scroll 370 260 0 -400", Success),
+            ("frame 3", Success),
+            ("screenshot private.png", Capture),
+            ("click id:viewpoint-change", Success),
+            ("frame 2", Success),
+            (stranger, Success),
+            ("frame 3", Success),
+            ("screenshot stranger.png", Capture),
+            ("click id:viewpoint-off", Success),
+            ("frame 2", Success),
+            ("find id:viewpoint-toggle", Button("Viewpoint", None)),
+            ("screenshot off.png", Capture),
+            ("click id:viewpoint-toggle", Success),
+            ("frame 2", Success),
+            (ivo, Success),
+            ("frame 3", Success),
+            ("click id:viewpoint-why", Success),
+            ("frame 2", Success),
+            ("unlink-tip", Success),
+            ("frame 3", Success),
+            ("screenshot unlinked.png", Capture),
+        ],
+    )?;
+    println!("Captured pinned, mixed, stranger, off and unlinked views");
+    Ok(())
+}
+
 pub(super) fn saved_chat(command: Command, artifacts: &Path) -> Result<()> {
     use Check::*;
     let history = || Button("Conversation history: Moonrise", None);

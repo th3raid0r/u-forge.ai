@@ -53,8 +53,8 @@ fn main() -> Result<()> {
         .current_dir(&artifacts);
     match env::args().nth(1).as_deref() {
         Some("--viewpoint") => {
-            let status = child.arg("--viewpoint").status()?;
-            ensure!(status.success(), "Viewpoint driver exited with {status}");
+            child.arg("--viewpoint");
+            smoke::viewpoint(child, &artifacts)?;
         }
         Some("--smoke") => smoke::run(child, &artifacts)?,
         Some("--streaming-chat") => {
@@ -157,6 +157,12 @@ fn drive(scenario: Option<&str>) -> Result<()> {
                     && words.next().is_none()
             }) {
             json!({"ok":false,"error":"screenshot needs a simple .png filename"})
+        } else if scenario == Some("--viewpoint") && line == "unlink-tip" {
+            cx.update(|cx| GraphOnlyDriver::unlink_tip(view.read(cx)))?;
+            cx.run_until_parked();
+            cx.advance_clock(std::time::Duration::from_millis(32));
+            cx.run_until_parked();
+            json!({"ok":true})
         } else if scenario == Some("--streaming-chat") && line.starts_with("stream-") {
             cx.update_window(window, |_, window, cx| {
                 stream.step(&line, &view, window, cx)

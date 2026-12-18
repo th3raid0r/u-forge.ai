@@ -7,15 +7,25 @@ use u_forge_core::{
     SchemaIngestion, queue::CancellationToken,
 };
 
+pub fn proposal() -> Result<u_forge_core::SchemaDefinition> {
+    // The loose reader prints progress to stdout, which belongs to the
+    // driver protocol. Compile the same files through the package reader.
+    let mut candidate = u_forge_core::schema::package::Candidate::initial("sine-nomine");
+    let path = Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../docs/drafts/sine-nomine/proposal/schemas"
+    ));
+    for file in SchemaIngestion::list_schema_files(path)? {
+        let value: serde_json::Value = serde_json::from_slice(&std::fs::read(file)?)?;
+        candidate
+            .definitions
+            .insert(value["name"].as_str().unwrap().to_owned(), value);
+    }
+    Ok(candidate.validate(None)?.definition().clone())
+}
+
 pub fn seed(graph: &KnowledgeGraph) -> Result<[ObjectId; 5]> {
-    let schema = SchemaIngestion::load_schemas_from_directory(
-        Path::new(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../docs/drafts/sine-nomine/proposal/schemas"
-        )),
-        "imported_schemas",
-        "1",
-    )?;
+    let schema = proposal()?;
     graph.activate_schemas(
         &graph.preview_imported_schemas(schema)?,
         &CancellationToken::new(),
