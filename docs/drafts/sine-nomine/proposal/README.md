@@ -8,7 +8,7 @@ These [eight definitions](schemas/) are the fresh candidate for
 [#354](https://github.com/th3raid0r/u-forge.ai/issues/354). The
 [blind playtest](playtest/README.md) used every relationship name and
 two readings of the same story with only three item keys changed.
-This is a fresh start, not a populated upgrade. They start from the [first trial's v1](https://github.com/th3raid0r/u-forge.ai/tree/923deaa476115cc6b4ef3b3610f50caf1203a56d/docs/drafts/sine-nomine/schemas)
+The definitions build on the [first trial's v1](https://github.com/th3raid0r/u-forge.ai/tree/923deaa476115cc6b4ef3b3610f50caf1203a56d/docs/drafts/sine-nomine/schemas)
 and follow the [new brief](../DESIGN.md). They keep the keyed items that
 worked in [Draft 5](../README.md), not its compatibility fields or release
 history. No predecessor, populated migration or change to defaults.
@@ -24,8 +24,10 @@ a preview; the [package](../../../ontology-packages.md#type-icons) stores
 closed polygons. The loose `schemas/` directory has no icons.
 
 In the desktop, point **Create your world** or **File → Import Schema** at
-[`package/`](package/) rather than `schemas/` for icons. This imports a
-snapshot of the rules and artwork, not package ancestry.
+[`package/`](package/) rather than `schemas/` for icons in the World
+groups, graph and legend. This imports a snapshot of the rules and artwork,
+not package ancestry. With loose files the World groups still show type
+colors.
 
 For a [scratch world](../../../scratch-authoring.md#using-a-selected-ruleset)
 use a **new** destination. Don't mix this candidate with earlier playtest

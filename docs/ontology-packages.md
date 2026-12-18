@@ -191,6 +191,11 @@ metadata so reopening doesn't need the original directory. It doesn't set
 the installed-package marker or choose a version from a history. Keep the
 source package for versioned scratch work. The loose loader is unchanged.
 
+Graph nodes use the artwork of their selected namespace. World group
+headings and graph legend entries use the same type color and icon. For
+labels defined by multiple namespaces the shared heading and legend show
+only the color rather than guessing which icon represents every row.
+
 `assets.icons` maps internal object labels to keys in the same release's
 `assets.polygons`. Both maps are required and can be empty. For example:
 

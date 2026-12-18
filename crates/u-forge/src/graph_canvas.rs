@@ -20,35 +20,10 @@ use u_forge_graph_view::{GraphSnapshot, Viewport, ViewportError};
 
 use crate::selection_model::SelectionModel;
 use crate::ui::graph_colors::node_type_color;
+use crate::ui::graph_icon::{paint_icon, paint_swatch};
 use scene::{NODE_RADIUS, prepare_scene};
 
 // ── Graph canvas ─────────────────────────────────────────────────────────────
-
-fn paint_icon(
-    window: &mut Window,
-    center: Point<Pixels>,
-    side: f32,
-    icon: &u_forge_graph_view::NodeIcon,
-) {
-    let mut path = if icon.filled {
-        PathBuilder::fill()
-    } else {
-        PathBuilder::stroke(px((side * 0.06).max(1.)))
-    };
-    for (i, &[x, y]) in icon.points.iter().enumerate() {
-        let scale = |v: u8| px((f32::from(v) / 255. - 0.5) * side);
-        let p = center + point(scale(x), scale(y));
-        if i == 0 {
-            path.move_to(p);
-        } else {
-            path.line_to(p);
-        }
-    }
-    path.close();
-    if let Ok(path) = path.build() {
-        window.paint_path(path, rgb(0x100e20));
-    }
-}
 
 /// Edges per batched PathBuilder.
 const EDGE_BATCH_SIZE: usize = 500;
@@ -522,26 +497,15 @@ impl Render for GraphCanvas {
                                 let row_y = ly + pad + i as f32 * entry_h;
                                 let center_y = row_y + entry_h / 2.0;
 
-                                let color_hex = node_type_color(type_name);
-                                window.paint_quad(
-                                    fill(
-                                        Bounds::new(
-                                            point(px(lx + pad), px(center_y - swatch / 2.0)),
-                                            size(px(swatch), px(swatch)),
-                                        ),
-                                        rgb(color_hex),
-                                    )
-                                    .corner_radii(px(3.0)),
+                                paint_swatch(
+                                    window,
+                                    Bounds::new(
+                                        point(px(lx + pad), px(center_y - swatch / 2.0)),
+                                        size(px(swatch), px(swatch)),
+                                    ),
+                                    node_type_color(type_name),
+                                    legend_icons.get(type_name).map(Arc::as_ref),
                                 );
-
-                                if let Some(icon) = legend_icons.get(type_name) {
-                                    paint_icon(
-                                        window,
-                                        point(px(lx + pad + swatch / 2.), px(center_y)),
-                                        swatch * 0.9,
-                                        icon,
-                                    );
-                                }
 
                                 let run = TextRun {
                                     len: type_name.len(),

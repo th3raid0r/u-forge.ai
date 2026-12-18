@@ -107,7 +107,10 @@ pub(super) fn viewpoint(command: Command, artifacts: &Path) -> Result<()> {
 // the bust, not just its outline. Allow a few pixels of layout variation.
 fn check_bust(image: &image::RgbaImage, x: u32, y: u32, label: &str) -> Result<()> {
     let ink = |x, y| image.get_pixel(x, y).0[1] < 50;
-    let mint = |x, y| image.get_pixel(x, y).0[1] > 210;
+    let mint = |x, y| {
+        let [r, g, b, _] = image.get_pixel(x, y).0;
+        r < 170 && g > 210 && b > 210
+    };
     let found = (x - 6..=x + 6).any(|x| {
         (y - 6..=y + 6).any(|y| {
             // A solid head and shoulders between two patches of node color.
@@ -265,6 +268,7 @@ fn execute<const N: usize>(
                     "blank frame: {file}"
                 );
                 if file == "pinned.png" {
+                    check_bust(&image, 72, 174, "the World group")?;
                     check_bust(&image, 1486, 837, "Mara's node")?;
                     check_bust(&image, 2096, 1433, "the legend")?;
                 }

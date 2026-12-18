@@ -31,9 +31,9 @@ for inspection; delete it when finished. Don't commit generated PNGs.
 
 Run `make test-ui-viewpoint` to seed the fresh Sine Nomine proposal in the
 isolated profile from its standalone initial package. In `choose.png`, the
-two Ivos have different IDs. The driver checks the filled bust on Mara's
-node and in the color legend in `pinned.png`. Look for peaks on the place
-nodes. Caps mark Ivo, Mara and the Mill, but not the Yard one hop
+two Ivos have different IDs. In `pinned.png` the driver checks the filled
+bust on the World group, Mara's node and the color legend. Look for peaks
+on the place group and nodes. Caps mark Ivo, Mara and the Mill, but not the Yard one hop
 farther away. A diamond identifies an item link; a cross marks a private
 row. Selecting Mara adds a white ring without moving the pin.
 

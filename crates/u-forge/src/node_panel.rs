@@ -19,6 +19,8 @@ use u_forge_graph_view::GraphSnapshot;
 
 use crate::actions::{ContextActionId, ContextActionState, ContextScope};
 use crate::selection_model::SelectionModel;
+use crate::ui::graph_colors::node_type_color;
+use crate::ui::graph_icon::paint_swatch;
 use crate::ui::popup::{Popup, context_items};
 
 use crate::ui::theme::UiTheme;
@@ -377,6 +379,16 @@ impl Render for NodePanel {
                             format!("Collapse {type_name}")
                         };
                         let add_tooltip = format!("Add {type_name}");
+                        let color = node_type_color(&type_name);
+                        let icon = panel.snapshot.read().legend_icons.get(&type_name).cloned();
+                        let swatch = gpui::canvas(
+                            |_, _, _| (),
+                            move |bounds, _, window, _| {
+                                paint_swatch(window, bounds, color, icon.as_deref());
+                            },
+                        )
+                        .size(theme.typography.icon_medium.min(px(18.)))
+                        .flex_shrink_0();
                         ListItem::new(("world-group", index))
                             .role(gpui::Role::ListItem)
                             .accessibility_label(format!("{type_name} ({count})"))
@@ -395,7 +407,15 @@ impl Render for NodePanel {
                                     } else {
                                         IconName::ChevronDown
                                     })
-                                    .label(format!("{type_name} ({count})"))
+                                    .accessibility_label(format!("{type_name} ({count})"))
+                                    .child(swatch)
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_color(rgb(color))
+                                            .child(format!("{type_name} ({count})")),
+                                    )
                                     .on_click(move |_, _, cx| {
                                         toggle_entity.update(cx, |panel, cx| {
                                             panel.cursor_index = Some(index);
