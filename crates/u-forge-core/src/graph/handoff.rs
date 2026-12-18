@@ -51,7 +51,12 @@ fn edge_order(e: &Edge) -> EdgeOrder<'_> {
 }
 
 impl Snapshot {
-    fn capture(graph: &KnowledgeGraph, release: &Release) -> Result<Self> {
+    fn capture(
+        graph: &KnowledgeGraph,
+        release: &Release,
+        cancel: &CancellationToken,
+    ) -> Result<Self> {
+        cancel.check_cancelled()?;
         let ontology = graph.ontology();
         let mut schemas = ontology.definitions();
         migration::verify(schemas.next().context("Missing package")?, release)?;
@@ -64,23 +69,31 @@ impl Snapshot {
         // This SELECT pins the same SQLite snapshot for both subsequent reads.
         check_ontology(&tx, &ontology)?;
         let mut nodes = Storage::get_all_objects_on(&tx)?;
+        cancel.check_cancelled()?;
         let mut edges = Storage::get_all_edges_on(&tx)?;
         tx.commit()?;
         drop(conn);
         nodes.sort_unstable_by_key(|n| n.id.0);
         edges.sort_unstable_by(|a, b| edge_order(a).cmp(&edge_order(b)));
         let snapshot = Self { nodes, edges };
-        snapshot.validate(graph, &ontology)?;
+        snapshot.validate(graph, &ontology, cancel)?;
         Ok(snapshot)
     }
 
-    fn validate(&self, graph: &KnowledgeGraph, view: &crate::EffectiveOntology) -> Result<()> {
+    fn validate(
+        &self,
+        graph: &KnowledgeGraph,
+        view: &crate::EffectiveOntology,
+        cancel: &CancellationToken,
+    ) -> Result<()> {
         let mut owners = HashMap::new();
+        let mut anchors = crate::schema::AnchorIndex::default();
         ensure!(
             self.nodes.windows(2).all(|w| w[0].id.0 < w[1].id.0),
             "Duplicate or unordered node"
         );
         for node in &self.nodes {
+            cancel.check_cancelled()?;
             ensure!(
                 !node.name.trim().is_empty() && node.properties.get("name").is_none(),
                 "Expected a single node name"
@@ -89,16 +102,22 @@ impl Snapshot {
                 .schema_manager
                 .validate_object_strict(view, node)
                 .with_context(|| format!("Invalid node {}", node.id))?;
+            anchors.add(view, node)?;
             owners.insert(node.id, node);
         }
         let mut previous = None;
         for edge in &self.edges {
+            cancel.check_cancelled()?;
             ensure!(edge.weight.is_finite(), "Invalid edge weight");
             let source = owners.get(&edge.from).context("Missing source")?;
             let target = owners.get(&edge.to).context("Missing target")?;
-            graph
-                .schema_manager
-                .validate_retained_edge(view, edge, source, target)?;
+            crate::SchemaManager::check_edge(
+                view,
+                edge,
+                source,
+                target,
+                crate::schema::AnchorCheck::Snapshot(&anchors),
+            )?;
             if let Some(prev) = previous {
                 ensure!(
                     edge_order(prev) < edge_order(edge),
@@ -113,12 +132,16 @@ impl Snapshot {
 
     // Only called on a private, newly installed graph. The ordinary edit
     // path deliberately refuses new links to retired items and touches times.
-    fn restore(&self, graph: &KnowledgeGraph) -> Result<()> {
-        self.validate(graph, &graph.ontology())?;
-        graph.storage.upsert_nodes(&self.nodes)?;
+    fn restore(&self, graph: &KnowledgeGraph, cancel: &CancellationToken) -> Result<()> {
+        self.validate(graph, &graph.ontology(), cancel)?;
+        for batch in self.nodes.chunks(512) {
+            cancel.check_cancelled()?;
+            graph.storage.upsert_nodes(batch)?;
+        }
         let mut conn = graph.storage.conn.lock();
         let tx = conn.transaction()?;
         for edge in &self.edges {
+            cancel.check_cancelled()?;
             Storage::upsert_edge_on(&tx, edge)?;
         }
         tx.commit()?;
@@ -135,9 +158,9 @@ impl KnowledgeGraph {
         cancel: &CancellationToken,
     ) -> Result<Summary> {
         wire::check_package(release.identity())?;
-        let snapshot = Snapshot::capture(self, release)?;
+        let snapshot = Snapshot::capture(self, release, cancel)?;
         publish(destination, cancel, |dir| {
-            wire::write(dir, release, &snapshot)
+            wire::write(dir, release, &snapshot, cancel)
         })
     }
 }
@@ -185,7 +208,7 @@ pub fn import_world(
         !parent.starts_with(source.canonicalize()?),
         "Destination inside handoff"
     );
-    let (summary, snapshot, package) = wire::read(source, sha256)?;
+    let (summary, snapshot, package) = wire::read(source, sha256, cancel)?;
     publish(&destination, cancel, |dir| {
         let packages = dir.join(PACKAGES);
         fs::create_dir(&packages)?;
@@ -202,12 +225,12 @@ pub fn import_world(
         let graph = KnowledgeGraph::with_storage_config(&config)?;
         let preview = graph.preview_migration(&packages, target, None)?;
         graph.apply_migration(&preview, cancel)?;
-        snapshot.restore(&graph)?;
+        snapshot.restore(&graph, cancel)?;
         let id = graph.world_id()?;
         drop(graph);
         // Prove that the closed database, not an in-memory projection, matches.
         let reopened = KnowledgeGraph::with_storage_config(&config)?;
-        let saved = Snapshot::capture(&reopened, &release)?;
+        let saved = Snapshot::capture(&reopened, &release, cancel)?;
         ensure!(
             saved.nodes == snapshot.nodes && saved.edges == snapshot.edges,
             "World readback mismatch"

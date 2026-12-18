@@ -145,7 +145,13 @@ impl KnowledgeGraphStorage {
             {
                 let source = endpoint(&tx, edge.from)?;
                 let target = endpoint(&tx, edge.to)?;
-                crate::SchemaManager::check_edge(ontology, edge, &source, &target, false)?;
+                crate::SchemaManager::check_edge(
+                    ontology,
+                    edge,
+                    &source,
+                    &target,
+                    crate::schema::AnchorCheck::New,
+                )?;
                 check_outgoing(&tx, ontology, edge, &source.object_type)?;
             }
             Self::upsert_edge_on(&tx, edge)?;

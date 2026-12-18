@@ -1,5 +1,5 @@
 //! Closed v1 directory. Filenames are constants, never input from a manifest.
-use super::{Identity, Release, Snapshot, Summary};
+use super::{CancellationToken, Identity, Release, Snapshot, Summary};
 use anyhow::{Context, Result, ensure};
 use serde::{Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
@@ -43,10 +43,11 @@ fn line(value: &impl Serialize) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn encode(rows: &[impl Serialize]) -> Result<Vec<u8>> {
+fn encode(rows: &[impl Serialize], cancel: &CancellationToken) -> Result<Vec<u8>> {
     ensure!(rows.len() <= MAX_ROWS, "Too many records");
     let mut data = Vec::new();
     for row in rows {
+        cancel.check_cancelled()?;
         let bytes = line(row)?;
         ensure!(
             data.len() + bytes.len() <= MAX_STREAM,
@@ -57,13 +58,17 @@ fn encode(rows: &[impl Serialize]) -> Result<Vec<u8>> {
     Ok(data)
 }
 
-fn decode<T: DeserializeOwned + Serialize>(bytes: &[u8]) -> Result<Vec<T>> {
+fn decode<T: DeserializeOwned + Serialize>(
+    bytes: &[u8],
+    cancel: &CancellationToken,
+) -> Result<Vec<T>> {
     let mut rows = Vec::new();
     for record in bytes.split_inclusive(|&b| b == b'\n') {
         ensure!(
             rows.len() < MAX_ROWS && record.len() <= MAX_RECORD,
             "Handoff record limit"
         );
+        cancel.check_cancelled()?;
         let row: T = serde_json::from_slice(record)?;
         // Also rejects omitted fields, duplicates, unknowns, invalid numbers
         // and a final record with no terminating LF.
@@ -111,11 +116,16 @@ impl Files {
     }
 }
 
-pub(super) fn write(dir: &Path, release: &Release, graph: &Snapshot) -> Result<Summary> {
+pub(super) fn write(
+    dir: &Path,
+    release: &Release,
+    graph: &Snapshot,
+    cancel: &CancellationToken,
+) -> Result<Summary> {
     let files = Files {
         package: release.render()?,
-        nodes: encode(&graph.nodes)?,
-        edges: encode(&graph.edges)?,
+        nodes: encode(&graph.nodes, cancel)?,
+        edges: encode(&graph.edges, cancel)?,
     };
     let (manifest, summary) = files.manifest(graph)?;
     fs::create_dir(dir.join(ONTOLOGY))?;
@@ -159,7 +169,12 @@ fn read_file(dir: &Path, name: &str, limit: usize) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-pub(super) fn read(dir: &Path, expected: &str) -> Result<(Summary, Snapshot, Vec<u8>)> {
+pub(super) fn read(
+    dir: &Path,
+    expected: &str,
+    cancel: &CancellationToken,
+) -> Result<(Summary, Snapshot, Vec<u8>)> {
+    cancel.check_cancelled()?;
     directory(dir, &[MANIFEST, ONTOLOGY, NODES, EDGES])?;
     let manifest = read_file(dir, MANIFEST, 4096)?;
     ensure!(sha(&manifest) == expected, "Manifest digest mismatch");
@@ -177,8 +192,8 @@ pub(super) fn read(dir: &Path, expected: &str) -> Result<(Summary, Snapshot, Vec
         edges: read_file(dir, EDGES, MAX_STREAM)?,
     };
     let graph = Snapshot {
-        nodes: decode(&files.nodes).context(NODES)?,
-        edges: decode(&files.edges).context(EDGES)?,
+        nodes: decode(&files.nodes, cancel).context(NODES)?,
+        edges: decode(&files.edges, cancel).context(EDGES)?,
     };
     let (canonical, summary) = files.manifest(&graph)?;
     ensure!(

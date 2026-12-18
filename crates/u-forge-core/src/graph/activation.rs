@@ -101,10 +101,21 @@ impl Storage {
                         "Cannot remove schema for retained {}",
                         edge.edge_type.as_str()
                     );
-                    crate::SchemaManager::check_edge(after, edge, source, target, true)?;
+                    crate::SchemaManager::check_edge(
+                        after,
+                        edge,
+                        source,
+                        target,
+                        crate::schema::AnchorCheck::Retained,
+                    )?;
                     after.check_cardinality(edge, &source.object_type, facts.edges.values())?;
                 } else {
-                    after.check_anchor_endpoints(edge, source, target, true)?;
+                    after.check_anchor_endpoints(
+                        edge,
+                        source,
+                        target,
+                        crate::schema::AnchorCheck::Retained,
+                    )?;
                 }
             }
         }

@@ -1,3 +1,4 @@
+use super::AnchorCheck;
 use super::validation::{NormalizationPolicy, PropertyIssue, diagnostics};
 use super::{
     EdgeTypeSchema, EffectiveOntology, ObjectTypeSchema, SchemaDefinition, Selected,
@@ -166,7 +167,13 @@ impl SchemaManager {
         target_object: &ObjectMetadata,
     ) -> Result<ValidationResult> {
         let ontology = self.validation_ontology().await?;
-        Self::validate_edge_type(&ontology, edge, source_object, target_object, false)
+        Self::validate_edge_type(
+            &ontology,
+            edge,
+            source_object,
+            target_object,
+            AnchorCheck::New,
+        )
     }
 
     /// Validate an edge against a specific schema
@@ -191,9 +198,21 @@ impl SchemaManager {
                 && preview.definitions().count() > 1)
         {
             let detached = EffectiveOntology::try_from(schema.clone())?;
-            return Self::validate_edge_type(&detached, edge, source_object, target_object, false);
+            return Self::validate_edge_type(
+                &detached,
+                edge,
+                source_object,
+                target_object,
+                AnchorCheck::New,
+            );
         }
-        Self::validate_edge_type(&preview, edge, source_object, target_object, false)
+        Self::validate_edge_type(
+            &preview,
+            edge,
+            source_object,
+            target_object,
+            AnchorCheck::New,
+        )
     }
 
     fn validate_edge_type(
@@ -201,7 +220,7 @@ impl SchemaManager {
         edge: &Edge,
         source_object: &ObjectMetadata,
         target_object: &ObjectMetadata,
-        retained: bool,
+        check: AnchorCheck<'_>,
     ) -> Result<ValidationResult> {
         let mut result = ValidationResult::valid();
         let edge_type_str = edge.edge_type.as_str();
@@ -227,7 +246,7 @@ impl SchemaManager {
         let edge_schema = selected.definition;
         let endpoint_errors = if edge.is_anchored() || edge_schema.rule.is_some() {
             ontology
-                .check_anchor_endpoints(edge, source_object, target_object, retained)
+                .check_anchor_endpoints(edge, source_object, target_object, check)
                 .err()
                 .map(|error| ("anchor", error.to_string()))
                 .into_iter()
@@ -379,7 +398,7 @@ impl SchemaManager {
         source: &ObjectMetadata,
         target: &ObjectMetadata,
     ) -> Result<()> {
-        Self::check_edge(ontology, edge, source, target, false)
+        Self::check_edge(ontology, edge, source, target, AnchorCheck::New)
     }
 
     /// Existing links can continue to reference retired items.
@@ -390,7 +409,7 @@ impl SchemaManager {
         source: &ObjectMetadata,
         target: &ObjectMetadata,
     ) -> Result<()> {
-        Self::check_edge(ontology, edge, source, target, true)
+        Self::check_edge(ontology, edge, source, target, AnchorCheck::Retained)
     }
 
     pub(crate) fn check_edge(
@@ -398,7 +417,7 @@ impl SchemaManager {
         edge: &Edge,
         source: &ObjectMetadata,
         target: &ObjectMetadata,
-        retained: bool,
+        check: AnchorCheck<'_>,
     ) -> Result<()> {
         if ontology.is_empty() && !edge.is_anchored() {
             return Ok(());
@@ -409,7 +428,7 @@ impl SchemaManager {
                 edge.edge_type.as_str()
             )
         })?;
-        let validation = Self::validate_edge_type(ontology, edge, source, target, retained)?;
+        let validation = Self::validate_edge_type(ontology, edge, source, target, check)?;
         if !validation.valid {
             let messages = validation
                 .errors

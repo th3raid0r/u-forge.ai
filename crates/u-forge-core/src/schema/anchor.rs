@@ -137,6 +137,40 @@ impl ObjectTypeSchema {
     }
 }
 
+/// A bulk read validates every owner first, then resolves references against
+/// this exact snapshot without scanning a collection once per incoming edge.
+#[derive(Default)]
+pub(crate) struct AnchorIndex<'a>(HashSet<(crate::ObjectId, &'a str, &'a str)>);
+
+impl<'a> AnchorIndex<'a> {
+    pub(crate) fn add(
+        &mut self,
+        view: &'a EffectiveOntology,
+        node: &'a ObjectMetadata,
+    ) -> Result<()> {
+        let owner = view.owner(node)?;
+        for (collection, anchor) in &owner.definition.anchors {
+            if let Some(items) = node.properties[collection].as_array() {
+                for item in items {
+                    let key = item[&anchor.key].as_str().context("Missing anchor key")?;
+                    ensure!(
+                        self.0.insert((node.id, collection, key)),
+                        "Duplicate anchor key"
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum AnchorCheck<'a> {
+    New,
+    Retained,
+    Snapshot(&'a AnchorIndex<'a>),
+}
+
 impl EffectiveOntology {
     fn owner<'a>(&'a self, node: &ObjectMetadata) -> Result<super::Selected<'a, ObjectTypeSchema>> {
         self.object(&node.object_type, node.schema_name.as_deref())
@@ -179,7 +213,7 @@ impl EffectiveOntology {
         edge: &Edge,
         source: &ObjectMetadata,
         target: &ObjectMetadata,
-        retained: bool,
+        check: AnchorCheck<'_>,
     ) -> Result<()> {
         let selected = self
             .edge(edge.edge_type.as_str())
@@ -218,12 +252,25 @@ impl EffectiveOntology {
             (target, to, &edge.to_anchor),
         ] {
             if let Some(anchor) = anchor {
+                if let AnchorCheck::Snapshot(index) = check {
+                    ensure!(
+                        index
+                            .0
+                            .contains(&(node.id, &anchor.collection, &anchor.key)),
+                        "Missing anchor {}.{}[{}]",
+                        node.id,
+                        anchor.collection,
+                        anchor.key
+                    );
+                    continue;
+                }
                 let item = self.anchor_item(node, anchor)?;
                 let retired = schema.definition.anchors[&anchor.collection]
                     .retired
                     .as_ref();
                 ensure!(
-                    retained || !retired.is_some_and(|field| item[field] == true),
+                    matches!(check, AnchorCheck::Retained)
+                        || !retired.is_some_and(|field| item[field] == true),
                     "Cannot link to retired anchor {}.{}[{}]",
                     node.id,
                     anchor.collection,

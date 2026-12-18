@@ -53,7 +53,7 @@ fn handoff_restores_retired_history_bindings_times_and_full_keys() -> Result<()>
     let preview = graph.preview_migration(package(), release.identity(), None)?;
     graph.apply_migration(&preview, &cancel)?;
     let facts = history();
-    facts.restore(&graph)?;
+    facts.restore(&graph, &cancel)?;
     let bundle = dir.path().join("world");
     let exported = graph.export_world(&release, &bundle, &cancel)?;
     assert!(graph.export_world(&release, &bundle, &cancel).is_err());
@@ -69,11 +69,76 @@ fn handoff_restores_retired_history_bindings_times_and_full_keys() -> Result<()>
     assert!(import_world(&bundle, &exported.sha256, &target, &cancel).is_err());
     let copy = KnowledgeGraph::with_storage_config(&target)?;
     assert_eq!(world, copy.world_id()?);
-    let readback = Snapshot::capture(&copy, &release)?;
+    let readback = Snapshot::capture(&copy, &release, &cancel)?;
     assert_eq!(facts.nodes, readback.nodes);
     assert_eq!(facts.edges, readback.edges);
     let second = copy.export_world(&release, &dir.path().join("second"), &cancel)?;
     assert_eq!(exported.sha256, second.sha256);
+    Ok(())
+}
+
+#[test]
+fn handoff_one_revision_even_when_an_edit_commits_between_table_reads() -> Result<()> {
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+    let dir = tempfile::tempdir()?;
+    let graph = KnowledgeGraph::new(dir.path())?;
+    let release = release()?;
+    let cancel = CancellationToken::new();
+    let preview = graph.preview_migration(package(), release.identity(), None)?;
+    graph.apply_migration(&preview, &cancel)?;
+    let facts = history();
+    facts.restore(&graph, &cancel)?;
+    let mut writer = Some(rusqlite::Connection::open(dir.path().join("knowledge.db"))?);
+    graph
+        .storage
+        .conn
+        .lock()
+        .authorizer(Some(move |ctx: AuthContext<'_>| {
+            if matches!(
+                ctx.action,
+                AuthAction::Read {
+                    table_name: "edges",
+                    ..
+                }
+            ) && let Some(peer) = writer.take()
+            {
+                peer.execute_batch(
+                    "BEGIN IMMEDIATE; UPDATE nodes SET name='Renamed';
+                UPDATE edges SET weight=0.5; COMMIT;",
+                )
+                .unwrap();
+            }
+            Authorization::Allow
+        }))?;
+    let snapshot = Snapshot::capture(&graph, &release, &cancel)?;
+    assert_eq!(snapshot.nodes, facts.nodes);
+    assert_eq!(snapshot.edges, facts.edges);
+    assert_eq!(graph.get_all_objects()?[0].name, "Renamed");
+    assert_eq!(graph.get_all_edges()?[0].weight, 0.5);
+    Ok(())
+}
+
+#[test]
+fn handoff_cancel_mid_restore_interrupts_anchored_edges() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let graph = KnowledgeGraph::new(dir.path())?;
+    let release = release()?;
+    let cancel = CancellationToken::new();
+    let preview = graph.preview_migration(package(), release.identity(), None)?;
+    graph.apply_migration(&preview, &cancel)?;
+    let interrupt = cancel.clone();
+    graph
+        .storage
+        .conn
+        .lock()
+        .update_hook(Some(move |_, _: &str, table: &str, _| {
+            if table == "edges" {
+                interrupt.cancel();
+            }
+        }))?;
+    assert!(history().restore(&graph, &cancel).is_err());
+    assert!(cancel.is_cancelled());
+    assert!(graph.get_all_edges()?.is_empty());
     Ok(())
 }
 
@@ -87,7 +152,7 @@ fn handoff_rejects_rehashed_invalid_facts_before_publication() -> Result<()> {
         let mut facts = history();
         edit(&mut facts);
         fs::create_dir(&source)?;
-        let summary = wire::write(&source, &release, &facts)?;
+        let summary = wire::write(&source, &release, &facts, &CancellationToken::new())?;
         let error =
             import_world(&source, &summary.sha256, &target, &CancellationToken::new()).unwrap_err();
         assert!(format!("{error:#}").contains(reason), "{error:#}");
@@ -141,7 +206,7 @@ fn handoff_corruption_and_unsupported_features_never_reach_publication() -> Resu
     fs::create_dir(&source)?;
     let release = release()?;
     let facts = history();
-    let summary = wire::write(&source, &release, &facts)?;
+    let summary = wire::write(&source, &release, &facts, &CancellationToken::new())?;
     let target = config(&dir.path().join("copy"));
     let reject = |digest: &str| {
         assert!(import_world(&source, digest, &target, &CancellationToken::new()).is_err());
@@ -191,7 +256,7 @@ fn handoff_rejects_unopenable_final_sqlite_path() -> Result<()> {
     let config = config(&parent.join("c".repeat(200)));
     let bundle = dir.path().join("source");
     fs::create_dir(&bundle)?;
-    let summary = wire::write(&bundle, &release()?, &history())?;
+    let summary = wire::write(&bundle, &release()?, &history(), &CancellationToken::new())?;
     assert!(import_world(&bundle, &summary.sha256, &config, &CancellationToken::new()).is_err());
     assert!(!config.db_path.exists());
     Ok(())

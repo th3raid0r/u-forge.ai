@@ -306,7 +306,14 @@ fn classify(
         if rule.is_some() && identities {
             // Also enforces namespace and exact selectors. Never project raw
             // diagnostics (which can contain authored values) to this caller.
-            SchemaManager::check_edge(view, edge, source, target, true).map_err(|_| {
+            SchemaManager::check_edge(
+                view,
+                edge,
+                source,
+                target,
+                crate::schema::AnchorCheck::Retained,
+            )
+            .map_err(|_| {
                 anyhow::anyhow!("Invalid relationship for viewpoint; inspect the GM graph")
             })?;
             if let Some(d) = rule.and_then(|r| r.disclosure.as_ref())
