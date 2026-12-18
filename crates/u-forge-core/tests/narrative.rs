@@ -107,6 +107,53 @@ fn fresh_source_matches_loose_and_defines_identity() -> Result<()> {
 }
 
 #[test]
+fn desktop_import_keeps_the_icon_not_a_package_installation() -> Result<()> {
+    let files = TempDir::new()?;
+    let name = "sine-nomine.v1.ontology.json";
+    let package = files.path().join(name);
+    fs::copy(proposal().join("../package").join(name), &package)?;
+    let load = || SchemaIngestion::load_import_directory(files.path());
+    let schema = load()?;
+    assert_eq!(schema.object_types.len(), 8);
+    assert!(schema.metadata.is_empty());
+    let bust = schema.object_types["actor"].canvas_icon().unwrap();
+    assert_ne!(bust, schema.object_types["place"].canvas_icon().unwrap());
+    let sibling = files.path().join("other.json");
+    fs::write(&sibling, "{}")?;
+    assert!(load().is_err());
+    fs::remove_file(sibling)?;
+    let bytes = fs::read_to_string(&package)?;
+    fs::write(&package, bytes.replace("\"bust\"", "\"other\""))?;
+    assert!(load().is_err());
+    drop(files);
+
+    let dir = TempDir::new()?;
+    {
+        let graph = KnowledgeGraph::new(dir.path())?;
+        let preview = graph.preview_imported_schemas(schema)?;
+        graph.activate_schemas(&preview, &CancellationToken::new())?;
+    }
+    let graph = KnowledgeGraph::new(dir.path())?;
+    let icon = || {
+        graph
+            .ontology()
+            .object("actor", None)
+            .unwrap()
+            .definition
+            .canvas_icon()
+    };
+    assert_eq!(icon(), Some(bust));
+    let loose = SchemaIngestion::load_import_directory(proposal())?;
+    let preview = graph.preview_imported_schemas(loose)?;
+    let previous = graph.activate_schemas(&preview, &CancellationToken::new())?;
+    assert_eq!(icon(), None);
+    let restore = graph.preview_previous_schemas(&previous)?;
+    graph.activate_schemas(&restore, &CancellationToken::new())?;
+    assert!(icon().is_some());
+    Ok(())
+}
+
+#[test]
 fn conflicting_mixed_or_dangling_rules_fail_load() -> Result<()> {
     let c = candidate()?;
     for (key, value) in [

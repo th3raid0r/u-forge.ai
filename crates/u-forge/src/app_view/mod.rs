@@ -1914,11 +1914,7 @@ impl AppView {
             return;
         };
 
-        let preview = u_forge_core::SchemaIngestion::load_schemas_from_directory(
-            &request.schema_dir,
-            "imported_schemas",
-            "1.0.0",
-        )
+        let preview = u_forge_core::SchemaIngestion::load_import_directory(&request.schema_dir)
         .and_then(|definition| self.state.graph.preview_imported_schemas(definition))
         .and_then(|preview| {
             anyhow::ensure!(
@@ -2129,12 +2125,10 @@ impl AppView {
                 Some(PathPickerKind::SchemaDir) => {
                     this.path_picker = None;
                     this._path_picker_subs.clear();
-                    let preview = u_forge_core::SchemaIngestion::load_schemas_from_directory(
-                        &path,
-                        "imported_schemas",
-                        "1.0.0",
-                    )
-                    .and_then(|definition| this.state.graph.preview_imported_schemas(definition));
+                    let preview = u_forge_core::SchemaIngestion::load_import_directory(&path)
+                        .and_then(|definition| {
+                            this.state.graph.preview_imported_schemas(definition)
+                        });
                     this.review_schemas(
                         preview,
                         "Review schema import",

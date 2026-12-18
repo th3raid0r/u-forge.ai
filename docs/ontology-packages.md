@@ -182,6 +182,15 @@ make test-ci WORKSPACE_TESTS='cargo test --locked --offline -p u-forge-core --te
 
 ## Type icons
 
+Desktop **Create your world** and **File → Import Schema** can take a
+directory whose only JSON file is a canonical `<id>.v1.ontology.json` with
+`initial` origin. This imports a **snapshot**, not a migration or a package
+installation. The normal schema preview and fact checks apply. The desktop
+copies each bound polygon into its object type's `u-forge.canvas.icon`
+metadata so reopening doesn't need the original directory. It doesn't set
+the installed-package marker or choose a version from a history. Keep the
+source package for versioned scratch work. The loose loader is unchanged.
+
 `assets.icons` maps internal object labels to keys in the same release's
 `assets.polygons`. Both maps are required and can be empty. For example:
 

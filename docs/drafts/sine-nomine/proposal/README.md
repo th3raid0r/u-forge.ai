@@ -21,6 +21,10 @@ The crate and book use cutouts rather than retraced strokes. The SVG is only
 a preview; the [package](../../../ontology-packages.md#type-icons) stores
 closed polygons. The loose `schemas/` directory has no icons.
 
+In the desktop, point **Create your world** or **File → Import Schema** at
+[`package/`](package/) rather than `schemas/` for icons. This imports a
+snapshot of the rules and artwork, not package ancestry.
+
 For a [scratch world](../../../scratch-authoring.md#using-a-selected-ruleset)
 use a **new** destination. Don't mix this candidate with earlier playtest
 packages: even the old `sine-nomine` v1 has a different digest.

@@ -187,7 +187,9 @@ non-default persisted schema before enabling data import.
 
 The desktop app does not auto-import `defaults/schemas` on startup. **File →
 Import Schema…** loads the selected directory into the `imported_schemas`
-namespace. For replacement use `SchemaIngestion::load_schemas_from_directory`,
+namespace. Desktop setup and replacement use
+`SchemaIngestion::load_import_directory` (loose files or the
+[standalone initial package](../docs/ontology-packages.md#type-icons)),
 `KnowledgeGraph::preview_imported_schemas` and, only on explicit approval,
 `activate_schemas`. Incompatible facts block activation. Never delete the
 placeholder as a separate step. See the [revision and return contract](../ARCHITECTURE.md#schema-system-srcschema).
