@@ -1,4 +1,5 @@
 use super::*;
+mod directed;
 mod items;
 use crate::ui::theme::UiTheme;
 use gpui::{Modifiers, TestAppContext, VisualTestContext};
