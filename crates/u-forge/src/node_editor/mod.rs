@@ -775,6 +775,15 @@ fn persist_editor_values(
                 "Relationship {number}: select this item as source or target"
             ));
         } else if row.original_key.as_ref() != Some(&key) {
+            if original
+                .and_then(|edges| edges.get(&key))
+                .is_some_and(|edge| !edge.metadata.is_empty())
+            {
+                problems.push(format!(
+                    "Relationship {number}: cannot overwrite a relationship with saved fields"
+                ));
+                continue;
+            }
             let edge = match &row.original_key {
                 Some(source) => Edge {
                     from: key.from,

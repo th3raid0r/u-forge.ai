@@ -33,7 +33,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use tracing::{error, info, warn};
 
 #[derive(Debug, Serialize, Deserialize)]
-#[serde(tag = "entitytype")]
+#[serde(tag = "entitytype", deny_unknown_fields)]
 pub enum JsonEntry {
     #[serde(rename = "node")]
     Node {
@@ -1724,6 +1724,24 @@ mod tests {
                 .with_target_types(vec!["location".to_string()]),
         );
         graph.get_schema_manager().save_schema(&schema).unwrap();
+    }
+
+    #[test]
+    fn triple_import_cannot_erase_payload_or_partially_commit() -> Result<()> {
+        let (_temp, graph) = create_test_graph();
+        let a = graph.add_object(ObjectMetadata::new("actor".into(), "A".into()))?;
+        let b = graph.add_object(ObjectMetadata::new("actor".into(), "B".into()))?;
+        let original =
+            Edge::new(a, b, EdgeType::new("calls")).with_metadata("role".into(), "miller".into());
+        graph.import_edges(vec![original.clone()])?;
+        let batch = vec![
+            Edge::new(b, a, EdgeType::new("calls")),
+            Edge::new(a, b, EdgeType::new("calls")),
+        ];
+        assert!(graph.import_edges(batch).is_err());
+        assert_eq!(graph.get_all_edges()?, [original]);
+        assert!(serde_json::from_value::<JsonEntry>(json!({"entitytype":"edge","from":"A","to":"B","edgeType":"calls","metadata":{"role":"miller"}})).is_err());
+        Ok(())
     }
 
     #[test]

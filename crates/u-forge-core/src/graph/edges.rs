@@ -48,6 +48,20 @@ impl KnowledgeGraph {
             self.schema_manager
                 .validate_edge_strict(&ontology, edge, &source, &target)?;
             check_outgoing(&tx, &ontology, edge, &source.object_type)?;
+            // Triple-only callers (including JSONL) cannot express a reviewed
+            // deletion of existing fields. Use a revision-checked edit for that.
+            if edge.metadata.is_empty() && !edge.is_anchored() {
+                let occupied: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM edges WHERE source_id=?1 AND target_id=?2 AND edge_type=?3
+                    AND source_collection='' AND target_collection='' AND metadata <> '{}')",
+                    params![edge.from.to_string(), edge.to.to_string(), edge.edge_type.as_str()],
+                    |row| row.get(0),
+                )?;
+                anyhow::ensure!(
+                    !occupied,
+                    "Cannot replace saved relationship metadata without an explicit edit"
+                );
+            }
             KnowledgeGraphStorage::upsert_edge_on(&tx, edge)?;
         }
         tx.commit().context("Failed to commit validated edges")

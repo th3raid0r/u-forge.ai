@@ -1003,7 +1003,11 @@ fn name_only_save_preserves_exact_relationship(cx: &mut TestAppContext) {
     };
     let (id, other) = (add("Store"), add("Cache"));
     graph
-        .connect_objects_weighted_str(id, other, " calls ", 0.75)
+        .apply_mutation(u_forge_core::GraphMutation::UpsertEdge(
+            Edge::new(id, other, u_forge_core::EdgeType::new(" calls "))
+                .with_weight(0.75)
+                .with_metadata("role".into(), "miller".into()),
+        ))
         .unwrap();
     let before = graph.get_relationships(id).unwrap();
     let (panel, cx) = open_panel(graph.clone(), id, cx);
