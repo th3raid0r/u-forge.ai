@@ -1,3 +1,4 @@
+mod directed;
 #[cfg(test)]
 mod dirty_tests;
 pub(crate) mod field_spec;
@@ -248,7 +249,9 @@ impl NodeEditorPanel {
             .original()
             .into_iter()
             .flat_map(|snapshot| snapshot.edges().values())
-            .filter(|edge| !edge.is_anchored())
+            .filter(|edge| {
+                !edge.is_anchored() && !directed::exact(&new_tab.baseline, edge.edge_type.as_str())
+            })
             .collect();
         db_edges.sort_by_key(|edge| edge.created_at);
 
@@ -342,6 +345,7 @@ impl NodeEditorPanel {
             return;
         }
         self.active_tab = Some(index);
+        self.tabs[index].relationship_notice = None;
         self.tab_context_menu = None;
         self.array_add_field = None;
         self.reveal_active_tab();
@@ -425,6 +429,7 @@ impl NodeEditorPanel {
                 .original()
                 .is_some_and(|old| old.edges() == current.edges())
             {
+                tab.peer_edges = None;
                 continue;
             }
             let names = {
@@ -502,6 +507,17 @@ impl NodeEditorPanel {
             if !tab.dirty || target.is_some_and(|target| target != index) {
                 continue;
             }
+            if tab.relationship.is_some() {
+                let failure = EditorSaveFailure {
+                    node_id: tab.node_id,
+                    node_name: tab.name.clone(),
+                    stage: EditorSaveFailureStage::SchemaValidation,
+                    message: "Stage or cancel the open relationship before saving".into(),
+                };
+                tab.save_error = Some(failure.message.clone());
+                result.failures.push(failure);
+                continue;
+            }
             match persist_editor_values(
                 &self.graph,
                 &tab.baseline,
@@ -536,13 +552,15 @@ impl NodeEditorPanel {
         // Another pinned tab can be selected before the subscriber publishes.
         let patches = self
             .tabs
-            .iter()
-            .filter(|tab| !tab.dirty && affected.contains(&tab.node_id))
+            .iter_mut()
+            .filter(|tab| affected.contains(&tab.node_id))
             .filter_map(|tab| {
-                self.graph
-                    .begin_patch(tab.node_id)
-                    .ok()
-                    .map(|edit| (tab.node_id, edit))
+                let edit = self.graph.begin_patch(tab.node_id).ok()?;
+                if tab.dirty {
+                    tab.peer_edges = edit.original().map(|snapshot| snapshot.edges().clone());
+                    return None;
+                }
+                Some((tab.node_id, edit))
             })
             .collect();
         self.refresh_clean_edges(patches, cx);
@@ -770,7 +788,11 @@ fn persist_editor_values(
             ));
             continue;
         };
-        if !seen.insert(key.clone()) {
+        if directed::exact(baseline, key.edge_type.as_str()) {
+            problems.push(format!(
+                "Relationship {number}: use the directed relationship panel for this type"
+            ));
+        } else if !seen.insert(key.clone()) {
             problems.push(format!(
                 "Relationship {number}: change or remove the duplicate row"
             ));
@@ -807,7 +829,11 @@ fn persist_editor_values(
         edit.edges.extend(
             edges
                 .keys()
-                .filter(|key| !key.is_anchored() && !seen.contains(*key))
+                .filter(|key| {
+                    !key.is_anchored()
+                        && !directed::exact(baseline, key.edge_type.as_str())
+                        && !seen.contains(*key)
+                })
                 .cloned()
                 .map(EdgeEdit::Remove),
         );
