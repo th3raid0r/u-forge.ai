@@ -1,6 +1,7 @@
 //! Development host only. Keep Kit's hidden Session API at this boundary.
 mod smoke;
 mod streaming;
+mod viewpoint;
 
 use std::{
     env,
@@ -51,6 +52,10 @@ fn main() -> Result<()> {
         .env("TMPDIR", home.path())
         .current_dir(&artifacts);
     match env::args().nth(1).as_deref() {
+        Some("--viewpoint") => {
+            let status = child.arg("--viewpoint").status()?;
+            ensure!(status.success(), "Viewpoint driver exited with {status}");
+        }
         Some("--smoke") => smoke::run(child, &artifacts)?,
         Some("--streaming-chat") => {
             child.arg("--streaming-chat");
@@ -70,11 +75,15 @@ fn main() -> Result<()> {
 }
 
 fn workspace(
-    saved_chat: bool,
+    scenario: Option<&str>,
 ) -> Result<(HeadlessAppContext, AnyWindowHandle, gpui::Entity<AppView>)> {
     let config = Arc::new(AppConfig::load_user(&packaged_defaults_dir()?)?);
-    let prepared = prepare_app(&config, &StartupTimeline::default())?;
-    if saved_chat {
+    let mut prepared = prepare_app(&config, &StartupTimeline::default())?;
+    if scenario == Some("--viewpoint") {
+        viewpoint::seed(&prepared.graph)?;
+        prepared.snapshot = u_forge_graph_view::build_snapshot(&prepared.graph)?;
+    }
+    if scenario == Some("--saved-chat") {
         GraphOnlyDriver::seed_encounter(&config.storage.db_path)?;
     }
     let runtime = Arc::new(tokio::runtime::Runtime::new()?);
@@ -128,7 +137,7 @@ fn workspace(
 }
 
 fn drive(scenario: Option<&str>) -> Result<()> {
-    let (mut cx, window, view) = workspace(scenario == Some("--saved-chat"))?;
+    let (mut cx, window, view) = workspace(scenario)?;
     let mut stream = streaming::Stream::default();
     let mut session = Session::new();
     session.add_window(window);

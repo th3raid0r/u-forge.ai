@@ -1,5 +1,8 @@
 mod scene;
 mod viewpoint;
+#[cfg(test)]
+#[path = "ui_driver/viewpoint.rs"]
+mod viewpoint_fixture;
 use u_forge_core::graph::viewpoint::Availability;
 
 use std::{cell::Cell, rc::Rc, sync::Arc};
@@ -58,6 +61,7 @@ impl GraphCanvas {
         // When the selection model changes, repaint and pan to the new selection
         // (unless the change originated from a canvas click — suppress_pan flag).
         let sel_sub = cx.observe(&selection, |this: &mut GraphCanvas, sel, cx| {
+            this.lens.reasons = Default::default();
             if this.suppress_pan {
                 this.suppress_pan = false;
             } else if let Some(id) = sel.read(cx).selected_node_id
@@ -358,6 +362,17 @@ impl Render for GraphCanvas {
                                 for edge in lines {
                                     builder.move_to(at(edge.from));
                                     builder.line_to(at(edge.to));
+                                    if edge.item {
+                                        let center = edge.from.lerp(edge.to, 0.35);
+                                        let x = Vec2::X * 4.;
+                                        let y = Vec2::Y * 4.;
+                                        builder.move_to(at(center - x));
+                                        for corner in
+                                            [center - y, center + x, center + y, center - x]
+                                        {
+                                            builder.line_to(at(corner));
+                                        }
+                                    }
                                     if edge.emphasis == Availability::Unavailable {
                                         let mid = (edge.from + edge.to) * 0.5;
                                         let tick =

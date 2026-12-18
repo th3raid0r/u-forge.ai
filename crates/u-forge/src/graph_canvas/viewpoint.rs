@@ -1,8 +1,11 @@
 //! The pin belongs to this canvas, not to SelectionModel or Details.
+#[cfg(test)]
+mod tests;
 use super::*;
 use gpui::component::{
     Sizable,
     button::{Button, ButtonVariants},
+    scroll::ScrollableElement,
 };
 use u_forge_core::graph::viewpoint::{Basis, Cue};
 use u_forge_graph_view::viewpoint::Viewpoint;
@@ -15,6 +18,8 @@ pub(super) struct Lens {
     choosing: bool,
     inspecting: bool,
     failed: bool,
+    choices: gpui::ScrollHandle,
+    pub(super) reasons: gpui::ScrollHandle,
 }
 
 impl GraphCanvas {
@@ -39,6 +44,7 @@ impl GraphCanvas {
 
     fn pin(&mut self, id: ObjectId, cx: &mut Context<Self>) {
         let graph = self.graph.clone();
+        self.lens.reasons = Default::default();
         self.lens.pin = Some(id);
         self.lens.failed = false;
         self.lens.view = None;
@@ -92,6 +98,25 @@ impl GraphCanvas {
             .max_h(gpui::relative(0.94))
             .flex()
             .flex_col()
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+                let handle = if this.lens.choosing {
+                    &this.lens.choices
+                } else if this.lens.inspecting {
+                    &this.lens.reasons
+                } else {
+                    return;
+                };
+                let height = handle.bounds().size.height;
+                let delta = match event.keystroke.key.as_str() {
+                    "pageup" => height,
+                    "pagedown" => -height,
+                    _ => return,
+                };
+                let y = (handle.offset().y + delta).clamp(-handle.max_offset().y, px(0.));
+                handle.set_offset(point(px(0.), y));
+                cx.stop_propagation();
+                cx.notify();
+            }))
             .occlude()
             .rounded_md()
             .bg(rgba(0x11111bf5))
@@ -99,9 +124,9 @@ impl GraphCanvas {
             .text_xs()
             .p_1()
             .gap_1();
-        let mut bar = div().flex().flex_wrap().items_center().gap_1();
+        let mut bar = div().flex().flex_none().flex_wrap().items_center().gap_1();
         if let Some(node) = pinned {
-            panel = panel.child(div().truncate().child(format!(
+            panel = panel.child(div().flex_none().truncate().child(format!(
                 "Viewpoint · {} · {:.8}",
                 node.name,
                 node.id.to_string()
@@ -151,6 +176,9 @@ impl GraphCanvas {
             );
         }
         panel = panel.child(bar);
+        if !snap.item_links.is_empty() && !self.lens.choosing && !self.lens.inspecting {
+            panel = panel.child("◇ Item link");
+        }
         if self.lens.choosing {
             let mut actors = snap.nodes.iter().filter(|n| actor(n)).collect::<Vec<_>>();
             actors.sort_by_cached_key(|n| (n.name.to_lowercase(), n.id.to_string()));
@@ -189,7 +217,11 @@ impl GraphCanvas {
                         .child(div().child(id.to_string())),
                 );
             }
-            return panel.child(choices);
+            return panel.child(
+                choices
+                    .track_scroll(&self.lens.choices)
+                    .vertical_scrollbar(&self.lens.choices),
+            );
         }
         if self.lens.failed {
             return panel
@@ -197,10 +229,12 @@ impl GraphCanvas {
                 .child("Cannot apply viewpoint. Check name visibility and relationship rules.");
         }
         if let Some(view) = &self.lens.view {
-            panel = panel
-                .child("Bar: connected · Plain: public")
-                .child("Grey: outside viewpoint");
             if self.lens.inspecting {
+                panel = panel.child(
+                    div()
+                        .flex_none()
+                        .child("+ Connected  · Public  – Unavailable"),
+                );
                 let subject = selected.unwrap_or(view.id);
                 let mut list = div()
                     .id(SharedString::from(format!("why-{}-{subject}", view.id)))
@@ -220,7 +254,16 @@ impl GraphCanvas {
                             .child(div().pl_2().child(content)),
                     );
                 }
-                panel = panel.w(px(330.)).child(list);
+                panel = panel.w(px(330.)).max_w(gpui::relative(0.47)).child(
+                    list.pr_2()
+                        .track_scroll(&self.lens.reasons)
+                        .vertical_scrollbar(&self.lens.reasons),
+                );
+            } else {
+                panel = panel
+                    .child("Cap / bold: connected")
+                    .child("Plain: public context")
+                    .child("Grey / crossed: unavailable");
             }
         } else if pinned.is_some() {
             panel = panel.child("Reading viewpoint…");
@@ -249,7 +292,8 @@ fn explain(view: &Viewpoint, subject: ObjectId) -> Vec<(Cue, String)> {
     let mut rows = vec![(node.cue.identity, node.object.name.clone())];
     for key in &node.incident {
         let link = &view.links[key];
-        let endpoint = |id| format!("{} ({id})", view.nodes[&id].object.name);
+        let endpoint =
+            |id: ObjectId| format!("{} ({:.8})", view.nodes[&id].object.name, id.to_string());
         if let (Some(cue), Some(speech)) = (link.cue.speech, &link.speech) {
             rows.push((
                 cue,
@@ -266,17 +310,39 @@ fn explain(view: &Viewpoint, subject: ObjectId) -> Vec<(Cue, String)> {
             .edge
             .display_line(&endpoint(key.from), &endpoint(key.to));
         for (k, v) in &link.edge.metadata {
-            text.push_str(&format!(" · {k}: {v}"));
+            if !link.speech_fields.contains(k) {
+                text.push_str(&format!(" · {k}: {v}"));
+            }
         }
         rows.push((link.cue.row, text));
     }
     for (key, &cue) in &node.cue.properties {
         let value = &node.object.properties[key];
         if let Some(items) = value.as_array().filter(|items| !items.is_empty()) {
-            rows.extend(items.iter().map(|item| (cue, format!("{key}: {item}"))));
+            rows.extend(
+                items
+                    .iter()
+                    .map(|item| (cue, format!("{key}: {}", readable(item)))),
+            );
         } else {
-            rows.push((cue, format!("{key}: {value}")));
+            rows.push((cue, format!("{key}: {}", readable(value))));
         }
     }
     rows
+}
+
+fn readable(value: &serde_json::Value) -> String {
+    use serde_json::Value;
+    match value {
+        Value::String(s) => s.clone(),
+        Value::Object(fields) if !fields.is_empty() => fields
+            .iter()
+            .map(|(name, v)| format!("{name}: {}", readable(v)))
+            .collect::<Vec<_>>()
+            .join(" · "),
+        Value::Array(items) if !items.is_empty() => {
+            items.iter().map(readable).collect::<Vec<_>>().join("; ")
+        }
+        _ => value.to_string(),
+    }
 }

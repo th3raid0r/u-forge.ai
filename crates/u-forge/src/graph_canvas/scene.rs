@@ -22,6 +22,7 @@ pub(super) struct NodeCmd {
 pub(super) struct LineCmd {
     pub(super) from: Vec2,
     pub(super) to: Vec2,
+    pub(super) item: bool,
     pub(super) emphasis: Availability,
 }
 
@@ -81,10 +82,15 @@ pub(super) fn prepare_scene(
 
     // Edges first (drawn behind nodes)
     if lod != LodLevel::Dot {
-        let mut line = |source: usize, target: usize, emphasis| {
+        let mut line = |source: usize, target: usize, emphasis, item| {
             let from = viewport.world_to_screen(snapshot.nodes[source].position);
             let to = viewport.world_to_screen(snapshot.nodes[target].position);
-            out.edges.push(LineCmd { from, to, emphasis });
+            out.edges.push(LineCmd {
+                from,
+                to,
+                emphasis,
+                item,
+            });
         };
         if let Some(view) = lens {
             // Draw the strongest coincident stroke last. Inspection retains
@@ -95,14 +101,26 @@ pub(super) fn prepare_scene(
                     snapshot.id_to_idx.get(&key.to),
                 ) && (visible_set[from] || visible_set[to])
                 {
-                    line(from, to, link.cue.row.availability);
+                    line(from, to, link.cue.row.availability, key.is_anchored());
                 }
             }
             out.edges.sort_unstable_by_key(|e| e.emphasis);
         } else {
             for idx in snapshot.edges_in_viewport(&visible_set) {
                 let edge = &snapshot.edges[idx];
-                line(edge.source_idx, edge.target_idx, Availability::Background);
+                line(
+                    edge.source_idx,
+                    edge.target_idx,
+                    Availability::Background,
+                    false,
+                );
+            }
+            for key in &snapshot.item_links {
+                let from = snapshot.id_to_idx[&key.from];
+                let to = snapshot.id_to_idx[&key.to];
+                if visible_set[from] || visible_set[to] {
+                    line(from, to, Availability::Background, true);
+                }
             }
         }
     }

@@ -25,6 +25,8 @@ pub struct Link {
     pub cue: EdgeCue,
     /// Only the attributed content, never the selector or other payload.
     pub speech: Option<Speech>,
+    /// Do not present the attributed content twice with conflicting cues.
+    pub speech_fields: Vec<String>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -59,12 +61,15 @@ impl Viewpoint {
         for edge in rows.edges {
             let key = EdgeKey::from(&edge);
             let cue = cues.edges.remove(&key).expect("classified canvas link");
+            let mut speech_fields = Vec::new();
             let speech = cue.speech.map(|_| {
                 let disclosure = ontology
                     .edge(edge.edge_type.as_str())
                     .and_then(|s| s.definition.rule.as_ref())
                     .and_then(|r| r.disclosure.as_ref())
                     .expect("classified disclosure rule");
+                speech_fields.push(disclosure.message.clone());
+                speech_fields.extend(disclosure.when.clone());
                 Speech {
                     message: edge.metadata[&disclosure.message].clone(),
                     when: disclosure
@@ -82,7 +87,15 @@ impl Viewpoint {
             if edge.to != edge.from {
                 nodes.get_mut(&edge.to).unwrap().incident.push(key.clone());
             }
-            links.insert(key, Link { edge, cue, speech });
+            links.insert(
+                key,
+                Link {
+                    edge,
+                    cue,
+                    speech,
+                    speech_fields,
+                },
+            );
         }
         Ok(Self { id, nodes, links })
     }
