@@ -2,7 +2,7 @@ use super::*;
 use u_forge_core::schema::package::{Identity, load_chain};
 
 impl Client {
-    fn edit(&mut self, draft: &mut Value, change: Value) {
+    pub(super) fn edit(&mut self, draft: &mut Value, change: Value) {
         *draft = self.ok("edit_draft", json!({"draft":draft,"change":change}))["draft"].clone();
     }
 }
