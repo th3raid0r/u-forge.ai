@@ -73,8 +73,16 @@ fn transfer_client(root: &Path, directory: &Path, importing: bool) -> Client {
 #[test]
 fn shipped_example_opens_in_a_new_workspace() -> Result<()> {
     let tmp = tempdir()?;
-    let root = tmp.path().join("fresh");
-    let mut client = transfer_client(&root, Path::new("../../examples/eel-gate"), true);
+    // A host path is literal, even if SQLite would treat it as a URI.
+    let mut command = Command::new(BIN);
+    let sibling = tmp.path().join("copy");
+    fs::create_dir(&sibling)?;
+    command
+        .env_clear()
+        .current_dir(tmp.path())
+        .args(["--create-workspace", "file:copy", "--import-world"])
+        .arg(Path::new("../../examples/eel-gate").canonicalize()?);
+    let mut client = Client::spawn(command, false);
     let args = json!({"sha256":"a1e6c81f5c83bdad421e9d6d325ffdf6a99127cc7631e2750d26e2d7405518ad"});
     client.ok("import_world", args.clone());
     client.reject("import_world", args, "already_created");
@@ -101,6 +109,8 @@ fn shipped_example_opens_in_a_new_workspace() -> Result<()> {
     .map(|(key, n)| (key, json!(Uuid::from_u128(0x4000_8000_0000_0000_0000 + n))))
     .collect();
     Facts::read(&mut client, &ids).check(true);
+    assert!(tmp.path().join("file:copy/knowledge.db").is_file());
+    assert_eq!(sibling.read_dir()?.count(), 0);
     client.finish();
     Ok(())
 }

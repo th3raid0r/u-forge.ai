@@ -142,6 +142,15 @@ impl KnowledgeGraph {
     }
 }
 
+/// Everything a host needs to bind the world without fallible post-rename I/O.
+#[derive(Debug)]
+pub struct ImportedWorld {
+    pub summary: Summary,
+    pub path: std::path::PathBuf,
+    pub world_id: uuid::Uuid,
+    pub revision_digest: [u8; 32],
+}
+
 /// Validate an independently pinned handoff and publish a new workspace.
 /// The returned ID belongs to the destination, never the source.
 pub fn import_world(
@@ -149,7 +158,7 @@ pub fn import_world(
     sha256: &str,
     storage: &StorageConfig,
     cancel: &CancellationToken,
-) -> Result<(Summary, uuid::Uuid)> {
+) -> Result<ImportedWorld> {
     let parent = storage
         .db_path
         .parent()
@@ -159,12 +168,25 @@ pub fn import_world(
     } else {
         parent
     };
+    let parent = parent.canonicalize()?;
+    let destination = parent.join(
+        storage
+            .db_path
+            .file_name()
+            .context("Expected a new workspace")?,
+    );
+    // The bundled Unix SQLite VFS caps full pathnames at 512 bytes.
+    // Reserve room for the journal, not just the much shorter staging name.
     ensure!(
-        !parent.canonicalize()?.starts_with(source.canonicalize()?),
+        destination.join("knowledge.db-journal").as_os_str().len() < 512,
+        "Workspace path too long for SQLite"
+    );
+    ensure!(
+        !parent.starts_with(source.canonicalize()?),
         "Destination inside handoff"
     );
     let (summary, snapshot, package) = wire::read(source, sha256)?;
-    publish(&storage.db_path, cancel, |dir| {
+    publish(&destination, cancel, |dir| {
         let packages = dir.join(PACKAGES);
         fs::create_dir(&packages)?;
         fs::write(packages.join(wire::PACKAGE_FILE), package)?;
@@ -191,7 +213,16 @@ pub fn import_world(
             "World readback mismatch"
         );
         fs::write(dir.join(MARKER), id.to_string())?;
-        Ok((summary, id))
+        ensure!(
+            id == reopened.world_id()?,
+            "World identity changed on reopen"
+        );
+        Ok(ImportedWorld {
+            summary,
+            path: destination.clone(),
+            world_id: id,
+            revision_digest: reopened.ontology().revision_digest()?,
+        })
     })
 }
 
@@ -205,12 +236,19 @@ fn publish<T>(
         destination.file_name().is_some() && !destination.try_exists()?,
         "Destination exists or is invalid"
     );
-    let stage = tempfile::Builder::new()
-        .prefix(".handoff-")
-        .tempdir_in(parent)?;
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(".handoff-");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(fs::Permissions::from_mode(0o700));
+    }
+    let stage = builder.tempdir_in(parent)?;
     let result = build(stage.path())?;
     let _permit = cancel.publication_permit()?;
     rename_new(stage.path(), destination)?;
+    // Disarm cleanup: a different directory could now occupy the old path.
+    let _ = stage.keep();
     Ok(result)
 }
 

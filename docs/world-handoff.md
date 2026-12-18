@@ -104,7 +104,9 @@ own canonical pretty encoding. No volatile envelope fields or source token.
   bytes, duplicate keys or identities, missing LF, bad digests or counts.
   Validate bindings, facts, metadata and both endpoints against installed
   rules before accepting the staged world.
-- Build privately beside the destination. For import, close and reopen SQLite
+- Build beside the destination in an owner-only directory (0700).
+  Keep the absolute workspace path short enough for SQLite (under 512 bytes
+  including `/knowledge.db-journal`). For import, close and reopen SQLite
   and compare every typed node and edge. Publish once by Linux no-replace
   rename under the cancellation permit. Fail closed without that primitive.
   Existing paths (even empty directories) are never replaced. A process crash

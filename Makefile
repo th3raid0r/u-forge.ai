@@ -201,7 +201,8 @@ compare-handoff:
 	$(CI_OFFLINE_ENV) $(CARGO) run --quiet --locked -p u-forge-core --example handoff_comparison
 
 test-handoff:
-	$(call run_silent,world handoff,$(CI_OFFLINE_ENV) $(CARGO) test --locked -p u-forge-core -p u-forge-author handoff)
+	$(call run_tests,world handoff,$(CI_OFFLINE_ENV) $(CARGO) test --locked -p u-forge-core --lib graph::handoff::)
+	$(call run_tests,MCP handoff,$(CI_OFFLINE_ENV) $(CARGO) test --locked -p u-forge-author --test stdio handoff::)
 
 .PHONY: graph-checkpoint test-graph-checkpoint
 # Export literal paths: recursive Make expansion would turn Campaign$2 into Campaign.

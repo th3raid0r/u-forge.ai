@@ -98,6 +98,10 @@ fn chain_path(root: &Path, id: &Identity) -> Result<PathBuf> {
     Ok(path)
 }
 
+fn revision(world: &str, digest: [u8; 32]) -> String {
+    format!("{world}:{}", hex::encode(digest))
+}
+
 impl Workspace {
     /// Require exclusive creation, even for an existing empty directory. Publish
     /// the scratch marker last: a partial setup cannot be reopened as a world.
@@ -197,7 +201,12 @@ impl Workspace {
             );
         }
         let world = fs::read_to_string(root.join(MARKER))?;
-        let graph = KnowledgeGraph::with_storage_config(storage)?;
+        // Never let SQLite reinterpret a relative host path like file:copy
+        // as a URI and open a different workspace before the ID check.
+        let graph = KnowledgeGraph::with_storage_config(&StorageConfig {
+            db_path: root.canonicalize()?,
+            ..storage.clone()
+        })?;
         ensure!(
             graph.world_id()?.to_string() == world,
             "Scratch world ID mismatch"
@@ -225,11 +234,7 @@ impl Workspace {
     }
 
     fn revision(&self, ontology: &EffectiveOntology) -> Result<String> {
-        Ok(format!(
-            "{}:{}",
-            self.world,
-            hex::encode(ontology.revision_digest()?)
-        ))
+        Ok(revision(&self.world, ontology.revision_digest()?))
     }
 
     pub fn status(&self) -> Result<Status<'_>> {

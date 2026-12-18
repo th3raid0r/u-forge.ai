@@ -60,7 +60,11 @@ fn handoff_restores_retired_history_bindings_times_and_full_keys() -> Result<()>
     let target = config(&dir.path().join("copy"));
     assert!(import_world(&bundle, "wrong", &target, &cancel).is_err());
     assert!(!target.db_path.exists());
-    let (_, world) = import_world(&bundle, &exported.sha256, &target, &cancel)?;
+    let world = import_world(&bundle, &exported.sha256, &target, &cancel)?.world_id;
+    use std::os::unix::fs::PermissionsExt;
+    for path in [&bundle, &target.db_path] {
+        assert_eq!(path.metadata()?.permissions().mode() & 0o077, 0);
+    }
     assert_ne!(world, graph.world_id()?);
     assert!(import_world(&bundle, &exported.sha256, &target, &cancel).is_err());
     let copy = KnowledgeGraph::with_storage_config(&target)?;
@@ -130,11 +134,80 @@ fn handoff_rejects_rehashed_invalid_facts_before_publication() -> Result<()> {
 }
 
 #[test]
+fn handoff_corruption_and_unsupported_features_never_reach_publication() -> Result<()> {
+    use sha2::{Digest, Sha256};
+    let dir = tempfile::tempdir()?;
+    let source = dir.path().join("bundle");
+    fs::create_dir(&source)?;
+    let release = release()?;
+    let facts = history();
+    let summary = wire::write(&source, &release, &facts)?;
+    let target = config(&dir.path().join("copy"));
+    let reject = |digest: &str| {
+        assert!(import_world(&source, digest, &target, &CancellationToken::new()).is_err());
+        assert!(!target.db_path.exists());
+    };
+    let manifest = source.join("manifest.json");
+    let original = fs::read_to_string(&manifest)?;
+    for changed in [
+        original.replace("anchored-edges", "unknown"),
+        original.replace("\"version\":1}", "\"version\":2}"),
+        original.replace("\"node_count\":2", "\"node_count\":3"),
+    ] {
+        assert_ne!(changed, original);
+        fs::write(&manifest, &changed)?;
+        reject(&format!("{:x}", Sha256::digest(changed)));
+    }
+    fs::write(&manifest, original)?;
+    let edges = source.join("edges.jsonl");
+    let data = fs::read_to_string(&edges)?;
+    for changed in [
+        data.trim_end().to_owned(),
+        data.replace("two seals", "one seal"),
+        data.replace("\"outcome\":", "\"outcome\":\"ignored\",\"outcome\":"),
+        " ".repeat(256 * 1024 + 1),
+    ] {
+        fs::write(&edges, changed)?;
+        reject(&summary.sha256);
+    }
+    fs::write(&edges, data)?;
+    let artifact = source.join("ontology").join(wire::PACKAGE_FILE);
+    fs::remove_file(&artifact)?;
+    reject(&summary.sha256);
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(package().join(wire::PACKAGE_FILE), &artifact)?;
+        reject(&summary.sha256);
+    }
+    Ok(())
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn handoff_rejects_unopenable_final_sqlite_path() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let parent = dir.path().join("a".repeat(150)).join("b".repeat(150));
+    fs::create_dir_all(&parent)?;
+    let config = config(&parent.join("c".repeat(200)));
+    let bundle = dir.path().join("source");
+    fs::create_dir(&bundle)?;
+    let summary = wire::write(&bundle, &release()?, &history())?;
+    assert!(import_world(&bundle, &summary.sha256, &config, &CancellationToken::new()).is_err());
+    assert!(!config.db_path.exists());
+    Ok(())
+}
+
+#[test]
 fn handoff_no_clobber_even_if_destination_appears_during_build() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("taken");
     let cancel = CancellationToken::new();
     let result = publish(&path, &cancel, |stage| {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(stage.metadata()?.permissions().mode() & 0o077, 0);
+        }
         fs::write(stage.join("complete"), "data")?;
         fs::create_dir(&path)?;
         Ok(())

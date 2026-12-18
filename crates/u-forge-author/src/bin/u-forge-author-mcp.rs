@@ -525,13 +525,13 @@ async fn main() -> anyhow::Result<()> {
         } else {
             router += Author::creation_router();
         }
-        config.storage.db_path = root;
+        config.storage.db_path = std::path::absolute(root)?;
         Destination::New(Creation::configured(config.storage.clone()))
     } else {
         let root = args
             .remove_one::<PathBuf>("workspace")
             .expect("required workspace");
-        config.storage.db_path = root;
+        config.storage.db_path = std::path::absolute(root)?;
         let binding = WorkspaceBinding::configured(config.storage.clone())?;
         handoff = args.remove_one::<PathBuf>("export-world");
         if let Some(output) = &handoff {

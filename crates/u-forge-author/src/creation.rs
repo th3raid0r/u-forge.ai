@@ -55,7 +55,7 @@ impl Creation {
         input: ImportWorld,
         cancel: &u_forge_core::queue::CancellationToken,
     ) -> Result<(WorkspaceBinding, Value), Issue> {
-        let (summary, id) = u_forge_core::graph::handoff::import_world(
+        let imported = u_forge_core::graph::handoff::import_world(
             source,
             &input.sha256,
             &self.storage,
@@ -63,10 +63,14 @@ impl Creation {
         )
         .map_err(|error| Issue::new("import_failed", format!("{error:#}")))?;
         let binding = WorkspaceBinding {
-            storage: self.storage.clone(),
-            world: id.to_string(),
+            storage: StorageConfig {
+                db_path: imported.path,
+                ..self.storage.clone()
+            },
+            world: imported.world_id.to_string(),
         };
-        let revision = binding.reopen()?.status()?.revision;
+        let revision = crate::revision(&binding.world, imported.revision_digest);
+        let summary = imported.summary;
         let result = json!({
             "package": summary.package, "revision": revision,
             "node_count": summary.node_count, "edge_count": summary.edge_count
