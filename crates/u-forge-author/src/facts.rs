@@ -172,6 +172,7 @@ pub struct Connect {
     pub request_id: Option<uuid::Uuid>,
     /// Declared string fields only; inspect relationship before writing.
     #[serde(default)]
+    #[schemars(with = "std::collections::BTreeMap<String, String>")]
     pub metadata: Metadata,
     pub from_anchor: Option<AnchorInput>,
     pub to_anchor: Option<AnchorInput>,
@@ -287,20 +288,29 @@ impl Workspace {
         Ok(Page { items, next_offset })
     }
 
-    fn commit(&self, edit: &GraphEdit, expected: &str) -> Result<EditReceipt, Issue> {
+    fn commit(
+        &self,
+        edit: &GraphEdit,
+        expected: &str,
+        token: &CancellationToken,
+    ) -> Result<EditReceipt, Issue> {
         // Compare the actual edit baseline; commit_edit then checks that full
         // snapshot against persisted definitions under its writer reservation.
         if self.revision(edit.ontology())? != expected {
             return Err(EditError::OntologyChanged.into());
         }
-        Ok(self.graph.commit_edit(edit, &CancellationToken::new())?)
+        Ok(self.graph.commit_edit(edit, token)?)
     }
 
     pub fn insert(&self, request: Insert) -> Result<Committed<ObjectId>, Issue> {
         let mut node = ObjectMetadata::new(request.object_type, request.name);
         node.schema_name = Some(self.release.definition().name.clone());
         node.properties = Value::Object(request.properties);
-        let receipt = self.commit(&self.graph.begin_create(node), &request.expected_revision)?;
+        let receipt = self.commit(
+            &self.graph.begin_create(node),
+            &request.expected_revision,
+            &CancellationToken::new(),
+        )?;
         Ok(Committed {
             committed: receipt.committed.node().id,
         })
@@ -338,7 +348,7 @@ impl Workspace {
         } else {
             let mut edit = self.graph.begin_patch(input.from)?;
             prepare(&mut edit)?;
-            self.commit(&edit, &input.expected_revision)?;
+            self.commit(&edit, &input.expected_revision, token)?;
             None
         };
         Ok(Connected {

@@ -37,6 +37,7 @@ fn speech_is_not_the_source_fact() -> Result<()> {
         let mut edit = exact(&rev, &before[0]);
         for (payload, path) in [
             (json!({}), "metadata.message"),
+            (json!({"message":42}), "metadata.message"),
             (json!({"message":"  "}), "metadata.message"),
             (
                 json!({"message":"test","note":"unexpected"}),
@@ -139,6 +140,21 @@ fn speech_is_not_the_source_fact() -> Result<()> {
         assert_eq!(node(&mut c, &mara)["properties"]["secrets"][1], entrance);
         assert!(!query(&mut c, &ivo).to_string().contains(message));
         assert_eq!(query(&mut c, &stranger), public);
+
+        // A new audience is a new, explicitly reviewed account, never an
+        // automatic transfer of what the first recipient heard.
+        let mut reviewed = json!({"request_id":Uuid::new_v4(),"expected_revision":rev,
+            "expected_fact_version":left[0]["fact_version"],"from":mara,"old_to":ivo,
+            "new_to":stranger,"edge_type":"shared_with","from_anchor":left[0]["from_anchor"],
+            "metadata":{"message":"Come back at dawn."}});
+        c.ok("replace_relationship", reviewed.clone());
+        assert_eq!(edges(&mut c, &ivo), json!([]));
+        assert_eq!(
+            edges(&mut c, &stranger)[0]["metadata"],
+            reviewed["metadata"]
+        );
+        reviewed["metadata"]["message"] = json!("Something else");
+        c.reject("replace_relationship", reviewed, "request_conflict");
         c.finish();
     }
     Ok(())
@@ -411,6 +427,17 @@ fn discover_and_draft_narrative_declarations() -> Result<()> {
         )["items"],
         json!([])
     );
+    let person = insert(
+        &mut client,
+        &revision,
+        "actor",
+        "Rua",
+        json!({"stats":[{"name":"speed","value":7}]}),
+    );
+    let group = insert(&mut client, &revision, "faction", "Union", json!({}));
+    client.ok("connect",json!({"from":person,"to":group,"expected_revision":revision,"edge_type":"member_of","metadata":{"role":"scribe"}}));
+    let saved = edges(&mut client, &person);
+    let stale = exact(&revision, &saved[0]);
     client.finish();
     let mut client = Client::launch(&root, false, Some(tmp.path()));
     let mut draft = client.ok(
@@ -447,6 +474,14 @@ fn discover_and_draft_narrative_declarations() -> Result<()> {
         "apply_draft",
         json!({"draft":draft,"preview":review["preview"]}),
     );
+    client.reject("unlink", stale, "stale_revision");
+    assert_eq!(edges(&mut client, &person), saved);
+    let context = client.ok(
+        "viewpoint",
+        json!({"viewpoint_id":group,"subject_id":person}),
+    );
+    assert!(context.to_string().contains("speed"));
+    assert!(!context.to_string().contains("scribe"));
     let updated = client.ok("describe", json!({"object_type":"actor"}));
     let mut expected = actor;
     expected["definition"]["properties"]["stats"]["visibility"] = json!("public");

@@ -61,6 +61,7 @@ impl PropertyChange {
 pub struct ReplaceRelationship {
     /// Full reviewed payload. Required when moving a disclosure; otherwise omission preserves metadata.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<std::collections::BTreeMap<String, String>>")]
     pub metadata: Option<Metadata>,
     /// New UUID per intent. Use the same UUID and arguments to recover a lost reply.
     pub request_id: Uuid,
@@ -99,7 +100,8 @@ pub struct ReplacedRelationship {
     pub added: EdgeKey,
 }
 
-pub type Metadata = std::collections::BTreeMap<String, String>;
+// Keep malformed values until validation so both transports identify the field.
+pub type Metadata = std::collections::BTreeMap<String, Value>;
 
 pub(super) fn apply_metadata(
     edit: &GraphEdit,
@@ -119,7 +121,18 @@ pub(super) fn apply_metadata(
             format!("metadata.{field}: undeclared field"),
         ));
     }
-    edge.metadata = metadata.into_iter().collect();
+    edge.metadata = metadata
+        .into_iter()
+        .map(|(field, value)| {
+            let Value::String(text) = value else {
+                return Err(Issue::new(
+                    "invalid_edge",
+                    format!("metadata.{field}: expected a string"),
+                ));
+            };
+            Ok((field, text))
+        })
+        .collect::<Result<_, Issue>>()?;
     Ok(())
 }
 
@@ -145,6 +158,7 @@ pub struct UpdateRelationship {
     #[serde(flatten)]
     pub exact: ExactRelationship,
     /// Complete replacement; include any optional fields to keep.
+    #[schemars(with = "std::collections::BTreeMap<String, String>")]
     pub metadata: Metadata,
 }
 
@@ -310,7 +324,7 @@ impl Workspace {
                     ));
                 }
                 let edges = edit.original().expect("patch has a baseline").edges();
-                let old = guarded_edge(edit,&removed,&input.expected_fact_version)?;
+                let old = guarded_edge(edit, &removed, &input.expected_fact_version)?;
                 if edges.contains_key(&added) {
                     return Err(duplicate_edge(added.clone()));
                 }
