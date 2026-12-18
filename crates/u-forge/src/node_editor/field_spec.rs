@@ -175,6 +175,8 @@ pub(crate) struct EditorTab {
     /// Text field entities for the form — keyed by field name.
     pub(crate) field_entities: HashMap<String, Entity<TextFieldView>>,
 
+    pub(super) relationship: Option<super::directed::Form>,
+    pub(super) return_focus: Option<(String, gpui::FocusHandle)>,
     pub(super) item_forms: HashMap<String, super::items::ItemForm>,
     pub(super) array_fields: HashMap<String, Vec<Option<super::ArrayItem>>>,
 
@@ -230,6 +232,8 @@ impl EditorTab {
             dirty: is_new,
             current_page: 0,
             field_entities: HashMap::new(),
+            relationship: None,
+            return_focus: None,
             item_forms: HashMap::new(),
             array_fields: HashMap::new(),
             edited_edges: Vec::new(),
@@ -374,6 +378,8 @@ impl EditorTab {
 
         self.dirty = self.baseline.original().is_none()
             || !self.baseline.confirmations().is_empty()
+            || self.relationship.is_some()
+            || !self.baseline.edges.is_empty()
             || name_changed
             || props_changed
             || props_removed
@@ -387,7 +393,15 @@ impl EditorTab {
         let Some(snapshot) = self.baseline.original() else {
             return true;
         };
-        self.edited_edges.len() != snapshot.edges().keys().filter(|k| !k.is_anchored()).count()
+        self.edited_edges.len()
+            != snapshot
+                .edges()
+                .keys()
+                .filter(|k| {
+                    !k.is_anchored()
+                        && !super::directed::exact(&self.baseline, k.edge_type.as_str())
+                })
+                .count()
             || self
                 .edited_edges
                 .iter()

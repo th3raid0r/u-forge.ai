@@ -146,9 +146,6 @@ impl EditorTab {
             }
             Action::Done | Action::Cancel | Action::Delete => {
                 if matches!(action, Action::Delete) {
-                    if self.occasions().contains_key(&item) {
-                        return;
-                    }
                     let Some(index) = index else { return };
                     self.edited_values
                         .get_mut(&collection)
