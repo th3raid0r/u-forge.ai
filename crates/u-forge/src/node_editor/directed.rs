@@ -66,11 +66,29 @@ impl EditorTab {
         choices
     }
 
-    /// Maintain at most one operation per full key. Undoing a staged addition
-    /// or restoring the captured payload removes its operation entirely.
+    fn owns_key(&self, key: &EdgeKey) -> bool {
+        self.relationship
+            .as_ref()
+            .and_then(|form| form.original.as_ref())
+            .is_some_and(|edge| EdgeKey::from(edge) == *key)
+            || self
+                .baseline
+                .edges
+                .iter()
+                .any(|op| operation_key(op) == *key)
+    }
+
+    fn committed_edges(&self) -> Option<&HashMap<EdgeKey, Edge>> {
+        self.peer_edges
+            .as_ref()
+            .or_else(|| self.baseline.original().map(|s| s.edges()))
+    }
+
+    /// Undo against what the user saw, so unlinking a peer's new edge isn't
+    /// mistaken for cancelling a staged addition. Save still checks the original.
     fn stage_key(&mut self, key: EdgeKey, value: Option<Edge>) {
         self.baseline.edges.retain(|op| operation_key(op) != key);
-        if self.baseline.original().and_then(|o| o.edges().get(&key)) != value.as_ref() {
+        if self.committed_edges().and_then(|edges| edges.get(&key)) != value.as_ref() {
             self.baseline
                 .edges
                 .push(value.map_or(EdgeEdit::Remove(key), EdgeEdit::Put));
@@ -343,11 +361,7 @@ impl NodeEditorPanel {
     /// tab's save set. The owner is the tab that first opened that key.
     pub(super) fn incident(&self, index: usize) -> HashMap<EdgeKey, Edge> {
         let tab = &self.tabs[index];
-        let mut result = tab
-            .baseline
-            .original()
-            .map(|s| s.edges().clone())
-            .unwrap_or_default();
+        let mut result = tab.committed_edges().cloned().unwrap_or_default();
         for op in self.tabs.iter().flat_map(|t| &t.baseline.edges) {
             match op {
                 EdgeEdit::Remove(k) => {
@@ -371,18 +385,21 @@ impl NodeEditorPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let mut owner = index;
-        if let Some(edge) = &existing {
-            let key = EdgeKey::from(edge);
-            if let Some(i) = self.tabs.iter().position(|tab| {
-                tab.relationship
-                    .as_ref()
-                    .and_then(|f| f.original.as_ref())
-                    .is_some_and(|e| EdgeKey::from(e) == key)
-                    || tab.baseline.edges.iter().any(|op| operation_key(op) == key)
-            }) {
-                owner = i;
-            }
+        let requested = existing.as_ref().map(EdgeKey::from);
+        let owner = requested
+            .as_ref()
+            .and_then(|key| self.tabs.iter().position(|tab| tab.owns_key(key)))
+            .unwrap_or(index);
+        if let Some(form) = &self.tabs[owner].relationship
+            && (requested.is_none() || form.original.as_ref().map(EdgeKey::from) != requested)
+        {
+            let tab = &self.tabs[owner];
+            self.tabs[index].relationship_notice = Some(format!(
+                "Stage or cancel the open relationship in {} [{}] before opening this one.",
+                tab.name, tab.node_id
+            ));
+            cx.notify();
+            return;
         }
         self.activate_tab(owner, cx);
         let tab = &mut self.tabs[owner];
@@ -500,14 +517,11 @@ impl NodeEditorPanel {
                         .baseline
                         .original()
                         .is_some_and(|s| s.edges().contains_key(&key)))
-                || self.tabs.iter().enumerate().any(|(i, t)| {
-                    i != index
-                        && (t.baseline.edges.iter().any(|op| operation_key(op) == key)
-                            || t.relationship
-                                .as_ref()
-                                .and_then(|f| f.original.as_ref())
-                                .is_some_and(|e| EdgeKey::from(e) == key))
-                }))
+                || self
+                    .tabs
+                    .iter()
+                    .enumerate()
+                    .any(|(i, t)| i != index && t.owns_key(&key)))
         {
             return Err(
                 "That relationship already exists or is being edited. Open it instead.".into(),

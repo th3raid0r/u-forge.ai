@@ -345,6 +345,7 @@ impl NodeEditorPanel {
             return;
         }
         self.active_tab = Some(index);
+        self.tabs[index].relationship_notice = None;
         self.tab_context_menu = None;
         self.array_add_field = None;
         self.reveal_active_tab();
@@ -428,6 +429,7 @@ impl NodeEditorPanel {
                 .original()
                 .is_some_and(|old| old.edges() == current.edges())
             {
+                tab.peer_edges = None;
                 continue;
             }
             let names = {
@@ -550,13 +552,15 @@ impl NodeEditorPanel {
         // Another pinned tab can be selected before the subscriber publishes.
         let patches = self
             .tabs
-            .iter()
-            .filter(|tab| !tab.dirty && affected.contains(&tab.node_id))
+            .iter_mut()
+            .filter(|tab| affected.contains(&tab.node_id))
             .filter_map(|tab| {
-                self.graph
-                    .begin_patch(tab.node_id)
-                    .ok()
-                    .map(|edit| (tab.node_id, edit))
+                let edit = self.graph.begin_patch(tab.node_id).ok()?;
+                if tab.dirty {
+                    tab.peer_edges = edit.original().map(|snapshot| snapshot.edges().clone());
+                    return None;
+                }
+                Some((tab.node_id, edit))
             })
             .collect();
         self.refresh_clean_edges(patches, cx);

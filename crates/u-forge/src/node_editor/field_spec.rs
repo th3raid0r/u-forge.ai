@@ -168,6 +168,9 @@ pub(crate) struct EditorTab {
     pub(crate) object_type: String,
     pub(crate) pinned: bool,
     pub(super) baseline: GraphEdit,
+    /// Peer saves update the incident view, never the optimistic save guard.
+    pub(super) peer_edges: Option<HashMap<EdgeKey, Edge>>,
+    pub(super) relationship_notice: Option<String>,
     pub(super) save_error: Option<String>,
     pub(crate) edited_values: HashMap<String, serde_json::Value>,
     pub(crate) dirty: bool,
@@ -227,6 +230,8 @@ impl EditorTab {
             object_type: meta.object_type.clone(),
             pinned: is_new,
             baseline,
+            peer_edges: None,
+            relationship_notice: None,
             edited_values,
             save_error: None,
             dirty: is_new,

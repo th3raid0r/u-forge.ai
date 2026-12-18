@@ -321,6 +321,13 @@ impl Render for NodeEditorPanel {
         if tab.relationship.is_some() {
             return outer.child(self.relationship_panel(active_idx, cx));
         }
+        let outer = outer.when_some(tab.relationship_notice.as_ref(), |outer, notice| {
+            outer.child(
+                gpui::component::label::Label::new(notice.clone())
+                    .w_full()
+                    .whitespace_normal(),
+            )
+        });
         let incident = self.incident(active_idx);
         let specs = tab.field_specs();
         let active_subtab = tab.active_subtab;

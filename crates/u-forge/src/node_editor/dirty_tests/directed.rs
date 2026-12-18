@@ -257,6 +257,66 @@ fn retarget_one_completion_by_key_after_reorder_and_reject_collision(cx: &mut Te
 }
 
 #[gpui::test]
+fn opening_a_staged_key_does_not_focus_a_sibling_form(cx: &mut TestAppContext) {
+    let (_temp, g) = proposal();
+    let actor = add(
+        &g,
+        "actor",
+        "Mara",
+        json!({"objectives":[{"id":"a","aim":"First"},{"id":"b","aim":"Second"}]}),
+    );
+    let event = add(&g, "event", "Siege", json!({}));
+    for key in ["a", "b"] {
+        put(
+            &g,
+            Edge::new(event, actor, EdgeType::new("completes"))
+                .with_to_anchor(EdgeAnchor::new("objectives", key))
+                .with_metadata("outcome".into(), format!("Result {key}")),
+        );
+    }
+    let (panel, cx) = open_panel(g.clone(), actor, cx);
+    relationships(cx);
+    open_edge(cx, "objectives [a]");
+    type_field(cx, "relationship-outcome", "Staged first");
+    click_control(cx, "Stage");
+    open_edge(cx, "objectives [b]");
+    type_field(cx, "relationship-outcome", "Typing second");
+    panel.update(cx, |p, cx| {
+        p.open_or_focus_tab(event, cx);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    click_control(cx, "Relationships");
+    open_edge(cx, "objectives [a]");
+    panel.read_with(cx, |p, _| assert_eq!(p.active_tab, Some(1)));
+    assert!(contains(
+        cx,
+        "Stage or cancel the open relationship in Mara"
+    ));
+    panel.update(cx, |p, cx| p.activate_tab(0, cx));
+    cx.run_until_parked();
+    assert!(contains(cx, "objectives [b]"));
+    assert!(contains(cx, "Typing second"));
+    click_control(cx, "Stage");
+    panel.update(cx, |p, cx| p.activate_tab(1, cx));
+    cx.run_until_parked();
+    open_edge(cx, "objectives [a]");
+    panel.read_with(cx, |p, _| assert_eq!(p.active_tab, Some(0)));
+    assert!(contains(cx, "objectives [a]"));
+    assert!(contains(cx, "Staged first"));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    save(&panel, cx);
+    let edges = g.get_relationships(actor).unwrap();
+    assert_eq!(edges.len(), 2);
+    for (key, outcome) in [("a", "Staged first"), ("b", "Typing second")] {
+        assert!(edges.iter().any(|edge| {
+            edge.to_anchor.as_ref().unwrap().key == key && edge.metadata["outcome"] == outcome
+        }));
+    }
+}
+
+#[gpui::test]
 fn single_target_self_link_keyboard_conflict_retains_input(cx: &mut TestAppContext) {
     let (_temp, g) = proposal();
     let a = add(&g, "event", "Scene", json!({}));
@@ -431,6 +491,41 @@ fn two_pickers_use_saved_peer_facts_and_enum_and_follow_keys_through_remote_reor
         g.get_object(source).unwrap().unwrap().properties["rumors"][1]["claim"],
         "Saved report"
     );
+    panel.update(cx, |p, cx| {
+        assert_eq!(p.incident(0).get(&EdgeKey::from(&edge)), Some(&edge));
+        assert!(p.tabs[0].baseline.original().unwrap().edges().is_empty());
+        p.activate_tab(0, cx);
+    });
+    cx.run_until_parked();
+    assert!(contains(cx, "Unsaved report · Public · 1 links"));
+    let open = cx.update(|w, _| {
+        snapshots(w)
+            .into_iter()
+            .find_map(|s| {
+                s.label()
+                    .filter(|l| l.starts_with("Open rumors [same]") && l.contains("compares"))
+                    .map(str::to_owned)
+            })
+            .unwrap()
+    });
+    click_control(cx, &open);
+    assert!(contains(cx, "Selected: for"));
+    assert!(contains(cx, "Locate records"));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    panel.update(cx, |p, cx| p.activate_tab(1, cx));
+    cx.run_until_parked();
+    open_edge(cx, "compares");
+    click_control(cx, "Unlink");
+    save(&panel, cx);
+    panel.update(cx, |p, cx| {
+        assert!(p.incident(0).is_empty());
+        assert!(p.save_tab(0, cx).has_failures());
+        assert_eq!(
+            p.tabs[0].edited_values["rumors"][0]["claim"],
+            "Unsaved report"
+        );
+    });
 }
 
 #[gpui::test]
