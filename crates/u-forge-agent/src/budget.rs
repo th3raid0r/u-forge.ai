@@ -1389,6 +1389,24 @@ mod tests {
     }
 
     #[test]
+    fn viewpoint_checks_ids_before_tracking_and_allows_next_page() {
+        let name = validation::VIEWPOINT_NAME;
+        assert!(!validation::is_mutation(name));
+        assert!(fingerprint(name, r#"{"viewpoint_id":"Ivo"}"#).is_none());
+        let id = u_forge_core::ObjectId::new_v4();
+        let page = |offset| {
+            let args = serde_json::json!({"viewpoint_id":id, "offset":offset});
+            fingerprint(name, &args.to_string()).unwrap()
+        };
+        let mut tracked = None;
+        let first = page(0);
+        assert!(admit_fingerprint(&mut tracked, first.clone(), 0));
+        record_fingerprint_result(&mut tracked, &first, stable_hash("page"), false, 0);
+        assert!(!admit_fingerprint(&mut tracked, page(0), 0));
+        assert!(admit_fingerprint(&mut tracked, page(16), 0));
+    }
+
+    #[test]
     fn repeat_state_allows_correction_and_detects_unchanged_reads() {
         let first = fingerprint("search_fts", r#"{"query":"x","limit":2}"#).unwrap();
         let corrected = fingerprint("search_fts", r#"{"query":"y","limit":2}"#).unwrap();

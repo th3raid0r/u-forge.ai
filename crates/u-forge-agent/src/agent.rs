@@ -9,7 +9,8 @@ use u_forge_core::{EffectiveAgentBudget, KnowledgeGraph};
 use crate::budget::{self, TokenEstimate};
 use crate::stream::{AgentTools, http::AgentHttp};
 use crate::tools::{
-    FtsSearchTool, HybridSearchTool, SemanticSearchTool, UpsertEdgeTool, UpsertNodeTool, validation,
+    FtsSearchTool, HybridSearchTool, SemanticSearchTool, UpsertEdgeTool, UpsertNodeTool,
+    ViewpointTool, validation,
 };
 
 /// A single prior conversation turn for context injection.
@@ -87,7 +88,7 @@ impl Default for AgentParams {
     }
 }
 
-/// A configured agent backed by the three graph search tools.
+/// A configured agent backed by the graph tools.
 ///
 /// Wraps a rig `CompletionsClient` pointed at Lemonade's OpenAI-compatible
 /// endpoint. Each cancellable streaming operation builds a fresh Rig agent and
@@ -139,7 +140,11 @@ impl GraphAgent {
 3. **Refer to the schema below** for valid object_type values and their properties. \
    Use the property names and types exactly as listed.
 4. **Stop when done.** After a successful tool call, report the result to the user. \
-   Do not re-call a tool for the same node unless asked."
+   Do not re-call a tool for the same node unless asked or paging via next_offset.
+5. For what someone could know or say, call viewpoint with explicit UUIDs; ask if ambiguous. \
+   Never use selection, GM search snippets, prior answers or another viewpoint as evidence. \
+   Public means available, not learned. Distinguish personal facts and direct connections from \
+   speech (say 'Mara told Ivo …', not truth or belief). Label inference. Missing is unknown, not false."
             .to_string();
 
         let tool_definitions = validation::serialized_tool_definitions()?;
@@ -306,6 +311,10 @@ impl GraphAgent {
                 )
                 .during_generation(tools.clone()),
             )
+            .tool(ViewpointTool::new(
+                self.graph.clone(),
+                tools.cancellation.clone(),
+            ))
             .build())
     }
 }
