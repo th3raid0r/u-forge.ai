@@ -195,6 +195,7 @@ impl SchemaIngestion {
             object_schema = object_schema.with_property(prop_name, property_schema);
         }
 
+        object_schema.sort_memberships();
         Ok(object_schema)
     }
 

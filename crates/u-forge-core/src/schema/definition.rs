@@ -114,6 +114,13 @@ impl ObjectTypeSchema {
         self
     }
 
+    // These derived vectors are sets. Loose files and canonical JSON may
+    // visit fields in different orders with serde_json's preserve_order.
+    pub(super) fn sort_memberships(&mut self) {
+        self.required_properties.sort();
+        self.allowed_edges.sort();
+    }
+
     pub fn with_required_property(mut self, name: String) -> Self {
         if !self.required_properties.contains(&name) {
             self.required_properties.push(name);
