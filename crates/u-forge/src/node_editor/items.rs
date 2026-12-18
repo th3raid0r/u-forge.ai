@@ -22,16 +22,13 @@ impl EditorTab {
             .get(collection)
     }
 
-    /// One row per full key, including self-links. #358 can supply the
-    /// relationship draft's effective keys here without changing item storage.
-    fn occasions(&self) -> HashMap<&EdgeAnchor, Vec<&EdgeKey>> {
+    /// One row per full key, including self-links.
+    fn occasions<'a>(
+        &self,
+        keys: impl Iterator<Item = &'a EdgeKey>,
+    ) -> HashMap<&'a EdgeAnchor, Vec<&'a EdgeKey>> {
         let mut result = HashMap::<_, Vec<_>>::new();
-        for key in self
-            .baseline
-            .original()
-            .into_iter()
-            .flat_map(|s| s.edges().keys())
-        {
+        for key in keys {
             for item in local_items(key, self.node_id) {
                 result.entry(item).or_default().push(key);
             }
@@ -42,6 +39,7 @@ impl EditorTab {
     pub(super) fn render_items(
         &self,
         collection: &str,
+        incident: &HashMap<EdgeKey, Edge>,
         snapshot: &RwLock<GraphSnapshot>,
         window: &mut Window,
         cx: &mut Context<NodeEditorPanel>,
@@ -51,7 +49,7 @@ impl EditorTab {
         let form = self.item_forms.get(collection);
         let add = EdgeAnchor::new(collection, "");
         let add_focus = trigger(owner, &add, window, cx);
-        let occasions = self.occasions();
+        let occasions = self.occasions(incident.keys());
         let fields = self.fields(collection);
         let mut list = div().flex().flex_col().min_w_0().gap_2();
         let rows = self
@@ -76,8 +74,9 @@ impl EditorTab {
                 .min_w_0()
                 .child(
                     Label::new(format!(
-                        "{status}{} · {} links",
+                        "{status}{} · {} · {} links",
                         summary(row, &fields),
+                        self.visibility(collection),
                         links.len()
                     ))
                     .w_full()
@@ -121,6 +120,9 @@ impl EditorTab {
                                 .w_full()
                                 .whitespace_normal(),
                         );
+                        if let Some(link) = self.item_link(&incident[key], &item, &snapshot, cx) {
+                            card = card.child(link);
+                        }
                     }
                 }
                 let mut actions = div().flex().flex_wrap().gap_1();
@@ -268,6 +270,14 @@ fn item_button(
                 .to_owned(),
         )
         .on_click(cx.listener(move |panel, _, window, cx| {
+            if matches!(action, Action::Delete)
+                && let Some(index) = panel.active_tab
+                && panel.tabs[index]
+                    .occasions(panel.incident(index).keys())
+                    .contains_key(&item)
+            {
+                return;
+            }
             if let Some(tab) = panel.item_tab(owner) {
                 tab.item_action(item.clone(), action, focus.clone(), window, cx);
                 cx.notify();
@@ -283,7 +293,7 @@ fn local_items(key: &EdgeKey, owner: ObjectId) -> impl Iterator<Item = &EdgeAnch
         .chain(target.filter(|item| Some(*item) != source))
 }
 
-fn occasion(key: &EdgeKey, snapshot: &GraphSnapshot) -> String {
+pub(super) fn occasion(key: &EdgeKey, snapshot: &GraphSnapshot) -> String {
     let endpoint = |id: ObjectId, anchor: Option<&EdgeAnchor>| {
         let name = snapshot
             .id_to_idx

@@ -1,3 +1,4 @@
+mod directed;
 #[cfg(test)]
 mod dirty_tests;
 pub(crate) mod field_spec;
@@ -248,7 +249,9 @@ impl NodeEditorPanel {
             .original()
             .into_iter()
             .flat_map(|snapshot| snapshot.edges().values())
-            .filter(|edge| !edge.is_anchored())
+            .filter(|edge| {
+                !edge.is_anchored() && !directed::exact(&new_tab.baseline, edge.edge_type.as_str())
+            })
             .collect();
         db_edges.sort_by_key(|edge| edge.created_at);
 
@@ -500,6 +503,17 @@ impl NodeEditorPanel {
         let mut names = None;
         for (index, tab) in self.tabs.iter_mut().enumerate() {
             if !tab.dirty || target.is_some_and(|target| target != index) {
+                continue;
+            }
+            if tab.relationship.is_some() {
+                let failure = EditorSaveFailure {
+                    node_id: tab.node_id,
+                    node_name: tab.name.clone(),
+                    stage: EditorSaveFailureStage::SchemaValidation,
+                    message: "Stage or cancel the open relationship before saving".into(),
+                };
+                tab.save_error = Some(failure.message.clone());
+                result.failures.push(failure);
                 continue;
             }
             match persist_editor_values(
@@ -770,7 +784,11 @@ fn persist_editor_values(
             ));
             continue;
         };
-        if !seen.insert(key.clone()) {
+        if directed::exact(baseline, key.edge_type.as_str()) {
+            problems.push(format!(
+                "Relationship {number}: use the directed relationship panel for this type"
+            ));
+        } else if !seen.insert(key.clone()) {
             problems.push(format!(
                 "Relationship {number}: change or remove the duplicate row"
             ));
@@ -807,7 +825,11 @@ fn persist_editor_values(
         edit.edges.extend(
             edges
                 .keys()
-                .filter(|key| !key.is_anchored() && !seen.contains(*key))
+                .filter(|key| {
+                    !key.is_anchored()
+                        && !directed::exact(baseline, key.edge_type.as_str())
+                        && !seen.contains(*key)
+                })
                 .cloned()
                 .map(EdgeEdit::Remove),
         );

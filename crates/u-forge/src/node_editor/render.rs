@@ -318,6 +318,10 @@ impl Render for NodeEditorPanel {
         } else {
             (outer, detail_tab_height)
         };
+        if tab.relationship.is_some() {
+            return outer.child(self.relationship_panel(active_idx, cx));
+        }
+        let incident = self.incident(active_idx);
         let specs = tab.field_specs();
         let active_subtab = tab.active_subtab;
 
@@ -417,8 +421,11 @@ impl Render for NodeEditorPanel {
                     spec.label.clone()
                 };
 
+                let label_text = format!("{label_text} · {}", tab.visibility(&spec.key));
                 let label = (!matches!(spec.field_kind, PropertyType::Boolean)).then(|| {
                     gpui::component::label::Label::new(label_text.clone())
+                        .w_full()
+                        .whitespace_normal()
                         .text_color(theme.colors.text_muted)
                 });
 
@@ -432,6 +439,7 @@ impl Render for NodeEditorPanel {
                             spec.key
                         )))
                         .label(label_text)
+                        .accessibility_label(spec.label.clone())
                         .checked(checked)
                         .on_change(cx.listener(move |this, checked: &bool, _, cx| {
                             if let Some(tab) = this.active_tab.and_then(|i| this.tabs.get_mut(i)) {
@@ -485,7 +493,7 @@ impl Render for NodeEditorPanel {
                         select.into_any_element()
                     }
                     PropertyType::Array(_) if tab.anchor(&spec.key).is_some() => tab
-                        .render_items(&spec.key, &self.snapshot, window, cx)
+                        .render_items(&spec.key, &incident, &self.snapshot, window, cx)
                         .into_any_element(),
                     PropertyType::Array(_) => {
                         let key = spec.key.clone();
@@ -677,7 +685,7 @@ impl Render for NodeEditorPanel {
             base.child(form_area)
         } else {
             // ── Edges sub-tab: edge editor fills remaining height ─────────────
-            let edges_section = self.render_edges_section(active_idx, window, cx);
+            let edges_section = self.render_edges_section(active_idx, incident, window, cx);
             base.child(edges_section)
         };
 
@@ -767,6 +775,7 @@ impl NodeEditorPanel {
     fn render_edges_section(
         &mut self,
         active_idx: usize,
+        incident: std::collections::HashMap<u_forge_core::EdgeKey, u_forge_core::Edge>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
@@ -781,6 +790,8 @@ impl NodeEditorPanel {
 
         let mut section = div()
             .id("edges-section")
+            .min_h_0()
+            .overflow_y_scroll()
             .flex()
             .flex_col()
             .px_3()
@@ -811,6 +822,7 @@ impl NodeEditorPanel {
                 )),
         );
 
+        section = section.child(self.directed_rows(active_idx, incident, cx));
         // ── Edge rows ─────────────────────────────────────────────────────
         let snapshot = self.snapshot.read();
         if has_edges {
@@ -892,7 +904,14 @@ impl NodeEditorPanel {
             .on_click(cx.listener(|this, _, _, cx| this.add_edge_row(cx)));
         // Shrink to content width instead of stretching to fill the column.
         add_btn.style().align_self = Some(gpui::AlignItems::Start);
-        section = section.child(add_btn);
+        let ontology = tab.baseline.ontology();
+        if ontology.is_empty()
+            || ontology
+                .edge_names()
+                .any(|label| !super::directed::exact(&tab.baseline, label))
+        {
+            section = section.child(add_btn);
+        }
 
         section.into_any_element()
     }
