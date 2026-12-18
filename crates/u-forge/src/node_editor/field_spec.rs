@@ -175,6 +175,7 @@ pub(crate) struct EditorTab {
     /// Text field entities for the form — keyed by field name.
     pub(crate) field_entities: HashMap<String, Entity<TextFieldView>>,
 
+    pub(super) item_forms: HashMap<String, super::items::ItemForm>,
     pub(super) array_fields: HashMap<String, Vec<Option<super::ArrayItem>>>,
 
     // ── Edge editing state ────────────────────────────────────────────────
@@ -229,6 +230,7 @@ impl EditorTab {
             dirty: is_new,
             current_page: 0,
             field_entities: HashMap::new(),
+            item_forms: HashMap::new(),
             array_fields: HashMap::new(),
             edited_edges: Vec::new(),
             edge_type_entities: Vec::new(),

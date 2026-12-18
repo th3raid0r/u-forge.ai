@@ -1,6 +1,7 @@
 #[cfg(test)]
 mod dirty_tests;
 pub(crate) mod field_spec;
+mod items;
 mod relationships;
 mod render;
 
@@ -273,9 +274,10 @@ impl NodeEditorPanel {
 
         let specs = new_tab.field_specs();
         let edited_values = &new_tab.edited_values;
-        let field_entities = &mut new_tab.field_entities;
+
         for spec in &specs {
             match &spec.field_kind {
+                PropertyType::Array(_) if new_tab.anchor(&spec.key).is_some() => continue,
                 PropertyType::Array(_) => {
                     let items = edited_values
                         .get(&spec.key)
@@ -306,7 +308,7 @@ impl NodeEditorPanel {
                         tf.set_content(&val_str, cx);
                         tf
                     });
-                    field_entities.insert(spec.key.clone(), entity);
+                    new_tab.field_entities.insert(spec.key.clone(), entity);
                 }
                 _ => {}
             }
@@ -452,10 +454,12 @@ impl NodeEditorPanel {
         let names = self.build_node_name_map();
         for tab in &mut self.tabs {
             if !tab.dirty
-                && tab
-                    .edited_edges
-                    .iter()
-                    .any(|e| e.from == Some(deleted_id) || e.to == Some(deleted_id))
+                && tab.baseline.original().is_some_and(|snapshot| {
+                    snapshot
+                        .edges()
+                        .keys()
+                        .any(|key| key.from == deleted_id || key.to == deleted_id)
+                })
                 && let Ok(edit) = self.graph.begin_patch(tab.node_id)
             {
                 tab.refresh(edit, &names, cx);
