@@ -7,8 +7,8 @@ use serde_json::json;
 use tempfile::TempDir;
 use u_forge_core::{ObjectTypeSchema, PropertySchema, SchemaDefinition};
 
-#[path = "../../../u-forge-core/tests/support/foundation.rs"]
-mod foundation;
+#[path = "../../../u-forge-core/tests/support/location_world.rs"]
+mod location_world;
 #[path = "../../../u-forge-core/tests/support/pairs.rs"]
 mod pairs;
 
@@ -26,26 +26,26 @@ fn click(cx: &mut VisualTestContext, selector: &'static str) {
 fn narrow_evidence_link_distinguishes_duplicates_and_only_stages_confirmation(
     cx: &mut TestAppContext,
 ) {
-    use foundation::{HARDIN, VAULT};
     use gpui::base::test_support::{snapshots, texts};
     use gpui::{px, size};
+    use location_world::{VAULT, WARDEN};
 
     let temp = TempDir::new().unwrap();
     let graph = Arc::new(
-        futures::executor::block_on(foundation::world(
+        futures::executor::block_on(location_world::world(
             temp.path(),
-            Some("Terminus"),
-            Some("Terminus"),
+            Some("Windport"),
+            Some("Windport"),
         ))
         .unwrap(),
     );
-    let before = graph.find_by_name("npc", HARDIN).unwrap().remove(0);
+    let before = graph.find_by_name("npc", WARDEN).unwrap().remove(0);
     let old = graph.get_relationships(before.id).unwrap();
     let name = "Chroniclevault".repeat(6);
     let mut vault = graph.find_by_name("location", VAULT).unwrap().remove(0);
     let target = vault.id;
-    let mut terminus = graph.get_object(old[0].to).unwrap().unwrap();
-    for node in [&mut terminus, &mut vault] {
+    let mut windport = graph.get_object(old[0].to).unwrap().unwrap();
+    for node in [&mut windport, &mut vault] {
         node.name = name.clone();
         graph.update_object(node.clone()).unwrap();
     }
@@ -137,18 +137,18 @@ fn narrow_evidence_link_distinguishes_duplicates_and_only_stages_confirmation(
 }
 
 #[gpui::test]
-fn hardin_id_field_moves_in_one_save_and_reopens_offline(cx: &mut TestAppContext) {
-    use foundation::{HARDIN, VAULT};
+fn warden_id_field_moves_in_one_save_and_reopens_offline(cx: &mut TestAppContext) {
+    use location_world::{VAULT, WARDEN};
     let temp = TempDir::new().unwrap();
     let graph = Arc::new(
-        futures::executor::block_on(foundation::world(
+        futures::executor::block_on(location_world::world(
             temp.path(),
-            Some("Terminus"),
-            Some("Terminus"),
+            Some("Windport"),
+            Some("Windport"),
         ))
         .unwrap(),
     );
-    let before = graph.find_by_name("npc", HARDIN).unwrap().remove(0);
+    let before = graph.find_by_name("npc", WARDEN).unwrap().remove(0);
     let id = before.id;
     let mut vault = graph.find_by_name("location", VAULT).unwrap().remove(0);
     let old = graph.get_relationships(id).unwrap();
@@ -161,10 +161,10 @@ fn hardin_id_field_moves_in_one_save_and_reopens_offline(cx: &mut TestAppContext
         assert!(!tab.field_entities.contains_key("currentLocation"));
         assert!(!tab.field_entities.contains_key("originalLocationEvidence"));
     });
-    let terminus = old[0].to;
+    let windport = old[0].to;
     panel.update(cx, |panel, cx| {
         panel.tabs[0].pinned = true;
-        panel.open_or_focus_tab(terminus, cx);
+        panel.open_or_focus_tab(windport, cx);
         panel.tabs[1].pinned = true;
         panel.open_or_focus_tab(vault.id, cx);
         panel.tabs[2].pinned = true;
@@ -191,7 +191,7 @@ fn hardin_id_field_moves_in_one_save_and_reopens_offline(cx: &mut TestAppContext
         assert_eq!(graph.get_relationships(id).unwrap(), old);
         let result = panel.save_active_tab(cx);
         assert_eq!(result.saved_ids, [id], "{result:?}");
-        panel.open_or_focus_tab(terminus, cx);
+        panel.open_or_focus_tab(windport, cx);
     });
     cx.run_until_parked();
     assert!(cx.debug_bounds("inverse-hosts").is_none());
@@ -205,7 +205,7 @@ fn hardin_id_field_moves_in_one_save_and_reopens_offline(cx: &mut TestAppContext
     let reopened = KnowledgeGraph::new(temp.path()).unwrap();
     reopened.refresh_search(&CancellationToken::new()).unwrap();
     let saved = reopened.get_object(id).unwrap().unwrap();
-    assert_eq!(saved.properties["role"], "Mayor of Terminus");
+    assert_eq!(saved.properties["role"], "Warden of Windport");
     assert_eq!(
         saved.properties["description"],
         before.properties["description"]
@@ -217,12 +217,11 @@ fn hardin_id_field_moves_in_one_save_and_reopens_offline(cx: &mut TestAppContext
             .unwrap(),
     )
     .unwrap();
-    assert_eq!(evidence, json!({"text":"Terminus","originalEdges":old}));
+    assert_eq!(evidence, json!({"text":"Windport","originalEdges":old}));
     let hits = reopened.search_chunks_fts("Chroniclevault", 10).unwrap();
     assert!(hits.iter().any(|h| {
         h.1 == id
-            && h.2
-                .contains("Mayor Salvor Hardin located_in Chroniclevault")
+            && h.2.contains("Warden Mira Reed located_in Chroniclevault")
             && h.2
                 .contains(&format!("/relationships/located_in/{id}/{}", vault.id))
     }));
@@ -256,11 +255,14 @@ fn hardin_id_field_moves_in_one_save_and_reopens_offline(cx: &mut TestAppContext
 fn details_retains_draft_and_selection_across_tabs(cx: &mut TestAppContext) {
     let temp = TempDir::new().unwrap();
     let graph = Arc::new(
-        futures::executor::block_on(foundation::world(temp.path(), Some("Terminus"), None))
+        futures::executor::block_on(location_world::world(temp.path(), Some("Windport"), None))
             .unwrap(),
     );
-    let id = graph.find_by_name("npc", foundation::HARDIN).unwrap()[0].id;
-    let other = graph.find_by_name("location", foundation::VAULT).unwrap()[0].id;
+    let id = graph.find_by_name("npc", location_world::WARDEN).unwrap()[0].id;
+    let other = graph
+        .find_by_name("location", location_world::VAULT)
+        .unwrap()[0]
+        .id;
     let (panel, cx) = open_panel(graph, id, cx);
     let field = panel.read_with(cx, |p, _| {
         assert!(!p.tabs[0].dirty);
@@ -307,14 +309,14 @@ fn candidates(cx: &mut VisualTestContext) -> Vec<String> {
 fn relationship_picker_receives_filter_and_keyboard_choice(cx: &mut TestAppContext) {
     let temp = TempDir::new().unwrap();
     let graph = Arc::new(
-        futures::executor::block_on(foundation::world(
+        futures::executor::block_on(location_world::world(
             temp.path(),
-            Some("Terminus"),
-            Some("Terminus"),
+            Some("Windport"),
+            Some("Windport"),
         ))
         .unwrap(),
     );
-    let id = graph.find_by_name("npc", foundation::HARDIN).unwrap()[0].id;
+    let id = graph.find_by_name("npc", location_world::WARDEN).unwrap()[0].id;
     let (panel, cx) = open_panel(graph, id, cx);
     click_control(cx, "Choose location by ID (located_in)");
     cx.simulate_keystrokes("down up escape");
@@ -326,7 +328,7 @@ fn relationship_picker_receives_filter_and_keyboard_choice(cx: &mut TestAppConte
     cx.simulate_keystrokes("enter");
     panel.read_with(cx, |p, _| {
         assert!(p.has_dirty_tabs());
-        assert_eq!(p.tabs[0].edited_edges[0].to_name, foundation::VAULT);
+        assert_eq!(p.tabs[0].edited_edges[0].to_name, location_world::VAULT);
     });
 }
 
@@ -439,10 +441,10 @@ fn relationship_picker_tracks_ids_across_filter_refresh_removal_and_tabs(cx: &mu
 fn defer_resolution_after_removing_confirmed_target(cx: &mut TestAppContext) {
     let temp = TempDir::new().unwrap();
     let graph = Arc::new(
-        futures::executor::block_on(foundation::world(temp.path(), Some("Terminus"), None))
+        futures::executor::block_on(location_world::world(temp.path(), Some("Windport"), None))
             .unwrap(),
     );
-    let id = graph.find_by_name("npc", foundation::HARDIN).unwrap()[0].id;
+    let id = graph.find_by_name("npc", location_world::WARDEN).unwrap()[0].id;
     let (panel, cx) = open_panel(graph.clone(), id, cx);
     cx.update(|window, cx| {
         panel.read(cx).tabs[0].field_entities["role"]
@@ -473,7 +475,7 @@ fn defer_resolution_after_removing_confirmed_target(cx: &mut TestAppContext) {
     });
     let saved = graph.get_object(id).unwrap().unwrap();
     assert_eq!(saved.properties["role"], "Mayor");
-    assert_eq!(saved.properties["currentLocation"], "Terminus");
+    assert_eq!(saved.properties["currentLocation"], "Windport");
     assert!(saved.properties.get("originalLocationEvidence").is_none());
     assert!(graph.get_relationships(id).unwrap().is_empty());
 }
@@ -956,16 +958,12 @@ fn open_panel(
 }
 
 #[gpui::test]
-fn shipped_currency_quantity_edit_round_trips_without_synthetic_optional_fields(
+fn custom_currency_quantity_edit_round_trips_without_synthetic_optional_fields(
     cx: &mut TestAppContext,
 ) {
     let temp = TempDir::new().unwrap();
     let graph = Arc::new(KnowledgeGraph::new(temp.path()).unwrap());
-    let path =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../defaults/schemas/Sine Nomine");
-    let schema =
-        u_forge_core::SchemaIngestion::load_schemas_from_directory(path, "imported_schemas", "1")
-            .unwrap();
+    let schema = super::quantity::schema();
     graph.get_schema_manager().save_schema(&schema).unwrap();
     let id = graph
         .add_object(

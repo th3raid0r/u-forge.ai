@@ -5,6 +5,8 @@ mod creation;
 mod drafts;
 #[path = "stdio/fact_edits.rs"]
 mod fact_edits;
+#[path = "stdio/handoff.rs"]
+mod handoff;
 #[path = "stdio/narrative.rs"]
 mod narrative;
 #[path = "stdio/search.rs"]

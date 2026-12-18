@@ -11,9 +11,13 @@ two readings of the same story with only three item keys changed.
 The definitions build on the [first trial's v1](https://github.com/th3raid0r/u-forge.ai/tree/923deaa476115cc6b4ef3b3610f50caf1203a56d/docs/drafts/sine-nomine/schemas)
 and follow the [new brief](../DESIGN.md). They keep the keyed items that
 worked in [Draft 5](../README.md), not its compatibility fields or release
-history. No predecessor, populated migration or change to defaults.
+history. This is the [installed default](../../../../defaults/example_data/eel-gate/ontology/),
+with no predecessor or migration of existing worlds.
 
 ## Try the candidate
+
+For a populated world, [open the Eel Gate handoff](../../../world-handoff.md)
+through the authoring MCP. It includes this exact initial package and icons.
 
 ![Actor bust, asset crate, event bolt, faction keep, homebrew flask, place peaks, rule book and temporal hourglass](icons.svg)
 

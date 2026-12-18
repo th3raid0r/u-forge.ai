@@ -1,5 +1,6 @@
 //! Schema system: definition types, runtime manager, JSON ingestion.
 mod anchor;
+pub(crate) use anchor::{AnchorCheck, AnchorIndex};
 pub use anchor::{AnchorDefinition, AnchoredRelationship};
 mod compiled;
 mod definition;

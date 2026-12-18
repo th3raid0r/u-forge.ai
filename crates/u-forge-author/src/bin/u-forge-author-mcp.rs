@@ -14,7 +14,7 @@ use std::{
 };
 use u_forge_author::{
     Approval, Backfill, Connect, CreateWorld, Creation, Describe, DraftId, Edges, Edit, EmbedQuery,
-    ExactRelationship, Export, Find, Fts, Insert, Inspect, Issue, Node, Relationship,
+    ExactRelationship, Export, Find, Fts, ImportWorld, Insert, Inspect, Issue, Node, Relationship,
     ReplaceRelationship, Rerank, SchemaOperation, SearchSession, Semantic, Session, Start, Targets,
     Types, UpdateProperties, UpdateRelationship, ValidateWorld, Viewpoint, Workspace,
     WorkspaceBinding,
@@ -41,6 +41,7 @@ impl Destination {
 struct Author {
     destination: Arc<Mutex<Destination>>,
     session: Option<Arc<Mutex<Session>>>,
+    handoff: Option<PathBuf>,
     search: Arc<SearchSession>,
     router: ToolRouter<Self>,
 }
@@ -63,7 +64,7 @@ impl Author {
                 Destination::New(_) => {
                     return Err(Issue::new(
                         "not_created",
-                        "Call validate_world, then create_world first",
+                        "Create or import the host-selected world first",
                     ));
                 }
             };
@@ -80,6 +81,16 @@ impl Author {
         context: RequestContext<RoleServer>,
         operation: impl FnOnce(&Workspace, CancellationToken) -> Result<T, Issue> + Send + 'static,
     ) -> CallToolResult {
+        Self::with_cancel(context, |token| {
+            self.run(move |world| operation(world, token))
+        })
+        .await
+    }
+
+    async fn with_cancel<F: Future<Output = CallToolResult>>(
+        context: RequestContext<RoleServer>,
+        run: impl FnOnce(CancellationToken) -> F,
+    ) -> CallToolResult {
         struct Cancel(CancellationToken);
         impl Drop for Cancel {
             fn drop(&mut self) {
@@ -88,7 +99,7 @@ impl Author {
         }
         let cancel = Cancel(CancellationToken::new());
         let token = cancel.0.clone();
-        let job = self.run(move |world| operation(world, token));
+        let job = run(token);
         tokio::pin!(job);
         tokio::select! {
             biased;
@@ -147,6 +158,49 @@ fn lock<T>(state: &Mutex<T>) -> Result<std::sync::MutexGuard<'_, T>, Issue> {
     state
         .lock()
         .map_err(|_| Issue::new("internal", "Session unavailable"))
+}
+
+#[tool_router(router = export_router)]
+impl Author {
+    /// Export all GM facts, including secrets, to the host's new directory. Share the returned manifest SHA-256 separately.
+    #[tool]
+    async fn export_world(
+        &self,
+        context: RequestContext<RoleServer>,
+        Parameters(_): Parameters<Empty>,
+    ) -> CallToolResult {
+        let output = self.handoff.clone();
+        self.cancellable(context, move |world, cancel| {
+            let path = output.ok_or_else(|| Issue::new("denied", "No export grant"))?;
+            world.export_world(&path, &cancel)
+        })
+        .await
+    }
+}
+
+#[tool_router(router = import_router)]
+impl Author {
+    /// Import the host-selected GM handoff into a new workspace. Requires the sender's manifest SHA-256. Never merges.
+    #[tool]
+    async fn import_world(
+        &self,
+        context: RequestContext<RoleServer>,
+        Parameters(input): Parameters<ImportWorld>,
+    ) -> CallToolResult {
+        let source = self.handoff.clone();
+        let destination = self.destination.clone();
+        Self::with_cancel(context, move |cancel| {
+            Self::blocking(move || {
+                let path = source.ok_or_else(|| Issue::new("denied", "No import grant"))?;
+                let mut destination = lock(&destination)?;
+                let (binding, result) =
+                    destination.pending()?.import_world(&path, input, &cancel)?;
+                *destination = Destination::Bound(binding);
+                Ok(result)
+            })
+        })
+        .await
+    }
 }
 
 #[tool_router(router = creation_router)]
@@ -445,6 +499,12 @@ async fn main() -> anyhow::Result<()> {
                 .help("Enable schema authoring with this existing output directory")
                 .value_parser(value_parser!(PathBuf)),
         )
+        .arg(Arg::new("export-world").long("export-world").value_name("NEW_DIR")
+            .requires("workspace").value_parser(value_parser!(PathBuf))
+            .help("Allow export_world to publish all GM facts here once"))
+        .arg(Arg::new("import-world").long("import-world").value_name("DIR")
+            .requires("create-workspace").value_parser(value_parser!(PathBuf))
+            .help("Enable import_world instead of blank world creation"))
         .arg(Arg::new("config").long("config").value_parser(value_parser!(PathBuf))
             .help("Read retrieval and storage dimensions from this u-forge.toml; ignore its db_path"))
         .arg(Arg::new("inference").long("inference").action(ArgAction::SetTrue)
@@ -457,16 +517,34 @@ async fn main() -> anyhow::Result<()> {
     let mut router = Author::tool_router();
     router += Author::search_router();
     let mut session = None;
+    let handoff;
     let destination = if let Some(root) = args.remove_one::<PathBuf>("create-workspace") {
-        router += Author::creation_router();
-        config.storage.db_path = root;
+        handoff = args.remove_one::<PathBuf>("import-world");
+        if handoff.is_some() {
+            router += Author::import_router();
+        } else {
+            router += Author::creation_router();
+        }
+        config.storage.db_path = std::path::absolute(root)?;
         Destination::New(Creation::configured(config.storage.clone()))
     } else {
         let root = args
             .remove_one::<PathBuf>("workspace")
             .expect("required workspace");
-        config.storage.db_path = root;
+        config.storage.db_path = std::path::absolute(root)?;
         let binding = WorkspaceBinding::configured(config.storage.clone())?;
+        handoff = args.remove_one::<PathBuf>("export-world");
+        if let Some(output) = &handoff {
+            let parent = std::path::absolute(output)?
+                .parent()
+                .ok_or_else(|| anyhow::anyhow!("Expected a new directory"))?
+                .canonicalize()?;
+            anyhow::ensure!(
+                !parent.starts_with(config.storage.db_path.canonicalize()?),
+                "Export outside the workspace"
+            );
+            router += Author::export_router();
+        }
         if let Some(output) = args.remove_one::<PathBuf>("author-schema") {
             router += Author::schema_router();
             session = Some(Arc::new(Mutex::new(Session::launch(
@@ -479,6 +557,7 @@ async fn main() -> anyhow::Result<()> {
     let service = Author {
         destination: Arc::new(Mutex::new(destination)),
         session,
+        handoff,
         search: Arc::new(SearchSession::new(config, args.get_flag("inference"))),
         router,
     }

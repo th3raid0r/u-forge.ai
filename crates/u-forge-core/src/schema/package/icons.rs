@@ -32,7 +32,7 @@ impl crate::schema::ObjectTypeSchema {
 }
 
 impl Release {
-    pub(in crate::schema) fn canvas_definition(&self) -> Result<crate::schema::SchemaDefinition> {
+    pub(crate) fn canvas_definition(&self) -> Result<crate::schema::SchemaDefinition> {
         let mut schema = self.definition().clone();
         for (label, object) in &mut schema.object_types {
             let icon = self.resolve_icon(label);

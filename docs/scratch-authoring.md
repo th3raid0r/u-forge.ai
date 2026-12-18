@@ -370,12 +370,19 @@ edit after readback, use a new request ID. Use `refresh_search` separately;
 never reapply an edit to retry indexing. `insert` and `connect` without a `request_id`
 do not have replay receipts. Supply a UUID on `connect` for guarded replay.
 
+## Hand off a whole world
+
+For a **package-backed fresh Sine Nomine world**, launch with
+`--workspace WORLD --export-world NEW_DIR` and call `export_world` with
+`{}`. To receive it, launch with `--create-workspace NEW_WORLD --import-world DIR`
+and call `import_world` with the sender's manifest `sha256`. This is a **full GM copy**.
+See the [Eel Gate example, format and recovery notes](world-handoff.md).
+`export_release` remains rules-only.
+
 ## What MCP cannot do yet
 
 - **“Delete Iva.”** There is no tool to delete an individual node.
-- **“Export my world.”** `export_release` saves the rules and their history,
-  not the facts. MCP has no tool to export or import the people, places
-  and links as JSONL.
+- **“Merge these campaigns.”** A world handoff always creates a new workspace.
 
 Rule changes are different: MCP **does** support drafts, previews, approved
 changes and replay of an exported release on a matching existing world.

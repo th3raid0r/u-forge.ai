@@ -1,17 +1,19 @@
-#[path = "../../u-forge-core/tests/support/foundation.rs"]
-mod foundation;
+#[path = "../../u-forge-core/tests/support/location_world.rs"]
+mod location_world;
 mod mutations;
 mod ordinary;
 #[path = "../../u-forge-core/tests/support/pairs.rs"]
 mod pairs;
 
 #[tokio::test]
-async fn assistant_cites_renamed_foundation_target_not_the_title() -> anyhow::Result<()> {
+async fn assistant_cites_renamed_location_not_the_title() -> anyhow::Result<()> {
     use u_forge_core::{Edge, EdgeEdit, EdgeType};
     let temp = TempDir::new()?;
-    let graph = foundation::world(temp.path(), Some("Terminus"), Some("Terminus")).await?;
-    let id = graph.find_by_name("npc", foundation::HARDIN)?[0].id;
-    let mut vault = graph.find_by_name("location", foundation::VAULT)?.remove(0);
+    let graph = location_world::world(temp.path(), Some("Windport"), Some("Windport")).await?;
+    let id = graph.find_by_name("npc", location_world::WARDEN)?[0].id;
+    let mut vault = graph
+        .find_by_name("location", location_world::VAULT)?
+        .remove(0);
     let before = graph.get_relationships(id)?.remove(0);
     let mut edit = graph.begin_patch(id)?;
     edit.edges.push(EdgeEdit::Remove((&before).into()));
@@ -34,16 +36,16 @@ async fn assistant_cites_renamed_foundation_target_not_the_title() -> anyhow::Re
     assert!(
         hits.contains("Chunk:")
             && hits.contains(&format!("/relationships/located_in/{id}/{}", vault.id))
-            && hits.contains("Mayor Salvor Hardin located_in Chroniclevault"),
+            && hits.contains("Warden Mira Reed located_in Chroniclevault"),
         "{hits}"
     );
     assert!(!hits.contains(&format!("/relationships/located_in/{id}/{}", before.to)));
     let title = tool
-        .call(&mut ToolContext::new(), json!({"query":"Terminus"}))
+        .call(&mut ToolContext::new(), json!({"query":"Windport"}))
         .await?;
     assert!(
-        title.contains("Mayor of Terminus")
-            && !title.contains("Mayor Salvor Hardin located_in Terminus"),
+        title.contains("Warden of Windport")
+            && !title.contains("Warden Mira Reed located_in Windport"),
         "{title}"
     );
     Ok(())
@@ -584,14 +586,12 @@ fn upsert_node_accepts_valid_args() {
 }
 
 #[test]
-fn currency_tool_preflight_agrees_with_shipped_details_and_write_rules() {
+fn currency_tool_preflight_agrees_with_custom_details_and_write_rules() {
     let temp = TempDir::new().unwrap();
     let graph = KnowledgeGraph::new(temp.path()).unwrap();
-    let path =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../defaults/schemas/Sine Nomine");
-    let schema =
-        u_forge_core::SchemaIngestion::load_schemas_from_directory(path, "imported_schemas", "1")
-            .unwrap();
+    #[path = "../../u-forge-core/tests/support/quantity.rs"]
+    mod quantity;
+    let schema = quantity::schema();
     graph.get_schema_manager().save_schema(&schema).unwrap();
     let mut node = ObjectMetadata::new("currency".into(), "Crowns".into());
     node.properties = json!({"quantity":"42"});

@@ -1,0 +1,2141 @@
+{
+  "release": {
+    "assets": {
+      "icons": {
+        "actor": "bust",
+        "asset": "crate",
+        "event": "bolt",
+        "faction": "keep",
+        "homebrew": "flask",
+        "place": "peaks",
+        "rule": "book",
+        "temporal": "hourglass"
+      },
+      "polygons": {
+        "bolt": [
+          [
+            149,
+            11
+          ],
+          [
+            32,
+            149
+          ],
+          [
+            117,
+            149
+          ],
+          [
+            96,
+            244
+          ],
+          [
+            223,
+            106
+          ],
+          [
+            138,
+            106
+          ]
+        ],
+        "book": [
+          [
+            113,
+            62
+          ],
+          [
+            80,
+            43
+          ],
+          [
+            48,
+            37
+          ],
+          [
+            14,
+            37
+          ],
+          [
+            14,
+            197
+          ],
+          [
+            58,
+            197
+          ],
+          [
+            94,
+            206
+          ],
+          [
+            128,
+            226
+          ],
+          [
+            162,
+            206
+          ],
+          [
+            198,
+            197
+          ],
+          [
+            242,
+            197
+          ],
+          [
+            242,
+            37
+          ],
+          [
+            208,
+            37
+          ],
+          [
+            176,
+            43
+          ],
+          [
+            143,
+            62
+          ],
+          [
+            143,
+            170
+          ],
+          [
+            113,
+            170
+          ]
+        ],
+        "bust": [
+          [
+            21,
+            234
+          ],
+          [
+            21,
+            202
+          ],
+          [
+            32,
+            181
+          ],
+          [
+            53,
+            165
+          ],
+          [
+            96,
+            149
+          ],
+          [
+            96,
+            128
+          ],
+          [
+            80,
+            106
+          ],
+          [
+            74,
+            85
+          ],
+          [
+            74,
+            64
+          ],
+          [
+            85,
+            37
+          ],
+          [
+            106,
+            21
+          ],
+          [
+            149,
+            21
+          ],
+          [
+            170,
+            37
+          ],
+          [
+            181,
+            64
+          ],
+          [
+            181,
+            85
+          ],
+          [
+            175,
+            106
+          ],
+          [
+            159,
+            128
+          ],
+          [
+            159,
+            149
+          ],
+          [
+            202,
+            165
+          ],
+          [
+            223,
+            181
+          ],
+          [
+            234,
+            202
+          ],
+          [
+            234,
+            234
+          ]
+        ],
+        "crate": [
+          [
+            128,
+            15
+          ],
+          [
+            234,
+            68
+          ],
+          [
+            234,
+            181
+          ],
+          [
+            143,
+            228
+          ],
+          [
+            143,
+            144
+          ],
+          [
+            207,
+            111
+          ],
+          [
+            207,
+            82
+          ],
+          [
+            128,
+            122
+          ],
+          [
+            49,
+            82
+          ],
+          [
+            49,
+            111
+          ],
+          [
+            113,
+            144
+          ],
+          [
+            113,
+            228
+          ],
+          [
+            21,
+            181
+          ],
+          [
+            21,
+            68
+          ]
+        ],
+        "flask": [
+          [
+            81,
+            21
+          ],
+          [
+            174,
+            21
+          ],
+          [
+            174,
+            48
+          ],
+          [
+            158,
+            48
+          ],
+          [
+            158,
+            96
+          ],
+          [
+            224,
+            202
+          ],
+          [
+            224,
+            223
+          ],
+          [
+            202,
+            234
+          ],
+          [
+            53,
+            234
+          ],
+          [
+            31,
+            223
+          ],
+          [
+            31,
+            202
+          ],
+          [
+            97,
+            96
+          ],
+          [
+            97,
+            48
+          ],
+          [
+            81,
+            48
+          ]
+        ],
+        "hourglass": [
+          [
+            43,
+            21
+          ],
+          [
+            213,
+            21
+          ],
+          [
+            213,
+            53
+          ],
+          [
+            197,
+            85
+          ],
+          [
+            149,
+            128
+          ],
+          [
+            197,
+            170
+          ],
+          [
+            213,
+            202
+          ],
+          [
+            213,
+            234
+          ],
+          [
+            43,
+            234
+          ],
+          [
+            43,
+            202
+          ],
+          [
+            58,
+            170
+          ],
+          [
+            106,
+            128
+          ],
+          [
+            58,
+            85
+          ],
+          [
+            43,
+            53
+          ]
+        ],
+        "keep": [
+          [
+            32,
+            21
+          ],
+          [
+            74,
+            21
+          ],
+          [
+            74,
+            64
+          ],
+          [
+            106,
+            64
+          ],
+          [
+            106,
+            21
+          ],
+          [
+            149,
+            21
+          ],
+          [
+            149,
+            64
+          ],
+          [
+            181,
+            64
+          ],
+          [
+            181,
+            21
+          ],
+          [
+            223,
+            21
+          ],
+          [
+            223,
+            117
+          ],
+          [
+            213,
+            159
+          ],
+          [
+            181,
+            202
+          ],
+          [
+            128,
+            234
+          ],
+          [
+            74,
+            202
+          ],
+          [
+            43,
+            159
+          ],
+          [
+            32,
+            117
+          ]
+        ],
+        "peaks": [
+          [
+            16,
+            213
+          ],
+          [
+            106,
+            43
+          ],
+          [
+            154,
+            133
+          ],
+          [
+            181,
+            85
+          ],
+          [
+            244,
+            213
+          ]
+        ]
+      }
+    },
+    "definitions": {
+      "actor": {
+        "anchors": {
+          "objectives": {
+            "key": "id",
+            "retired": "retired"
+          },
+          "rumors": {
+            "key": "id",
+            "retired": "retired"
+          },
+          "secrets": {
+            "key": "id",
+            "retired": "retired"
+          }
+        },
+        "description": "An individual that can act, whether a person, monster, god or animal.",
+        "edgeRules": {
+          "can_use": {
+            "description": "Personal ability independent of holdings or training offered.",
+            "endpoints": [
+              {
+                "targetType": "rule"
+              }
+            ],
+            "inverseLabel": "known independently by",
+            "properties": {
+              "basis": {
+                "type": "text"
+              }
+            },
+            "visibility": "private"
+          },
+          "located_at": {
+            "description": "A location, not ownership or authority.",
+            "endpoints": [
+              {
+                "targetType": "place"
+              }
+            ],
+            "inverseLabel": "site of",
+            "properties": {
+              "detail": {
+                "type": "text"
+              }
+            },
+            "visibility": "public"
+          },
+          "member_of": {
+            "description": "Affiliation, not agreement with the faction.",
+            "endpoints": [
+              {
+                "targetType": "faction"
+              }
+            ],
+            "inverseLabel": "has member",
+            "properties": {
+              "role": {
+                "type": "string"
+              },
+              "since": {
+                "type": "string"
+              }
+            },
+            "visibility": "public"
+          },
+          "shared_with": {
+            "description": "What the recipient heard about one private fact. Not necessarily true or complete.",
+            "disclosure": {
+              "message": "message",
+              "when": "when"
+            },
+            "endpoints": [
+              {
+                "sourceCollection": "secrets",
+                "targetType": "actor"
+              }
+            ],
+            "inverseLabel": "was told by",
+            "properties": {
+              "message": {
+                "required": true,
+                "type": "text",
+                "validation": {
+                  "pattern": "\\S"
+                }
+              },
+              "when": {
+                "type": "string"
+              }
+            },
+            "visibility": "private"
+          },
+          "stance_toward": {
+            "description": "A directed attitude, promise or obligation. No reciprocal stance is implied.",
+            "endpoints": [
+              {
+                "targetType": "actor"
+              },
+              {
+                "targetType": "faction"
+              }
+            ],
+            "inverseLabel": "regarded by",
+            "properties": {
+              "motive": {
+                "type": "text"
+              },
+              "stance": {
+                "required": true,
+                "type": "text",
+                "validation": {
+                  "pattern": "\\S"
+                }
+              }
+            },
+            "visibility": "private"
+          },
+          "targets": {
+            "description": "The object of one particular aim.",
+            "endpoints": [
+              {
+                "sourceCollection": "objectives",
+                "targetType": "place"
+              },
+              {
+                "sourceCollection": "objectives",
+                "targetType": "actor"
+              },
+              {
+                "sourceCollection": "objectives",
+                "targetType": "faction"
+              },
+              {
+                "sourceCollection": "objectives",
+                "targetType": "asset"
+              }
+            ],
+            "inverseLabel": "targeted by",
+            "properties": {
+              "reason": {
+                "type": "text"
+              }
+            },
+            "visibility": "private"
+          }
+        },
+        "name": "actor",
+        "properties": {
+          "background": {
+            "type": "text",
+            "visibility": "private"
+          },
+          "control": {
+            "description": "Who plays this actor at the table. A human player controls a player character.",
+            "type": "enum",
+            "validation": {
+              "allowed_values": [
+                "player",
+                "referee",
+                "shared"
+              ]
+            },
+            "visibility": "private"
+          },
+          "disposition": {
+            "type": "string",
+            "visibility": "private"
+          },
+          "kind": {
+            "description": "What this actor is, in the GM’s words. Their true nature may be secret.",
+            "type": "string",
+            "visibility": "private"
+          },
+          "level": {
+            "type": "number",
+            "validation": {
+              "min_value": 0
+            },
+            "visibility": "private"
+          },
+          "name": {
+            "required": true,
+            "type": "string",
+            "validation": {
+              "min_length": 1
+            },
+            "visibility": "public"
+          },
+          "objectives": {
+            "description": "What this actor intends. Progress, completion and retirement are independent.",
+            "items": {
+              "properties": {
+                "aim": {
+                  "required": true,
+                  "type": "string",
+                  "validation": {
+                    "min_length": 1
+                  }
+                },
+                "approach": {
+                  "type": "text"
+                },
+                "deadline": {
+                  "type": "string"
+                },
+                "id": {
+                  "required": true,
+                  "type": "string"
+                },
+                "progress": {
+                  "type": "number",
+                  "validation": {
+                    "min_value": 0
+                  }
+                },
+                "retired": {
+                  "type": "boolean"
+                },
+                "stakes": {
+                  "type": "text"
+                },
+                "status": {
+                  "type": "string"
+                },
+                "threshold": {
+                  "type": "number",
+                  "validation": {
+                    "min_value": 0
+                  }
+                },
+                "unit": {
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            "type": "array",
+            "visibility": "private"
+          },
+          "pronouns": {
+            "description": "If absent, use the name rather than guessing.",
+            "type": "string",
+            "visibility": "public"
+          },
+          "role": {
+            "type": "string",
+            "visibility": "public"
+          },
+          "rumors": {
+            "description": "A reported claim, not a verdict. Link evidence and dated rulings separately.",
+            "items": {
+              "properties": {
+                "claim": {
+                  "required": true,
+                  "type": "text",
+                  "validation": {
+                    "pattern": "\\S"
+                  }
+                },
+                "id": {
+                  "required": true,
+                  "type": "string"
+                },
+                "retired": {
+                  "type": "boolean"
+                },
+                "source": {
+                  "type": "text"
+                }
+              },
+              "type": "object"
+            },
+            "type": "array",
+            "visibility": "private"
+          },
+          "secrets": {
+            "description": "One private fact per item. Record what was said on the disclosure, not here.",
+            "items": {
+              "properties": {
+                "fact": {
+                  "required": true,
+                  "type": "text",
+                  "validation": {
+                    "pattern": "\\S"
+                  }
+                },
+                "id": {
+                  "required": true,
+                  "type": "string"
+                },
+                "retired": {
+                  "type": "boolean"
+                },
+                "title": {
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            "type": "array",
+            "visibility": "private"
+          },
+          "stats": {
+            "description": "Local numeric measures, including attributes, skills and resource pools. Omit unknown values.",
+            "items": {
+              "properties": {
+                "kind": {
+                  "type": "string"
+                },
+                "maximum": {
+                  "type": "number"
+                },
+                "name": {
+                  "required": true,
+                  "type": "string",
+                  "validation": {
+                    "min_length": 1
+                  }
+                },
+                "unit": {
+                  "type": "string"
+                },
+                "value": {
+                  "required": true,
+                  "type": "number"
+                }
+              },
+              "type": "object"
+            },
+            "type": "array",
+            "visibility": "private"
+          },
+          "status": {
+            "type": "string",
+            "visibility": "public"
+          },
+          "summary": {
+            "type": "text",
+            "visibility": "private"
+          },
+          "tags": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "visibility": "private"
+          },
+          "traits": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "visibility": "private"
+          }
+        }
+      },
+      "asset": {
+        "description": "A particular possession or holding. Distinguish its owner from its carrier and location.",
+        "edgeRules": {
+          "carried_by": {
+            "cardinality": "one",
+            "description": "Present carrier, not past operator or permission to borrow.",
+            "endpoints": [
+              {
+                "targetType": "actor"
+              }
+            ],
+            "inverseLabel": "carries",
+            "properties": {
+              "detail": {
+                "type": "text"
+              }
+            },
+            "visibility": "public"
+          },
+          "current_recording": {
+            "cardinality": "one",
+            "description": "The particular write now on this single-slot medium. Absence says nothing about erasure.",
+            "endpoints": [
+              {
+                "targetType": "event"
+              }
+            ],
+            "inverseLabel": "current on",
+            "properties": {
+              "basis": {
+                "type": "text"
+              }
+            },
+            "visibility": "private"
+          },
+          "during": {
+            "description": "Dates an occurrence, the creation of a medium or the validity of a rule.",
+            "endpoints": [
+              {
+                "targetType": "temporal"
+              }
+            ],
+            "inverseLabel": "time context for",
+            "properties": {
+              "date": {
+                "type": "string"
+              }
+            },
+            "visibility": "public"
+          },
+          "grants": {
+            "description": "A capability provided by this item.",
+            "endpoints": [
+              {
+                "targetType": "rule"
+              }
+            ],
+            "inverseLabel": "granted by",
+            "properties": {
+              "conditions": {
+                "type": "text"
+              }
+            },
+            "visibility": "public"
+          },
+          "located_at": {
+            "description": "A location, not ownership or authority.",
+            "endpoints": [
+              {
+                "targetType": "place"
+              }
+            ],
+            "inverseLabel": "site of",
+            "properties": {
+              "detail": {
+                "type": "text"
+              }
+            },
+            "visibility": "public"
+          },
+          "owned_by": {
+            "description": "Current title, distinct from possession.",
+            "endpoints": [
+              {
+                "targetType": "actor"
+              },
+              {
+                "targetType": "faction"
+              }
+            ],
+            "inverseLabel": "owns",
+            "properties": {
+              "terms": {
+                "type": "text"
+              }
+            },
+            "visibility": "private"
+          }
+        },
+        "name": "asset",
+        "properties": {
+          "condition": {
+            "type": "string",
+            "visibility": "private"
+          },
+          "kind": {
+            "type": "string",
+            "visibility": "public"
+          },
+          "mark": {
+            "description": "Inventory mark, not a unique identity.",
+            "type": "string",
+            "visibility": "public"
+          },
+          "name": {
+            "required": true,
+            "type": "string",
+            "validation": {
+              "min_length": 1
+            },
+            "visibility": "public"
+          },
+          "quantity": {
+            "type": "number",
+            "validation": {
+              "min_value": 0
+            },
+            "visibility": "private"
+          },
+          "stats": {
+            "description": "Local numeric measures, including attributes, skills and resource pools. Omit unknown values.",
+            "items": {
+              "properties": {
+                "kind": {
+                  "type": "string"
+                },
+                "maximum": {
+                  "type": "number"
+                },
+                "name": {
+                  "required": true,
+                  "type": "string",
+                  "validation": {
+                    "min_length": 1
+                  }
+                },
+                "unit": {
+                  "type": "string"
+                },
+                "value": {
+                  "required": true,
+                  "type": "number"
+                }
+              },
+              "type": "object"
+            },
+            "type": "array",
+            "visibility": "private"
+          },
+          "summary": {
+            "type": "text",
+            "visibility": "private"
+          },
+          "tags": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "visibility": "private"
+          },
+          "unit": {
+            "type": "string",
+            "visibility": "private"
+          }
+        }
+      },
+      "event": {
+        "description": "Something that actually began or happened. Forecasts and possible scenes belong on places.",
+        "edgeRules": {
+          "adjudicates": {
+            "description": "What the GM ruled on that occasion. No automatic verdict from evidence.",
+            "endpoints": [
+              {
+                "targetCollection": "rumors",
+                "targetType": "actor"
+              },
+              {
+                "targetCollection": "rumors",
+                "targetType": "place"
+              }
+            ],
+            "inverseLabel": "judged at",
+            "properties": {
+              "reason": {
+                "type": "text"
+              },
+              "verdict": {
+                "required": true,
+                "type": "enum",
+                "validation": {
+                  "allowed_values": [
+                    "confirmed",
+                    "refuted",
+                    "mixed",
+                    "unverified"
+                  ]
+                }
+              }
+            },
+            "visibility": "private"
+          },
+          "completes": {
+            "description": "A recorded completion, not a counter update.",
+            "endpoints": [
+              {
+                "targetCollection": "objectives",
+                "targetType": "actor"
+              },
+              {
+                "targetCollection": "objectives",
+                "targetType": "faction"
+              }
+            ],
+            "inverseLabel": "completed by",
+            "properties": {
+              "outcome": {
+                "type": "text"
+              }
+            },
+            "visibility": "private"
+          },
+          "derived_from": {
+            "description": "Source of information, not necessarily the physical input or previous event.",
+            "endpoints": [
+              {
+                "targetType": "event"
+              }
+            ],
+            "inverseLabel": "source for",
+            "properties": {
+              "method": {
+                "type": "text"
+              }
+            },
+            "visibility": "private"
+          },
+          "during": {
+            "description": "Dates an occurrence, the creation of a medium or the validity of a rule.",
+            "endpoints": [
+              {
+                "targetType": "temporal"
+              }
+            ],
+            "inverseLabel": "time context for",
+            "properties": {
+              "date": {
+                "type": "string"
+              }
+            },
+            "visibility": "public"
+          },
+          "evidence": {
+            "description": "Which way this episode bears on the claim, not a ruling.",
+            "endpoints": [
+              {
+                "targetCollection": "rumors",
+                "targetType": "actor"
+              },
+              {
+                "targetCollection": "rumors",
+                "targetType": "place"
+              }
+            ],
+            "inverseLabel": "has evidence from",
+            "properties": {
+              "basis": {
+                "type": "text"
+              },
+              "direction": {
+                "required": true,
+                "type": "enum",
+                "validation": {
+                  "allowed_values": [
+                    "for",
+                    "against",
+                    "both"
+                  ]
+                }
+              }
+            },
+            "visibility": "private"
+          },
+          "follows": {
+            "description": "Known relative order, not elapsed time or provenance.",
+            "endpoints": [
+              {
+                "targetType": "event"
+              }
+            ],
+            "inverseLabel": "precedes",
+            "properties": {
+              "interval": {
+                "type": "string"
+              }
+            },
+            "visibility": "public"
+          },
+          "involves": {
+            "description": "Part played on this occasion. Describe roles in the GM’s words.",
+            "endpoints": [
+              {
+                "targetType": "actor"
+              },
+              {
+                "targetType": "faction"
+              },
+              {
+                "targetType": "asset"
+              }
+            ],
+            "inverseLabel": "involved in",
+            "properties": {
+              "motive": {
+                "type": "text"
+              },
+              "role": {
+                "type": "text"
+              }
+            },
+            "visibility": "private"
+          },
+          "located_at": {
+            "description": "A location, not ownership or authority.",
+            "endpoints": [
+              {
+                "targetType": "place"
+              }
+            ],
+            "inverseLabel": "site of",
+            "properties": {
+              "detail": {
+                "type": "text"
+              }
+            },
+            "visibility": "public"
+          },
+          "marks_boundary": {
+            "description": "How this occurrence bounds the span.",
+            "endpoints": [
+              {
+                "targetType": "temporal"
+              }
+            ],
+            "inverseLabel": "boundary marked by",
+            "properties": {
+              "boundary": {
+                "required": true,
+                "type": "enum",
+                "validation": {
+                  "allowed_values": [
+                    "begins",
+                    "ends"
+                  ]
+                }
+              }
+            },
+            "visibility": "public"
+          },
+          "scene_result": {
+            "description": "One outcome of this preparation for this occasion only.",
+            "endpoints": [
+              {
+                "targetCollection": "encounters",
+                "targetType": "place"
+              }
+            ],
+            "inverseLabel": "resolved at",
+            "properties": {
+              "note": {
+                "type": "text"
+              },
+              "result": {
+                "required": true,
+                "type": "enum",
+                "validation": {
+                  "allowed_values": [
+                    "occurred",
+                    "skipped",
+                    "disputed"
+                  ]
+                }
+              }
+            },
+            "visibility": "private"
+          },
+          "within": {
+            "cardinality": "one",
+            "description": "Immediate containment or shared context. No order between siblings.",
+            "endpoints": [
+              {
+                "targetType": "event"
+              }
+            ],
+            "inverseLabel": "contains",
+            "properties": {
+              "detail": {
+                "type": "text"
+              }
+            },
+            "visibility": "public"
+          },
+          "writes_to": {
+            "description": "This action recorded information on the target medium.",
+            "endpoints": [
+              {
+                "targetType": "asset"
+              }
+            ],
+            "inverseLabel": "written by",
+            "properties": {
+              "content": {
+                "type": "text"
+              }
+            },
+            "visibility": "private"
+          }
+        },
+        "name": "event",
+        "properties": {
+          "end": {
+            "type": "string",
+            "visibility": "public"
+          },
+          "name": {
+            "required": true,
+            "type": "string",
+            "validation": {
+              "min_length": 1
+            },
+            "visibility": "public"
+          },
+          "outcome": {
+            "type": "text",
+            "visibility": "private"
+          },
+          "sequence": {
+            "type": "number",
+            "visibility": "private"
+          },
+          "start": {
+            "type": "string",
+            "visibility": "public"
+          },
+          "summary": {
+            "type": "text",
+            "visibility": "private"
+          },
+          "tags": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "visibility": "private"
+          }
+        }
+      },
+      "faction": {
+        "anchors": {
+          "objectives": {
+            "key": "id",
+            "retired": "retired"
+          },
+          "secrets": {
+            "key": "id",
+            "retired": "retired"
+          }
+        },
+        "description": "A collective that can hold assets and pursue objectives independently of its members.",
+        "edgeRules": {
+          "located_at": {
+            "description": "A location, not ownership or authority.",
+            "endpoints": [
+              {
+                "targetType": "place"
+              }
+            ],
+            "inverseLabel": "site of",
+            "properties": {
+              "detail": {
+                "type": "text"
+              }
+            },
+            "visibility": "public"
+          },
+          "shared_with": {
+            "description": "What the recipient heard about one private fact. Not necessarily true or complete.",
+            "disclosure": {
+              "message": "message",
+              "when": "when"
+            },
+            "endpoints": [
+              {
+                "sourceCollection": "secrets",
+                "targetType": "actor"
+              }
+            ],
+            "inverseLabel": "was told by",
+            "properties": {
+              "message": {
+                "required": true,
+                "type": "text",
+                "validation": {
+                  "pattern": "\\S"
+                }
+              },
+              "when": {
+                "type": "string"
+              }
+            },
+            "visibility": "private"
+          },
+          "stance_toward": {
+            "description": "A directed attitude, promise or obligation. No reciprocal stance is implied.",
+            "endpoints": [
+              {
+                "targetType": "actor"
+              },
+              {
+                "targetType": "faction"
+              }
+            ],
+            "inverseLabel": "regarded by",
+            "properties": {
+              "motive": {
+                "type": "text"
+              },
+              "stance": {
+                "required": true,
+                "type": "text",
+                "validation": {
+                  "pattern": "\\S"
+                }
+              }
+            },
+            "visibility": "private"
+          },
+          "targets": {
+            "description": "The object of one particular aim.",
+            "endpoints": [
+              {
+                "sourceCollection": "objectives",
+                "targetType": "place"
+              },
+              {
+                "sourceCollection": "objectives",
+                "targetType": "actor"
+              },
+              {
+                "sourceCollection": "objectives",
+                "targetType": "faction"
+              },
+              {
+                "sourceCollection": "objectives",
+                "targetType": "asset"
+              }
+            ],
+            "inverseLabel": "targeted by",
+            "properties": {
+              "reason": {
+                "type": "text"
+              }
+            },
+            "visibility": "private"
+          },
+          "teaches": {
+            "description": "Instruction is available, not proof a member learned it.",
+            "endpoints": [
+              {
+                "targetType": "rule"
+              }
+            ],
+            "inverseLabel": "taught by",
+            "properties": {
+              "terms": {
+                "type": "text"
+              }
+            },
+            "visibility": "public"
+          },
+          "within": {
+            "cardinality": "one",
+            "description": "Immediate containment or shared context. No order between siblings.",
+            "endpoints": [
+              {
+                "targetType": "faction"
+              }
+            ],
+            "inverseLabel": "contains",
+            "properties": {
+              "detail": {
+                "type": "text"
+              }
+            },
+            "visibility": "public"
+          }
+        },
+        "name": "faction",
+        "properties": {
+          "agenda": {
+            "type": "text",
+            "visibility": "private"
+          },
+          "kind": {
+            "type": "string",
+            "visibility": "public"
+          },
+          "methods": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "visibility": "private"
+          },
+          "name": {
+            "required": true,
+            "type": "string",
+            "validation": {
+              "min_length": 1
+            },
+            "visibility": "public"
+          },
+          "objectives": {
+            "description": "What this faction intends. Progress, completion and retirement are independent.",
+            "items": {
+              "properties": {
+                "aim": {
+                  "required": true,
+                  "type": "string",
+                  "validation": {
+                    "min_length": 1
+                  }
+                },
+                "approach": {
+                  "type": "text"
+                },
+                "deadline": {
+                  "type": "string"
+                },
+                "id": {
+                  "required": true,
+                  "type": "string"
+                },
+                "progress": {
+                  "type": "number",
+                  "validation": {
+                    "min_value": 0
+                  }
+                },
+                "retired": {
+                  "type": "boolean"
+                },
+                "stakes": {
+                  "type": "text"
+                },
+                "status": {
+                  "type": "string"
+                },
+                "threshold": {
+                  "type": "number",
+                  "validation": {
+                    "min_value": 0
+                  }
+                },
+                "unit": {
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            "type": "array",
+            "visibility": "private"
+          },
+          "scale": {
+            "type": "string",
+            "visibility": "public"
+          },
+          "secrets": {
+            "description": "One private fact per item. Record what was said on the disclosure, not here.",
+            "items": {
+              "properties": {
+                "fact": {
+                  "required": true,
+                  "type": "text",
+                  "validation": {
+                    "pattern": "\\S"
+                  }
+                },
+                "id": {
+                  "required": true,
+                  "type": "string"
+                },
+                "retired": {
+                  "type": "boolean"
+                },
+                "title": {
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            "type": "array",
+            "visibility": "private"
+          },
+          "stats": {
+            "description": "Local numeric measures, including attributes, skills and resource pools. Omit unknown values.",
+            "items": {
+              "properties": {
+                "kind": {
+                  "type": "string"
+                },
+                "maximum": {
+                  "type": "number"
+                },
+                "name": {
+                  "required": true,
+                  "type": "string",
+                  "validation": {
+                    "min_length": 1
+                  }
+                },
+                "unit": {
+                  "type": "string"
+                },
+                "value": {
+                  "required": true,
+                  "type": "number"
+                }
+              },
+              "type": "object"
+            },
+            "type": "array",
+            "visibility": "private"
+          },
+          "summary": {
+            "type": "text",
+            "visibility": "private"
+          },
+          "tags": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "visibility": "private"
+          }
+        }
+      },
+      "homebrew": {
+        "description": "A GM-authored departure from or addition to system rules. Describes intent without editing the source or executing changes.",
+        "edgeRules": {
+          "applies_to": {
+            "description": "One member of an intended scope dimension.",
+            "endpoints": [
+              {
+                "targetType": "place"
+              },
+              {
+                "targetType": "temporal"
+              },
+              {
+                "targetType": "actor"
+              },
+              {
+                "targetType": "faction"
+              },
+              {
+                "targetType": "asset"
+              }
+            ],
+            "inverseLabel": "in scope of",
+            "properties": {
+              "detail": {
+                "type": "text"
+              }
+            },
+            "visibility": "private"
+          },
+          "modifies_rule": {
+            "cardinality": "one",
+            "description": "The exact base definition. Keep its wording and citation intact.",
+            "endpoints": [
+              {
+                "targetType": "rule"
+              }
+            ],
+            "inverseLabel": "modified by",
+            "properties": {
+              "clause": {
+                "type": "text"
+              }
+            },
+            "visibility": "private"
+          }
+        },
+        "name": "homebrew",
+        "properties": {
+          "author": {
+            "type": "string",
+            "visibility": "private"
+          },
+          "conditions": {
+            "type": "text",
+            "visibility": "private"
+          },
+          "effect": {
+            "description": "What changes at this table.",
+            "required": true,
+            "type": "string",
+            "validation": {
+              "min_length": 1
+            },
+            "visibility": "private"
+          },
+          "name": {
+            "required": true,
+            "type": "string",
+            "validation": {
+              "min_length": 1
+            },
+            "visibility": "private"
+          },
+          "operation": {
+            "required": true,
+            "type": "enum",
+            "validation": {
+              "allowed_values": [
+                "override",
+                "extend",
+                "restrict",
+                "introduce",
+                "clarify",
+                "exempt"
+              ]
+            },
+            "visibility": "private"
+          },
+          "rationale": {
+            "type": "text",
+            "visibility": "private"
+          },
+          "scope": {
+            "description": "Intended dimensions of applies_to. Only world by itself means everywhere. Absent or incomplete means draft.",
+            "items": {
+              "type": "enum",
+              "validation": {
+                "allowed_values": [
+                  "world",
+                  "place",
+                  "temporal",
+                  "actor",
+                  "faction",
+                  "asset"
+                ]
+              }
+            },
+            "type": "array",
+            "visibility": "private"
+          },
+          "summary": {
+            "type": "text",
+            "visibility": "private"
+          },
+          "tags": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "visibility": "private"
+          }
+        }
+      },
+      "place": {
+        "anchors": {
+          "encounters": {
+            "key": "id",
+            "retired": "retired"
+          },
+          "rumors": {
+            "key": "id",
+            "retired": "retired"
+          }
+        },
+        "description": "A region, map cell or site at any scale. Store conditions where they apply, not on an itinerary.",
+        "edgeRules": {
+          "connects_to": {
+            "description": "Directed route. Add the reverse only if supported.",
+            "endpoints": [
+              {
+                "targetType": "place"
+              }
+            ],
+            "inverseLabel": "reachable from",
+            "properties": {
+              "cost": {
+                "type": "string"
+              },
+              "route": {
+                "type": "text"
+              }
+            },
+            "visibility": "public"
+          },
+          "within": {
+            "cardinality": "one",
+            "description": "Immediate containment or shared context. No order between siblings.",
+            "endpoints": [
+              {
+                "targetType": "place"
+              }
+            ],
+            "inverseLabel": "contains",
+            "properties": {
+              "detail": {
+                "type": "text"
+              }
+            },
+            "visibility": "public"
+          }
+        },
+        "name": "place",
+        "properties": {
+          "access": {
+            "type": "text",
+            "visibility": "private"
+          },
+          "coordinates": {
+            "description": "Position relative to the containing map. For axial hexes use x = q and y = r.",
+            "properties": {
+              "x": {
+                "required": true,
+                "type": "number"
+              },
+              "y": {
+                "required": true,
+                "type": "number"
+              },
+              "z": {
+                "type": "number"
+              }
+            },
+            "type": "object",
+            "visibility": "private"
+          },
+          "discoveries": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "visibility": "private"
+          },
+          "encounters": {
+            "description": "Preparation. Link a result only for an actual occasion.",
+            "items": {
+              "properties": {
+                "escalation": {
+                  "type": "text"
+                },
+                "id": {
+                  "required": true,
+                  "type": "string"
+                },
+                "reaction": {
+                  "type": "text"
+                },
+                "retired": {
+                  "type": "boolean"
+                },
+                "scene": {
+                  "required": true,
+                  "type": "string",
+                  "validation": {
+                    "min_length": 1
+                  }
+                },
+                "trigger": {
+                  "type": "text"
+                }
+              },
+              "type": "object"
+            },
+            "type": "array",
+            "visibility": "private"
+          },
+          "environment": {
+            "type": "text",
+            "visibility": "private"
+          },
+          "kind": {
+            "type": "string",
+            "visibility": "public"
+          },
+          "name": {
+            "required": true,
+            "type": "string",
+            "validation": {
+              "min_length": 1
+            },
+            "visibility": "public"
+          },
+          "population": {
+            "type": "number",
+            "validation": {
+              "min_value": 0
+            },
+            "visibility": "private"
+          },
+          "rumors": {
+            "description": "A reported claim, not a verdict. Link evidence and dated rulings separately.",
+            "items": {
+              "properties": {
+                "claim": {
+                  "required": true,
+                  "type": "text",
+                  "validation": {
+                    "pattern": "\\S"
+                  }
+                },
+                "id": {
+                  "required": true,
+                  "type": "string"
+                },
+                "retired": {
+                  "type": "boolean"
+                },
+                "source": {
+                  "type": "text"
+                }
+              },
+              "type": "object"
+            },
+            "type": "array",
+            "visibility": "private"
+          },
+          "sightlines": {
+            "type": "string",
+            "visibility": "public"
+          },
+          "situations": {
+            "description": "Current pressures at this scale, not predictions recorded as history.",
+            "items": {
+              "properties": {
+                "if_ignored": {
+                  "type": "text"
+                },
+                "issue": {
+                  "required": true,
+                  "type": "string",
+                  "validation": {
+                    "min_length": 1
+                  }
+                },
+                "stakes": {
+                  "type": "text"
+                },
+                "status": {
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            "type": "array",
+            "visibility": "private"
+          },
+          "summary": {
+            "type": "text",
+            "visibility": "private"
+          },
+          "tags": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "visibility": "private"
+          },
+          "technology": {
+            "type": "string",
+            "visibility": "private"
+          },
+          "terrain": {
+            "type": "string",
+            "visibility": "public"
+          },
+          "traversal": {
+            "description": "Local obstacles, costs and exceptions by travel mode.",
+            "type": "text",
+            "visibility": "private"
+          }
+        }
+      },
+      "rule": {
+        "description": "An editable system definition or procedure, including an ability. Record table-specific changes separately as homebrew.",
+        "edgeRules": {
+          "during": {
+            "description": "Dates an occurrence, the creation of a medium or the validity of a rule.",
+            "endpoints": [
+              {
+                "targetType": "temporal"
+              }
+            ],
+            "inverseLabel": "time context for",
+            "properties": {
+              "date": {
+                "type": "string"
+              }
+            },
+            "visibility": "public"
+          }
+        },
+        "name": "rule",
+        "properties": {
+          "cost": {
+            "type": "text",
+            "visibility": "public"
+          },
+          "duration": {
+            "type": "string",
+            "visibility": "public"
+          },
+          "effect": {
+            "type": "text",
+            "visibility": "public"
+          },
+          "expression": {
+            "description": "Optional dice notation, not executable code.",
+            "type": "string",
+            "visibility": "public"
+          },
+          "kind": {
+            "description": "For example: ability, skill, background, attribute, check or exception.",
+            "required": true,
+            "type": "string",
+            "validation": {
+              "min_length": 1
+            },
+            "visibility": "public"
+          },
+          "name": {
+            "required": true,
+            "type": "string",
+            "validation": {
+              "min_length": 1
+            },
+            "visibility": "public"
+          },
+          "prerequisites": {
+            "type": "text",
+            "visibility": "public"
+          },
+          "scope": {
+            "type": "text",
+            "visibility": "public"
+          },
+          "source": {
+            "properties": {
+              "document_hash": {
+                "type": "string"
+              },
+              "edition": {
+                "type": "string"
+              },
+              "notes": {
+                "type": "text"
+              },
+              "page": {
+                "type": "string"
+              },
+              "publication": {
+                "type": "string"
+              },
+              "section": {
+                "type": "string"
+              }
+            },
+            "type": "object",
+            "visibility": "public"
+          },
+          "summary": {
+            "type": "text",
+            "visibility": "private"
+          },
+          "tags": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "visibility": "private"
+          },
+          "trigger": {
+            "type": "text",
+            "visibility": "public"
+          }
+        }
+      },
+      "temporal": {
+        "description": "A span of time, from an epoch to a moment. Its boundaries can be dated, marked by events or known only in relation to other spans.",
+        "edgeRules": {
+          "follows": {
+            "description": "Known relative order, not elapsed time or provenance.",
+            "endpoints": [
+              {
+                "targetType": "temporal"
+              }
+            ],
+            "inverseLabel": "precedes",
+            "properties": {
+              "interval": {
+                "type": "string"
+              }
+            },
+            "visibility": "public"
+          },
+          "within": {
+            "cardinality": "one",
+            "description": "Immediate containment or shared context. No order between siblings.",
+            "endpoints": [
+              {
+                "targetType": "temporal"
+              }
+            ],
+            "inverseLabel": "contains",
+            "properties": {
+              "detail": {
+                "type": "text"
+              }
+            },
+            "visibility": "public"
+          }
+        },
+        "name": "temporal",
+        "properties": {
+          "calendar": {
+            "description": "Calendar or dating convention used for these boundaries.",
+            "type": "string",
+            "visibility": "public"
+          },
+          "end": {
+            "description": "Closing boundary in local notation, if known.",
+            "type": "string",
+            "visibility": "public"
+          },
+          "kind": {
+            "type": "string",
+            "visibility": "public"
+          },
+          "name": {
+            "required": true,
+            "type": "string",
+            "validation": {
+              "min_length": 1
+            },
+            "visibility": "public"
+          },
+          "start": {
+            "description": "Opening boundary in local notation, if known.",
+            "type": "string",
+            "visibility": "public"
+          },
+          "summary": {
+            "type": "text",
+            "visibility": "private"
+          },
+          "tags": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "visibility": "private"
+          },
+          "units": {
+            "description": "Local units, largest first. For variable lengths, describe exceptions in notes instead of assuming a fixed ratio.",
+            "items": {
+              "properties": {
+                "count": {
+                  "type": "number",
+                  "validation": {
+                    "min_value": 1
+                  }
+                },
+                "name": {
+                  "required": true,
+                  "type": "string",
+                  "validation": {
+                    "min_length": 1
+                  }
+                },
+                "notes": {
+                  "type": "text"
+                },
+                "subunit": {
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            "type": "array",
+            "visibility": "public"
+          }
+        }
+      }
+    },
+    "format": 1,
+    "ontology": "sine-nomine",
+    "origin": "initial",
+    "version": 1
+  },
+  "sha256": "8ac2e93af54ac316df2fcea7b14263147df15baa56298fe14d6e1cea6de19377"
+}

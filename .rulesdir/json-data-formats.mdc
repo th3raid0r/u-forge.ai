@@ -1,11 +1,11 @@
 ---
-globs: defaults/data/*.jsonl,defaults/data/*.json
+globs: defaults/example_data/eel-gate/*.jsonl,defaults/example_data/eel-gate/*.json
 description: JSONL import and legacy data conversion for u-forge.ai
 ---
 
 # JSON Data Formats
 
-## Canonical JSONL Data Files (defaults/data/)
+## Desktop JSONL exchange (not the bundled handoff)
 
 Line-delimited JSON (`.jsonl`). Two entry types:
 
@@ -36,7 +36,7 @@ Fields:
 - `edgeType`: string-based relationship type
 
 The selected schema set defines the vocabulary; the shipped
-[Sine Nomine schemas](../defaults/schemas/Sine%20Nomine/) are an example, not a
+[Sine Nomine definitions](../defaults/example_data/eel-gate/ontology/) are an example, not a
 built-in whitelist.
 
 ---
@@ -150,7 +150,7 @@ records. When diagnostics exist, the importer writes structured JSONL under
 
 ---
 
-## Schema Files (`defaults/schemas/`)
+## Schema files
 
 See [Schema system](schema-system.mdc) for file format, property types, and
 schema persistence. JSONL records never infer or widen a schema.
@@ -159,17 +159,7 @@ schema persistence. JSONL records never infer or widen a schema.
 
 ## Sample Data
 
-`defaults/data/memory.jsonl` is the Foundation sample in canonical JSONL
-format. The repository does not retain a legacy `.json` copy; use
-`convert_memorymesh` for external legacy exports.
-
-```bash
-# Count nodes by type
-jq -c 'select(.entitytype == "node") | .nodetype' defaults/data/memory.jsonl | sort | uniq -c
-
-# Inspect a specific type
-jq -c 'select(.entitytype == "node" and .nodetype == "npc")' defaults/data/memory.jsonl | head -2
-
-# Find edges
-jq -c 'select(.entitytype == "edge")' defaults/data/memory.jsonl | head
-```
+[Eel Gate](../defaults/example_data/eel-gate/) is a pinned
+[world handoff](../docs/world-handoff.md), not desktop exchange JSONL.
+Use the manifest during new-world setup or pass the directory to the authoring
+host. Keep the ontology and both streams together.

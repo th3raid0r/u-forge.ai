@@ -75,6 +75,7 @@ sha2 = "0.10.9"
 libc = "0.2.183"
 
 [target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1", features = ["fs"] }
 # Staged owned HTTP on a preconnected, process-verified socket.
 hyper = { version = "1", features = ["client", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }

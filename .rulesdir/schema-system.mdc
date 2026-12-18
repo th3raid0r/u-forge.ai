@@ -33,9 +33,9 @@ do not make callers await the synchronous save path.
 
 ## Schema file contract
 
-A schema set lives in a directory such as
-[`defaults/schemas/Sine Nomine/`](../defaults/schemas/Sine%20Nomine/). Its
-`.schema.json` files use the MCP-shaped external `name` and per-property
+The default [Sine Nomine package](../defaults/example_data/eel-gate/ontology/)
+ships with the [Eel Gate handoff](../docs/world-handoff.md). Custom loose
+sets use `.schema.json` files with the MCP-shaped external `name` and per-property
 `required` flag:
 
 ```json
@@ -185,13 +185,14 @@ non-default persisted schema before enabling data import.
 
 ## Persistence and UI import
 
-The desktop app does not auto-import `defaults/schemas` on startup. **File →
+The desktop app does not auto-import the starter on startup. **File →
 Import Schema…** loads the selected directory into the `imported_schemas`
 namespace. Desktop setup and replacement use
 `SchemaIngestion::load_import_directory` (loose files or the
 [standalone initial package](../docs/ontology-packages.md#type-icons)),
 `KnowledgeGraph::preview_imported_schemas` and, only on explicit approval,
-`activate_schemas`. Incompatible facts block activation. Never delete the
+`activate_schemas` or the atomic starter activation in
+`ingest::pipeline::create_world`. Incompatible facts block activation. Never delete the
 placeholder as a separate step. See the [revision and return contract](../ARCHITECTURE.md#schema-system-srcschema).
 Import the schema set before importing its JSONL data.
 

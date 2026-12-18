@@ -55,7 +55,7 @@ jobs:
           test -x squashfs-root/usr/bin/u-forge
           test -x squashfs-root/usr/lib/u-forge/lemonade/lemond
           test -f squashfs-root/usr/share/u-forge/defaults/config/u-forge.toml
-          test -f squashfs-root/usr/share/u-forge/defaults/schemas/Sine\ Nomine/npc.schema.json
+          diff -r defaults/example_data/eel-gate squashfs-root/usr/share/u-forge/defaults/example_data/eel-gate
 
       - name: Create draft GitHub release
         env:

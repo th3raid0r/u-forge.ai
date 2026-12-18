@@ -77,8 +77,7 @@ impl WorkspaceBinding {
     }
 }
 
-const MARKER: &str = "scratch-world-id";
-const PACKAGES: &str = "packages";
+use u_forge_core::graph::handoff::{MARKER, PACKAGES};
 
 // The SQLite marker selects the chain; never infer "latest" from disk.
 fn chain_path(root: &Path, id: &Identity) -> Result<PathBuf> {
@@ -97,6 +96,10 @@ fn chain_path(root: &Path, id: &Identity) -> Result<PathBuf> {
         Err(error) => return Err(error.into()),
     }
     Ok(path)
+}
+
+fn revision(world: &str, digest: [u8; 32]) -> String {
+    format!("{world}:{}", hex::encode(digest))
 }
 
 impl Workspace {
@@ -156,6 +159,17 @@ impl Workspace {
         })
     }
 
+    /// Export to the fixed host grant, never a path from MCP arguments.
+    pub fn export_world(
+        &self,
+        destination: &Path,
+        cancel: &CancellationToken,
+    ) -> Result<u_forge_core::graph::handoff::Summary, Issue> {
+        self.graph
+            .export_world(&self.release, destination, cancel)
+            .map_err(|error| Issue::new("export_failed", format!("{error:#}")))
+    }
+
     /// Accept only our own single-package scratch layout. Never let the graph's
     /// create-on-open behavior turn a typo into an ungoverned database.
     pub fn open(root: &Path) -> Result<Self> {
@@ -187,7 +201,12 @@ impl Workspace {
             );
         }
         let world = fs::read_to_string(root.join(MARKER))?;
-        let graph = KnowledgeGraph::with_storage_config(storage)?;
+        // Never let SQLite reinterpret a relative host path like file:copy
+        // as a URI and open a different workspace before the ID check.
+        let graph = KnowledgeGraph::with_storage_config(&StorageConfig {
+            db_path: root.canonicalize()?,
+            ..storage.clone()
+        })?;
         ensure!(
             graph.world_id()?.to_string() == world,
             "Scratch world ID mismatch"
@@ -215,11 +234,7 @@ impl Workspace {
     }
 
     fn revision(&self, ontology: &EffectiveOntology) -> Result<String> {
-        Ok(format!(
-            "{}:{}",
-            self.world,
-            hex::encode(ontology.revision_digest()?)
-        ))
+        Ok(revision(&self.world, ontology.revision_digest()?))
     }
 
     pub fn status(&self) -> Result<Status<'_>> {

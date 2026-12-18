@@ -24,9 +24,17 @@ impl KnowledgeGraphStorage {
         if let Some(ontology) = ontology {
             super::edit::check_ontology(&tx, ontology)?;
         }
-        {
-            let mut statement = tx.prepare(
-                "INSERT INTO nodes
+        Self::upsert_nodes_on(&tx, metadata)?;
+        tx.commit().context("Failed to commit node batch")?;
+        Ok(())
+    }
+
+    pub(super) fn upsert_nodes_on(
+        conn: &rusqlite::Connection,
+        metadata: &[ObjectMetadata],
+    ) -> Result<()> {
+        let mut statement = conn.prepare(
+            "INSERT INTO nodes
                      (id, object_type, schema_name, name, properties, created_at, updated_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
                  ON CONFLICT(id) DO UPDATE SET
@@ -35,20 +43,19 @@ impl KnowledgeGraphStorage {
                      name = excluded.name,
                      properties = excluded.properties,
                      updated_at = excluded.updated_at",
-            )?;
-            for node in metadata {
-                statement.execute(params![
-                    node.id.hyphenated().to_string(),
-                    &node.object_type,
-                    &node.schema_name,
-                    &node.name,
-                    node.properties.to_string(),
-                    node.created_at.to_rfc3339(),
-                    node.updated_at.to_rfc3339(),
-                ])?;
-            }
+        )?;
+        for node in metadata {
+            statement.execute(params![
+                node.id.hyphenated().to_string(),
+                &node.object_type,
+                &node.schema_name,
+                &node.name,
+                node.properties.to_string(),
+                node.created_at.to_rfc3339(),
+                node.updated_at.to_rfc3339(),
+            ])?;
         }
-        tx.commit().context("Failed to commit node batch")?;
+
         Ok(())
     }
 

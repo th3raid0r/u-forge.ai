@@ -69,7 +69,8 @@ pub use backend::{
     ChatLineup, ExactSelection, ExecutionTarget, RemoteChat, SearchAdmission, WorkloadPlan,
 };
 
-const DEFAULTS_REVISION: u32 = 1;
+const DEFAULTS_REVISION: u32 = 2;
+const STARTER: &str = "example_data/eel-gate";
 
 /// Canonical per-user paths used by the desktop application.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -152,16 +153,18 @@ impl UserPaths {
             if revision == DEFAULTS_REVISION {
                 return Ok(());
             }
-            bail!("no defaults migration is defined from revision {revision}");
+            // Revision 2 adds a new self-contained directory. Never remove
+            // personal files, rewrite an existing profile, or open a world.
+            if revision != 1 {
+                bail!("no defaults migration is defined from revision {revision}");
+            }
         }
 
-        for name in ["schemas", "example_data"] {
-            let source = packaged_defaults.join(name);
-            if !source.is_dir() {
-                bail!("packaged defaults are missing {}", source.display());
-            }
-            copy_missing_tree(&source, &self.defaults_dir.join(name))?;
+        let starter = packaged_defaults.join(STARTER);
+        if !starter.is_dir() {
+            bail!("packaged defaults are missing {}", starter.display());
         }
+        copy_missing_tree(&starter, &self.defaults_dir.join(STARTER))?;
         atomic_write(&marker, format!("{DEFAULTS_REVISION}\n").as_bytes())
     }
 
@@ -179,13 +182,9 @@ impl UserPaths {
             .parse::<toml_edit::DocumentMut>()
             .with_context(|| format!("parsing config template {}", template.display()))?;
         document["storage"]["db_path"] = value(path_text(&self.db_dir));
-        document["data"]["import_file"] = value(path_text(
-            &self
-                .defaults_dir
-                .join("example_data/foundation-example.jsonl"),
-        ));
-        document["data"]["schema_dir"] =
-            value(path_text(&self.defaults_dir.join("schemas/Sine Nomine")));
+        let starter = self.defaults_dir.join(STARTER);
+        document["data"]["import_file"] = value(path_text(&starter.join("manifest.json")));
+        document["data"]["schema_dir"] = value(path_text(&starter.join("ontology")));
         atomic_write(&self.config_file, document.to_string().as_bytes())
     }
 }
@@ -1159,10 +1158,7 @@ impl Default for StorageConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DataConfig {
-    /// Path to the JSONL file loaded on startup (and by File > Import Data).
-    ///
-    /// Defaults to `./defaults/data/memory.jsonl` relative to the working
-    /// directory.  Override in `u-forge.toml` to point at your own world file.
+    /// Initial setup data: the bundled Eel Gate manifest or a custom JSONL file.
     ///
     /// # Example
     /// ```toml
@@ -1172,20 +1168,18 @@ pub struct DataConfig {
     #[serde(default = "DataConfig::default_import_file")]
     pub import_file: PathBuf,
 
-    /// Directory containing `*.schema.json` files.
-    ///
-    /// Defaults to `./defaults/schemas`.
+    /// Directory containing one initial package or loose definitions.
     #[serde(default = "DataConfig::default_schema_dir")]
     pub schema_dir: PathBuf,
 }
 
 impl DataConfig {
     fn default_import_file() -> PathBuf {
-        PathBuf::from("./defaults/data/memory.jsonl")
+        Path::new("./defaults").join(STARTER).join("manifest.json")
     }
 
     fn default_schema_dir() -> PathBuf {
-        PathBuf::from("./defaults/schemas")
+        Path::new("./defaults").join(STARTER).join("ontology")
     }
 }
 
@@ -1973,7 +1967,7 @@ mod tests {
         );
         assert_eq!(
             cfg.data.import_file,
-            PathBuf::from("./defaults/data/memory.jsonl")
+            PathBuf::from("./defaults/example_data/eel-gate/manifest.json")
         );
         assert_eq!(cfg.chat.agent.schema_summary_tokens, 768);
         assert_eq!(cfg.chat.agent.cumulative_request_tokens, None);
@@ -2043,25 +2037,51 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn packaged_world_bootstraps_from_a_new_user_profile() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let paths = UserPaths::from_bases(
+            temp.path().join("config"),
+            temp.path().join("data"),
+            temp.path().join("cache"),
+        );
+        let packaged = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../defaults");
+        paths.initialize(&packaged)?;
+        let config = AppConfig::load_desktop_profile(&paths.config_file)?;
+        let starter = paths.defaults_dir.join(STARTER);
+        assert_eq!(config.data.schema_dir, starter.join("ontology"));
+        assert_eq!(config.data.import_file, starter.join("manifest.json"));
+        let graph = crate::KnowledgeGraph::new(&paths.db_dir)?;
+        let load = || {
+            crate::ingest::setup_and_index(
+                &graph,
+                config.data.schema_dir.to_str().unwrap(),
+                config.data.import_file.to_str().unwrap(),
+            )
+        };
+        let stats = load().await?;
+        assert_eq!(
+            (stats.objects_created, stats.relationships_created),
+            (16, 31)
+        );
+        assert!(!load().await?.fresh_import);
+        Ok(())
+    }
+
     #[test]
     fn user_profile_seeds_and_transforms_packaged_defaults_once() {
         let temp = tempfile::tempdir().unwrap();
         let packaged = temp.path().join("package/defaults");
         std::fs::create_dir_all(packaged.join("config")).unwrap();
-        std::fs::create_dir_all(packaged.join("schemas/Sine Nomine")).unwrap();
-        std::fs::create_dir_all(packaged.join("example_data")).unwrap();
+        std::fs::create_dir_all(packaged.join("example_data/eel-gate/ontology")).unwrap();
         std::fs::write(
             packaged.join("config/u-forge.toml"),
             "# retained\n[storage]\ndb_path = \"template\"\n[data]\nimport_file = \"template\"\nschema_dir = \"template\"\n",
         )
         .unwrap();
-        let schema = packaged.join("schemas/Sine Nomine/location.schema.json");
+        let schema = packaged.join("example_data/eel-gate/ontology/sine-nomine.v1.ontology.json");
         std::fs::write(&schema, "{}\n").unwrap();
-        std::fs::write(
-            packaged.join("example_data/foundation-example.jsonl"),
-            "{}\n",
-        )
-        .unwrap();
+        std::fs::write(packaged.join("example_data/eel-gate/manifest.json"), "{}\n").unwrap();
 
         let paths = UserPaths::from_bases(
             temp.path().join("config"),
@@ -2077,16 +2097,16 @@ mod tests {
             text.contains(&path_text(
                 &paths
                     .defaults_dir
-                    .join("example_data/foundation-example.jsonl")
+                    .join("example_data/eel-gate/manifest.json")
             ))
         );
         let copied_schema = paths
             .defaults_dir
-            .join("schemas/Sine Nomine/location.schema.json");
+            .join("example_data/eel-gate/ontology/sine-nomine.v1.ontology.json");
         assert!(copied_schema.is_file());
         assert_eq!(
             std::fs::read_to_string(paths.data_dir.join(".defaults-revision")).unwrap(),
-            "1\n"
+            "2\n"
         );
 
         std::fs::remove_file(&copied_schema).unwrap();
