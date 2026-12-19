@@ -59,8 +59,11 @@
             const id = identity(ref);
             const page = await read({op: "edges", id, offset});
             if (!page) return null;
+            // The host accepts simple, hyphenated, braced and URN UUIDs,
+            // but serializes endpoints as lowercase hyphenated UUIDs.
+            const owner = id.toLowerCase().replace(/^urn:uuid:|[{}-]/g, "");
             for (const edge of page.items) {
-                const outgoing = edge.from === id.toLowerCase();
+                const outgoing = edge.from.replaceAll("-", "") === owner;
                 edge.direction = edge.from === edge.to ? "self" : outgoing ? "out" : "in";
                 edge.other = outgoing ? edge.to : edge.from;
             }
@@ -72,8 +75,12 @@
     const print = (...values) => log(values.map(text).join(" "));
     const console = Object.freeze({log: print, info: print, warn: print, error: print, debug: print});
     globalThis.console = console;
-    const runMacro = (code, params) =>
-        new AsyncFunction("tools", "console", "params", code)(tools, console, params);
+    const runMacro = (code, params) => {
+        // Bind data outside the original function body. A saved script can
+        // still declare its own local params, just as it did in the transcript.
+        const bind = new Function("params", `return async function(tools, console) {\n${code}\n}`);
+        return bind(params)(tools, console);
+    };
     globalThis.macro = async (name, input = {}) => {
         const saved = macros.find(m => m.name === name);
         if (!saved) throw new Error("Unknown macro: " + name);

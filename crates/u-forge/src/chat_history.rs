@@ -170,7 +170,8 @@ impl ChatHistoryStore {
 
     pub fn save_macros(&self, world: Uuid, scripts: &[u_forge_agent::ScriptMacro]) -> Result<()> {
         self.conn.lock().execute(
-            "INSERT OR REPLACE INTO script_libraries(world_id,scripts) VALUES (?1,?2)",
+            "INSERT INTO script_libraries(world_id,scripts) VALUES (?1,?2)
+             ON CONFLICT(world_id) DO UPDATE SET scripts=excluded.scripts",
             params![world.to_string(), serde_json::to_string(scripts)?],
         )?;
         Ok(())

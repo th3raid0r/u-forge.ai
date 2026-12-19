@@ -283,6 +283,11 @@ fn script_sources(value: &str) -> Option<String> {
         #[serde(rename = "sourceIds")]
         ids: std::collections::BTreeMap<String, u_forge_core::ObjectId>,
     }
+    // Serde also accepts a positional sequence for a struct. A result such
+    // as [{}] is a list of facts, not an explicit request to clear sources.
+    if !value.trim_start().starts_with('{') {
+        return None;
+    }
     let cited = serde_json::from_str::<Cited>(value).ok()?;
     let mut text = String::new();
     for (label, id) in cited.ids {
