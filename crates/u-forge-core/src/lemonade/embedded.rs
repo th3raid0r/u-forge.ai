@@ -1013,27 +1013,41 @@ fn prepare_private_root(package_root: &Path, data_root: &Path) -> Result<()> {
         });
         atomic_write(&config, &serde_json::to_vec_pretty(&overrides)?)?;
     } else {
-        migrate_relative_models_dir(&config, data_root)?;
+        migrate_owned_config(&config, data_root)?;
     }
     Ok(())
 }
 
-fn migrate_relative_models_dir(config: &Path, cache_root: &Path) -> Result<()> {
+fn migrate_owned_config(config: &Path, cache_root: &Path) -> Result<()> {
     let bytes = std::fs::read(config)?;
-    let mut value = serde_json::from_slice::<serde_json::Value>(&bytes)?;
-    if value.get("models_dir").and_then(serde_json::Value::as_str) != Some("./models") {
+    let mut settings: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_slice(&bytes).context("Lemonade config.json must contain an object")?;
+    // A loopback bind doesn't disable discovery. 11.5.2 could save both
+    // keys, and the new server can retain broadcast:true after migration.
+    let legacy = settings.remove("no_broadcast").is_some();
+    let relative = settings
+        .get("models_dir")
+        .and_then(serde_json::Value::as_str)
+        == Some("./models");
+    let disabled = settings.get("broadcast") == Some(&serde_json::Value::Bool(false));
+    if !legacy && !relative && disabled {
         return Ok(());
     }
-    value
-        .as_object_mut()
-        .context("Lemonade config.json must contain an object")?
-        .insert(
+    settings.insert("broadcast".into(), false.into());
+    if relative {
+        settings.insert(
             "models_dir".into(),
             serde_json::json!(cache_root.join("models")),
         );
-    let mut updated = serde_json::to_vec_pretty(&value)?;
-    updated.push(b'\n');
-    atomic_write(config, &updated)
+    }
+    // Replacing a private config must not widen its permissions via umask.
+    let mut temp = tempfile::NamedTempFile::new_in(cache_root)?;
+    serde_json::to_writer_pretty(&mut temp, &settings)?;
+    std::io::Write::write_all(&mut temp, b"\n")?;
+    temp.as_file()
+        .set_permissions(std::fs::metadata(config)?.permissions())?;
+    temp.persist(config)?;
+    Ok(())
 }
 
 fn atomic_copy(source: &Path, destination: &Path) -> Result<()> {
@@ -1508,7 +1522,7 @@ mod tests {
         assert_eq!(config["telemetry"]["usage_log"]["content"], "none");
         assert!(config.get("global_timeout").is_none());
         let existing =
-            br#"{"telemetry":{"enabled":true,"usage_log":{"enabled":true,"content":"full"}}}"#;
+            br#"{"broadcast":false,"telemetry":{"enabled":true,"usage_log":{"enabled":true,"content":"full"}}}"#;
         std::fs::write(data.path().join("config.json"), existing).unwrap();
         std::fs::write(
             data.path().join("recipe_options.json"),
@@ -1532,12 +1546,31 @@ mod tests {
     }
 
     #[test]
+    fn owned_restart_disables_discovery_before_or_after_server_migration() {
+        let package = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let config = data.path().join("config.json");
+        for saved in [
+            r#"{"no_broadcast":true}"#,
+            r#"{"broadcast":true}"#,
+            r#"{"no_broadcast":false,"broadcast":false}"#,
+            r#"{}"#,
+        ] {
+            std::fs::write(&config, saved).unwrap();
+            prepare_private_root(package.path(), data.path()).unwrap();
+            let actual: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&config).unwrap()).unwrap();
+            assert_eq!(actual, serde_json::json!({"broadcast":false}));
+        }
+    }
+
+    #[test]
     fn legacy_relative_model_path_migrates_without_rewriting_other_settings() {
         let cache = tempfile::tempdir().unwrap();
         let config = cache.path().join("config.json");
         std::fs::write(&config, br#"{"models_dir":"./models","preserve":true}"#).unwrap();
 
-        migrate_relative_models_dir(&config, cache.path()).unwrap();
+        migrate_owned_config(&config, cache.path()).unwrap();
 
         let value: serde_json::Value =
             serde_json::from_slice(&std::fs::read(config).unwrap()).unwrap();
@@ -1702,13 +1735,18 @@ mod tests {
         fs::create_dir(cache.join("models")).unwrap();
         fs::create_dir(cache.join("backends")).unwrap();
         // v0.1.1 wrote a populated config, not today's sparse overrides.
-        let config = serde_json::json!({
-            "models_dir": cache.join("models"), "host":"127.0.0.1", "no_broadcast":true,
+        let expected = serde_json::json!({
+            "models_dir": cache.join("models"), "host":"127.0.0.1", "broadcast":false,
             "max_loaded_models":3, "telemetry":{"enabled":false}
-        })
-        .to_string();
+        });
+        // 11.5.2 could persist both keys when system resources were visible.
+        let mut legacy = expected.clone();
+        legacy["no_broadcast"] = true.into();
+        legacy["broadcast"] = true.into();
+        let config = cache.join("config.json");
+        fs::write(&config, legacy.to_string()).unwrap();
+        fs::set_permissions(&config, fs::Permissions::from_mode(0o600)).unwrap();
         let files = [
-            ("config.json", config.as_str()),
             (
                 "user_models.json",
                 r#"{"Saved-GGUF":{"recipe":"llamacpp"}}"#,
@@ -1727,6 +1765,13 @@ mod tests {
         for _ in 0..2 {
             let embedded = launch_fixture(binary.clone(), &data, PORT_START..=PORT_END).await;
             embedded.shutdown().await;
+            let actual: serde_json::Value =
+                serde_json::from_slice(&fs::read(&config).unwrap()).unwrap();
+            assert_eq!(actual, expected);
+            assert_eq!(
+                fs::metadata(&config).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
             assert_eq!(fs::read_to_string(cache.join(catalog)).unwrap(), updated);
             for (path, contents) in files {
                 assert_eq!(fs::read_to_string(cache.join(path)).unwrap(), contents);

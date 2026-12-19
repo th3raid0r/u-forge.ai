@@ -34,7 +34,9 @@ Desktop startup calls `resolve_runtime_connection()`. Without `LEMONADE_URL`,
 launch the [packaged runtime](../BUILD.md#build-and-run) on an available
 loopback port (13305–13315); never adopt an existing listener. Development
 can override the executable with `UFORGE_LEMOND_PATH`. Owned launches retain
-portable cache and configuration, migrating missing legacy entries. Apply
+portable cache and configuration, migrating missing legacy entries. Before
+launch, the app removes legacy `no_broadcast` and sets `broadcast: false`
+in the owned config. A loopback bind alone doesn't disable advertising. Apply
 `[lemonade].max_loaded_models` (default **2** per model type) to the owned
 server only. Unavailable inference must not disable the graph.
 
