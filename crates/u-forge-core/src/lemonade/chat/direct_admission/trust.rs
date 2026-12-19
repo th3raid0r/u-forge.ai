@@ -60,20 +60,6 @@ impl DirectTrust {
                         && Some(m.checkpoint.as_str()) == key.checkpoint.as_deref(),
                     "unverified native CPU chat catalog route"
                 );
-                if let Some(args) = &key.load_options.llamacpp_args {
-                    let mut args = args.split_whitespace();
-                    while let Some(flag) = args.next() {
-                        ensure!(
-                            matches!(
-                                flag,
-                                "--batch-size" | "--ubatch-size" | "--threads" | "--parallel"
-                            ) && args
-                                .next()
-                                .is_some_and(|value| value.parse::<u32>().is_ok()),
-                            "unsupported staged CPU chat load option"
-                        );
-                    }
-                }
                 owned.check_router()
             }
             .await
@@ -132,13 +118,12 @@ impl DirectTrust {
     ) -> InferenceResult<()> {
         match self {
             Self::Owned(owned) => async {
-                let proof = proof.context("missing executing CPU chat child proof")?;
+                let proof = proof.context("missing selected chat profile")?;
                 let live = live_backend(owned, client, key).await?;
                 ensure!(
-                    live.pid == proof.live.pid
-                        && live.model.backend_url == proof.live.model.backend_url
-                        && live.launch_command == proof.live.launch_command,
-                    "the native CPU chat child changed during generation"
+                    live.backend_url == proof.live.backend_url
+                        && live.recipe_options == proof.live.recipe_options,
+                    "the native CPU chat route changed during generation"
                 );
                 owned.check_router()
             }
@@ -165,7 +150,7 @@ impl DirectTrust {
 }
 
 pub(super) struct BoundBackend {
-    live: LiveBackend,
+    live: LoadedModelEntry,
 }
 
 #[derive(Deserialize)]
@@ -186,44 +171,23 @@ struct Model {
     checkpoint: String,
 }
 
-#[derive(Deserialize)]
-struct Health {
-    status: String,
-    version: String,
-    all_models_loaded: Vec<LiveBackend>,
-}
-
-#[derive(Deserialize)]
-struct LiveBackend {
-    #[serde(flatten)]
-    model: LoadedModelEntry,
-    #[serde(default)]
-    pid: u32,
-    #[serde(default)]
-    launch_command: Vec<String>,
-}
-
 async fn live_backend(
     owned: &OwnedChat,
     client: &LemonadeHttpClient,
     key: &LoadedProfileKey,
-) -> Result<LiveBackend> {
+) -> Result<LoadedModelEntry> {
     owned.check_router()?;
-    let health: Health = client.get_json("/health").await?;
-    ensure!(
-        health.status == "ok" && health.version == "2026.51.5",
-        "unexpected owned chat router health"
-    );
+    let health = crate::lemonade::LemonadeHealth::fetch_with_client(client).await?;
     let mut loaded = health
         .all_models_loaded
         .into_iter()
-        .filter(|entry| entry.model.model_name == key.model_id);
+        .filter(|entry| entry.model_name == key.model_id);
     let live = loaded.next().context("native chat model is not resident")?;
     ensure!(
         loaded.next().is_none()
-            && health_matches(std::slice::from_ref(&live.model), key)
-            && live.model.model_type == "llm"
-            && live.model.device == "cpu",
+            && health_matches(std::slice::from_ref(&live), key)
+            && live.model_type == "llm"
+            && live.device == "cpu",
         "unsupported live CPU chat route"
     );
     owned.check_router()?;

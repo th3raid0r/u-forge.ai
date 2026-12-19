@@ -81,15 +81,7 @@ impl StagedDirectChat {
             "staged chat provider and profile must use the same connection"
         );
         let serving = runtime.connection().serving_admission();
-        let client = match &trust {
-            DirectTrust::Owned(_) => {
-                LemonadeHttpClient::fresh_direct_hop(runtime.connection().clone())?
-            }
-            #[cfg(test)]
-            DirectTrust::Fixture(_) => provider.client.clone(),
-            #[cfg(feature = "native-search-fixture")]
-            DirectTrust::RigFixture(_) => provider.client.clone(),
-        };
+        let client = provider.client.clone();
         Ok(Self {
             provider,
             client,

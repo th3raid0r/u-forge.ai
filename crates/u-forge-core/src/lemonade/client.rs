@@ -358,9 +358,7 @@ fn join_url(base: &str, path: &str) -> String {
     )
 }
 
-// A listener check only describes *new* connections. Do not share sockets
-// with discovery or readiness, route through a proxy/redirect, or retry on a
-// new peer after a checked request fails.
+// Use a separate pool for startup probes and ordinary loopback-only retrieval.
 fn fresh_direct_http(connect: Duration) -> reqwest::ClientBuilder {
     reqwest::Client::builder()
         .connect_timeout(connect)
@@ -372,7 +370,7 @@ fn fresh_direct_http(connect: Duration) -> reqwest::ClientBuilder {
 }
 
 /// Unauthenticated liveness hint; this client cannot access any API pool or
-/// credentials. Listener ownership is verified independently by the launcher.
+/// credentials.
 pub(super) struct EmbeddedLiveness {
     url: String,
     client: reqwest::Client,
@@ -430,20 +428,6 @@ impl LemonadeHttpClient {
             clients: connection.clients.clone(),
             connection,
         }
-    }
-
-    /// For staged callers that independently attest the listener immediately
-    /// before each request. Preserves the exact connection capability and gate,
-    /// not its general-purpose socket pools.
-    #[cfg(target_os = "linux")]
-    pub(super) fn fresh_direct_hop(connection: Arc<LemonadeConnection>) -> Result<Self> {
-        anyhow::ensure!(connection.ownership() == LemonadeOwnership::Embedded);
-        let clients = LemonadeClients::build(connection.timeouts(), true)?;
-        Ok(Self {
-            base_url: connection.api_base().to_string(),
-            clients,
-            connection,
-        })
     }
 
     pub fn connection(&self) -> &Arc<LemonadeConnection> {

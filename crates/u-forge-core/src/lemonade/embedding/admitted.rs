@@ -1,5 +1,4 @@
-//! Staged owned embedding route. Nothing in desktop/provider construction
-//! selects this adapter until the combined serving-cohort cutover.
+//! CPU pilot embeddings reserve admission through the complete response, even on cancellation.
 
 use std::{
     sync::{
@@ -14,7 +13,6 @@ use async_openai::types::embeddings::{
     CreateEmbeddingRequest, CreateEmbeddingResponse, EmbeddingInput,
 };
 use async_trait::async_trait;
-use hyper::Method;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -25,12 +23,10 @@ use crate::{
         EmbeddingModelInfo, EmbeddingProvider, EmbeddingProviderType, EmbeddingSpace,
     },
     lemonade::{
-        EmbeddedLemonade, LemonadeConnection, LoadedModelEntry, ModelLoadOptions, QualityTier,
-        SelectedModel,
+        EmbeddedLemonade, LemonadeConnection, LemonadeHttpClient, LoadedModelEntry,
+        ModelLoadOptions, QualityTier, SelectedModel,
         embedding_identity::EmbeddingIdentity,
         load::LoadRequest,
-        owned_http::{Credential, OwnedHttp, PreparedRequest},
-        owned_native::{OwnedNative, RouterWitness},
         serving_admission::{
             ServingAdmission,
             transport::{OwnedTransport, PolicyDispatch, WireOutcome},
@@ -46,18 +42,13 @@ use crate::{
     routing_policy::RouteClass,
 };
 
-// Until there is a certified recovery adapter, retain the exact handle, route
-// and router process identity for investigation, without storing credentials,
-// input, or a response. The global claim allows at most one unresolved wire
-// exchange. Completing a different exchange cannot clear a fence.
+// Retain the exact recovery handle until its own exchange completes or is retired.
 static RECOVERY: LazyLock<RecoverySlot> = LazyLock::new(Mutex::default);
 type RecoverySlot = Mutex<Option<Recovery>>;
 struct Recovery {
     id: uuid::Uuid,
     route: ExchangeRoute,
     api_base: String,
-    router: Option<Arc<RouterWitness>>,
-    backend: Option<Arc<LoadedModelEntry>>,
     attempt: AttemptRecovery,
 }
 
@@ -91,7 +82,7 @@ struct Target {
     model: String,
     checkpoint: String,
     options: ModelLoadOptions,
-    router: Option<Arc<OwnedHttp>>, // None is reserved for the HTTP fixture.
+    launcher: Option<Arc<EmbeddedLemonade>>,
 }
 
 #[derive(Clone)]
@@ -229,22 +220,13 @@ impl AdmittedEmbedding {
             .run_embedding_sequence(EmbeddingOrigin::AdHoc, cancellation, move |sequence| {
                 Box::pin(async move {
                     let _retirement = launcher.isolated_embedding_guard()?;
-                    let router = sequence
-                        .prepare(async {
-                            let router =
-                                OwnedNative::new(launcher).map_err(InferenceError::provider)?;
-                            OwnedHttp::new(Arc::new(router), connection.clone())
-                                .map(Arc::new)
-                                .map_err(InferenceError::provider)
-                        })
-                        .await?;
                     let target = Arc::new(Target {
                         serving: connection.serving_admission(),
                         connection,
                         model,
                         checkpoint,
                         options,
-                        router: Some(router),
+                        launcher: Some(launcher),
                     });
                     target.load(sequence).await?;
                     let identity = sequence
@@ -406,8 +388,8 @@ impl AdmittedEmbedding {
         }
         // The isolated pilot binds only its attested, fixed standard
         // companion. Do not bring staged HQ or unrelated queues into a turn.
-        match &self.target.router {
-            Some(http) => self.routing.is_some() && http.router.launcher.is_isolated(),
+        match &self.target.launcher {
+            Some(launcher) => self.routing.is_some() && launcher.is_isolated(),
             None => cfg!(any(test, feature = "native-search-fixture")),
         }
     }
@@ -440,7 +422,7 @@ impl AdmittedEmbedding {
                 model: model.into(),
                 checkpoint: "private/fixture".into(),
                 options: ModelLoadOptions::default(),
-                router: None,
+                launcher: None,
             }),
             dimensions: 1,
             identity: None,
@@ -551,8 +533,8 @@ type BackendPin = Option<(Arc<EmbeddingIdentity>, Arc<LoadedModelEntry>)>;
 
 impl Target {
     fn retirement_guard(&self) -> InferenceResult<Option<tokio::sync::OwnedRwLockReadGuard<()>>> {
-        match &self.router {
-            Some(http) => http.router.launcher.isolated_embedding_guard(),
+        match &self.launcher {
+            Some(launcher) => launcher.isolated_embedding_guard(),
             None => Ok(None),
         }
     }
@@ -567,19 +549,15 @@ impl Target {
             &self.options,
         ))
         .map_err(InferenceError::provider)?;
-        let credential = if body.get("llamacpp_args").is_some() {
-            Credential::Admin
-        } else {
-            Credential::Inference
-        };
-        credential
-            .key(&self.connection)
-            .map_err(InferenceError::provider)?;
-        if let Some(http) = &self.router {
+        if body.get("llamacpp_args").is_some() && !self.connection.has_admin_api_key() {
+            return Err(InferenceError::provider("missing owned admin credential"));
+        }
+        if self.launcher.is_some() {
+            let client = LemonadeHttpClient::from_connection(self.connection.clone());
             sequence
                 .prepare(async {
                     let preflight = async {
-                        let models: Models = http.get("/models?show_all=true").await?;
+                        let models: Models = client.get_json("/models?show_all=true").await?;
                         let mut models = models.data.iter().filter(|m| m.id == self.model);
                         let model = models.next().ok_or_else(|| anyhow::anyhow!(
                             "selected CPU embedding model is absent from the owned catalog"
@@ -597,24 +575,17 @@ impl Target {
                 })
                 .await?;
         }
-        self.exchange(
-            sequence,
-            ExchangeRoute::Load,
-            &body,
-            credential,
-            None,
-            |value| {
-                let result: LoadAck = serde_json::from_value(value)?;
-                ensure!(
-                    result.status == "success"
-                        && result.model_name == self.model
-                        && result.recipe == "llamacpp"
-                        && result.checkpoint == self.checkpoint,
-                    "load did not acknowledge the selected embedding profile"
-                );
-                Ok(())
-            },
-        )
+        self.exchange(sequence, ExchangeRoute::Load, &body, None, |value| {
+            let result: LoadAck = serde_json::from_value(value)?;
+            ensure!(
+                result.status == "success"
+                    && result.model_name == self.model
+                    && result.recipe == "llamacpp"
+                    && result.checkpoint == self.checkpoint,
+                "load did not acknowledge the selected embedding profile"
+            );
+            Ok(())
+        })
         .await
     }
 
@@ -625,7 +596,7 @@ impl Target {
         texts: Vec<String>,
         pin: BackendPin,
     ) -> InferenceResult<CreateEmbeddingResponse> {
-        if self.router.is_some() && pin.is_none() {
+        if self.launcher.is_some() && pin.is_none() {
             return Err(InferenceError::CapabilityUnavailable {
                 capability: "attested embedding transport",
             });
@@ -637,7 +608,7 @@ impl Target {
             dimensions: None,
             user: None,
         };
-        self.exchange(sequence, kind, &body, Credential::Inference, pin, |value| {
+        self.exchange(sequence, kind, &body, pin, |value| {
             ensure!(
                 value.get("error").is_none()
                     && value["object"] == "list"
@@ -653,55 +624,26 @@ impl Target {
         .map_err(|_| InferenceError::provider("invalid embedding response payload"))
     }
 
-    async fn prepare_post(
-        &self,
-        kind: ExchangeRoute,
-        body: Vec<u8>,
-        credential: Credential,
-    ) -> anyhow::Result<PreparedRequest> {
-        // No production constructor leaves the router unbound. Do not let
-        // the cross-crate test feature change any owned route's proof gate.
-        #[cfg(feature = "native-search-fixture")]
-        if self.router.is_none() {
-            return PreparedRequest::connect_search_fixture(
-                &self.connection,
-                Method::POST,
-                kind.path(),
-                body,
-                credential,
-            )
-            .await;
-        }
-        PreparedRequest::connect(
-            &self.connection,
-            self.router.as_ref().map(|http| http.router.as_ref()),
-            Method::POST,
-            kind.path(),
-            body,
-            credential,
-        )
-        .await
-    }
-
     async fn exchange<T: Send, Final: Send>(
         &self,
         sequence: &mut OwnedTransport<'_, Final>,
         kind: ExchangeRoute,
         body: &(impl Serialize + Sync),
-        credential: Credential,
         pin: BackendPin,
         terminal: impl FnOnce(Value) -> anyhow::Result<T> + Send,
     ) -> InferenceResult<T> {
-        let body = serde_json::to_vec(body).map_err(InferenceError::provider)?;
-        let request = sequence
-            .prepare(async {
-                let request = self
-                    .prepare_post(kind, body, credential)
-                    .await
-                    .map_err(|e| InferenceError::classify_timeout(e, kind.timeout_class()))?;
-                Ok(request)
-            })
-            .await?;
+        if !self.connection.has_api_key() {
+            return Err(InferenceError::provider(
+                "missing owned inference credential",
+            ));
+        }
+        if self
+            .launcher
+            .as_ref()
+            .is_some_and(|launcher| launcher.is_shutting_down())
+        {
+            return Err(InferenceError::FabricUncertain);
+        }
         let id = uuid::Uuid::new_v4();
         let start = Instant::now();
         let mut armed = false;
@@ -709,21 +651,15 @@ impl Target {
         let result = sequence
             .exchange(|wire| {
                 armed = true;
-                if let Some(http) = &self.router
-                    && http.router.launcher.is_isolated()
+                if let Some(launcher) = &self.launcher
+                    && launcher.is_isolated()
                 {
-                    // This launcher contains only pinned native backends. It
-                    // can certify exact group teardown even for an ambiguous load.
-                    http.router
-                        .launcher
-                        .retain_native_attempt_recovery(wire.recovery);
+                    launcher.retain_native_attempt_recovery(wire.recovery);
                 } else {
                     *RECOVERY.lock() = Some(Recovery {
                         id,
                         route: kind,
                         api_base: self.connection.api_base().into(),
-                        router: self.router.as_ref().map(|http| http.router.witness.clone()),
-                        backend: pin.as_ref().map(|(_, backend)| backend.clone()),
                         attempt: wire.recovery,
                     });
                 }
@@ -732,7 +668,7 @@ impl Target {
                 // logical outcomes separate when retiring recovery metadata.
                 let confirmed = &mut confirmed;
                 async move {
-                    match self.read_terminal(kind, request, pin, terminal).await {
+                    match self.read_terminal(kind, body, pin, terminal).await {
                         Ok(result) => {
                             *confirmed = true;
                             WireOutcome::TrustedCompletion(Ok(result))
@@ -764,28 +700,29 @@ impl Target {
     async fn read_terminal<T>(
         &self,
         kind: ExchangeRoute,
-        request: PreparedRequest,
+        request: &(impl Serialize + Sync),
         pin: BackendPin,
         terminal: impl FnOnce(Value) -> anyhow::Result<T>,
     ) -> InferenceResult<T> {
-        let timeout = match kind {
-            ExchangeRoute::Load => self.connection.timeouts().readiness_load,
-            _ => self.connection.timeouts().non_stream_completion,
-        };
-        let bytes = tokio::time::timeout(timeout, request.success())
-            .await
-            .map_err(|_| InferenceError::TimedOut {
-                class: kind.timeout_class(),
-            })?
-            .map_err(InferenceError::provider)?;
+        let client = LemonadeHttpClient::from_connection(self.connection.clone());
+        let (response, _) = match kind {
+            ExchangeRoute::Load => client.post_model_load_response(request).await,
+            _ => client.post_json_response(kind.path(), request).await,
+        }
+        .map_err(|error| InferenceError::classify_timeout(error, kind.timeout_class()))?;
+        let status = response.status();
+        let bytes = response.bytes().await.map_err(|error| {
+            InferenceError::classify_timeout(error, kind.timeout_class())
+        })?;
+        if !status.is_success() {
+            return Err(InferenceError::provider(format!(
+                "Lemonade {} returned {status}",
+                kind.path()
+            )));
+        }
         let body = serde_json::from_slice(&bytes)
             .map_err(|_| InferenceError::provider("invalid embedding terminal JSON"))?;
         let result = terminal(body).map_err(InferenceError::provider)?;
-        if let Some(http) = &self.router {
-            http.router
-                .check_router()
-                .map_err(InferenceError::provider)?;
-        }
         if let Some((identity, process)) = pin {
             identity
                 .confirm(&process)

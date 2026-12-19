@@ -156,18 +156,6 @@ async fn mode_round_trip_revokes_the_prepared_embedding_first_send() {
         )
         .await;
     assert!(matches!(result, Err(InferenceError::Superseded)));
-    let (mut readiness, _) = timeout(DEADLINE, fixture.listener.accept())
-        .await
-        .unwrap()
-        .unwrap();
-    let mut byte = [0];
-    assert_eq!(
-        timeout(DEADLINE, readiness.read(&mut byte))
-            .await
-            .unwrap()
-            .unwrap(),
-        0,
-        "revocation allowed only the read-only connection, no request bytes"
-    );
+    fixture.no_dispatch().await;
     assert!(policy.try_prepare(None).is_ok());
 }

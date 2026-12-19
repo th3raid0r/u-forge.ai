@@ -9,14 +9,7 @@ use super::{
 };
 use crate::EmbeddingSpace;
 use anyhow::{Context, Result, ensure};
-use serde::Deserialize;
 use std::sync::Arc;
-
-#[derive(Deserialize)]
-struct Health {
-    status: String,
-    all_models_loaded: Vec<LoadedModelEntry>,
-}
 
 pub(super) struct EmbeddingIdentity {
     pub(super) space: EmbeddingSpace,
@@ -117,8 +110,7 @@ impl EmbeddingIdentity {
 }
 
 async fn resident(client: &LemonadeHttpClient, model: &str) -> Result<Option<LoadedModelEntry>> {
-    let health: Health = client.get_json("/health").await?;
-    ensure!(health.status == "ok", "unexpected embedding health");
+    let health = super::LemonadeHealth::fetch_with_client(client).await?;
     let mut matches = health
         .all_models_loaded
         .into_iter()

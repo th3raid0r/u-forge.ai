@@ -17,8 +17,6 @@ use crate::{
     queue::{CancellationToken, InferenceError, InferenceResult, TimeoutClass},
 };
 
-const ROUTER_VERSION: &str = "2026.51.5";
-
 pub(in crate::lemonade) struct DirectProfile {
     key: LoadedProfileKey,
     options: ModelLoadOptions,
@@ -194,9 +192,9 @@ async fn checked_health(
     let health = LemonadeHealth::fetch_with_client(client)
         .await
         .map_err(|error| InferenceError::classify_timeout(error, TimeoutClass::ModelActivation))?;
-    if health.version.as_deref() != Some(ROUTER_VERSION) {
+    if health.status != "ok" {
         return Err(InferenceError::provider(
-            "unsupported Lemonade router version for staged chat",
+            "Lemonade is not ready for CPU chat",
         ));
     }
     trust.check_router().map_err(InferenceError::provider)?;

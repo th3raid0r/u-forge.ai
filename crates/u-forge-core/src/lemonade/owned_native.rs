@@ -1,11 +1,7 @@
-//! Launcher lifetime and selected CPU chat checkpoint.
-use super::{
-    EmbeddedLemonade,
-    listener::{loopback_listener, owns_accepted_socket},
-};
-use anyhow::{Context, Result, ensure};
+//! Launcher lifetime and pilot input files.
+use super::EmbeddedLemonade;
+use anyhow::{Result, ensure};
 use std::{
-    net::{Ipv4Addr, SocketAddrV4},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -16,53 +12,26 @@ const CPU_MEMBERS: &str = include_str!("owned_native/cpu-b12973.sha256");
 
 pub(super) struct OwnedNative {
     pub(super) launcher: Arc<EmbeddedLemonade>,
-    pub(super) witness: Arc<RouterWitness>,
     cache_root: PathBuf,
 }
-pub(super) struct RouterWitness {
-    pid: u32,
-    port: u16,
-    listener: u64,
-}
+
 impl OwnedNative {
     pub(super) fn new(launcher: Arc<EmbeddedLemonade>) -> Result<Self> {
-        let pid = launcher.owned_router_pid().context("no spawned router")?;
-        let origin = reqwest::Url::parse(launcher.connection().origin())?;
-        let port = origin.port().context("no owned router port")?;
         let cache_root = launcher.data_root().canonicalize()?;
         Ok(Self {
             launcher,
-            witness: Arc::new(RouterWitness {
-                pid,
-                port,
-                listener: loopback_listener(pid, port)?,
-            }),
             cache_root,
         })
     }
+
     pub(super) fn check_router(&self) -> Result<()> {
         ensure!(
             !self.launcher.is_shutting_down(),
             "owned runtime is shutting down"
         );
-        ensure!(
-            loopback_listener(self.pid(), self.witness.port)? == self.witness.listener,
-            "owned router listener changed"
-        );
         Ok(())
     }
-    pub(super) fn address(&self) -> SocketAddrV4 {
-        SocketAddrV4::new(Ipv4Addr::LOCALHOST, self.witness.port)
-    }
 
-    pub(super) fn check_peer(&self, client: SocketAddrV4) -> Result<bool> {
-        self.check_router()?;
-        owns_accepted_socket(self.pid(), self.address(), client)
-    }
-
-    pub(super) fn pid(&self) -> u32 {
-        self.witness.pid
-    }
     /// Resolve the actual single-file GGUF already installed in this owned
     /// cache. An alias or catalog checkpoint identifier is not a file proof.
     pub(super) fn local_checkpoint(&self, checkpoint: &str) -> Result<PathBuf> {

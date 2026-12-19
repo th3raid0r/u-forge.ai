@@ -51,7 +51,7 @@ impl Fixture {
             model: model.to_owned(),
             checkpoint: "private/fixture".into(),
             options: ModelLoadOptions::default(),
-            router: None,
+            launcher: None,
         }
     }
 
@@ -345,7 +345,6 @@ async fn truncated_http_success_installs_exact_fence_for_fresh_connections() {
     let record = RECOVERY.lock().take().unwrap();
     assert_eq!(record.api_base, old.connection.api_base());
     assert!(matches!(record.route, ExchangeRoute::Embeddings));
-    assert!(record.router.is_none() && record.backend.is_none());
     // Test authority: this exact synthetic exchange stopped and has no real
     // backend. There is intentionally no production HTTP recovery fallback.
     assert!(record.attempt.confirm_quiescent());
@@ -387,7 +386,8 @@ async fn dropping_http_receiver_bounds_drain_and_leaves_a_fence() {
 }
 
 #[tokio::test]
-async fn admin_credential_cannot_authorize_embedding_metadata() {
+async fn admin_credential_cannot_authorize_embedding_probe() {
+    let _isolated = SHARED_OWNER_TEST.lock().await;
     let fixture = Fixture::new().await;
     let connection = LemonadeConnection::with_credentials(
         fixture.connection.api_base(),
@@ -397,17 +397,24 @@ async fn admin_credential_cannot_authorize_embedding_metadata() {
         Default::default(),
     )
     .unwrap();
-    let error = PreparedRequest::connect(
-        &connection,
-        None,
-        Method::GET,
-        "/models",
-        Vec::new(),
-        Credential::Inference,
-    )
-    .await
-    .err()
-    .unwrap();
+    let mut target = fixture.target("standard");
+    target.connection = Arc::new(connection);
+    let error = target
+        .serving
+        .clone()
+        .run_embedding_sequence(
+            EmbeddingOrigin::AdHoc,
+            &CancellationToken::new(),
+            move |sequence| {
+                Box::pin(async move {
+                    target
+                        .vectors(sequence, ExchangeRoute::Probe, vec!["probe".into()], None)
+                        .await
+                })
+            },
+        )
+        .await
+        .unwrap_err();
     assert!(
         error
             .to_string()

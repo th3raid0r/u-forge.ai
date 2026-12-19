@@ -16,12 +16,8 @@ use crate::{
     config::StorageConfig,
     lemonade::{
         EmbeddedLemonade, LemonadeServerCatalog, QualityTier, SelectedModel,
-        embedding::admitted::AdmittedEmbedding,
-        listener::loopback_listener,
-        owned_http::{Credential, OwnedHttp, PreparedRequest},
-        owned_native::{OwnedNative, test_fixture::Paused},
-        serving_admission::SHARED_OWNER_TEST,
-        unload_model_with_connection,
+        embedding::admitted::AdmittedEmbedding, owned_native::test_fixture::Paused,
+        serving_admission::SHARED_OWNER_TEST, unload_model_with_connection,
     },
     queue::{
         CancellationToken, InferenceError, InferenceQueue, InferenceQueueBuilder, TimeoutClass,
@@ -54,7 +50,10 @@ async fn launch() -> Arc<EmbeddedLemonade> {
         .unwrap()
 }
 
-async fn wrong_router_cannot_receive_credentials(http: &OwnedHttp, selected: &SelectedModel) {
+async fn wrong_router_cannot_receive_credentials(
+    launcher: &Arc<EmbeddedLemonade>,
+    selected: &SelectedModel,
+) {
     let decoy = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = decoy.local_addr().unwrap();
     let wrong = Arc::new(
@@ -66,16 +65,8 @@ async fn wrong_router_cannot_receive_credentials(http: &OwnedHttp, selected: &Se
             Default::default(),
         )
         .unwrap()
-        .with_owned_router_pid(Some(http.router.pid())),
+        .with_owned_router_pid(launcher.owned_router_pid()),
     );
-    let error = loopback_listener(http.router.pid(), addr.port()).unwrap_err();
-    assert!(
-        error
-            .to_string()
-            .contains("not held by the executing process"),
-        "{error:#}"
-    );
-
     // Prime the legacy client's pool at that address with dummy authority.
     // Staged preflight, load and probe must never use this existing socket
     // or open a new credentialed connection to this listener.
@@ -100,10 +91,9 @@ async fn wrong_router_cannot_receive_credentials(http: &OwnedHttp, selected: &Se
         async { legacy.get_json::<Value>("/models").await.unwrap() }
     );
 
-    assert!(OwnedHttp::new(http.router.clone(), wrong.clone()).is_err());
     assert!(matches!(
         AdmittedEmbedding::activate(
-            http.router.launcher.clone(),
+            launcher.clone(),
             wrong.clone(),
             selected,
             EMBEDDING_DIMENSIONS,
@@ -112,21 +102,6 @@ async fn wrong_router_cannot_receive_credentials(http: &OwnedHttp, selected: &Se
         .await,
         Err(InferenceError::CapabilityUnavailable { .. })
     ));
-    let error = PreparedRequest::connect(
-        &wrong,
-        Some(&http.router),
-        hyper::Method::GET,
-        "/health",
-        Vec::new(),
-        Credential::Inference,
-    )
-    .await
-    .err()
-    .unwrap();
-    assert!(
-        error.to_string().contains("unexpected owned HTTP peer"),
-        "{error:#}"
-    );
     let mut byte = [0; 1];
     assert!(
         timeout(Duration::from_millis(60), pooled.read(&mut byte))
@@ -141,7 +116,7 @@ async fn wrong_router_cannot_receive_credentials(http: &OwnedHttp, selected: &Se
 
     // Even identical credentials and a true PID cannot mint the exact
     // launcher capability. Admin authority alone is not an inference key.
-    let real = http.router.launcher.connection();
+    let real = launcher.connection();
     for inference in [real.api_key().map(str::to_owned), None] {
         let missing = inference.is_none();
         let forged = Arc::new(
@@ -153,20 +128,26 @@ async fn wrong_router_cannot_receive_credentials(http: &OwnedHttp, selected: &Se
                 real.timeouts(),
             )
             .unwrap()
-            .with_owned_router_pid(Some(http.router.pid())),
+            .with_owned_router_pid(launcher.owned_router_pid()),
         );
-        assert!(OwnedHttp::new(http.router.clone(), forged.clone()).is_err());
-        if missing {
-            assert!(Credential::Inference.key(&forged).is_err());
-            assert!(Credential::Admin.key(&forged).is_ok());
-        }
+        assert_eq!(forged.has_api_key(), !missing);
+        assert!(forged.has_admin_api_key());
+        assert!(matches!(
+            AdmittedEmbedding::activate(
+                launcher.clone(),
+                forged,
+                selected,
+                EMBEDDING_DIMENSIONS,
+                &CancellationToken::new()
+            )
+            .await,
+            Err(InferenceError::CapabilityUnavailable { .. })
+        ));
     }
 }
 
 async fn exercise(launcher: Arc<EmbeddedLemonade>) {
     let connection = launcher.connection();
-    let router = Arc::new(OwnedNative::new(launcher.clone()).unwrap());
-    let http = Arc::new(OwnedHttp::new(router, connection.clone()).unwrap());
     let catalog = LemonadeServerCatalog::discover_with_connection(connection.clone())
         .await
         .unwrap();
@@ -192,7 +173,7 @@ async fn exercise(launcher: Arc<EmbeddedLemonade>) {
         reasoning_capable: false,
         diagnostics: vec![],
     };
-    wrong_router_cannot_receive_credentials(&http, &selected).await;
+    wrong_router_cannot_receive_credentials(&launcher, &selected).await;
 
     let token = CancellationToken::new();
     let provider = AdmittedEmbedding::activate(
@@ -257,7 +238,7 @@ async fn exercise(launcher: Arc<EmbeddedLemonade>) {
     let replacement =
         InferenceQueueBuilder::new().build_admitted_lane("replacement".into(), provider);
     let live = identity.resident().await.unwrap().unwrap();
-    cancel_and_drain(&queue, &replacement, &http, &live).await;
+    cancel_and_drain(&queue, &replacement, &launcher, &live).await;
 
     // An equal-width load with a different preprocessing profile cannot
     // continue an existing lane or publish vectors into its space.
@@ -279,7 +260,7 @@ async fn exercise(launcher: Arc<EmbeddedLemonade>) {
 async fn cancel_and_drain(
     queue: &InferenceQueue,
     replacement: &InferenceQueue,
-    http: &OwnedHttp,
+    launcher: &EmbeddedLemonade,
     backend: &LoadedModelEntry,
 ) {
     let dir = tempfile::tempdir().unwrap();
@@ -315,7 +296,10 @@ async fn cancel_and_drain(
     };
     let before = lexical();
     assert!(!before.is_empty());
-    let health: Value = http.get("/health").await.unwrap();
+    let health: Value = LemonadeHttpClient::from_connection(launcher.connection())
+        .get_json("/health")
+        .await
+        .unwrap();
     let pid = health["all_models_loaded"]
         .as_array()
         .unwrap()
@@ -328,7 +312,7 @@ async fn cancel_and_drain(
         .unwrap()
         .port()
         .unwrap();
-    let pause = Paused::new(pid, http.router.pid());
+    let pause = Paused::new(pid, launcher.owned_router_pid().unwrap());
     pause.wait_stopped(pid).await;
     let token = CancellationToken::new();
     let mut sweep = tokio::spawn({
