@@ -64,7 +64,7 @@ activation retries. Authoring MCP retries on the next explicit indexing call.
 
 To force a fresh calculation even when the selected model already matches,
 make an [offline checkpoint](graph-checkpoint.md), save the intended model
-and wait for activation. In **Backend Settings → Show expert settings**, use
+and wait for activation. In **Backend Settings → Expert**, use
 **Rebuild standard semantic index** or **Rebuild HQ semantic index**.
 Check the model and width, then confirm to include every stored chunk,
 including authored notes. Cancelling this manual request leaves the index

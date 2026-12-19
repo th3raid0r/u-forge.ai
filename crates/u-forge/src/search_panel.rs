@@ -745,74 +745,55 @@ impl Render for SearchPanel {
 
         panel = panel.child(input_row);
 
-        // ── Status (searching / error) ────────────────────────────────────────
-        if self.searching {
-            panel = panel.child(
-                div()
-                    .id("search-status")
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .h(px(22.0))
-                    .px_3()
-                    .child(
-                        Label::new("Searching…")
-                            .text_sm()
-                            .text_color(theme.colors.text_muted),
-                    ),
-            );
-        } else if let Some(err) = &self.error {
-            let err = err.clone();
-            panel = panel.child(
-                div()
-                    .id("search-error")
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .h(px(22.0))
-                    .px_3()
-                    .child(Label::new(err).text_sm().text_color(theme.colors.danger)),
-            );
-        } else if self.empty {
-            panel = panel.child(
-                div()
-                    .id("search-empty")
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .min_h(px(22.0))
-                    .px_3()
-                    .child(
-                        Label::new("No matches. Try fewer or different words.")
-                            .text_sm()
-                            .text_color(theme.colors.text_muted),
-                    ),
-            );
-        } else if let Some(hint) = &self.degradation_hint {
-            let detail = self
-                .stage_outcomes
-                .as_ref()
-                .map(degradation_detail)
-                .unwrap_or_else(|| hint.clone());
-            panel = panel.child(
-                div()
-                    .id("search-degradation")
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .min_h(px(22.0))
-                    .px_3()
-                    .child(
-                        Label::new(hint.clone())
-                            .text_sm()
-                            .text_color(theme.colors.warning),
-                    )
-                    .tooltip({
-                        let text = detail;
-                        move |window, cx| Tooltip::new(text.clone()).build(window, cx)
-                    }),
-            );
-        }
+        // A limited search can return no rows without ruling out a match.
+        let status = |id: &'static str, text: String, color| {
+            div()
+                .id(id)
+                .flex()
+                .flex_none()
+                .items_center()
+                .min_h(px(22.0))
+                .px_3()
+                .child(
+                    Label::new(text)
+                        .w_full()
+                        .whitespace_normal()
+                        .text_sm()
+                        .text_color(color),
+                )
+        };
+        panel = match self.status() {
+            Some(SearchPanelStatus::Searching) => panel.child(status(
+                "search-status",
+                "Searching…".into(),
+                theme.colors.text_muted,
+            )),
+            Some(SearchPanelStatus::Failed(err)) => {
+                panel.child(status("search-error", err, theme.colors.danger))
+            }
+            Some(SearchPanelStatus::Degraded(hint)) => {
+                let detail = self
+                    .stage_outcomes
+                    .as_ref()
+                    .map(degradation_detail)
+                    .unwrap_or_else(|| hint.clone());
+                let message = if self.empty {
+                    format!("{hint}\nTry searching again.")
+                } else {
+                    hint
+                };
+                panel.child(
+                    status("search-degradation", message, theme.colors.warning)
+                        .tooltip(move |window, cx| Tooltip::new(detail.clone()).build(window, cx)),
+                )
+            }
+            None if self.empty => panel.child(status(
+                "search-empty",
+                "No matches. Try different words.".into(),
+                theme.colors.text_muted,
+            )),
+            None => panel,
+        };
 
         // ── Results list ──────────────────────────────────────────────────────
         let entity = cx.entity().clone();

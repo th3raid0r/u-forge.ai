@@ -1,5 +1,6 @@
 //! Chat controls edit the active profile. File actions always address one registration.
 use super::*;
+use gpui::assets::IconName as Glyph;
 use gpui::component::{checkbox::Checkbox, radio::Radio};
 use u_forge_core::{
     config::{ChatBackend, ChatLineup, ChatPicker, LegacyModelSlot as Slot},
@@ -349,7 +350,7 @@ impl SettingsView {
                 };
                 let key = format!("release-{mode:?}-{slot:?}");
                 let message = format!(
-                    "{} · {slot:?}: {pin} restricts portability. A conflicting active pin can block the selection.",
+                    "{} · {slot:?} pinned to {pin}. Conflicting pins can block selection.",
                     mode.label()
                 );
                 let release = Button::new(key.clone())
@@ -668,13 +669,10 @@ impl SettingsView {
     ) -> gpui::AnyElement {
         let picker = self.draft.chat_picker();
         let ids = &picker.lineup;
-        let help = format!(
-            "{} lineup · Up to {} models. Auto prefers ready models in order on each device.",
-            self.draft.chat.mode().label(),
-            ChatLineup::LIMIT
-        );
+        let title = format!("Chat lineup · {} of {}", ids.len(), ChatLineup::LIMIT);
         let mode = self.draft.chat.mode();
         let restore = Button::new("restore-chat-defaults")
+            .small()
             .label("Restore defaults")
             .tooltip("Restore this profile’s six chat models and backends and clear its logical pin. Save to apply.")
             .disabled(picker == ChatPicker::factory(mode))
@@ -685,24 +683,46 @@ impl SettingsView {
                 }
                 view.edit_portable(|pair| *pair.picker_mut(mode) = ChatPicker::factory(mode), cx);
             }));
-        let mut section = div().flex().flex_col().gap_1().child(
-            inventory_row().child(div().flex_1().child(help)).child(
-                div()
-                    .debug_selector(|| "restore-chat-defaults".into())
-                    .child(restore),
-            ),
-        );
+        let mut section = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .max_w(gpui::rems(34.))
+            .child(
+                inventory_row()
+                    .child(div().flex_1().child(help_label(
+                        "lineup-help",
+                        title,
+                        "Auto tries ready models in this order on each device.",
+                    )))
+                    .child(
+                        div()
+                            .debug_selector(|| "restore-chat-defaults".into())
+                            .child(restore),
+                    ),
+            );
         for (i, id) in ids.iter().enumerate() {
             let label = name(self.chooser.catalog.as_ref(), SetupRole::Chat, id);
             let mut row = div()
                 .flex()
-                .flex_wrap()
-                .gap_2()
-                .child(format!("{}. {label}", i + 1));
-            for (action, to) in [
-                ("Up", i.checked_sub(1)),
-                ("Down", (i + 1 < ids.len()).then_some(i + 1)),
-                ("Remove", Some(i)),
+                .items_center()
+                .gap_1()
+                .rounded_md()
+                .hover(|row| row.bg(UiTheme::get(cx).colors.panel_surface))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(format!("{}. {label}", i + 1)),
+                );
+            for (action, icon, to) in [
+                ("Up", Glyph::ArrowUp, i.checked_sub(1)),
+                (
+                    "Down",
+                    Glyph::ArrowDown,
+                    (i + 1 < ids.len()).then_some(i + 1),
+                ),
+                ("Remove", Glyph::Close, Some(i)),
             ] {
                 let key = format!("favorite-{action}-{i}");
                 let id = id.clone();
@@ -714,7 +734,10 @@ impl SettingsView {
                         })
                         .child(
                             Button::new(key)
-                                .label(action)
+                                .small()
+                                .ghost()
+                                .icon(icon)
+                                .tooltip(format!("{action}: {label}"))
                                 .accessibility_label(format!("{action}: {label}"))
                                 .disabled(to.is_none())
                                 .on_click(cx.listener(move |view, _, _, cx| {

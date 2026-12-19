@@ -143,6 +143,49 @@ fn saved_lineup_switches_one_provider_and_reopens(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn menu_power_switch_applies_the_saved_profile_without_saving_drafts(cx: &mut TestAppContext) {
+    use u_forge_core::config::SearchAdmission;
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("u-forge.toml");
+    let server = fixture(&path);
+    let config = AppConfig::load(&path).unwrap();
+    let mut profiles = config.backend_profiles();
+    profiles.power_saver.workload.search_admission = SearchAdmission::Immediate;
+    config.persist_backend_profiles(&profiles).unwrap();
+    let (app, cx) = desktop(&server, &path, cx);
+    cx.update(|window, cx| app.update(cx, |app, cx| app.open_settings(window, cx)));
+    cx.run_until_parked();
+    click_control(cx, "Increase Text size");
+    click_control(cx, "Power profile: Power saver");
+    profiles.active = PowerMode::PowerSaver;
+    let saved = AppConfig::load(&path).unwrap();
+    assert_eq!(saved.backend_profiles(), profiles);
+    assert_eq!(saved.ui.font_size, config.ui.font_size);
+    app.read_with(cx, |app, cx| {
+        let settings = app.settings_view.as_ref().unwrap().read(cx);
+        assert!(settings.dirty_for(false));
+        assert!(!settings.dirty_for(true));
+        assert_eq!(settings.draft().chat.mode(), PowerMode::PowerSaver);
+        assert_ne!(settings.draft().ui.font_size, saved.ui.font_size);
+        assert!(!app.profile_pending);
+        assert_eq!(app.state.app_config.chat.mode(), PowerMode::PowerSaver);
+        assert_eq!(app.state.app_config.workload, profiles.power_saver.workload);
+    });
+
+    cx.update(|window, cx| app.update(cx, |app, cx| app.open_backend_settings(window, cx)));
+    cx.run_until_parked();
+    click_control(cx, "Performance");
+    click_control(cx, "Power profile: Performance");
+    app.read_with(cx, |app, cx| {
+        let settings = app.settings_view.as_ref().unwrap().read(cx);
+        assert!(settings.dirty_for(true));
+        assert_eq!(settings.draft().chat.mode(), PowerMode::Performance);
+        assert_eq!(app.state.app_config.chat.mode(), PowerMode::PowerSaver);
+    });
+    assert_eq!(AppConfig::load(&path).unwrap().backend_profiles(), profiles);
+}
+
+#[gpui::test]
 fn switching_rebases_only_backend_under_an_application_draft(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("u-forge.toml");

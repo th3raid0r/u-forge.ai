@@ -84,6 +84,27 @@ fn control(
 }
 
 #[gpui::test]
+fn limited_search_without_results_does_not_claim_no_matches(cx: &mut gpui::TestAppContext) {
+    let (_dir, panel, cx) = search_window(cx);
+    panel.update(cx, |panel, cx| {
+        panel.empty = true;
+        panel.degradation_hint = Some("Search limited · meaning".into());
+        cx.notify();
+    });
+    cx.run_until_parked();
+    cx.update(|window, _| {
+        let labels = gpui::base::test_support::texts(window);
+        let shows = |text: &str| {
+            labels
+                .iter()
+                .any(|label| label.visible() && label.text().contains(text))
+        };
+        assert!(shows("Search limited · meaning"));
+        assert!(!shows("No matches"));
+    });
+}
+
+#[gpui::test]
 fn words_search_returns_a_local_object_without_managed_demand(cx: &mut gpui::TestAppContext) {
     use u_forge_core::{ChunkType, ObjectBuilder};
 

@@ -76,6 +76,7 @@ help:
 	@printf '%s\n' '  make author-mcp                Build the world authoring server and print its path'
 	@printf '%s\n' '  make test-author-mcp           Run the offline Pi smoke with PI_SDK=/path/to/pi-coding-agent'
 	@printf '%s\n' '  make ui-driver                 Drive the headless desktop over stdin'
+	@printf '%s\n' '  make ui-driver-live            Drive the desktop with an owned Lemonade runtime'
 	@printf '%s\n' '  make test-ui-driver            Check controls and capture desktop PNGs'
 	@printf '%s\n' '  make test-ui-wayland           Open a native Wayland window and capture its chrome'
 	@printf '%s\n' '  make test-ui-avatar            Capture local canvas avatar and reset'
@@ -120,9 +121,15 @@ help:
 	@printf '%s\n' '  make test-isolated-retirement    Test exact retirement and snapshot lifetime offline'
 
 UI_DRIVER := --locked -p u-forge --features ui-driver --bin ui-driver
-.PHONY: ui-driver test-ui-driver test-ui-wayland test-ui-avatar test-ui-viewpoint test-ui-saved-chat test-ui-streaming-chat lint-ui-driver
+.PHONY: ui-driver ui-driver-live test-ui-driver test-ui-wayland test-ui-avatar test-ui-viewpoint test-ui-saved-chat test-ui-streaming-chat lint-ui-driver
 ui-driver:
 	@$(CI_OFFLINE_ENV) $(CARGO) run -q $(UI_DRIVER)
+
+ui-driver-live:
+	@env -u UFORGE_SKIP_EMBEDDED_LEMONADE UFORGE_REQUIRE_EMBEDDED_LEMONADE=1 $(CARGO) build -q $(UI_DRIVER)
+	@env -u UFORGE_LEMOND_PATH -u LEMONADE_API_KEY -u LEMONADE_ADMIN_API_KEY \
+		$(CARGO) run -q --locked -p u-forge-core --example with_embedded_lemonade -- \
+		$(CARGO) run -q $(UI_DRIVER) -- --live
 
 test-ui-driver:
 	@$(CI_OFFLINE_ENV) $(CARGO) run -q $(UI_DRIVER) -- --smoke

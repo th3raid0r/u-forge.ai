@@ -6,6 +6,11 @@ use gpui::{AssetSource, Result, SharedString};
 
 pub struct Assets;
 
+gpui::assets::icon_assets!(
+    SettingsIcons,
+    [Zap, Leaf, SlidersHorizontal, ArrowUp, ArrowDown, Info]
+);
+
 const ASSETS: &[(&str, &[u8])] = &[
     (
         "icons/arrow-right.svg",
@@ -164,11 +169,15 @@ impl AssetSource for Assets {
         if let Some((_, bytes)) = ASSETS.iter().find(|(name, _)| *name == path) {
             return Ok(Some(Cow::Borrowed(*bytes)));
         }
+        if let Some(icon) = SettingsIcons.load(path)? {
+            return Ok(Some(icon));
+        }
         gpui::assets::Assets.load(path)
     }
 
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
         let mut names = gpui::assets::Assets.list(path)?;
+        names.extend(SettingsIcons.list(path)?);
         names.extend(
             ASSETS
                 .iter()

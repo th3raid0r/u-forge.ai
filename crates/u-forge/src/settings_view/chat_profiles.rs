@@ -417,6 +417,7 @@ impl SettingsView {
     ) -> impl IntoElement + use<> {
         let chat = &self.draft.chat;
         let refresh = Button::new("refresh-chat-profiles")
+            .small()
             .label(if self.chooser.refreshing {
                 "Refreshing…"
             } else {
@@ -433,9 +434,10 @@ impl SettingsView {
             div().debug_selector(move || id.into()).child(
                 // A selected button can still be activated to migrate a flat
                 // configuration explicitly. A checked radio suppresses that click.
-                Button::new(id)
+                power_button(id, mode, chat.mode() == mode, cx)
+                    .small()
                     .label(mode.label())
-                    .selected(chat.mode() == mode)
+                    .tooltip(power_help(mode))
                     .aria_selected(chat.mode() == mode)
                     .on_click(cx.listener(move |view, _, _, cx| {
                         if view.draft.chat.routing_preference != Some(mode) {
@@ -456,7 +458,11 @@ impl SettingsView {
                     .flex_wrap()
                     .items_center()
                     .gap_2()
-                    .child(Label::new("Chat · Power profile").text_size(theme.typography.body))
+                    .child(
+                        Label::new("Power profile")
+                            .text_size(theme.typography.body)
+                            .font_semibold(),
+                    )
                     .children(policy_buttons)
                     .child(
                         div()
@@ -465,27 +471,44 @@ impl SettingsView {
                             .child(refresh),
                     ),
             )
-            .child(format!(
-                "Session: {} · {}   |   Saved: {}{}",
-                mode_name(self.chooser.session_mode),
-                self.chooser
-                    .session_name
-                    .as_deref()
-                    .unwrap_or("No chat selected"),
-                self.chooser.saved.mode().label(),
-                if self.chooser.live_pending {
-                    " (pending)"
-                } else {
-                    ""
-                }
-            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(format!(
+                        "Session: {} · {}",
+                        mode_name(self.chooser.session_mode),
+                        self.chooser
+                            .session_name
+                            .as_deref()
+                            .unwrap_or("No chat selected"),
+                    ))
+                    .when(
+                        self.chooser.live_pending
+                            || chat.mode() != self.chooser.saved.mode()
+                            || self.chooser.session_mode.unwrap_or(Performance)
+                                != self.chooser.saved.mode(),
+                        |row| {
+                            let suffix = if self.chooser.live_pending {
+                                " (pending)"
+                            } else {
+                                ""
+                            };
+                            row.child(format!(
+                                "Saved: {}{suffix}",
+                                self.chooser.saved.mode().label()
+                            ))
+                        },
+                    ),
+            )
             .child(
                 div()
                     .flex()
                     .flex_wrap()
                     .items_center()
                     .gap_2()
-                    .child("GPU preference (if used)")
+                    .child("GPU runtime")
                     .children(
                         [
                             ("runtime-vendor", GpuRuntimePreference::Vendor),
@@ -522,7 +545,8 @@ impl SettingsView {
         section = section.child(
             div().debug_selector(|| "advanced-details".into()).child(
                 gpui::component::switch::Switch::new("advanced-details")
-                    .label("Advanced: execution details and engines")
+                    .label("Execution details")
+                    .accessibility_label("Advanced: execution details and engines")
                     .checked(self.chooser.advanced_details)
                     .on_change(cx.listener(|view, checked: &bool, _, cx| {
                         view.chooser.advanced_details = *checked;
@@ -573,7 +597,16 @@ impl SettingsView {
                 .flex()
                 .flex_wrap()
                 .gap_2()
-                .child(format!("Preview: {model} · {}", selection.reason));
+                .child(format!("Preview: {model}"))
+                .when(
+                    selection.profile.is_none() || self.chooser.advanced_details,
+                    |row| row.child(selection.reason),
+                )
+                .id("profile-preview")
+                .tooltip({
+                    let reason = selection.reason;
+                    move |window, cx| Tooltip::new(reason).build(window, cx)
+                });
             if self.chooser.advanced_details
                 && let Some(p) = selection.profile
             {
@@ -593,11 +626,6 @@ impl SettingsView {
                 && let Some(artifact) = pending_artifact(catalog, &target.model)
             {
                 section = section.child(artifact);
-            }
-            if chat.mode() == PowerSaver {
-                section = section.child(
-                    "Power saver favors battery life. Auto prefers NPU, then CPU, and avoids GPU.",
-                );
             }
             if !profiles.insufficient_capacity().is_empty() {
                 let action = if chat.unpinned_auto() {

@@ -1,7 +1,10 @@
 use gpui::component::button::{Button, ButtonVariants};
 use std::path::PathBuf;
 
-use crate::{editable::TextFieldView, form_dialog::FormDialog};
+use crate::{
+    editable::{TextChanged, TextFieldView},
+    form_dialog::FormDialog,
+};
 use gpui::component::dialog::{Dialog, DialogFooter};
 use gpui::{Context, Entity, EventEmitter, FocusHandle, Task, Window, div, prelude::*, px};
 
@@ -36,7 +39,10 @@ impl BrowseRequest {
         self.choose(mode, cx, owner, move |_, result, cx| {
             if let Ok(Some(path)) = result {
                 field.update(cx, |field, cx| {
-                    field.set_content(&path.to_string_lossy(), cx);
+                    let path = path.to_string_lossy();
+                    field.set_content(&path, cx);
+                    // Choosing a path is a user edit, unlike the silent initial prefill.
+                    cx.emit(TextChanged(path.into_owned()));
                 });
             }
         });
@@ -114,12 +120,7 @@ impl PathPickerModal {
         return_focus: FocusHandle,
         cx: &mut Context<Self>,
     ) -> Self {
-        let initial = initial_path.to_string();
-        let path_field = cx.new(|cx| {
-            let mut field = TextFieldView::new(false, "", cx);
-            field.set_content(&initial, cx);
-            field
-        });
+        let path_field = cx.new(|cx| TextFieldView::new_path(initial_path, cx));
         Self {
             mode,
             offer_previous: false,

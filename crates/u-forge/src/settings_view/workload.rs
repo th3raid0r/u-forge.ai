@@ -39,16 +39,18 @@ impl SettingsView {
             .flex_col()
             .gap_2()
             .child(choice(
-                "activity",
+                "workload-label-activity",
+                "Applies to Auto chat and indexing in this profile. Model and device choices stay unchanged.",
                 format!("Activity: {}", activity(plan)),
                 (plan.auto_chat, plan.indexing),
                 ACTIVITIES,
                 |plan, preset| (plan.auto_chat, plan.indexing) = preset,
                 cx,
             ))
-            .child("Activity changes only Auto chat and indexing for this power profile. Model and device choices still apply.")
+
             .child(choice(
-                "chat",
+                "workload-label-chat",
+                "Prefer ready tries downloaded models first. Ready only skips automatic chat downloads and engine installs.",
                 "Auto chat".into(),
                 plan.auto_chat,
                 [
@@ -59,9 +61,10 @@ impl SettingsView {
                 |plan, value| plan.auto_chat = value,
                 cx,
             ))
-            .child("Prefer ready tries downloaded models first. Ready only skips automatic chat downloads and engine installs.")
+
             .child(choice(
-                "indexing",
+                "workload-label-indexing",
+                "Texts per Standard or HQ batch. Smaller batches leave more time for chat.",
                 "Background indexing".into(),
                 plan.indexing,
                 [
@@ -72,9 +75,10 @@ impl SettingsView {
                 |plan, value| plan.indexing = value,
                 cx,
             ))
-            .child("Maximum texts per standard or HQ batch. Smaller batches give chat more chances to run.")
+
             .child(choice(
-                "search",
+                "workload-label-search",
+                "How long each search stage waits to start. If busy, search keeps available results. This doesn’t limit Assistant tools.",
                 "Search inference".into(),
                 plan.search_admission,
                 [
@@ -84,12 +88,12 @@ impl SettingsView {
                 |plan, value| plan.search_admission = value,
                 cx,
             ))
-            .child("If busy, keep available results. This limits waiting for each stage to start, not running inference or Assistant tools.")
     }
 }
 
 fn choice<T: Copy + Eq + 'static, const N: usize>(
-    group: &'static str,
+    id: &'static str,
+    help: &'static str,
     label: String,
     current: T,
     options: [(&'static str, &'static str, T); N],
@@ -101,7 +105,7 @@ fn choice<T: Copy + Eq + 'static, const N: usize>(
         .flex_wrap()
         .items_center()
         .gap_2()
-        .child(Label::new(label).id(format!("workload-label-{group}")))
+        .child(help_label(id, label, help))
         .children(options.into_iter().map(|(id, title, value)| {
             div().debug_selector(move || id.into()).child(
                 gpui::component::radio::Radio::new(id)
