@@ -274,15 +274,11 @@ fn snapshot_inputs(
     let path = root.path().canonicalize()?;
     let runtime = path.join("runtime");
     let data = path.join("cache");
-    let resources = data.join("resources");
+    // lemond resolves packaged resources beside the executable, not under
+    // its portable data root. Keep the isolated launch independent of /usr/share.
+    let resources = runtime.join("resources");
     let cpu = data.join("bin/llamacpp/cpu");
-    for dir in [
-        &runtime,
-        &resources,
-        &cpu,
-        &data.join("local"),
-        &data.join("models"),
-    ] {
+    for dir in [&resources, &cpu, &data.join("local"), &data.join("models")] {
         fs::create_dir_all(dir)?;
     }
     let router = runtime.join("lemond");
