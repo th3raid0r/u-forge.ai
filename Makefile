@@ -84,6 +84,7 @@ help:
 	@printf '%s\n' '  make test-ui-streaming-chat    Capture Assistant selection during streaming'
 	@printf '%s\n' '  make lint-ui-driver            Lint the development driver'
 	@printf '%s\n' '  make release    Build the x86_64 AppImage and checksum in dist/'
+	@printf '%s\n' '  make test-appdir  Stage and run the isolated Linux x86_64 helper offline'
 	@printf '%s\n' '  make clean      Remove workspace build outputs'
 	@printf '%s\n' '  make check      Check required targets and run workspace clippy'
 	@printf '%s\n' '  make test       Test in parallel with one pinned embedded Lemonade server'
@@ -91,6 +92,7 @@ help:
 	@printf '%s\n' '  make test-flm-preparation        Check speech fixtures offline'
 	@printf '%s\n' '  make test-canvas  Test graph view and desktop canvas offline'
 	@printf '%s\n' '  make test-ci    Test in parallel without provisioning or Lemonade tests'
+	@printf '%s\n' '  make test-js-worker lint-js-worker  Verify isolated JavaScript offline'
 	@printf '%s\n' '  make test-model-policy  Run offline catalog, routing and recorded chat fixtures'
 	@printf '%s\n' '  make test-backend-settings  Run offline GPUI, startup and provisioning fixtures'
 	@printf '%s\n' '  make check-lemonade-routes       Check the owned runtime pin (see BUILD.md)'
@@ -111,6 +113,7 @@ help:
 	@printf '%s\n' '  make test-desktop-cpu-chat       Run private cached desktop CPU routing proof (see BUILD.md)'
 	@printf '%s\n' '  make test-desktop-cpu-embedding  Run the combined private cached desktop CPU proof'
 	@printf '%s\n' '  make test-native-cpu-turn-seam  Test staged CPU chat and tool/search framing offline'
+	@printf '%s\n' '  make test-rig-code-mode       Test isolated Assistant scripts and real graph writes offline'
 	@printf '%s\n' '  make test-native-rig-search    Test the staged Rig/GraphAgent and its owned transport offline'
 	@printf '%s\n' '  make test-owned-rig-search     Run the private cached CPU Rig proof (see BUILD.md)'
 	@printf '%s\n' '  make test-isolated-retirement    Test exact retirement and snapshot lifetime offline'
@@ -156,7 +159,7 @@ test-author-mcp:
 		env -i PATH=/usr/bin:/bin node scripts/scratch-pi.mjs "$$PI_SDK" "$$server"
 
 release:
-	$(call run_silent,u-forge release build,env -u UFORGE_SKIP_EMBEDDED_LEMONADE -u UFORGE_LEMOND_PATH UFORGE_REQUIRE_EMBEDDED_LEMONADE=1 $(CARGO) build --locked --release -p u-forge)
+	$(call run_silent,u-forge release build,env -u UFORGE_SKIP_EMBEDDED_LEMONADE -u UFORGE_LEMOND_PATH UFORGE_REQUIRE_EMBEDDED_LEMONADE=1 $(CARGO) build --locked --release -p u-forge -p u-forge-js-worker)
 	$(call run_silent,u-forge AppImage package,bash ./scripts/package-appimage.sh)
 
 clean:
@@ -172,6 +175,17 @@ test: override export UFORGE_SPEECH_TEST_FILTER := $(if $(filter command line,$(
 test:
 	$(call run_silent,workspace test build,env -u UFORGE_SKIP_EMBEDDED_LEMONADE -u UFORGE_LEMOND_PATH UFORGE_REQUIRE_EMBEDDED_LEMONADE=1 $(CARGO) test --workspace --no-run)
 	@env -u UFORGE_LEMOND_PATH $(CARGO) run --quiet -p u-forge-core --example with_embedded_lemonade -- --prepare-speech $(MAKE) --no-print-directory _test-with-embedded-lemonade
+
+.PHONY: test-js-worker lint-js-worker test-appdir
+test-appdir:
+	@[[ "$$(uname -sm)" == "Linux x86_64" ]] || { echo 'test-appdir requires Linux x86_64' >&2; exit 1; }
+	$(call run_tests,AppDir worker staging,$(CI_OFFLINE_ENV) $(CARGO) test --offline --locked -p u-forge-js-worker --test appdir)
+
+test-js-worker:
+	$(call run_tests,native JS worker,$(CI_OFFLINE_ENV) $(CARGO) test --offline --locked -p u-forge-js-worker)
+
+lint-js-worker:
+	$(call run_silent,native JS worker lint,$(CI_OFFLINE_ENV) $(CARGO) clippy --offline --locked -p u-forge-js-worker --all-targets --no-deps -- -D warnings)
 
 .PHONY: test-model-policy
 test-model-policy:
@@ -277,8 +291,11 @@ test-native-cpu-turn-seam:
 	$(call run_tests,native CPU chat and awaited tool search,$(CI_OFFLINE_ENV) $(CARGO) test --offline --locked -p u-forge-core --lib lemonade::chat::direct_admission::tests -- --test-threads=$(TEST_THREADS))
 	$(call run_tests,owned admission,$(CI_OFFLINE_ENV) $(CARGO) test --offline --locked -p u-forge-core --lib -- queue::admission lemonade::serving_admission::transport --test-threads=$(TEST_THREADS))
 
-.PHONY: test-native-rig-search test-owned-rig-search
-test-native-rig-search:
+.PHONY: test-native-rig-search test-owned-rig-search test-rig-code-mode
+test-rig-code-mode:
+	$(call run_tests,isolated Rig graph turns,set -o pipefail; helper="$$($(CI_OFFLINE_ENV) $(CARGO) build --offline --locked -p u-forge-js-worker --message-format=json-render-diagnostics | jq -ser 'first(.[] | select(.target.name == "u-forge-js-worker" and .executable) | .executable)')" && $(CI_OFFLINE_ENV) UFORGE_TEST_JS_WORKER="$$helper" $(CARGO) test --offline --locked -p u-forge-agent --lib tests::ordinary::code_mode:: -- --ignored --test-threads=1)
+
+test-native-rig-search: test-rig-code-mode
 	$(call run_tests,staged native Rig search,$(CI_OFFLINE_ENV) $(CARGO) test --offline --locked -p u-forge-agent)
 
 test-owned-rig-search:

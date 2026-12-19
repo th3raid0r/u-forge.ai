@@ -1,8 +1,6 @@
 use std::sync::Arc;
 
-use rig::client::AgentClientExt;
-
-use rig::providers::openai::CompletionsClient;
+use rig::{AgentBuilder, providers::openai::OpenAIConfig};
 use u_forge_core::queue::InferenceQueue;
 use u_forge_core::{EffectiveAgentBudget, KnowledgeGraph};
 
@@ -64,7 +62,7 @@ pub struct AgentParams {
     pub stop: Option<Vec<String>>,
     /// Maximum model calls per user message, including the final answer.
     pub max_tool_turns: usize,
-    /// Active-model-safe context, cumulative, output, and repeat limits.
+    /// Reconciled model context and independent repeat policy.
     pub budget: EffectiveAgentBudget,
 }
 
@@ -103,6 +101,8 @@ pub struct GraphAgent {
     base_prompt: String,
     tool_guidance: String,
     tool_definition_tokens: TokenEstimate,
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    pub(crate) worker: Option<std::path::PathBuf>,
 }
 
 impl GraphAgent {
@@ -155,6 +155,10 @@ impl GraphAgent {
             hq_queue,
             base_prompt,
             tool_guidance,
+            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+            worker: std::env::current_exe()
+                .ok()
+                .map(|exe| exe.with_file_name("u-forge-js-worker")),
             tool_definition_tokens: budget::estimate_tool_definitions(&tool_definitions),
         })
     }
@@ -190,42 +194,14 @@ impl GraphAgent {
     pub(crate) fn prepare_budget(
         &self,
         user_message: &str,
-        history: &[HistoryMessage],
         params: &AgentParams,
-    ) -> (budget::BudgetController, Vec<HistoryMessage>) {
-        (
-            self.budget_for(
-                user_message,
-                history,
-                params,
-                &self.tool_guidance,
-                self.tool_definition_tokens,
-            ),
-            history.to_vec(),
-        )
-    }
-
-    pub(crate) fn budget_for(
-        &self,
-        user_message: &str,
-        history: &[HistoryMessage],
-        params: &AgentParams,
-        guidance: &str,
-        tool_definition_tokens: TokenEstimate,
-    ) -> budget::BudgetController {
-        let history_text = history
-            .iter()
-            .map(|message| message.content.as_str())
-            .collect::<Vec<_>>()
-            .join("\n");
-        budget::BudgetController::new(
-            params.budget.clone(),
+    ) -> budget::ContextHook {
+        budget::ContextHook::new(
+            params,
             self.graph.ontology(),
-            self.base_prompt.clone(),
-            guidance.to_owned(),
-            user_message.to_string(),
-            history_text,
-            tool_definition_tokens,
+            budget::compose_preamble(&self.base_prompt, &self.tool_guidance, ""),
+            user_message,
+            self.tool_definition_tokens,
         )
     }
 
@@ -256,19 +232,15 @@ impl GraphAgent {
         reasoning: u_forge_core::ReasoningPolicy,
         params: &AgentParams,
         tools: &AgentTools,
-        budget: budget::BudgetController,
+        budget: budget::ContextHook,
         chat: u_forge_core::lemonade::chat::AgentChat,
-    ) -> anyhow::Result<rig::agent::Agent<rig::providers::openai::CompletionModel<AgentHttp>>> {
-        let client = CompletionsClient::builder()
-            .api_key(self.connection.api_credential().unwrap_or("lemonade"))
-            .base_url(self.connection.api_base())
-            .http_client(AgentHttp(Some(chat)))
-            .build()?;
-        // The hook adds schema context after measuring the first (and every
-        // subsequent) request, so don't format a provisional schema here.
-        let mut builder = client
-            .agent(model_id)
-            .preamble(&budget.base_preamble())
+    ) -> rig::agent::Agent {
+        // Only the bound chat can reach the network. No provider credentials here.
+        let model = OpenAIConfig::new("unused")
+            .connect(AgentHttp(chat))
+            .chat(model_id);
+        let mut builder = AgentBuilder::new(model)
+            .preamble(budget.base_preamble())
             .add_hook(budget);
         if let Some(temp) = params.temperature {
             builder = builder.temperature(temp);
@@ -282,7 +254,29 @@ impl GraphAgent {
             builder = builder.additional_params(additional);
         }
 
-        Ok(builder
+        let nodes = UpsertNodeTool::new(
+            self.graph.clone(),
+            self.queue.clone(),
+            self.hq_queue.clone(),
+        )
+        .during_generation(tools.clone());
+        let edges = UpsertEdgeTool::new(
+            self.graph.clone(),
+            self.queue.clone(),
+            self.hq_queue.clone(),
+        )
+        .during_generation(tools.clone());
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        if let Some(path) = &tools.worker {
+            builder = builder.tool(crate::tools::code_mode::CodeMode {
+                path: path.clone(),
+                graph: self.graph.clone(),
+                tools: tools.clone(),
+                nodes: nodes.clone(),
+                edges: edges.clone(),
+            });
+        }
+        builder
             .tool(
                 HybridSearchTool::new(self.graph.clone(), self.queue.clone())
                     .with_hq_queue(self.hq_queue.clone())
@@ -294,26 +288,12 @@ impl GraphAgent {
                     .with_hq_queue(self.hq_queue.clone())
                     .during_generation(tools.cancellation.clone()),
             )
-            .tool(
-                UpsertNodeTool::new(
-                    self.graph.clone(),
-                    self.queue.clone(),
-                    self.hq_queue.clone(),
-                )
-                .during_generation(tools.clone()),
-            )
-            .tool(
-                UpsertEdgeTool::new(
-                    self.graph.clone(),
-                    self.queue.clone(),
-                    self.hq_queue.clone(),
-                )
-                .during_generation(tools.clone()),
-            )
+            .tool(nodes)
+            .tool(edges)
             .tool(ViewpointTool::new(
                 self.graph.clone(),
                 tools.cancellation.clone(),
             ))
-            .build())
+            .build()
     }
 }

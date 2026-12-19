@@ -339,7 +339,7 @@ impl InferenceQueue {
                 // Cancelling a failed pair must not cancel the parent (e.g.
                 // optional HQ work). Physical requests which have crossed the
                 // wire still drain under the serving owner's retained guards.
-                let pair = cancellation.bulk_pair();
+                let pair = cancellation.child_token();
                 let left = submit(first, primary, pair.clone());
                 let right = submit(
                     texts.by_ref().take(size).collect(),

@@ -43,11 +43,11 @@ impl ToolSpec {
     }
 
     pub(crate) fn definition(&self) -> ToolDefinition {
-        ToolDefinition {
-            name: self.name.to_string(),
-            description: self.description.to_string(),
-            parameters: self.parameters(),
-        }
+        ToolDefinition::new(
+            rig::completion::message::ToolName::new(self.name).expect("registered tool name"),
+            self.description,
+            self.parameters(),
+        )
     }
 }
 
@@ -78,6 +78,29 @@ schema_accessors!(upsert_node_schema, upsert_node_validator, UpsertNodeArgs);
 schema_accessors!(upsert_edge_schema, upsert_edge_validator, UpsertEdgeArgs);
 
 schema_accessors!(viewpoint_schema, viewpoint_validator, ViewpointArgs);
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+schema_accessors!(code_schema, code_validator, super::code_mode::Program);
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+schema_accessors!(read_schema, read_validator, super::code_mode::Read);
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub(crate) static CODE_MODE: ToolSpec = ToolSpec {
+    name: rig_js_codemode::RUN_JS,
+    description: super::code_mode::DESCRIPTION,
+    // Reads alone are not progress. A commit changes the outcome (operation ID).
+    mutates_graph: false,
+    schema: code_schema,
+    validator: code_validator,
+};
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub(super) fn decode_read(value: serde_json::Value) -> Option<super::code_mode::Read> {
+    if !read_validator().is_valid(&value) {
+        return None;
+    }
+    serde_json::from_value(value).ok()
+}
 
 static TOOL_CATALOG: [ToolSpec; 6] = [
     ToolSpec {
@@ -129,6 +152,10 @@ pub(crate) fn catalog() -> &'static [ToolSpec] {
 }
 
 pub(crate) fn find(tool_name: &str) -> Option<&'static ToolSpec> {
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    if tool_name == CODE_MODE.name {
+        return Some(&CODE_MODE);
+    }
     catalog().iter().find(|spec| spec.name == tool_name)
 }
 
@@ -156,8 +183,9 @@ pub(crate) fn validate_tool_args(
     tool_name: &'static str,
     raw: &serde_json::Value,
 ) -> Result<(), ToolError> {
-    let spec = find(tool_name)
-        .ok_or_else(|| ToolError(format!("no validator registered for tool '{tool_name}'")))?;
+    let spec = find(tool_name).ok_or_else(|| {
+        ToolError::Diagnostic(format!("no validator registered for tool '{tool_name}'"))
+    })?;
     let validator = spec.validator();
     if validator.is_valid(raw) {
         return Ok(());
@@ -170,7 +198,7 @@ pub(crate) fn validate_tool_args(
         .collect::<Vec<_>>()
         .join("; ");
     tracing::warn!(tool = tool_name, errors = %formatted, "tool arg validation failed");
-    Err(ToolError(format!(
+    Err(ToolError::Input(format!(
         "Tool args invalid for {tool_name}: {formatted}"
     )))
 }
@@ -181,7 +209,7 @@ pub(crate) fn decode<T: DeserializeOwned>(
 ) -> Result<T, ToolError> {
     validate_tool_args(tool_name, &raw)?;
     serde_json::from_value(raw).map_err(|error| {
-        ToolError(format!(
+        ToolError::Diagnostic(format!(
             "deserialization failed after validation (bug): {error}"
         ))
     })

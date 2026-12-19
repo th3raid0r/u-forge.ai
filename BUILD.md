@@ -38,6 +38,38 @@ commands. This doesn't remove an already staged runtime or prevent Cargo
 fetches. For cached dependencies set `CARGO_NET_OFFLINE=true`. See [runtime
 selection and paths](.rulesdir/environment-config.mdc).
 
+### Isolated Code Mode helper (Linux x86_64)
+
+`make build` includes `u-forge-js-worker` as a workspace member. For a
+standalone desktop build, `cargo run -p u-forge` alone doesn't build it.
+Build both from the same checkout with the same profile and target:
+
+```bash
+cargo build --locked -p u-forge -p u-forge-js-worker
+```
+
+The [worker](crates/u-forge-js-worker/README.md) and `u-forge` are siblings
+in Cargo's profile directory (normally `target/debug/`) or the AppImage's
+`usr/bin/`. Keep both binaries and their loader in a trusted installation.
+The host must use only `std::env::current_exe()?.with_file_name("u-forge-js-worker")`
+as an absolute path. No working-directory or `PATH` search, configuration
+override, shell or substitute interpreter. The ordinary Assistant probes isolation before advertising `run_js`.
+If the worker is absent, fails startup or can't isolate (requires seccomp
+filters and Linux 5.11+ `close_range(CLOEXEC)`), use ordinary typed tools.
+Never replay a partially executed script as fallback. See
+[Assistant scripts](ARCHITECTURE.md#assistant-scripts) for usage.
+
+`make test-rig-code-mode` builds the real helper and uses Cargo's artifact path
+(via `jq`) only in offline tests. `make test-native-rig-search` includes that
+target. The Linux agent now builds Rig's Code Mode bridge, including its
+transitive Bevy ECS dependencies, even when the helper isn't installed.
+
+`make test-appdir` needs cached Cargo dependencies and an executable temporary
+filesystem. It stages a disposable AppDir with desktop and runtime stand-ins,
+checks that a missing helper fails staging, then launches the real installed
+helper through its controller for a fixed `ready` → `exec` → `done` exchange.
+It doesn't build, mount or smoke-test the final AppImage.
+
 ## Verification
 
 ```bash
@@ -136,7 +168,8 @@ server is needed.
 ## Build the AppImage
 
 Install `desktop-file-utils` and `patchelf`. Run `make release` with Cargo's
-normal `target/release` directory. Packaging requires the embedded runtime,
+normal `target/release` directory or set `CARGO_TARGET_DIR` to relocate
+`target`. Packaging requires the desktop, helper and embedded runtime,
 checks the pinned `linuxdeploy` download and writes the AppImage and SHA-256
 file to `dist/`. `RELEASE_VERSION=v0.1.1` overrides the crate version in the
 filename. The [manual release workflow](.github/workflows/release-ubuntu-x64.yml)

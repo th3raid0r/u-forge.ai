@@ -155,7 +155,15 @@ with the user row before sending. Retry reuses it across restart; an unbound
 historical row cannot authorize fresh writes. An explicit UUID never falls
 back to a name. A new message starts a new turn.
 
-Rig dispatch is sequential. Validated mutations share a zero-based slot
+Rig owns Chat Completions encoding, sequential tool dispatch, call/result
+pairing, continuation and stream parsing. Its HTTP adapter accepts only a
+chat POST body. Core owns the actual destination, credentials, admission and
+wire settlement on every turn. Usage events count individual completions;
+a missing report isn't zero usage. The opt-in staged CPU route uses the same
+codec, but bridges settled turns through a single-use search capability so
+that only its owner can lend the slot to a child or resume the answer.
+
+Validated mutations share a zero-based slot
 sequence independent of reads and provider IDs. World, turn and slot identify
 the delivery. Check receipts before live resolution and again under the writer
 reservation. Commit intent digest and outcome with the edit. Reusing a slot
@@ -165,12 +173,70 @@ subjects. Replays don't repeat notifications or indexing. Scratch edits use
 [separate request IDs](docs/scratch-authoring.md#lost-replies); a `GraphEdit`
 operation ID alone isn't durable deduplication.
 
-[Fit each model call](crates/u-forge-agent/src/budget.rs), not the cumulative
-conversation. Reserve response space, keep tool results with their calls and
-trim older history with an omission notice. Include complete schema records,
-prioritizing labels in the request and retained history, then tool results.
-Keep all bindings of a label together. Context overflow and repeated unchanged
-calls are separate stops; changed results and successful mutations are progress.
+[Fit each agent call](crates/u-forge-agent/src/budget/working_set.rs), not the
+cumulative conversation. Count the preamble, all schema records, definitions,
+history, prompt, framing and generation against the selected model's reconciled
+window. A generation ceiling at least as large as the window means “as much as
+fits”: plan for a response the size of the 10% headroom, then give it any spare
+space below pressure. Otherwise plan for the configured generation. After
+compaction, cap generation at the remaining space and send exactly that reserve
+on this Rig call, including tool continuations. With no known window, leave
+sizing to Lemonade. Below 90%
+send the full working set. At or above 90%, try to get back below it; only the
+hard window can stop dispatch. Legacy schema and cumulative caps are read for
+compatibility but not enforced or written as agent settings.
+
+Compact oldest eligible turns first with a notice. Keep tool calls, IDs, errors,
+writes and the current result intact. A completed native search can substitute
+a marked list of hits, bindings and chunk IDs for older evidence in the request
+only. Unknown formats stay whole. Rank complete schema records by the request
+and retained history, then tool results; keep all bindings of a label together
+and report omitted counts. Context overflow and unchanged-call repetition are
+separate typed stops. Repeat checks use canonical arguments and raw outcomes,
+not compacted text; changed results and successful writes are progress.
+
+## Assistant scripts
+
+On Linux x86-64 the ordinary GM Assistant can combine reads and edits in
+one `run_js` call. Ask, for example, “Find the Guardian, create Port with
+description Harbor, and link the Guardian to Port with protects. Cite IDs.”
+This assumes those types and the relationship are declared. The tool
+accepts an async function body; each nested call returns JSON **text**:
+
+```js
+const found = JSON.parse(await tools.read({op: "exact", name: "Guardian"}));
+if (found.outcome !== "unique") return found;
+const source = found.candidates.items[0].id;
+const existing = JSON.parse(await tools.read({op: "exact", name: "Port"}));
+if (existing.outcome !== "missing") return existing;
+const port = JSON.parse(await tools.upsert_node({
+  object_type: "location", name: "Port", properties: {description: "Harbor"}
+}));
+await tools.upsert_edge({source, target: port.node_id, edge_type: "protects"});
+return {source, target: port.node_id};
+```
+
+Use `read` with `node` or `edges` and a UUID `id`; follow `next_offset`
+with `offset` on edges and exact names. These are unprojected GM facts,
+**not** evidence for a viewpoint. Use `viewpoint` separately. Inspect active
+definitions by name with `object_schema` or `edge_schema`. No schema writes.
+Update nodes by passing `node_id` and changed properties to `upsert_node`.
+Read both endpoint selectors but write only plain relationships.
+
+The [host](crates/u-forge-agent/src/tools/code_mode.rs) uses Rig's Bridge
+directly and a [fresh isolated worker](crates/u-forge-js-worker/README.md).
+If the sibling fails its readiness probe or both worker slots are occupied,
+the six ordinary tools remain. No automatic retry. Each program has 5 seconds,
+16 KiB source, 32 sequential calls, 8 committed upserts, 32 KiB per nested
+reply and 4096 bytes of final text. Console and intermediate replies stay
+out of history. The host separately reports committed IDs on success or
+failure, plus refused call numbers even when caught. These host fields are
+authoritative; script text is not. Cancellation can
+interrupt result delivery, not an existing commit. Redeliver the same
+bound turn to recover receipts, not a new message. Synchronous SQLite
+work may outlast cancellation; the child publication gate fences commits
+and the worker slot stays held until cleanup. Read pages bound results,
+not SQLite's materialization of all matching rows or a shared snapshot.
 
 ## Desktop and inference
 

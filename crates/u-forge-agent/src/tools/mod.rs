@@ -1,3 +1,5 @@
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub(crate) mod code_mode;
 pub(crate) mod mutation;
 mod search;
 mod viewpoint;
@@ -19,11 +21,26 @@ pub(crate) use search::format_search_response;
 
 /// Error returned by all agent tools (reads and writes).
 #[derive(Debug, thiserror::Error)]
-#[error("{0}")]
-pub struct ToolError(String);
+pub enum ToolError {
+    /// Validation feedback the caller can act on.
+    #[error("{0}")]
+    Input(String),
+    /// Storage and provider details must not cross the model boundary.
+    #[error("{0}")]
+    Diagnostic(String),
+}
+
+impl ToolError {
+    fn into_rig(self) -> rig::tool::ToolExecutionError {
+        match self {
+            Self::Input(message) => rig::tool::ToolExecutionError::invalid_args(message),
+            Self::Diagnostic(_) => rig::tool::ToolExecutionError::from_error(self),
+        }
+    }
+}
 
 impl From<anyhow::Error> for ToolError {
     fn from(error: anyhow::Error) -> Self {
-        Self(format!("{error:#}"))
+        Self::Diagnostic(format!("{error:#}"))
     }
 }

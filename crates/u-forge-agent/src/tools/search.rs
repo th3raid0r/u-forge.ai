@@ -98,6 +98,10 @@ impl Tool for FtsSearchTool {
     type Args = serde_json::Value;
     type Output = String;
 
+    fn map_error(&self, error: Self::Error) -> rig::tool::ToolExecutionError {
+        error.into_rig()
+    }
+
     fn description(&self) -> String {
         validation::find(Self::NAME)
             .expect("FTS tool is present in the catalog")
@@ -119,14 +123,16 @@ impl Tool for FtsSearchTool {
         let args: FtsSearchArgs = validation::decode(Self::NAME, raw)?;
         let limit = args.limit.unwrap_or(5);
         let sanitized = fts5_sanitize(&args.query).ok_or_else(|| {
-            ToolError("Query contains no searchable terms after removing punctuation.".to_string())
+            ToolError::Input(
+                "Query contains no searchable terms after removing punctuation.".to_string(),
+            )
         })?;
 
         // Retrieve more chunks than nodes wanted so groups fill up meaningfully.
         let chunks = self
             .graph
             .search_chunks_fts(&sanitized, limit * 4)
-            .map_err(|e| ToolError(format!("FTS search failed: {e:#}")))?;
+            .map_err(|e| ToolError::Diagnostic(format!("FTS search failed: {e:#}")))?;
 
         // First appearance is the best matching chunk for this node.
         let mut seen = HashSet::new();
@@ -153,7 +159,7 @@ impl Tool for FtsSearchTool {
             match self
                 .graph
                 .get_object(obj_id)
-                .map_err(|e| ToolError(format!("Node hydration failed: {e:#}")))?
+                .map_err(|e| ToolError::Diagnostic(format!("Node hydration failed: {e:#}")))?
             {
                 Some(meta) => {
                     output.push_str(&format!(
@@ -292,7 +298,7 @@ impl RankedSearchRequest<'_> {
         .await
         .map_err(|error| {
             tracing::error!(tool = tool_name, %error, "ranked search tool failed");
-            ToolError(format!("{label} search failed: {error:#}"))
+            ToolError::Diagnostic(format!("{label} search failed: {error:#}"))
         })?;
         format_search_response(label, self.query, response.results, &response.outcomes)
     }
@@ -345,6 +351,10 @@ impl Tool for SemanticSearchTool {
     type Error = ToolError;
     type Args = serde_json::Value;
     type Output = String;
+
+    fn map_error(&self, error: Self::Error) -> rig::tool::ToolExecutionError {
+        error.into_rig()
+    }
 
     fn description(&self) -> String {
         validation::find(Self::NAME)
@@ -429,6 +439,10 @@ impl Tool for HybridSearchTool {
     type Error = ToolError;
     type Args = serde_json::Value;
     type Output = String;
+
+    fn map_error(&self, error: Self::Error) -> rig::tool::ToolExecutionError {
+        error.into_rig()
+    }
 
     fn description(&self) -> String {
         validation::find(Self::NAME)

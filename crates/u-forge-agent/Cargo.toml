@@ -6,7 +6,7 @@ publish = false
 
 [dependencies]
 u-forge-core = { path = "../u-forge-core" }
-rig = { version = "0.41.0", default-features = false, features = ["agent", "rustls"] }
+rig = { version = "=0.48.0-rc.2", default-features = false, features = ["agent"] }
 schemars = "1.2.2"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.151"
@@ -18,6 +18,10 @@ tokio = { version = "1.53.1", features = ["full"] }
 thiserror = "2.0.19"
 tracing = "0.1.44"
 jsonschema.workspace = true
+
+[target.'cfg(all(target_os = "linux", target_arch = "x86_64"))'.dependencies]
+rig-js-codemode = "=0.48.0-rc.2"
+u-forge-js-worker = { path = "../u-forge-js-worker" }
 
 [dev-dependencies]
 tempfile = "3.27.0"

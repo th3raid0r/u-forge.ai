@@ -474,6 +474,123 @@ async fn ordinary_policy_selects_one_actual_backend_in_both_pickers() {
 }
 
 #[tokio::test]
+async fn packaged_and_saved_generation_ceilings_reach_rig_on_gpu_and_npu() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.toml");
+    std::fs::write(
+        &path,
+        include_str!("../../../../../defaults/config/u-forge.toml"),
+    )
+    .unwrap();
+    let packaged = AppConfig::load(&path).unwrap();
+    packaged.persist_settings(&packaged).unwrap();
+    let saved = AppConfig::load(&path).unwrap();
+    let mut inventory = catalog(true);
+    inventory.backends.push(InstalledBackend {
+        recipe: "flm".into(),
+        backend: "npu".into(),
+        state: "installed".into(),
+        devices: vec!["amd_npu".into()],
+        ..Default::default()
+    });
+    inventory.models.push(CatalogModel {
+        id: "gemma4-it-e4b-FLM".into(),
+        recipe: "flm".into(),
+        downloaded: true,
+        ..Default::default()
+    });
+    for model in &mut inventory.models {
+        model.labels = ["chat".into(), "tool-calling".into()].into();
+        model.max_context_window = Some(32_768);
+    }
+    for mut config in [packaged, saved] {
+        for (device, recipe) in [(ChatDevice::Gpu, "gufo"), (ChatDevice::Npu, "flm")] {
+            config.chat.preferred_device = device;
+            let [model, _] = startup_profiles(inventory.clone(), &config).await;
+            assert_eq!(model.recipe, recipe);
+            assert!(model.tool_capable);
+            assert_eq!(model.sampling.max_tokens, Some(262_144));
+            assert_eq!(model.agent_budget.context_tokens, 32_768);
+            tokio::time::timeout(std::time::Duration::from_secs(10), assert_agent_wire(model))
+                .await
+                .unwrap();
+        }
+    }
+}
+
+async fn assert_agent_wire(model: AvailableModel) {
+    use serde_json::json;
+    use tokio::io::AsyncWriteExt;
+    use u_forge_agent::{AgentRunRequest, GraphAgent};
+    use u_forge_core::{
+        KnowledgeGraph, ReasoningPolicy,
+        lemonade::{ChatRunContext, model_fixture},
+        queue::InferenceQueueBuilder,
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let dir = tempfile::tempdir().unwrap();
+    let graph = Arc::new(KnowledgeGraph::new(dir.path()).unwrap());
+    let queue = Arc::new(InferenceQueueBuilder::new().build());
+    let agent = GraphAgent::new(&url, graph, queue, None, "system").unwrap();
+    let mut run = Arc::new(agent).start_run(AgentRunRequest {
+        model_id: model.model_id.clone(),
+        prompt: "Find lore".into(),
+        history: vec![],
+        reasoning: ReasoningPolicy::Default,
+        params: model.agent_params(),
+        context: ChatRunContext {
+            profile: None,
+            cancellation: Default::default(),
+        },
+    });
+    let server = async {
+        let mut limits = Vec::new();
+        for (delta, finish) in [
+            (
+                json!({"role":"assistant","tool_calls":[{"index":0,"id":"s","type":"function","function":{"name":"search_fts","arguments":"{\"query\":\"lore\"}"}}]}),
+                "tool_calls",
+            ),
+            (json!({"role":"assistant","content":"done"}), "stop"),
+        ] {
+            let socket = model_fixture::accept(&listener, |path| {
+                model_fixture::direct(path, &model.recipe, "chat")
+            })
+            .await;
+            let (mut io, request) =
+                model_fixture::read_request(socket, "/v1/chat/completions").await;
+            limits.push(request["max_tokens"].as_u64().unwrap());
+            if finish == "stop" {
+                assert_eq!(
+                    request["messages"].as_array().unwrap().last().unwrap()["tool_call_id"],
+                    "s"
+                );
+            }
+            let chunk = |delta, reason| {
+                format!(
+                    "data: {}\n\n",
+                    json!({
+                        "id":"chat","object":"chat.completion.chunk","created":0,"model":model.model_id,
+                        "choices":[{"index":0,"delta":delta,"finish_reason":reason}]
+                    })
+                )
+            };
+            let body =
+                chunk(delta, json!(null)) + &chunk(json!({}), json!(finish)) + "data: [DONE]\n\n";
+            io.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+        }
+        assert!((1..32_768).contains(&limits[0]));
+        assert!((1..limits[0]).contains(&limits[1]));
+    };
+    tokio::select! {
+        biased;
+        () = server => {}
+        outcome = &mut run.completion => panic!("stopped before continuation: {outcome:?}"),
+    }
+    assert_eq!(run.completion.await.unwrap().as_deref(), Some("done"));
+}
+
+#[tokio::test]
 async fn missing_pin_preserves_per_device_limits_and_sampling_in_both_pickers() {
     let mut catalog = catalog(true);
     catalog.backends.push(InstalledBackend {

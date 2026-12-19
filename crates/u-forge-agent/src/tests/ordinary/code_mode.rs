@@ -1,0 +1,249 @@
+//! make test-rig-code-mode passes Cargo's exact helper artifact to this test only.
+use super::*;
+use u_forge_core::MutationRun;
+
+async fn begin(
+    graph: Arc<KnowledgeGraph>,
+    binding: MutationRun,
+    code: &str,
+) -> (ChatRunHandle, TcpListener) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let mut agent = GraphAgent::new(
+        &url,
+        graph,
+        Arc::new(InferenceQueueBuilder::new().build()),
+        None,
+        "system",
+    )
+    .unwrap();
+    let sibling = agent.worker.take().unwrap();
+    assert_eq!(
+        sibling,
+        std::env::current_exe()
+            .unwrap()
+            .with_file_name("u-forge-js-worker")
+    );
+    agent.worker = Some(
+        std::env::var_os("UFORGE_TEST_JS_WORKER")
+            .expect("run make test-rig-code-mode")
+            .into(),
+    );
+    let runtime = Arc::new(LemonadeRuntime::from_connection(agent.connection.clone()));
+    let mut run = Arc::new(agent).start_bound(
+        AgentRunRequest {
+            model_id: "model".into(),
+            prompt: "edit and cite".into(),
+            history: vec![],
+            reasoning: ReasoningPolicy::Default,
+            params: AgentParams::default(),
+            context: ChatRunContext {
+                profile: Some((runtime, profile())),
+                cancellation: Default::default(),
+            },
+        },
+        None,
+        binding,
+    );
+    health(&listener, WARM).await;
+    let (mut socket, first) = receive(&listener, "/v1/chat/completions").await;
+    let tools = first["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 7);
+    let script = tools
+        .iter()
+        .find(|t| t["function"]["name"] == "run_js")
+        .unwrap();
+    assert_eq!(
+        script["function"]["parameters"]["additionalProperties"],
+        false
+    );
+    for op in [
+        "exact",
+        "node",
+        "edges",
+        "object_schema",
+        "edge_schema",
+        "upsert_node",
+        "upsert_edge",
+    ] {
+        assert!(
+            script["function"]["description"]
+                .as_str()
+                .unwrap()
+                .contains(op)
+        );
+    }
+    let response = delta(
+        json!({"role":"assistant","tool_calls":[call(0,"run_js",json!({"code":code}))]}),
+        Value::Null,
+    ) + &delta(json!({}), json!("tool_calls"))
+        + "data: [DONE]\n\n";
+    reply(&mut socket, "text/event-stream", &response, 0).await;
+    assert!(
+        matches!(run.events.recv().await, Some(ChatEvent::ToolCallStart { name,.. }) if name == "run_js")
+    );
+    (run, listener)
+}
+
+async fn turn(graph: &Arc<KnowledgeGraph>, binding: &MutationRun, code: &str) -> Value {
+    timeout(WAIT, async {
+        let (mut run, listener) = begin(graph.clone(), binding.clone(), code).await;
+        let Some(ChatEvent::ToolResult { content, .. }) = run.events.recv().await else {
+            panic!("missing script result")
+        };
+        let result: Value = serde_json::from_str(&content).unwrap();
+        health(&listener, WARM).await;
+        let (mut socket, continuation) = receive(&listener, "/v1/chat/completions").await;
+        assert!(!continuation.to_string().contains("RAW_SENTINEL"));
+        let messages = continuation["messages"].as_array().unwrap();
+        assert_eq!(messages.iter().filter(|m| m["role"] == "tool").count(), 1);
+        assert_eq!(messages.last().unwrap()["content"], content);
+        let done = delta(json!({"role":"assistant","content":"done"}), Value::Null)
+            + &delta(json!({}), json!("stop"))
+            + "data: [DONE]\n\n";
+        reply(&mut socket, "text/event-stream", &done, 0).await;
+        assert_eq!(run.completion.await.unwrap().as_deref(), Some("done"));
+        result
+    })
+    .await
+    .unwrap()
+}
+
+const CREATE: &str = "const made = JSON.parse(await tools.upsert_node({name:'Port',object_type:'location',properties:{description:'Harbor'}}));";
+
+#[tokio::test]
+#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+async fn one_script_joins_edits_and_replays_without_publication() {
+    let (graph, _dir, guardian, sanctum, _) = graph_with_edge_contract();
+    let mut edit = graph.begin_patch(sanctum).unwrap();
+    edit.node
+        .set_property("description".into(), "RAW_SENTINEL".repeat(1000));
+    edit.edges
+        .push(u_forge_core::EdgeEdit::Put(u_forge_core::Edge::new(
+            guardian,
+            sanctum,
+            u_forge_core::EdgeType::new("protects"),
+        )));
+    graph.commit_edit(&edit, &CancellationToken::new()).unwrap();
+    let binding = graph.begin_mutation_run(None, true).unwrap();
+    let program = r#"
+        const read = async args => JSON.parse(await tools.read(args));
+        const place = (await read({op:'exact',name:'Sanctum'})).candidates.items[0];
+        console.log((await read({op:'node',id:place.id})).properties.description.slice(0,20));
+        const source = (await read({op:'edges',id:place.id})).items[0].from;
+        if (!await read({op:'object_schema',name:'location'}) || !await read({op:'edge_schema',name:'protects'})) throw Error();
+        CREATE
+        await tools.upsert_edge({source,target:made.node_id,edge_type:'protects',weight:0.5});
+        await tools.upsert_node({name:'Port',object_type:'location',node_id:made.node_id,properties:{description:'Dock'}});
+        return (await read({op:'edges',id:source})).items.filter(e=>e.weight===0.5).map(e=>e.to);
+    "#.replace("CREATE", CREATE);
+    let mut first = None;
+    for replay in [false, true] {
+        let mut events = graph.subscribe_changes();
+        let result = turn(&graph, &binding, &program).await;
+        let commits = result["committed"].as_array().unwrap();
+        assert_eq!(commits.len(), 3, "{result}");
+        assert!(commits.iter().all(|c| c["replayed"] == replay));
+        let port = graph.find_by_name_only("Port").unwrap();
+        assert_eq!(port.len(), 1);
+        assert_eq!(port[0].properties["description"], "Dock");
+        assert_eq!(result["value"], json!([port[0].id]).to_string());
+        assert_eq!(graph.get_all_edges().unwrap().len(), 2);
+        assert_eq!(events.try_recv().is_err(), replay);
+        let ids = commits
+            .iter()
+            .map(|c| c["operation_id"].clone())
+            .collect::<Vec<_>>();
+        if let Some(previous) = first {
+            assert_eq!(previous, ids);
+        }
+        first = Some(ids);
+        assert!(result.to_string().len() < 1024);
+    }
+}
+
+#[tokio::test]
+#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+async fn failures_cannot_hide_commits_or_create_authority() {
+    let (graph, _dir, ..) = graph_with_edge_contract();
+    let denied = graph.begin_mutation_run(None, false).unwrap();
+    let result = turn(&graph, &denied, CREATE).await;
+    assert!(result["error"].is_string());
+    assert_eq!(result["committed"], json!([]));
+    assert!(graph.find_by_name_only("Port").unwrap().is_empty());
+    let binding = graph.begin_mutation_run(None, true).unwrap();
+    let ontology = graph.ontology();
+    let result = turn(
+        &graph,
+        &binding,
+        &format!("{CREATE} await tools.edit_schema({{}});"),
+    )
+    .await;
+    assert!(result["error"].is_string());
+    assert_eq!(result["committed"].as_array().unwrap().len(), 1);
+    assert_eq!(result["refused"], json!([2]));
+    assert!(Arc::ptr_eq(&ontology, &graph.ontology()));
+    assert_eq!(graph.find_by_name_only("Port").unwrap().len(), 1);
+    let result = turn(&graph, &binding, "return 'x'.repeat(4097)").await;
+    assert_eq!(result["error"], "result too large");
+    let result = turn(&graph, &binding, "await tools.read({op:'schema_write'})").await;
+    assert!(result["error"].is_string());
+    let result = turn(&graph, &binding, "for(;;){}").await;
+    assert!(result["error"].is_string());
+}
+
+#[tokio::test]
+#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+async fn ambiguous_names_and_caught_refusals_remain_visible() {
+    let (graph, _dir, _, sanctum, _) = graph_with_edge_contract();
+    graph
+        .add_object(ObjectMetadata::new("character".into(), "Sanctum".into()))
+        .unwrap();
+    let mut edit = graph.begin_patch(sanctum).unwrap();
+    edit.node
+        .set_property("description".into(), "RAW_SENTINEL".repeat(3000));
+    graph.commit_edit(&edit, &CancellationToken::new()).unwrap();
+    let binding = graph.begin_mutation_run(None, true).unwrap();
+    let result = turn(
+        &graph,
+        &binding,
+        r#"
+        const found = JSON.parse(await tools.read({op:'exact',name:'Sanctum'}));
+        const place = found.candidates.items.find(n=>n.object_type==='location');
+        try { await tools.read({op:'node',id:place.id}); } catch {}
+        try { await tools.upsert_node({name:'X',object_type:'location',writable:true}); } catch {}
+        try { await tools.apply_schema({}); } catch {}
+        return found.outcome;
+    "#,
+    )
+    .await;
+    assert_eq!(result["value"], "ambiguous");
+    assert_eq!(result["refused"], json!([2, 3, 4]));
+    assert_eq!(result["committed"], json!([]));
+    assert!(graph.find_by_name_only("X").unwrap().is_empty());
+}
+
+#[tokio::test]
+#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+async fn cancellation_after_publication_preserves_the_receipt() {
+    timeout(WAIT, async {
+        let (graph, _dir, ..) = graph_with_edge_contract();
+        let mut events = graph.subscribe_changes();
+        let binding = graph.begin_mutation_run(None, true).unwrap();
+        let (run, _) = begin(
+            graph.clone(),
+            binding.clone(),
+            &format!("{CREATE} for(;;){{}}"),
+        )
+        .await;
+        events.recv().await.unwrap();
+        run.cancellation.cancel();
+        assert!(run.completion.await.is_err());
+        let result = turn(&graph, &binding, CREATE).await;
+        assert_eq!(result["committed"][0]["replayed"], true);
+        assert_eq!(graph.find_by_name_only("Port").unwrap().len(), 1);
+        assert!(events.try_recv().is_err());
+    })
+    .await
+    .unwrap();
+}
