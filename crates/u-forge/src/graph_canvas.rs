@@ -41,6 +41,9 @@ pub(crate) struct GraphCanvas {
     panning: bool,
     /// Identity of the node being dragged, if any.
     dragging_node: Option<ObjectId>,
+    /// GPUI counts clicks across the entire canvas, not per painted node.
+    first_click: Option<ObjectId>,
+    moved_node: bool,
     last_mouse: Point<Pixels>,
     /// Canvas bounds in window coordinates, updated each paint frame.
     /// Used to convert window-space mouse positions to canvas-local coordinates.
@@ -82,6 +85,8 @@ impl GraphCanvas {
             zoom: 1.0,
             panning: false,
             dragging_node: None,
+            first_click: None,
+            moved_node: false,
             last_mouse: point(px(0.0), px(0.0)),
             canvas_bounds: Rc::new(Cell::new(Bounds::default())),
             suppress_pan: false,
@@ -102,11 +107,22 @@ impl GraphCanvas {
         )
     }
 
-    fn finish_gesture(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn finish_gesture(&mut self, release: Option<&MouseUpEvent>, cx: &mut Context<Self>) {
         self.panning = false;
+        let first_click = self.first_click.take();
         let Some(node_id) = self.dragging_node.take() else {
             return;
         };
+        if !self.moved_node {
+            if let Some(event) = release {
+                match event.click_count {
+                    1 => self.first_click = Some(node_id),
+                    2 if first_click == Some(node_id) => self.pin_actor(node_id, cx),
+                    _ => {}
+                }
+            }
+            return;
+        }
         let position = {
             let snapshot = self.snapshot.read();
             snapshot
@@ -245,6 +261,7 @@ impl Render for GraphCanvas {
                             sel.select_by_idx(Some(idx), cx);
                         });
                         this.dragging_node = Some(node_id);
+                        this.moved_node = false;
                     } else {
                         this.suppress_pan = true;
                         this.selection.update(cx, |sel, cx| sel.clear(cx));
@@ -252,12 +269,21 @@ impl Render for GraphCanvas {
                     }
                 }),
             )
-            .on_mouse_up(MouseButton::Left, cx.listener(Self::finish_gesture))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, event, _, cx| this.finish_gesture(Some(event), cx)),
+            )
             // The viewpoint panel can occlude the graph partway through a drag.
-            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::finish_gesture))
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.finish_gesture(None, cx)),
+            )
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _window, cx| {
                 let delta = event.position - this.last_mouse;
                 this.last_mouse = event.position;
+                if delta == Point::default() {
+                    return;
+                }
 
                 if let Some(drag_id) = this.dragging_node {
                     let world_delta = Vec2::new(
@@ -270,6 +296,7 @@ impl Render for GraphCanvas {
                     let mut snap = this.snapshot.write();
                     if let Some(&index) = snap.id_to_idx.get(&drag_id) {
                         let position = snap.nodes[index].position + world_delta;
+                        this.moved_node = true;
                         snap.move_node(index, position);
                     } else {
                         // Node was removed from snapshot mid-drag; end drag silently.
