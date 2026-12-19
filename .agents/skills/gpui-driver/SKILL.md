@@ -28,6 +28,12 @@ setup, find `id:status-search`, click it once, then find it again. Allow two
 frames to redraw after each click. Expect `checked` to change from `false`
 to `true`. If nothing matches, use `find role:button` to see what’s on screen.
 
+For [window decorations](../../../docs/ui-driver.md#check-wayland-window-decorations),
+use `make test-ui-wayland` only when a visible window is intended, preferably
+on a private Wayland display. Inspect `workspace.png` for the title, controls
+and menu. This check uses the display's scale, not the headless 2× scale.
+Server decorations are outside the captured client area.
+
 Report the verdict, tested size, steps and observed behavior. For example,
 “At 800 × 700, Saved is fully visible and disabled.” For questions about
 native keyboard focus or compositor scaling, check those on a real desktop.

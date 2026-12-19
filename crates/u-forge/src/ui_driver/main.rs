@@ -29,7 +29,11 @@ fn main() -> Result<()> {
                 && env::var_os("HOME") == env::var_os("UFORGE_DRIVER_HOME"),
             "missing isolated driver home"
         );
-        return drive(env::args().nth(2).as_deref());
+        let scenario = env::args().nth(2);
+        if scenario.as_deref() == Some("--wayland") {
+            return wayland();
+        }
+        return drive(scenario.as_deref());
     }
 
     // Re-exec before GPUI or Tokio starts threads. Don't mutate process-wide
@@ -57,6 +61,34 @@ fn main() -> Result<()> {
             smoke::viewpoint(child, &artifacts)?;
         }
         Some("--smoke") => smoke::run(child, &artifacts)?,
+        #[cfg(not(target_os = "linux"))]
+        Some("--wayland") => anyhow::bail!("Wayland capture requires Linux"),
+        #[cfg(target_os = "linux")]
+        Some("--wayland") => {
+            use std::os::unix::fs::FileTypeExt;
+            ensure!(
+                cfg!(debug_assertions),
+                "Wayland capture requires a debug build"
+            );
+            // Pass the socket by absolute path so the child can keep its private XDG runtime.
+            let display =
+                env::var_os("WAYLAND_DISPLAY").context("set WAYLAND_DISPLAY for native capture")?;
+            let mut socket = std::path::PathBuf::from(display);
+            if !socket.is_absolute() {
+                let runtime = env::var_os("XDG_RUNTIME_DIR").context("missing XDG_RUNTIME_DIR")?;
+                socket = std::path::Path::new(&runtime).join(socket);
+            }
+            ensure!(
+                socket.is_absolute() && socket.metadata()?.file_type().is_socket(),
+                "invalid Wayland socket: {}",
+                socket.display()
+            );
+            child
+                .arg("--wayland")
+                .env("WAYLAND_DISPLAY", socket)
+                .env("GPUI_KIT_DRIVER", "stdin");
+            smoke::wayland(child, &artifacts)?;
+        }
         Some("--streaming-chat") => {
             child.arg("--streaming-chat");
             smoke::streaming_chat(child, &artifacts)?;
@@ -74,9 +106,13 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-fn workspace(
+type Opening = gpui::Task<Result<(AnyWindowHandle, gpui::Entity<AppView>)>>;
+
+fn open_workspace(
+    cx: &mut gpui::App,
+    options: WindowOptions,
     scenario: Option<&str>,
-) -> Result<(HeadlessAppContext, AnyWindowHandle, gpui::Entity<AppView>)> {
+) -> Result<Opening> {
     let config = Arc::new(AppConfig::load_user(&packaged_defaults_dir()?)?);
     let mut prepared = prepare_app(&config, &StartupTimeline::default())?;
     if scenario == Some("--viewpoint") {
@@ -87,6 +123,40 @@ fn workspace(
         GraphOnlyDriver::seed_encounter(&config.storage.db_path)?;
     }
     let runtime = Arc::new(tokio::runtime::Runtime::new()?);
+    cx.set_global(GraphOnlyDriver);
+    UiTheme::init(cx);
+    cx.bind_keys(action_key_bindings(cx));
+    Ok(gpui::open_window(options, cx, move |_, cx| {
+        cx.new(|cx| {
+            AppView::new(
+                prepared.snapshot,
+                prepared.graph,
+                prepared.schema_manager,
+                config.data.import_file.clone(),
+                config.data.schema_dir.clone(),
+                config,
+                runtime,
+                cx,
+            )
+        })
+    }))
+}
+
+fn wayland() -> Result<()> {
+    gpui::application().with_assets(Assets).run(|cx| {
+        let options = u_forge::window_chrome::main_window_options(cx);
+        let opening = open_workspace(cx, options, None).expect("preparing Wayland workspace");
+        cx.spawn(async move |_| {
+            opening.await.expect("opening Wayland workspace");
+        })
+        .detach();
+    });
+    Ok(())
+}
+
+fn workspace(
+    scenario: Option<&str>,
+) -> Result<(HeadlessAppContext, AnyWindowHandle, gpui::Entity<AppView>)> {
     let mut cx = HeadlessAppContext::with_platform(
         gpui::platform::current_platform(true).text_system(),
         Arc::new(Assets),
@@ -98,10 +168,8 @@ fn workspace(
         },
     );
     let opening = cx.update(|cx| {
-        cx.set_global(GraphOnlyDriver);
-        UiTheme::init(cx);
-        cx.bind_keys(action_key_bindings(cx));
-        gpui::open_window(
+        open_workspace(
+            cx,
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds {
                     origin: Default::default(),
@@ -111,23 +179,9 @@ fn workspace(
                 show: false,
                 ..Default::default()
             },
-            cx,
-            move |_, cx| {
-                cx.new(|cx| {
-                    AppView::new(
-                        prepared.snapshot,
-                        prepared.graph,
-                        prepared.schema_manager,
-                        config.data.import_file.clone(),
-                        config.data.schema_dir.clone(),
-                        config,
-                        runtime,
-                        cx,
-                    )
-                })
-            },
+            scenario,
         )
-    });
+    })?;
     cx.run_until_parked();
     let (window, view) = cx
         .foreground_executor()

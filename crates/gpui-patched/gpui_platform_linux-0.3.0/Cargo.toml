@@ -38,7 +38,8 @@ screen-capture = [
     "gpui/screen-capture",
     "scap",
 ]
-test-support = ["gpui/test-support"]
+# u-forge #374: WaylandWindow::render_to_image is a test-only API.
+test-support = ["gpui/test-support", "gpui_renderer_wgpu?/test-support", "dep:image"]
 wayland = [
     "dep:accesskit_unix",
     "gpui_renderer_wgpu",
@@ -67,6 +68,11 @@ x11 = [
     "open",
     "scap?/x11",
 ]
+
+[dependencies.image]
+version = "0.25.1"
+default-features = false
+optional = true
 
 [lib]
 name = "gpui_platform_linux"

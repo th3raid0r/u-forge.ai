@@ -60,6 +60,8 @@ tests probe an existing loopback server.
 For a focused [headless desktop check](docs/ui-driver.md), run
 `make test-ui-driver`. It checks controls and captures PNGs without a display
 server or inference runtime. Use `make ui-driver` for stdin commands.
+On Linux, [`make test-ui-wayland`](docs/ui-driver.md#check-wayland-window-decorations)
+opens a real window to capture client-side decorations.
 
 For a substantial change, run the canonical local checks:
 

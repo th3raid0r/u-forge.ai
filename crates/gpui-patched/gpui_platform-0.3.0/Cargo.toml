@@ -51,6 +51,8 @@ test-support = [
     "gpui/test-support",
     "gpui_platform_macos/test-support",
     "gpui_platform_windows/test-support",
+    # u-forge #374: forward native screenshot support to Wayland.
+    "gpui_platform_linux/test-support",
     "gpui_renderer_wgpu/test-support",
 ]
 wayland = ["gpui_platform_linux/wayland"]

@@ -1,12 +1,10 @@
 use std::sync::Arc;
 
-use gpui::{App, Bounds, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size};
-#[cfg(target_os = "linux")]
-use gpui::{WindowBackgroundAppearance, WindowDecorations};
+use gpui::{App, prelude::*};
 use u_forge::{
     ActionContext, AppView, Assets, UiTheme, action_key_bindings, native_menus,
     startup::{StartupTimeline, packaged_defaults_dir, prepare_app},
-    window_chrome::{APPLICATION_ID, APPLICATION_NAME},
+    window_chrome::{APPLICATION_ID, APPLICATION_NAME, main_window_options},
 };
 use u_forge_core::AppConfig;
 
@@ -48,23 +46,7 @@ fn main() {
             ..ActionContext::default()
         }));
 
-        let bounds = Bounds::centered(None, size(px(1200.), px(800.)), cx);
-        let mut window_options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: Some(TitlebarOptions {
-                title: Some(APPLICATION_NAME.into()),
-                ..Default::default()
-            }),
-            app_id: Some(APPLICATION_ID.to_owned()),
-            ..Default::default()
-        };
-        #[cfg(target_os = "linux")]
-        {
-            // Ask the compositor for application chrome, then honor the mode
-            // that it actually negotiates via Window::window_decorations().
-            window_options.window_decorations = Some(WindowDecorations::Client);
-            window_options.window_background = WindowBackgroundAppearance::Transparent;
-        }
+        let window_options = main_window_options(cx);
         let opening = gpui::open_window(window_options, cx, move |window, cx| {
             window.set_window_title(APPLICATION_NAME);
             window.set_app_id(APPLICATION_ID);
