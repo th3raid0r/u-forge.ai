@@ -693,15 +693,15 @@ impl LemonadeServerCatalog {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
 
     #[tokio::test]
     async fn partial_discovery_keeps_optional_failure_and_propagates_auth() {
         for (status, body, expected) in [
-            ("503 Service Unavailable", r#"{"error":"warming"}"#, "503"),
-            ("200 OK", r#"{"status":"ok"}"#, "health"),
+            (503, r#"{"error":"warming"}"#, "503"),
+            (200, r#"{"status":"ok"}"#, "health"),
             (
-                "200 OK",
+                200,
                 r#"{"status":"degraded","all_models_loaded":[{"model_name":"tool-model"}],"max_models":{"llm":1}}"#,
                 "health",
             ),
@@ -720,15 +720,15 @@ mod tests {
 
     #[tokio::test]
     async fn discovery_reports_usage_even_with_telemetry_off() {
-        let catalog = check_discovery("200 OK", r#"{"status":"ok","all_models_loaded":[],"telemetry":{"enabled":false,"usage_log":{"enabled":true}}}"#).await;
+        let catalog = check_discovery(200, r#"{"status":"ok","all_models_loaded":[],"telemetry":{"enabled":false,"usage_log":{"enabled":true}}}"#).await;
         assert!(catalog.diagnostics.health.is_none());
         assert_eq!(catalog.diagnostics.capture_policy.telemetry, Some(false));
         assert_eq!(catalog.diagnostics.capture_policy.usage_log, Some(true));
     }
 
-    type Reply = (&'static str, &'static str);
+    type Reply = (u16, &'static str);
 
-    const MISSING: Reply = ("404 Not Found", "{}");
+    const MISSING: Reply = (404, "{}");
 
     // Sanitized 2026.50.10 responses. Discovery reports a million-token
     // capability, not a request to reserve a million tokens of KV.
@@ -740,7 +740,7 @@ mod tests {
         use crate::routing_policy::ManualRoutingPreference::Performance;
 
         let models = (
-            "200 OK",
+            200,
             r#"{"data":[{
                 "id":"Qwen4-35B-A3B-Gufo","recipe":"gufo","downloaded":true,
                 "labels":["chat","reasoning","tool-calling","vision","mtp"],
@@ -751,7 +751,7 @@ mod tests {
             }]}"#,
         );
         let system = (
-            "200 OK",
+            200,
             r#"{"Physical Memory":"125.08 GB","devices":{
                 "cpu":{"available":true},"amd_npu":{"available":true,"family":"XDNA2"},
                 "amd_gpu":[{"family":"gfx1151","available":true,"integrated":true,
@@ -810,7 +810,7 @@ mod tests {
     #[tokio::test]
     async fn projected_artifact_and_device_evidence_comes_from_discovery() {
         let models = (
-            "200 OK",
+            200,
             r#"{"data":[
             {"id":"user.main","recipe":"llamacpp","labels":["chat"],"source":"huggingface",
              "registry_source":"huggingface","downloaded":true,"size":5.97,
@@ -822,7 +822,7 @@ mod tests {
         ]}"#,
         );
         let system = (
-            "200 OK",
+            200,
             r#"{
             "Physical Memory":"64 GB",
             "devices":{"nvidia_gpu":[{"name":"fixture","available":true,"vram_gb":12.0,"integrated":false}]},
@@ -872,7 +872,7 @@ mod tests {
     #[tokio::test]
     async fn cold_discovery_keeps_builtin_models_without_optional_endpoints() {
         let models = (
-            "200 OK",
+            200,
             r#"{"data":[{"id":"cold-model","recipe":"llamacpp","downloaded":false}]}"#,
         );
         let catalog = discover_with_replies(models, MISSING, MISSING)
@@ -893,9 +893,9 @@ mod tests {
     #[tokio::test]
     async fn discovery_requires_models_even_when_optional_endpoints_succeed() {
         let error = discover_with_replies(
-            ("503 Service Unavailable", "{}"),
-            ("200 OK", "{}"),
-            ("200 OK", r#"{"status":"ok","all_models_loaded":[]}"#),
+            (503, "{}"),
+            (200, "{}"),
+            (200, r#"{"status":"ok","all_models_loaded":[]}"#),
         )
         .await
         .unwrap_err();
@@ -909,54 +909,20 @@ mod tests {
         system_info: Reply,
         health: Reply,
     ) -> Result<LemonadeServerCatalog> {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move {
-            let mut paths = Vec::new();
-            for _ in 0..3 {
-                let (mut socket, _) = listener.accept().await.unwrap();
-                let mut request = Vec::new();
-                let mut buffer = [0_u8; 1024];
-                loop {
-                    let read = socket.read(&mut buffer).await.unwrap();
-                    if read == 0 {
-                        break;
-                    }
-                    request.extend_from_slice(&buffer[..read]);
-                    if request.windows(4).any(|window| window == b"\r\n\r\n") {
-                        break;
-                    }
-                }
-                let request = String::from_utf8(request).unwrap();
-                assert!(
-                    request.contains("authorization: Bearer test-key")
-                        || request.contains("Authorization: Bearer test-key")
-                );
-                let mut parts = request.split_whitespace();
-                assert_eq!(
-                    parts.next(),
-                    Some("GET"),
-                    "discovery never mutates the runtime"
-                );
-                let path = parts.next().unwrap().to_owned();
-                paths.push(path.clone());
-                let (status, body) = match path.as_str() {
-                    "/v1/models?show_all=true" => models,
-                    "/v1/system-info" => system_info,
-                    "/v1/health" => health,
-                    _ => panic!("unexpected path {path}"),
-                };
-                let response = format!(
-                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                socket.write_all(response.as_bytes()).await.unwrap();
-            }
-            paths
-        });
+        let server = MockServer::start().await;
+        for (route, (status, body)) in [
+            ("/v1/models", models),
+            ("/v1/system-info", system_info),
+            ("/v1/health", health),
+        ] {
+            Mock::given(path(route))
+                .respond_with(ResponseTemplate::new(status).set_body_raw(body, "application/json"))
+                .mount(&server)
+                .await;
+        }
         let connection = Arc::new(
             LemonadeConnection::with_credentials(
-                &format!("http://{address}"),
+                &server.uri(),
                 super::super::LemonadeOwnership::External,
                 Some("test-key".into()),
                 None,
@@ -964,31 +930,45 @@ mod tests {
             )
             .unwrap(),
         );
-        let result = LemonadeServerCatalog::discover_with_connection(connection).await;
-        let mut paths = tokio::time::timeout(std::time::Duration::from_secs(5), server)
-            .await
-            .expect("discovery should request all three endpoints")
-            .unwrap();
-        paths.sort();
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            LemonadeServerCatalog::discover_with_connection(connection),
+        )
+        .await
+        .expect("catalog discovery timed out");
+
+        // Check all traffic, including unmatched requests and failed discovery.
+        let requests = server.received_requests().await.unwrap();
+        let mut targets = Vec::new();
+        for request in &requests {
+            assert_eq!(request.method, "GET", "{}", request.url);
+            assert_eq!(request.headers["authorization"], "Bearer test-key");
+            targets.push((request.url.path(), request.url.query()));
+        }
+        targets.sort_unstable();
         assert_eq!(
-            paths,
-            ["/v1/health", "/v1/models?show_all=true", "/v1/system-info"]
+            targets,
+            [
+                ("/v1/health", None),
+                ("/v1/models", Some("show_all=true")),
+                ("/v1/system-info", None),
+            ]
         );
         let catalog = result?;
         assert_eq!(
             catalog.topology().server().api_base(),
-            format!("http://{address}/v1")
+            format!("{}/v1", server.uri())
         );
         Ok(catalog)
     }
 
-    async fn check_discovery(status: &'static str, body: &'static str) -> LemonadeServerCatalog {
+    async fn check_discovery(status: u16, body: &'static str) -> LemonadeServerCatalog {
         let models = (
-            "200 OK",
+            200,
             r#"{"data":[{"id":"tool-model","recipe":"llamacpp","labels":["tool-calling","reasoning"],"downloaded":true,"max_context_window":8192,"future_field":true}],"unknown":1}"#,
         );
         let system_info = (
-            "200 OK",
+            200,
             r#"{"Physical Memory":"32.5 GB","cpu":{"name":"Test CPU"},"devices":{"cpu":{"available":true},"amd_gpu":[{"available":true,"family":"gfx1151","integrated":true,"pci_bus_id":"0000:c3:00.0"}],"amd_npu":{"available":true,"family":"XDNA2"}},"recipes":{"next":{"display_name":"Future","modality":"Text","supported_modes":["chat",null],"order":8,"selectable_backend":true,"uses_ctx_size":false,"slot_policy":"exclusive_host","options":[{"name":"next_backend"}],"default_backend":"fast","backends":{"fast":{"state":"installable","description":"New engine","message":"Install first","action":"do not run"}}}},"future_field":true}"#,
         );
         let catalog = discover_with_replies(models, system_info, (status, body))
