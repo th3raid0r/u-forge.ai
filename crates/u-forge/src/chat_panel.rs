@@ -9,6 +9,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 
+use gpui::component::message_scroller::{MessageScroller, MessageScrollerState};
 use gpui::{
     App, ClipboardItem, Context, Entity, EntityId, EventEmitter, FocusHandle, Focusable,
     ListAlignment, ListState, MouseButton, MouseDownEvent, Pixels, Point, Window, div, list,
@@ -183,7 +184,7 @@ pub(crate) struct ChatPanel {
     /// Subscription for the Enter-submit event from the input field.
     _submit_sub: gpui::Subscription,
     /// Virtualized list state for the message area (only renders visible items).
-    list_state: ListState,
+    transcript: Entity<MessageScrollerState>,
     // Virtualized rows cannot hear mouse-down-out when a new selection starts.
     selection_row: Option<gpui::WeakEntity<ChatMessageView>>,
     /// Virtualized list state for the session history dropdown. Prevents
@@ -436,7 +437,9 @@ impl ChatPanel {
             system_prompt,
             tokio_rt,
             _submit_sub: submit_sub,
-            list_state: ListState::new(msg_count, ListAlignment::Bottom, px(200.0)),
+            transcript: cx.new(|cx| {
+                MessageScrollerState::new(msg_count, cx).with_alignment(ListAlignment::Bottom)
+            }),
             selection_row: None,
             history_list_state: ListState::new(session_list.len(), ListAlignment::Top, px(200.0)),
             history_store,
@@ -779,26 +782,19 @@ impl ChatPanel {
         self.connect_error = Some(msg.to_string());
     }
 
-    /// Full rebuild of the virtualized list state — invalidates all cached
-    /// item measurements. Use only when messages are replaced wholesale
-    /// (session switch, session delete, initial load).
-    fn reset_list_state(&self) {
-        self.list_state.reset(self.messages.len());
+    fn reset_transcript(&self, cx: &mut App) {
+        self.transcript
+            .update(cx, |state, cx| state.reset(self.messages.len(), cx));
     }
 
-    /// Append-only splice at the end of the list. Unlike `reset`, this only
-    /// invalidates the measurement of the newly appended item — prior items
-    /// keep their cached heights. Call after pushing one message onto
-    /// `self.messages`.
-    ///
-    /// This is the critical difference between the pre-14d full-panel
-    /// re-render pattern and a per-message cache: `reset(len)` blows away
-    /// every prior item's measurement, forcing every visible message to
-    /// re-render + re-lay-out on the next paint. `splice(end..end, 1)`
-    /// preserves prior measurements, which is what actually keeps streaming
-    /// and message-boundary transitions smooth.
-    fn splice_appended(&self, prev_len: usize) {
-        self.list_state.splice(prev_len..prev_len, 1);
+    fn append_message(
+        &mut self,
+        msg: Entity<ChatMessageView>,
+        cx: &mut App,
+    ) -> Entity<ChatMessageView> {
+        self.messages.push(msg.clone());
+        self.transcript.update(cx, |state, cx| state.append(1, cx));
+        msg
     }
 
     /// Push a plain text message (User/Assistant/Thinking) and return its handle.
@@ -809,10 +805,7 @@ impl ChatPanel {
         cx: &mut App,
     ) -> Entity<ChatMessageView> {
         let msg = cx.new(|cx| ChatMessageView::new_text(role, text, cx));
-        let prev_len = self.messages.len();
-        self.messages.push(msg.clone());
-        self.splice_appended(prev_len);
-        msg
+        self.append_message(msg, cx)
     }
 
     /// Push a tool-call message and return its handle.
@@ -824,10 +817,7 @@ impl ChatPanel {
         cx: &mut Context<Self>,
     ) -> Entity<ChatMessageView> {
         let msg = cx.new(|cx| ChatMessageView::new_tool_call(internal_id, name, args, cx));
-        let prev_len = self.messages.len();
-        self.messages.push(msg.clone());
-        self.splice_appended(prev_len);
-        msg
+        self.append_message(msg, cx)
     }
 
     fn stop_stream(&mut self, cx: &mut Context<Self>) {
@@ -933,7 +923,7 @@ impl ChatPanel {
 
         // Truncate from the user message onward (inclusive); send_with_text re-pushes it.
         self.messages.truncate(user_idx);
-        self.list_state.reset(self.messages.len());
+        self.reset_transcript(cx);
 
         self.send_turn(user_text, Ok(binding), cx);
     }
@@ -1299,6 +1289,13 @@ impl Focusable for ChatPanel {
 }
 
 #[cfg(test)]
+fn row_bounds(cx: &mut gpui::VisualTestContext, ix: usize) -> Option<gpui::Bounds<Pixels>> {
+    cx.update(|window, _| {
+        gpui::base::test_support::find(window, &[], &("msg-row", ix).into()).map(|row| row.bounds())
+    })
+}
+
+#[cfg(test)]
 mod markdown_tests;
 
 #[cfg(test)]
@@ -1443,27 +1440,32 @@ mod tests {
         });
         let (_, cx) =
             app.add_window_view(|window, cx| gpui::component::Root::new(panel.clone(), window, cx));
-        let list = cx.update(|_, app| panel.read(app).list_state.clone());
+        let list = cx.update(|_, app| panel.read(app).transcript.clone());
         let redraw = |cx: &mut gpui::VisualTestContext| {
             cx.update(|window, _| window.refresh());
             cx.run_until_parked();
         };
-        for item_ix in (0..list.item_count()).step_by(SPACERS + 1) {
+        for item_ix in (0..list.read_with(cx, |state, _| state.item_count())).step_by(SPACERS + 1) {
             let offset = gpui::ListOffset {
                 item_ix,
                 offset_in_item: px(0.),
             };
-            assert!(list.bounds_for_item(item_ix).is_none());
+            assert!(row_bounds(cx, item_ix).is_none());
             let markdown = item_ix >= 5 * (SPACERS + 1);
             let row = panel.read_with(cx, |panel, _| panel.messages[item_ix].clone());
             assert!(row.read_with(cx, |row, _| row.document().is_none()));
             let start = Instant::now();
-            list.scroll_to(offset);
+            assert!(list.update(cx, |state, cx| state.scroll_to_offset(offset, cx)));
             redraw(cx);
             redraw(cx); // Apply the body height measured during the first prepaint.
             let cold = start.elapsed();
-            let height = list.bounds_for_item(item_ix).unwrap().size.height;
-            assert!(height > list.viewport_bounds().size.height);
+            let height = row_bounds(cx, item_ix).unwrap().size.height;
+            let viewport = cx.update(|window, _| {
+                gpui::base::test_support::find(window, &[], &"chat-messages".into())
+                    .unwrap()
+                    .bounds()
+            });
+            assert!(height > viewport.size.height);
 
             let document = row.read_with(cx, |row, cx| {
                 let document = row.document();
@@ -1474,11 +1476,11 @@ mod tests {
                 }
                 document
             });
-            list.scroll_to_end();
+            list.update(cx, |state, cx| state.scroll_to_end(cx));
             redraw(cx);
-            assert!(list.bounds_for_item(item_ix).is_none());
+            assert!(row_bounds(cx, item_ix).is_none());
             let start = Instant::now();
-            list.scroll_to(offset);
+            assert!(list.update(cx, |state, cx| state.scroll_to_offset(offset, cx)));
             redraw(cx);
             let kind = if markdown { "Markdown" } else { "plain" };
             eprintln!(
@@ -1486,7 +1488,7 @@ mod tests {
                 start.elapsed()
             );
             assert_eq!(document, row.read_with(cx, |row, _| row.document()));
-            assert_eq!(list.bounds_for_item(item_ix).unwrap().size.height, height);
+            assert_eq!(row_bounds(cx, item_ix).unwrap().size.height, height);
         }
         app.quit();
     }

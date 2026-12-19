@@ -1057,7 +1057,7 @@ dependencies = [
  "downcast-rs 2.0.2",
  "erased-serde",
  "foldhash",
- "glam",
+ "glam 0.33.3",
  "indexmap",
  "inventory",
  "serde",
@@ -1098,7 +1098,7 @@ dependencies = [
  "crossbeam-queue",
  "derive_more",
  "futures-lite",
- "heapless 0.9.4",
+ "heapless",
  "web-task",
 ]
 
@@ -3022,6 +3022,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "glam"
+version = "0.34.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "627003914c6057c9c8f0832ee4f870b5a4f599d0cfa83f4072675114860cd0ff"
+
+[[package]]
 name = "glob"
 version = "0.3.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3124,7 +3130,7 @@ dependencies = [
  "gpui_shared_string",
  "gpui_sum_tree",
  "gpui_util",
- "heapless 0.9.4",
+ "heapless",
  "icu_segmenter",
  "image",
  "inventory",
@@ -3300,7 +3306,7 @@ dependencies = [
  "gpui_shared_string",
  "gpui_sum_tree",
  "gpui_util",
- "heapless 0.9.4",
+ "heapless",
  "icu_properties",
  "icu_segmenter",
  "image",
@@ -4058,7 +4064,7 @@ version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5cdf681a11f7069d6824434fc2a8e58fb24b3f65e69a1ffdc74142536e70d986"
 dependencies = [
- "heapless 0.9.4",
+ "heapless",
  "rayon",
 ]
 
@@ -4186,16 +4192,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32069d97bb81e38fa67eab65e3393bf804bb85969f2bc06bf13f64aef5aba248"
 dependencies = [
  "hashbrown 0.17.1",
-]
-
-[[package]]
-name = "heapless"
-version = "0.8.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0bfb9eb618601c89945a70e254898da93b13be0388091d42117462b265bb3fad"
-dependencies = [
- "hash32",
- "stable_deref_trait",
 ]
 
 [[package]]
@@ -6147,9 +6143,9 @@ checksum = "04744f49eae99ab78e0d5c0b603ab218f515ea8cfe5a456d7629ad883a3b6e7d"
 
 [[package]]
 name = "ordered-float"
-version = "5.3.0"
+version = "5.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b7d950ca161dc355eaf28f82b11345ed76c6e1f6eb1f4f4479e0323b9e2fbd0e"
+checksum = "7f59006ce1e204c30956638535b74d317bca99477b9356dfaec54c37f6f600ab"
 dependencies = [
  "num-traits",
 ]
@@ -7586,12 +7582,13 @@ dependencies = [
 
 [[package]]
 name = "rstar"
-version = "0.13.0"
+version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5912b862fa5ffb462607bfd1e35036c458c537921f508c8235a83d5f3987edfe"
+checksum = "d95c33d01e9acee7be3363f99e9ef88b1a587186e81e03843fbe39d77d9a0c1f"
 dependencies = [
- "heapless 0.8.0",
+ "heapless",
  "num-traits",
+ "ordered-float",
  "smallvec",
 ]
 
@@ -9220,7 +9217,7 @@ dependencies = [
  "async-trait",
  "chrono",
  "futures",
- "glam",
+ "glam 0.34.3",
  "gpui-kit",
  "image",
  "parking_lot",
@@ -9324,7 +9321,7 @@ version = "0.1.1"
 dependencies = [
  "anyhow",
  "criterion",
- "glam",
+ "glam 0.34.3",
  "rstar",
  "serde_json",
  "tempfile",

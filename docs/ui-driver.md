@@ -40,8 +40,9 @@ control doesn't prove its text fits.
 - `make test-ui-streaming-chat`: compare the `selection` and `reader` pairs.
   **Café at dusk** stays selected without later words. The numbered lines
   stay put as two paragraphs arrive offscreen. The [driver](../crates/u-forge/src/chat_panel/driver.rs)
-  checks clipboard text, highlights, document growth and scroll offset. Test
-  real drag selection, pasting to another app and wheel or touchpad separately.
+  checks clipboard text, highlights, document growth and scroll offset. It then
+  scrolls back to the end and checks that the next paragraph stays in view.
+  Test real drag selection, pasting to another app and wheel or touchpad separately.
 
 ### Viewpoint
 
