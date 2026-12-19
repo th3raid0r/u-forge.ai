@@ -6,8 +6,8 @@ publish = false
 
 [dependencies]
 u-forge-core = { path = "../u-forge-core" }
-glam = "0.33.3"
-rstar = "0.13.0"
+glam = "0.34.3"
+rstar = "0.14.0"
 anyhow = "1.0.104"
 serde_json = "1.0.151"
 tracing = "0.1.44"

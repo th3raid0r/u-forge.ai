@@ -473,6 +473,21 @@ impl Render for Dock {
     }
 }
 
+fn reveal_row(
+    list: &Entity<MessageScrollerState>,
+    item_ix: usize,
+    offset_in_item: Pixels,
+    cx: &mut VisualTestContext,
+) {
+    let offset = gpui::ListOffset {
+        item_ix,
+        offset_in_item,
+    };
+    assert!(list.update(cx, |state, cx| state.scroll_to_offset(offset, cx)));
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+}
+
 #[gpui::test]
 fn pending_replacement_preserves_reader_and_bottom(cx: &mut TestAppContext) {
     let (_dir, panel, cx) = offline_panel(cx);
@@ -480,7 +495,7 @@ fn pending_replacement_preserves_reader_and_bottom(cx: &mut TestAppContext) {
         for i in 0..60 {
             panel.push_text_message(ChatMessageRole::User, format!("Message {i}"), cx);
         }
-        panel.list_state.clone()
+        panel.transcript.clone()
     });
     for pinned in [true, false] {
         for event in [
@@ -499,26 +514,24 @@ fn pending_replacement_preserves_reader_and_bottom(cx: &mut TestAppContext) {
             });
             cx.run_until_parked();
             if !pinned {
-                list.scroll_to(gpui::ListOffset {
-                    item_ix: 3,
-                    offset_in_item: px(5.),
-                });
-                cx.update(|window, _| window.refresh());
-                cx.run_until_parked();
+                reveal_row(&list, 3, px(5.), cx);
             }
-            let before = list.bounds_for_item(3);
+            let before = row_bounds(cx, 3);
             panel.update(cx, |panel, cx| {
                 panel.apply_run_event(event, cx);
             });
             cx.run_until_parked();
             if pinned {
-                assert_eq!(list.logical_scroll_top().item_ix, list.item_count());
+                list.read_with(cx, |state, _| {
+                    assert!(state.is_following_tail());
+                    assert_eq!(state.logical_scroll_top().item_ix, state.item_count());
+                });
             } else {
-                assert_eq!(list.logical_scroll_top().item_ix, 3);
                 assert_eq!(
-                    list.bounds_for_item(3).unwrap().origin,
-                    before.unwrap().origin
+                    list.read_with(cx, |state, _| state.logical_scroll_top().item_ix),
+                    3
                 );
+                assert_eq!(row_bounds(cx, 3).unwrap().origin, before.unwrap().origin);
             }
             panel.update(cx, |panel, cx| {
                 panel.apply_run_event(
@@ -541,7 +554,7 @@ fn selecting_history_releases_offscreen_streamed_selection(cx: &mut TestAppConte
         }
         panel.run_reducer.begin();
         panel.apply_run_event(ChatRunEvent::TextDelta("**First**".into()), cx);
-        panel.list_state.clone()
+        panel.transcript.clone()
     });
     cx.run_until_parked();
     let doc = panel.read_with(cx, |panel, cx| {
@@ -556,16 +569,9 @@ fn selecting_history_releases_offscreen_streamed_selection(cx: &mut TestAppConte
     });
     cx.run_until_parked();
     assert!(highlighted(&doc, 4, cx));
-    let reveal = |ix, cx: &mut VisualTestContext| {
-        list.scroll_to(gpui::ListOffset {
-            item_ix: ix,
-            offset_in_item: px(0.),
-        });
-        cx.update(|window, _| window.refresh());
-        cx.run_until_parked();
-    };
+    let reveal = |ix, cx: &mut VisualTestContext| reveal_row(&list, ix, px(0.), cx);
     reveal(0, cx);
-    assert!(list.bounds_for_item(60).is_none());
+    assert!(row_bounds(cx, 60).is_none());
     let other = panel.read_with(cx, |panel, cx| {
         panel.messages[1].read(cx).document().unwrap()
     });
@@ -687,7 +693,7 @@ fn streaming_respects_the_cached_list_anchor(cx: &mut TestAppContext) {
     let (list, row) = panel.read_with(cx, |panel, cx| {
         assert!(panel.messages[0].read(cx).document().is_none());
         (
-            panel.list_state.clone(),
+            panel.transcript.clone(),
             panel.pending_assistant.clone().unwrap(),
         )
     });
@@ -704,7 +710,10 @@ fn streaming_respects_the_cached_list_anchor(cx: &mut TestAppContext) {
         &"A long **story** with more text and detail.\n\n".repeat(30),
         cx,
     );
-    assert_eq!(list.logical_scroll_top().item_ix, list.item_count());
+    list.read_with(cx, |state, _| {
+        assert!(state.is_following_tail());
+        assert_eq!(state.logical_scroll_top().item_ix, state.item_count());
+    });
     let new = doc.read_with(cx, |doc, _| doc.bounds());
     assert!(new.size.height > old.size.height);
     assert!(
@@ -713,18 +722,16 @@ fn streaming_respects_the_cached_list_anchor(cx: &mut TestAppContext) {
     );
 
     let reveal = |ix, cx: &mut VisualTestContext| {
-        list.scroll_to(gpui::ListOffset {
-            item_ix: ix,
-            offset_in_item: px(0.),
-        });
-        cx.update(|window, _| window.refresh());
-        cx.run_until_parked();
-        list.bounds_for_item(ix).unwrap()
+        reveal_row(&list, ix, px(0.), cx);
+        row_bounds(cx, ix).unwrap()
     };
     let before = reveal(2, cx);
     delta("## More\n\nMore tokens", cx);
-    assert_eq!(list.bounds_for_item(2), Some(before));
-    assert_eq!(list.logical_scroll_top().item_ix, 2);
+    assert_eq!(row_bounds(cx, 2), Some(before));
+    assert_eq!(
+        list.read_with(cx, |state, _| state.logical_scroll_top().item_ix),
+        2
+    );
     panel.read_with(cx, |panel, cx| {
         assert!(panel.messages[25].read(cx).document().is_none())
     });
@@ -739,7 +746,7 @@ fn streaming_respects_the_cached_list_anchor(cx: &mut TestAppContext) {
     mount(false, 540., cx);
     delta(" while hidden", cx);
     mount(true, 540., cx);
-    assert_eq!(list.bounds_for_item(2), Some(before));
+    assert_eq!(row_bounds(cx, 2), Some(before));
     let wide = reveal(50, cx);
     reveal(2, cx);
     assert_eq!(reveal(50, cx), wide);

@@ -98,7 +98,7 @@ impl ChatPanel {
         self.current_session_id = None;
         self.history_dropdown_open = false;
         self.toolbar_menu = None;
-        self.reset_list_state();
+        self.reset_transcript(cx);
         cx.notify();
     }
 
@@ -128,7 +128,7 @@ impl ChatPanel {
                     .collect();
                 self.current_session_id = Some(session_id.to_string());
                 self.history_dropdown_open = false;
-                self.reset_list_state();
+                self.reset_transcript(cx);
                 cx.notify();
             }
             Err(e) => {
@@ -151,7 +151,8 @@ impl ChatPanel {
             return;
         }
         self.messages.remove(ix);
-        self.list_state.reset(self.messages.len());
+        self.transcript
+            .update(cx, |state, cx| state.splice(ix..ix + 1, 0, cx));
         self.save_current_session(cx);
         cx.notify();
     }
@@ -180,7 +181,7 @@ impl ChatPanel {
         if self.current_session_id.as_deref() == Some(session_id) {
             self.messages.clear();
             self.current_session_id = None;
-            self.reset_list_state();
+            self.reset_transcript(cx);
         }
 
         // Refresh the cached session list.

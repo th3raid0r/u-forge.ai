@@ -8,6 +8,7 @@ const SELECTED: &str = "Café at dusk";
 #[derive(Default)]
 pub(super) struct Stream {
     source: String,
+    tail: Option<Bounds<Pixels>>,
     reader: Option<(Pixels, Bounds<Pixels>)>,
 }
 
@@ -56,8 +57,16 @@ impl Stream {
                 // Bottom-aligned list with just the question and live reply.
                 ensure!(
                     top.item_ix == 2 && bounds.size.height > window.viewport_size().height,
-                    "not pinned before scroll: {top:?}, {bounds:?}"
+                    "not pinned at the end: {top:?}, {bounds:?}"
                 );
+                if let Some(previous) = self.tail.replace(bounds) {
+                    ensure!(
+                        bounds.size.height > previous.size.height
+                            && (bounds.bottom() - previous.bottom()).abs() < px(1.),
+                        "tail did not follow growth: {previous:?} -> {bounds:?}"
+                    );
+                }
+                eprintln!("{line}: {top:?}, document {bounds:?}");
                 return Ok(());
             }
             "stream-reader-before" | "stream-reader-middle" | "stream-reader-after" => {

@@ -19,7 +19,8 @@ impl GraphOnlyDriver {
         view.read(cx)
             .chat_panel
             .read(cx)
-            .list_state
+            .transcript
+            .read(cx)
             .logical_scroll_top()
     }
 

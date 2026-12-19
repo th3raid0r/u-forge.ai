@@ -2,23 +2,12 @@
 set -euo pipefail
 
 repo_root=$(cd "$(dirname "$0")/.." && pwd)
-release_dir="$repo_root/target/release"
-app_binary="$release_dir/u-forge"
-lemonade_dir="$release_dir/lemonade"
-defaults_dir="$release_dir/defaults"
-
-test -x "$app_binary" || {
-  echo "missing release binary: $app_binary" >&2
-  exit 1
-}
-test -x "$lemonade_dir/lemond" || {
-  echo "missing embedded Lemonade runtime: $lemonade_dir/lemond" >&2
-  exit 1
-}
-test -f "$defaults_dir/config/u-forge.toml" || {
-  echo "missing staged defaults: $defaults_dir" >&2
-  exit 1
-}
+release_dir="${CARGO_TARGET_DIR:-$repo_root/target}/release"
+mkdir -p "$repo_root/target"
+work_dir=$(mktemp -d "$repo_root/target/appimage-build.XXXXXX")
+trap 'rm -rf -- "$work_dir"' EXIT
+app_dir="$work_dir/u-forge.AppDir"
+bash "$repo_root/scripts/stage-appdir.sh" "$release_dir" "$app_dir"
 
 release_version=${RELEASE_VERSION:-}
 if [[ -z "$release_version" ]]; then
@@ -52,17 +41,6 @@ fi
 (cd "$tool_dir" && sha256sum --check "$repo_root/packaging/linuxdeploy-x86_64.sha256")
 chmod +x "$tool"
 
-work_dir=$(mktemp -d "$repo_root/target/appimage-build.XXXXXX")
-trap 'rm -rf -- "$work_dir"' EXIT
-app_dir="$work_dir/u-forge.AppDir"
-mkdir -p \
-  "$app_dir/usr/bin" \
-  "$app_dir/usr/lib/u-forge" \
-  "$app_dir/usr/share/u-forge"
-install -m 0755 "$app_binary" "$app_dir/usr/bin/u-forge"
-cp -a "$lemonade_dir" "$app_dir/usr/lib/u-forge/lemonade"
-cp -a "$defaults_dir" "$app_dir/usr/share/u-forge/defaults"
-
 export APPIMAGE_EXTRACT_AND_RUN=1
 export ARCH=x86_64
 export VERSION="$artifact_version"
@@ -76,6 +54,7 @@ desktop-file-validate "$repo_root/packaging/ai.u-forge.u-forge.desktop"
   "$tool" \
     --appdir "$app_dir" \
     --deploy-deps-only "$app_dir/usr/bin/u-forge" \
+    --deploy-deps-only "$app_dir/usr/bin/u-forge-js-worker" \
     --deploy-deps-only "$app_dir/usr/lib/u-forge/lemonade" \
     --desktop-file "$repo_root/packaging/ai.u-forge.u-forge.desktop" \
     --icon-file "$repo_root/packaging/ai.u-forge.u-forge.svg" \

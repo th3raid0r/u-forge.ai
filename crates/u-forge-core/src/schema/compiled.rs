@@ -2,7 +2,7 @@
 //! resolver. A world reference is a string, not a JSON Schema `$ref`.
 use super::{PropertySchema, PropertyType, ValidationRule};
 use anyhow::Result;
-use jsonschema::{Keyword, PatternOptions, ValidationError, Validator, draft202012};
+use jsonschema::{Keyword, PatternOptions, PatternSyntax, ValidationError, Validator, draft202012};
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 
@@ -31,17 +31,13 @@ pub(super) fn compile_fields<'a>(
 ) -> Result<Validator> {
     let schema = object(fields, required);
     draft202012::options()
-        .with_pattern_options(PatternOptions::regex())
+        // World patterns use Rust syntax, including Unicode classes like \d.
+        .with_pattern_options(PatternOptions::regex().syntax(PatternSyntax::Engine))
         .with_keyword("minBytes", |_, n, _| {
-            Ok(Box::new(Legacy::Min(n.as_u64().unwrap() as usize)))
+            Ok(Box::new(ByteLength::Min(n.as_u64().unwrap() as usize)))
         })
         .with_keyword("maxBytes", |_, n, _| {
-            Ok(Box::new(Legacy::Max(n.as_u64().unwrap() as usize)))
-        })
-        .with_keyword("rustPattern", |_, value, _| {
-            let regex = regex::Regex::new(value.as_str().unwrap())
-                .map_err(|error| ValidationError::custom(error.to_string()))?;
-            Ok(Box::new(Legacy::Pattern(regex)))
+            Ok(Box::new(ByteLength::Max(n.as_u64().unwrap() as usize)))
         })
         .build(&schema)
         .map_err(|error| anyhow::anyhow!("{}: {error}", error.instance_path()))
@@ -100,14 +96,7 @@ fn property(kind: &PropertyType, rules: Option<&ValidationRule>) -> Value {
             schema["maximum"] = json!(max);
         }
         if let Some(pattern) = &rule.pattern {
-            // JSON Schema translates escapes such as \d to ECMA classes even
-            // with the regex backend. Keep Rust Unicode semantics for these.
-            let keyword = if pattern.contains('\\') {
-                "rustPattern"
-            } else {
-                "pattern"
-            };
-            schema[keyword] = json!(pattern);
+            schema["pattern"] = json!(pattern);
         }
         if let Some(values) = &rule.allowed_values {
             if let PropertyType::Enum(variants) = kind {
@@ -124,13 +113,12 @@ fn property(kind: &PropertyType, rules: Option<&ValidationRule>) -> Value {
 
 // Remove these extensions only with an explicit world dialect migration:
 // JSON Schema length counts code points, but persisted worlds count UTF-8 bytes.
-enum Legacy {
+enum ByteLength {
     Min(usize),
     Max(usize),
-    Pattern(regex::Regex),
 }
 
-impl<'i> Keyword<'i> for Legacy {
+impl<'i> Keyword<'i> for ByteLength {
     fn is_valid(&self, instance: &'i Value) -> bool {
         let Some(text) = instance.as_str() else {
             return true;
@@ -138,7 +126,6 @@ impl<'i> Keyword<'i> for Legacy {
         match self {
             Self::Min(n) => text.len() >= *n,
             Self::Max(n) => text.len() <= *n,
-            Self::Pattern(re) => re.is_match(text),
         }
     }
 
@@ -149,7 +136,6 @@ impl<'i> Keyword<'i> for Legacy {
         Err(ValidationError::custom(match self {
             Self::Min(n) => format!("minimum length is {n}"),
             Self::Max(n) => format!("maximum length is {n}"),
-            Self::Pattern(re) => format!("must match pattern {}", re.as_str()),
         }))
     }
 }

@@ -410,7 +410,8 @@ impl ChatPanel {
             .position(|message| message.entity_id() == pending.entity_id())
         {
             self.messages.remove(index);
-            self.list_state.splice(index..index + 1, 0);
+            self.transcript
+                .update(cx, |state, cx| state.splice(index..index + 1, 0, cx));
         }
         None
     }
