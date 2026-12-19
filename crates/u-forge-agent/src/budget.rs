@@ -1271,6 +1271,37 @@ mod tests {
         assert_eq!(state.diagnostics.request_tokens, 180);
     }
 
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[test]
+    fn seventh_tool_is_charged_before_dispatch() {
+        let prompt = Message::user("now");
+        let history: &[Message] = &[];
+        let definitions = validation::serialized_tool_definitions().unwrap();
+        let six = estimate_tool_definitions(&definitions);
+        let context = request_tokens(
+            controller(None, 4096).base_preamble(),
+            &prompt,
+            history,
+            six.tokens,
+        )
+        .tokens;
+        let mut ordinary = controller(None, context);
+        ordinary.definitions = six;
+        assert!(matches!(
+            ordinary.completion_call(&prompt, history, 1),
+            CompletionCallAction::Patch(_)
+        ));
+
+        let mut scripted = controller(None, context);
+        scripted.definitions = six;
+        scripted.include_code_mode();
+        assert!(matches!(
+            scripted.completion_call(&prompt, history, 1),
+            CompletionCallAction::Stop(_)
+        ));
+        assert_eq!(scripted.diagnostics().model_calls, 0);
+    }
+
     #[test]
     fn per_turn_history_fitting_keeps_a_valid_suffix() {
         let history = vec![

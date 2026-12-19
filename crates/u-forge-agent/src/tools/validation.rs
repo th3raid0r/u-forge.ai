@@ -197,7 +197,7 @@ pub(crate) fn validate_tool_args(
         .map(|error| format!("{} — {}", error.instance_path(), error))
         .collect::<Vec<_>>()
         .join("; ");
-    tracing::warn!(tool = tool_name, errors = %formatted, "tool arg validation failed");
+    tracing::warn!(tool = tool_name, "tool arg validation failed");
     Err(ToolError::Input(format!(
         "Tool args invalid for {tool_name}: {formatted}"
     )))

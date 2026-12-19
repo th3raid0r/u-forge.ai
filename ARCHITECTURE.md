@@ -233,7 +233,10 @@ out of history. The host separately reports committed IDs on success or
 failure, plus refused call numbers even when caught. These host fields are
 authoritative; script text is not. Cancellation can
 interrupt result delivery, not an existing commit. Redeliver the same
-bound turn to recover receipts, not a new message. Synchronous SQLite
+bound turn with the same mutation slots and arguments to recover receipts,
+not a new message. The example stops if Port exists: rerunning it will not
+resume a missing link. Check the committed IDs and inspect both endpoints
+before requesting a separate repair. Synchronous SQLite
 work may outlast cancellation; the child publication gate fences commits
 and the worker slot stays held until cleanup. Read pages bound results,
 not SQLite's materialization of all matching rows or a shared snapshot.
