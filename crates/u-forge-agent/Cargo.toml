@@ -20,6 +20,7 @@ tracing = "0.1.44"
 jsonschema.workspace = true
 
 [dev-dependencies]
+rig-cassette = { version = "=0.48.0-rc.2", default-features = false, features = ["http"] }
 tempfile = "3.27.0"
 async-trait = "0.1.89"
 
