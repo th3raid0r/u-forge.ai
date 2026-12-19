@@ -16,16 +16,12 @@ const FIELD_CHROME_H: f32 = 24.0;
 /// Baseline height of a multiline form field at the legacy 28 px control size.
 const FIELD_H_MULTI_BASE: f32 = 104.0;
 
-/// Height of the "EDGES" section header.
-pub(crate) const EDGE_SECTION_HEADER_H: f32 = 28.0;
-
 /// Which sub-tab is active inside a node editor tab.
 #[derive(Clone, Copy, PartialEq, Default)]
 pub(crate) enum SubTab {
     #[default]
     Properties,
     Edges,
-    Avatar,
 }
 
 // ── Field types ───────────────────────────────────────────────────────────────

@@ -10,7 +10,7 @@ mod picker;
 mod summary;
 mod view;
 use picker::{Choice, Picker};
-pub(super) use summary::Names;
+pub(super) use summary::{Names, distinguish};
 
 pub(super) fn exact(edit: &GraphEdit, label: &str) -> bool {
     edit.ontology()
@@ -29,8 +29,9 @@ struct Route {
 
 #[derive(Default)]
 pub(super) struct Browser {
+    pub(super) scroll: gpui::ScrollHandle,
     add: Option<Picker<Route>>,
-    filter: Option<(Entity<TextFieldView>, Subscription)>,
+    pub(super) filter: Option<(Entity<TextFieldView>, Subscription)>,
 }
 
 impl EditorTab {
@@ -124,12 +125,14 @@ impl Route {
             .rule
             .as_ref()
             .unwrap();
-        let label = if self.incoming {
-            rule.inverse_label.as_ref().unwrap_or(&self.label)
+        if self.incoming {
+            match &rule.inverse_label {
+                Some(label) => label.replace('_', " "),
+                None => format!("Incoming: {}", self.label.replace('_', " ")),
+            }
         } else {
-            &self.label
-        };
-        label.replace('_', " ")
+            self.label.replace('_', " ")
+        }
     }
 
     fn choice(&self, tab: &EditorTab) -> Choice<Self> {
@@ -157,10 +160,10 @@ impl Route {
     fn caption(&self, tab: &EditorTab) -> String {
         let mut caption = self.display_label(tab);
         if let Some(name) = &self.local {
-            caption.push_str(&format!(" · here: {name}"))
+            caption.push_str(&format!(" · this {}: {name}", tab.object_type))
         }
         if let Some(name) = &self.remote {
-            caption.push_str(&format!(" · there: {name}"))
+            caption.push_str(&format!(" · other {}: {name}", self.peer_type))
         }
         caption
     }
@@ -203,6 +206,7 @@ pub(super) struct Form {
     error: Option<String>,
     review: Option<Edge>,
     focus: FocusHandle,
+    scroll: gpui::ScrollHandle,
     // GraphSnapshot intentionally lacks explicit schema bindings. Only
     // ambiguous object types need a saved namespace lookup at open time.
     eligible: Option<std::collections::HashSet<ObjectId>>,
@@ -291,6 +295,7 @@ impl Form {
             error,
             review: None,
             focus: cx.focus_handle(),
+            scroll: gpui::ScrollHandle::new(),
             eligible,
         }
     }
@@ -316,7 +321,13 @@ impl Form {
     }
 
     fn candidate(&self, tab: &EditorTab, cx: &gpui::App) -> Result<Edge, String> {
-        let peer = self.peer.as_ref().ok_or("Choose the opposite owner")?;
+        let peer = self.peer.as_ref().ok_or_else(|| {
+            format!(
+                "Select a value for {} ({}).",
+                if self.route.incoming { "From" } else { "To" },
+                self.route.peer_type
+            )
+        })?;
         let ontology = tab.baseline.ontology();
         let namespace = &ontology.edge(&self.route.label).unwrap().schema.name;
         if peer.object_type != self.route.peer_type
@@ -481,7 +492,9 @@ impl NodeEditorPanel {
         if matches!(action, Finish::Stage) {
             match self.checked_relationship(index, form, cx) {
                 Err(message) => {
-                    self.tabs[index].relationship.as_mut().unwrap().error = Some(message);
+                    let form = self.tabs[index].relationship.as_mut().unwrap();
+                    form.error = Some(message);
+                    form.scroll.scroll_to_bottom();
                     cx.notify();
                     return;
                 }
@@ -492,6 +505,7 @@ impl NodeEditorPanel {
                     let f = self.tabs[index].relationship.as_mut().unwrap();
                     f.error = None;
                     f.review = Some(edge);
+                    f.scroll.scroll_to_bottom();
                     cx.notify();
                     return;
                 }

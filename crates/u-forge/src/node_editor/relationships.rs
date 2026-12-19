@@ -29,6 +29,10 @@ impl SelectItem for Candidate {
     fn title(&self) -> SharedString {
         self.title.clone()
     }
+    fn matches(&self, query: &str) -> bool {
+        let query = query.to_lowercase();
+        self.title.to_lowercase().contains(&query) || self.id.to_string().contains(&query)
+    }
     fn value(&self) -> &ObjectId {
         &self.id
     }
@@ -87,17 +91,35 @@ impl ObjectFields {
             .collect();
         let mut sorted = snap.nodes.iter().collect::<Vec<_>>();
         sorted.sort_by_cached_key(|n| (n.name.to_lowercase(), n.id.to_string()));
+        let mut titles = sorted
+            .iter()
+            .map(|n| format!("{} · {}", n.name, n.object_type))
+            .collect::<Vec<_>>();
+        super::directed::distinguish(
+            sorted
+                .iter()
+                .zip(&mut titles)
+                .map(|(n, title)| (n.id.to_string(), title)),
+        );
         self.choices = sorted
             .into_iter()
-            .map(|n| Candidate {
+            .zip(titles)
+            .map(|(n, title)| Candidate {
                 id: n.id,
                 kind: n.object_type.clone().into(),
-                title: format!("{} · {} [{}]", n.name, n.object_type, n.id).into(),
+                title: title.into(),
             })
             .collect();
         for field in self.fields.values_mut() {
             field.stale = true;
         }
+    }
+
+    pub(super) fn title(&self, id: ObjectId) -> String {
+        self.choices
+            .iter()
+            .find(|c| c.id == id)
+            .map_or_else(|| "Missing item".into(), |c| c.title.to_string())
     }
 
     pub(super) fn select(
@@ -170,10 +192,12 @@ impl ObjectFields {
                 });
             }
         }
+        let select = Select::new(&field.state);
         let placeholder = edge
-            .and_then(|e| e.to.map(|id| format!("{} [{id}]", e.to_name)))
-            .unwrap_or_else(|| label.clone());
-        Select::new(&field.state)
+            .and_then(|e| e.to)
+            .map(|id| self.title(id))
+            .unwrap_or_else(|| format!("Choose {}", required.unwrap_or("an item")));
+        select
             .accessibility_label(label)
             .placeholder(placeholder)
             .menu_width(px(460.))
@@ -187,7 +211,9 @@ impl super::EditorTab {
     pub(super) fn inverse_field(
         &self,
         edge: &super::EditableEdge,
-        snap: &u_forge_graph_view::GraphSnapshot,
+        snap: &GraphSnapshot,
+        objects: &ObjectFields,
+        cx: &Context<NodeEditorPanel>,
     ) -> Option<AnyElement> {
         if edge.to != Some(self.node_id) || edge.from == Some(self.node_id) {
             return None;
@@ -203,7 +229,18 @@ impl super::EditorTab {
                 .px_3()
                 .text_base()
                 .debug_selector(|| format!("inverse-{}", pair.inverse))
-                .child(format!("{}: {} [{}]", pair.inverse, source.name, source.id))
+                .id(format!("inverse-{}-{}", pair.inverse, source.id))
+                .flex()
+                .flex_none()
+                .flex_wrap()
+                .gap_x_2()
+                .items_center()
+                .child(pair.inverse.clone())
+                .child(NodeEditorPanel::entity_link(
+                    source.id,
+                    objects.title(source.id),
+                    cx,
+                ))
                 .into_any_element(),
         )
     }
@@ -220,6 +257,16 @@ impl super::EditorTab {
 }
 
 impl NodeEditorPanel {
+    pub(super) fn entity_link(id: ObjectId, title: String, cx: &Context<Self>) -> Button {
+        Button::new(format!("open-related-{id}"))
+            .link()
+            .max_w_full()
+            .accessibility_label(format!("Open {title} in Details"))
+            .tooltip(format!("Open {title} in Details"))
+            .child(Label::new(title).min_w_0().whitespace_normal())
+            .on_click(cx.listener(move |panel, _, window, cx| panel.follow_link(id, window, cx)))
+    }
+
     fn confirm_target(
         &mut self,
         target: &Target,
@@ -267,12 +314,11 @@ impl NodeEditorPanel {
         let tab = &self.tabs[index];
         let ontology = tab.baseline.ontology();
         let snap = self.snapshot.read();
-        let lookup = |id: &ObjectId| snap.id_to_idx.get(id).map(|i| &snap.nodes[*i]);
         let mut rows = Vec::new();
         let mut fields = ontology
             .id_fields(&tab.object_type, tab.baseline.node.schema_name.as_deref())
             .peekable();
-        if fields.peek().is_some() {
+        if fields.peek().is_some() || !tab.edited_edges.is_empty() {
             self.object_fields.refresh(&snap);
         }
         for (label, field) in fields {
@@ -285,49 +331,114 @@ impl NodeEditorPanel {
                 .clone()
                 .find(|(_, e)| field.single || e.to.is_none())
                 .map(|(i, _)| i);
-            let targets: Vec<_> = edges
-                .filter_map(|(_, e)| {
-                    e.to.map(|id| (id, lookup(&id).map_or("missing", |n| n.name.as_str())))
-                })
-                .collect();
+            let targets: Vec<_> = edges.filter_map(|(_, e)| e.to).collect();
             let props = &tab.baseline.node.properties;
             let text = props.get(&field.field).and_then(|v| v.as_str());
-            let candidates = snap
-                .nodes
-                .iter()
-                .filter(|n| Some(n.name.as_str()) == text && n.object_type == field.target)
-                .map(|n| n.id);
-            let review = field.review(text, &targets, candidates);
             let mut row = div()
+                .id(format!("relationship-field-{label}"))
                 .flex()
                 .flex_col()
+                .flex_none()
+                .gap_1()
                 .px_3()
                 .py_1()
                 .text_base()
                 .child(
-                    Label::new(format!(
-                        "{} · {}",
-                        field.field,
-                        tab.visibility(&field.field)
-                    ))
-                    .w_full()
-                    .whitespace_normal(),
-                )
-                .children(tab.visibility_control(&field.field, cx))
-                .child(review);
-            if let Some(evidence) = field.evidence.as_deref() {
-                let archive = props
-                    .get(evidence)
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("Not archived yet");
-                let visibility = tab.visibility(evidence);
-                row = row
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_between()
+                        .child(Label::new(format!(
+                            "{} · {}",
+                            field.field,
+                            tab.visibility(&field.field)
+                        )))
+                        .children(tab.visibility_control(&field.field, cx)),
+                );
+            if let Some(text) = text {
+                let matches = snap
+                    .nodes
+                    .iter()
+                    .filter(|n| n.name == text && n.object_type == field.target)
+                    .map(|n| n.id)
+                    .collect::<Vec<_>>();
+                let status = match matches.as_slice() {
+                    [] => "no name match",
+                    [id] if targets.contains(id) => "matches the linked item",
+                    [_] if !targets.is_empty() => "matches a different item",
+                    [_] => "name match",
+                    _ => "multiple name matches",
+                };
+                let mut original = div()
+                    .id("original-text")
+                    .flex()
+                    .flex_wrap()
+                    .gap_x_2()
+                    .items_center()
                     .child(
-                        Label::new(format!("Original evidence · {visibility}: {archive}"))
-                            .w_full()
+                        Label::new(format!("Original text: “{text}” · {status}"))
                             .whitespace_normal(),
-                    )
+                    );
+                for id in matches.into_iter().filter(|id| !targets.contains(id)) {
+                    original =
+                        original.child(Self::entity_link(id, self.object_fields.title(id), cx));
+                }
+                row = row.child(original);
+            }
+            if let Some(evidence) = field.evidence.as_deref() {
+                let archive = props.get(evidence).and_then(|v| v.as_str());
+                let visibility = tab.visibility(evidence);
+                let mut evidence_row = div()
+                    .id("original-evidence")
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_x_2()
+                    .child(format!("Original evidence · {visibility}"))
                     .children(tab.visibility_control(evidence, cx));
+                if let Some(archive) = archive {
+                    // A saved resolution archives the source text and prior edges.
+                    // Show the text and destinations; keep the exact record copyable.
+                    #[derive(serde::Deserialize)]
+                    struct Archive {
+                        text: String,
+                        #[serde(rename = "originalEdges")]
+                        edges: Vec<u_forge_core::Edge>,
+                    }
+                    if let Ok(record) = serde_json::from_str::<Archive>(archive) {
+                        evidence_row =
+                            evidence_row.child(Label::new(record.text).whitespace_normal());
+                        for edge in record.edges {
+                            evidence_row = if snap.id_to_idx.contains_key(&edge.to) {
+                                evidence_row.child(Self::entity_link(
+                                    edge.to,
+                                    self.object_fields.title(edge.to),
+                                    cx,
+                                ))
+                            } else {
+                                evidence_row.child("Missing original item")
+                            };
+                        }
+                    } else {
+                        evidence_row =
+                            evidence_row.child(Label::new(archive.to_owned()).whitespace_normal());
+                    }
+                    let archive = archive.to_owned();
+                    evidence_row = evidence_row.child(
+                        Button::new("copy-evidence")
+                            .link()
+                            .label("Copy original evidence")
+                            .on_click(move |_, _, cx| {
+                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                    archive.clone(),
+                                ))
+                            }),
+                    );
+                } else {
+                    evidence_row = evidence_row.child("Not archived yet");
+                }
+                row = row.child(evidence_row);
             }
             row = row.child(self.object_fields.select(
                 Target::Field(label.to_owned()),
@@ -337,50 +448,48 @@ impl NodeEditorPanel {
                 window,
                 cx,
             ));
-            if text.is_some() {
-                if field.evidence.is_none() {
-                    row = row.child("Declare evidenceField to resolve original text");
+            for id in targets {
+                let target = self.object_fields.title(id);
+                let mut linked = div().flex().flex_wrap().items_center().gap_x_3();
+                if snap.id_to_idx.contains_key(&id) {
+                    linked = linked.child(Self::entity_link(id, target.clone(), cx));
                 } else {
-                    for (id, name) in targets {
-                        let confirmed = tab.baseline.confirmations().get(label) == Some(&id);
-                        let action = if confirmed {
-                            "Undo confirmation"
-                        } else {
-                            "Confirm and archive original on Save"
-                        };
-                        let label = label.to_owned();
-                        // Keep the full ID visible even when the action label truncates.
-                        let target = format!("{name} [{id}]");
-                        row = row
-                            .child(
-                                Label::new(target.clone())
-                                    .id(format!("evidence-{label}-{id}"))
-                                    .w_full()
-                                    .flex_none()
-                                    .whitespace_normal(),
-                            )
-                            .child(
-                                Button::new(SharedString::from(format!("resolve-{label}-{id}")))
-                                    .link()
-                                    .label(action)
-                                    .accessibility_label(format!("{action}: {target}"))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        let tab = &mut this.tabs[index];
-                                        tab.baseline
-                                            .confirm_field(&label, (!confirmed).then_some(id));
-                                        tab.recompute_dirty();
-                                        cx.notify();
-                                    })),
-                            );
-                    }
+                    linked = linked.child("Missing linked item");
                 }
+                if text.is_some() && field.evidence.is_some() {
+                    let confirmed = tab.baseline.confirmations().get(label) == Some(&id);
+                    let action = if confirmed {
+                        "Undo confirmation"
+                    } else {
+                        "Confirm and archive original on Save"
+                    };
+                    let label = label.to_owned();
+                    linked = linked.child(
+                        Button::new(SharedString::from(format!("resolve-{label}-{id}")))
+                            .link()
+                            .max_w_full()
+                            .child(Label::new(action).min_w_0().whitespace_normal())
+                            .accessibility_label(format!("{action}: {target}"))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let tab = &mut this.tabs[index];
+                                tab.baseline
+                                    .confirm_field(&label, (!confirmed).then_some(id));
+                                tab.recompute_dirty();
+                                cx.notify();
+                            })),
+                    );
+                }
+                row = row.child(linked);
+            }
+            if text.is_some() && field.evidence.is_none() {
+                row = row.child("Declare evidenceField to resolve original text");
             }
             rows.push(row.into_any_element());
         }
         rows.extend(
             tab.edited_edges
                 .iter()
-                .filter_map(|edge| tab.inverse_field(edge, &snap)),
+                .filter_map(|edge| tab.inverse_field(edge, &snap, &self.object_fields, cx)),
         );
         rows
     }
