@@ -721,7 +721,7 @@ async fn shutdown_parts_with_timeouts(
 
 async fn request_shutdown(connection: Arc<LemonadeConnection>) -> Result<()> {
     super::LemonadeHttpClient::from_connection(connection)
-        .post_admin_empty("/shutdown", &serde_json::json!({}))
+        .request_shutdown()
         .await
 }
 
