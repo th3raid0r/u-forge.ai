@@ -21,6 +21,8 @@ const REPLY_PRIMING_TOKENS: usize = 3;
 const REQUEST_ENVELOPE_TOKENS: usize = 32;
 const SCHEMA_HEADER: &str = "## Knowledge Graph Schema\n\n### Available Types\n";
 
+// The upstream singleton unwraps initialization errors. Keep the fallible
+// constructor here so a failed vocabulary load still selects the byte budget.
 static O200K_BPE: LazyLock<Result<CoreBPE, String>> = LazyLock::new(|| {
     tiktoken_rs::o200k_harmony().map_err(|error| format!("o200k tokenizer unavailable: {error}"))
 });
@@ -1434,6 +1436,17 @@ mod tests {
                 assert_eq!(patch.max_tokens, Some(expected as u64));
             }
         }
+    }
+
+    #[test]
+    fn harmony_budget_recognizes_special_tokens() {
+        assert_eq!(
+            estimate_tokens("<|endoftext|>"),
+            TokenEstimate {
+                tokens: 1,
+                used_fallback: false,
+            }
+        );
     }
 
     #[test]

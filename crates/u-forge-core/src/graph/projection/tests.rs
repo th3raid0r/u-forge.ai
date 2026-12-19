@@ -19,6 +19,75 @@ fn revision_matches_locked_splitter_and_tokenizer() {
 }
 
 #[test]
+fn paths_v2_replays_ordinary_harmony_chunks_and_both_vector_indexes() -> Result<()> {
+    use sha2::{Digest, Sha256};
+
+    let root = tempdir()?;
+    let open = || KnowledgeGraphStorage::new_with_embedding_dimensions(root.path(), 4, 8);
+    let storage = open()?;
+    let mut node = ObjectBuilder::location("Harbor".into()).build();
+    node.properties = serde_json::json!({
+        "log": "Watch <|endoftext|> 東京 مرحبا 🌊\n".repeat(100)
+    });
+    let token = CancellationToken::new();
+    storage.upsert_node(node.clone())?;
+    storage.project_pending_chunks(&token)?;
+    let before = storage.get_chunks_for_node(node.id)?;
+    // Golden ordered (content, count) pairs from tiktoken-rs 0.12.0.
+    let pieces: Vec<_> = before.iter().map(|c| (&c.content, c.token_count)).collect();
+    assert_eq!(pieces.iter().map(|p| p.1).collect::<Vec<_>>(), [894, 523]);
+    let digest = Sha256::digest(serde_json::to_vec(&pieces)?);
+    assert_eq!(
+        format!("{digest:x}"),
+        "4a1325c19c2c899d3be5093afd2805b15bc4d93b711cc4f43328692c5bcd6b57"
+    );
+    let standard = EmbeddingSpace::fixture("standard", 4);
+    let hq = EmbeddingSpace::fixture("hq", 8);
+    let id = before[0].id;
+    storage.upsert_chunk_embedding(&standard, id, &[1.; 4])?;
+    storage.upsert_chunk_embedding_hq(&hq, id, &[1.; 8])?;
+    storage.upsert_node(node.clone())?;
+    const ORIGINAL: &str =
+        "paths-v2/text-splitter-0.33.6/tiktoken-rs-0.12.0/o200k-harmony-ordinary/1024/reserve-128";
+    storage.conn.lock().execute(
+        "UPDATE schema_metadata SET value=?1 WHERE key='search_projection'",
+        [ORIGINAL],
+    )?;
+    drop(storage);
+
+    let storage = open()?;
+    assert_eq!(storage.project_pending_chunks(&token)?, 0);
+    assert_eq!(
+        serde_json::to_value(storage.get_chunks_for_node(node.id)?)?,
+        serde_json::to_value(&before)?
+    );
+    assert_eq!(
+        storage.search_chunks_semantic(&standard, &[1.; 4], 1)?[0].0,
+        id
+    );
+    assert_eq!(
+        storage.search_chunks_semantic_hq(&hq, &[1.; 8], 1)?[0].0,
+        id
+    );
+    // Compatibility is not permission to bless a stale saved count.
+    storage.upsert_node(node.clone())?;
+    storage.conn.lock().execute(
+        "UPDATE chunks SET token_count=1 WHERE projection_slot=0",
+        [],
+    )?;
+    let error = storage.project_pending_chunks(&token).unwrap_err();
+    assert!(error.to_string().contains("Token counts changed"));
+    assert_eq!(storage.pending_page("", 1)?, [node.id]);
+    let revision: String = storage.conn.lock().query_row(
+        "SELECT value FROM schema_metadata WHERE key='search_projection'",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(revision, ORIGINAL);
+    Ok(())
+}
+
+#[test]
 fn long_multiline_value_repeats_its_real_path_on_continuations() -> Result<()> {
     let root = tempdir()?;
     let storage = KnowledgeGraphStorage::new(root.path())?;
