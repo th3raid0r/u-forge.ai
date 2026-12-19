@@ -1,8 +1,6 @@
 use std::sync::Arc;
 
-use rig::client::AgentClientExt;
-
-use rig::providers::openai::CompletionsClient;
+use rig::{AgentBuilder, providers::openai::OpenAIConfig};
 use u_forge_core::queue::InferenceQueue;
 use u_forge_core::{EffectiveAgentBudget, KnowledgeGraph};
 
@@ -230,16 +228,12 @@ impl GraphAgent {
         tools: &AgentTools,
         budget: budget::ContextHook,
         chat: u_forge_core::lemonade::chat::AgentChat,
-    ) -> anyhow::Result<rig::agent::Agent<rig::providers::openai::CompletionModel<AgentHttp>>> {
-        let client = CompletionsClient::builder()
-            .api_key(self.connection.api_credential().unwrap_or("lemonade"))
-            .base_url(self.connection.api_base())
-            .http_client(AgentHttp(Some(chat)))
-            .build()?;
-        // The hook adds schema context after measuring the first (and every
-        // subsequent) request, so don't format a provisional schema here.
-        let mut builder = client
-            .agent(model_id)
+    ) -> rig::agent::Agent {
+        // Only the bound chat can reach the network. No provider credentials here.
+        let model = OpenAIConfig::new("unused")
+            .connect(AgentHttp(chat))
+            .chat(model_id);
+        let mut builder = AgentBuilder::new(model)
             .preamble(budget.base_preamble())
             .add_hook(budget);
         if let Some(temp) = params.temperature {
@@ -254,7 +248,7 @@ impl GraphAgent {
             builder = builder.additional_params(additional);
         }
 
-        Ok(builder
+        builder
             .tool(
                 HybridSearchTool::new(self.graph.clone(), self.queue.clone())
                     .with_hq_queue(self.hq_queue.clone())
@@ -286,6 +280,6 @@ impl GraphAgent {
                 self.graph.clone(),
                 tools.cancellation.clone(),
             ))
-            .build())
+            .build()
     }
 }
