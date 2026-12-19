@@ -1,0 +1,218 @@
+use super::*;
+use u_forge_core::{Edge, EdgeAnchor, EdgeType, SchemaIngestion};
+
+fn world() -> (Arc<KnowledgeGraph>, TempDir, ObjectId, ObjectId) {
+    let dir = TempDir::new().unwrap();
+    let graph = Arc::new(KnowledgeGraph::new(dir.path()).unwrap());
+    let schemas = TempDir::new().unwrap();
+    std::fs::write(schemas.path().join("actor.schema.json"), json!({
+        "name":"add_actor",
+        "properties":{"objectives":{"type":"array","items":{"type":"object","properties":{
+            "id":{"type":"string","required":true}, "aim":{"type":"string"}, "progress":{"type":"string"}
+        }}}},
+        "anchors":{"objectives":{"key":"id"}},
+        "anchoredEdges":[{"edgeType":"depends_on","sourceCollection":"objectives","targetType":"actor","targetCollection":"objectives"}]
+    }).to_string()).unwrap();
+    let mut schema =
+        SchemaIngestion::load_schemas_from_directory(schemas.path(), "imported_schemas", "1")
+            .unwrap();
+    schema
+        .edge_types
+        .get_mut("depends_on")
+        .unwrap()
+        .properties
+        .insert("reason".into(), PropertySchema::string("Why"));
+    graph.get_schema_manager().save_schema(&schema).unwrap();
+    let actor = || {
+        let mut node = ObjectMetadata::new("actor".into(), "Siv".into());
+        node.properties["objectives"] = json!([
+            {"id":"a","aim":"bread","progress":"0"},
+            {"id":"b","aim":"winter","progress":"1"}
+        ]);
+        graph.add_object(node).unwrap()
+    };
+    let from = actor();
+    let to = actor();
+    let mut edit = graph.begin_patch(from).unwrap();
+    for (a, b) in [("a", "a"), ("b", "a"), ("b", "b")] {
+        edit.edges.push(u_forge_core::EdgeEdit::Put(
+            Edge::new(from, to, EdgeType::new("depends_on"))
+                .with_metadata("reason".into(), "winter".into())
+                .with_weight(0.5)
+                .with_from_anchor(EdgeAnchor::new("objectives", a))
+                .with_to_anchor(EdgeAnchor::new("objectives", b)),
+        ));
+    }
+    graph.commit_edit(&edit, &CancellationToken::new()).unwrap();
+    (graph, dir, from, to)
+}
+
+fn setup(from: ObjectId, to: ObjectId) -> String {
+    format!(
+        r#"
+        const from='{from}', to='{to}';
+        const end=(id,key)=>({{id,anchor:{{collection:'objectives',key}}}});
+        const key=(a,b)=>({{from:end(from,a),to:end(to,b),edge_type:'depends_on'}});
+        const read=async args=>JSON.parse(await tools.read(args));
+        const edit=async args=>JSON.parse(await tools.edit(args));
+        const row=async (a,b)=>(await read({{op:'edges',id:from}})).items.find(e=>e.from_anchor.key===a && e.to_anchor.key===b);
+    "#
+    )
+}
+
+#[tokio::test]
+#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+async fn exact_edits_preserve_siblings_and_replay_even_after_a_later_failure() {
+    let (graph, _dir, from, to) = world();
+    let binding = graph.begin_mutation_run(Some(from), true).unwrap();
+    let original = graph.get_object(from).unwrap().unwrap();
+    let old = graph.get_all_edges().unwrap();
+    let selected = old
+        .iter()
+        .find(|e| e.from_anchor.as_ref().unwrap().key == "a")
+        .unwrap();
+    let program = setup(from, to)
+        + &format!(
+            r#"
+        await edit({{op:'patch',id:from,version:{:?},path:'/objectives/0/progress',value:'2'}});
+        await edit({{op:'move',edge:key('a','a'),version:{:?},to:end(to,'b')}});
+        await edit({{op:'link',edge:key('a','missing')}});
+    "#,
+            original.revision_digest().unwrap(),
+            selected.revision_digest().unwrap()
+        );
+    let denied = graph.begin_mutation_run(Some(from), false).unwrap();
+    let mut events = graph.subscribe_changes();
+    let refused = turn(&graph, &denied, &program).await;
+    assert_eq!(refused["committed"], json!([]));
+    assert!(events.try_recv().is_err());
+    let mut previous = None;
+    for replay in [false, true] {
+        let mut events = graph.subscribe_changes();
+        let result = turn(&graph, &binding, &program).await;
+        assert!(result["error"].is_string(), "{result}");
+        let commits = result["committed"].as_array().unwrap();
+        assert_eq!(commits.len(), 2, "{result}");
+        assert_eq!(commits[1]["edges"][0]["to_anchor"]["key"], "a");
+        assert_eq!(commits[1]["edges"][1]["to_anchor"]["key"], "b");
+        assert!(commits.iter().all(|c| c["replayed"] == replay));
+        let ids = commits
+            .iter()
+            .map(|c| c["operation_id"].clone())
+            .collect::<Vec<_>>();
+        if let Some(first) = previous {
+            assert_eq!(first, ids);
+        }
+        previous = Some(ids);
+        assert_eq!(events.try_recv().is_err(), replay);
+        let mut expected = original.properties.clone();
+        expected["objectives"][0]["progress"] = json!("2");
+        assert_eq!(
+            graph.get_object(from).unwrap().unwrap().properties,
+            expected
+        );
+        let edges = graph.get_all_edges().unwrap();
+        assert_eq!(edges.len(), 3);
+        for edge in &old {
+            assert_eq!(edges.contains(edge), edge != selected);
+        }
+        assert!(
+            edges.contains(
+                &selected
+                    .clone()
+                    .with_to_anchor(EdgeAnchor::new("objectives", "b"))
+            )
+        );
+    }
+    let changed = turn(&graph, &binding, &program.replace("value:'2'", "value:'3'")).await;
+    assert_eq!(changed["committed"], json!([]));
+    assert_eq!(changed["refused"], json!([1]));
+    let redirected = turn(
+        &graph,
+        &binding,
+        &program.replace("to:end(to,'b')", "to:end(to,'a')"),
+    )
+    .await;
+    assert_eq!(redirected["committed"].as_array().unwrap().len(), 1);
+    assert_eq!(redirected["refused"], json!([2]));
+}
+
+#[tokio::test]
+#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+async fn create_link_and_replace_replay_the_original_version_not_a_fresh_read() {
+    let (graph, _dir, guardian, ..) = graph_with_edge_contract();
+    let binding = graph.begin_mutation_run(None, true).unwrap();
+    let mut version = Value::Null;
+    for replay in [false, true] {
+        let program = format!(
+            r#"
+            {CREATE}
+            const id=made.node_id;
+            const edge={{from:{{id:'{guardian}',anchor:null}},to:{{id,anchor:null}},edge_type:'protects'}};
+            await tools.edit({{op:'link',edge}});
+            const version={version} ?? JSON.parse(await tools.read({{op:'node',id}})).version;
+            await tools.edit({{op:'replace',id,version,properties:{{description:'Dock'}}}});
+            return version;
+        "#
+        );
+        let mut events = graph.subscribe_changes();
+        let result = turn(&graph, &binding, &program).await;
+        let commits = result["committed"].as_array().unwrap();
+        assert_eq!(commits.len(), 3, "{result}");
+        assert!(commits.iter().all(|c| c["replayed"] == replay));
+        assert_eq!(events.try_recv().is_err(), replay);
+        version = serde_json::from_str(result["value"].as_str().unwrap()).unwrap();
+        let nodes = graph.find_by_name_only("Port").unwrap();
+        assert_eq!(nodes.len(), 1);
+        assert_eq!(nodes[0].properties, json!({"description":"Dock"}));
+        let edges = graph.get_all_edges().unwrap();
+        assert_eq!(edges.len(), 1);
+        assert_eq!((edges[0].from, edges[0].to), (guardian, nodes[0].id));
+    }
+}
+
+#[tokio::test]
+#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+async fn guarded_edits_require_an_exact_key_and_current_read() {
+    let (graph, _dir, from, to) = world();
+    let binding = graph.begin_mutation_run(None, true).unwrap();
+    let before = graph.get_all_edges().unwrap();
+    let program = setup(from, to)
+        + r#"
+        const node=await read({op:'node',id:from});
+        const patch={op:'patch',id:from,version:node.version,path:'/objectives/1/aim',value:'new'};
+        const link={op:'link',edge:key('a','b'),weight:0.25};
+        const move={op:'move',edge:key('b','a'),version:(await row('b','a')).version,to:end(to,'b')};
+        const refuse=async args=>{try { await edit(args); } catch { return; } throw Error();};
+        await refuse({...patch,id:'Siv'});
+        await refuse({...patch,path:'/objectives/2/aim'});
+        await refuse({...patch,path:'/objectives/1/~3'});
+        await refuse({...link,edge:{...link.edge,to:{id:to}}});
+        await refuse({...link,edge:key('a','a')});
+        await refuse({...link,edge:key('a','unknown')});
+        await refuse(move);
+        await refuse({...link,metadata:{invented:'x'}});
+        await refuse({...link,edge:key('a','x'.repeat(600))});
+        await refuse({...patch,permission:true});
+        await edit(patch);
+        await refuse({...patch,value:'stale'});
+        await edit(link);
+        const edge=await row('a','b');
+        await edit({op:'update',edge:link.edge,version:edge.version,weight:0.75,metadata:{reason:"urgent"}});
+        await refuse({op:'unlink',edge:link.edge,version:edge.version});
+        const changed=await row('a','b');
+        await edit({op:'unlink',edge:link.edge,version:changed.version});
+        return [edge.weight,changed.weight,changed.metadata.reason];
+    "#;
+    let result = turn(&graph, &binding, &program).await;
+    assert_eq!(result["value"], r#"[0.25,0.75,"urgent"]"#, "{result}");
+    assert_eq!(result["refused"].as_array().unwrap().len(), 12);
+    assert_eq!(result["committed"].as_array().unwrap().len(), 4);
+    assert_eq!(
+        graph.get_object(from).unwrap().unwrap().properties["objectives"][1]["aim"],
+        "new"
+    );
+    let after = graph.get_all_edges().unwrap();
+    assert_eq!(after.len(), before.len());
+    assert!(before.iter().all(|e| after.contains(e)));
+}

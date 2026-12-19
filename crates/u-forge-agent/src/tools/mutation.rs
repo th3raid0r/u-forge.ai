@@ -1,3 +1,6 @@
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub(super) mod precise;
+
 use std::sync::Arc;
 
 use crate::stream::{AgentTools, MutationDelivery};
@@ -313,13 +316,22 @@ impl UpsertNodeTool {
         // Validate and normalize before persistence so the tool can return
         // actionable nested/rule diagnostics without relying on the final guard.
         preflight_node_properties(&self.graph, meta).map_err(rejected)?;
+        self.commit(&request, &edit, &fields).await
+    }
+
+    async fn commit(
+        &self,
+        request: &MutationRequest,
+        edit: &u_forge_core::GraphEdit,
+        fields: &str,
+    ) -> Result<MutationOutcome, ToolError> {
         let mut receipt = self
             .graph
-            .commit_mutation(&request, &edit, &self.cancellation)
+            .commit_mutation(request, edit, &self.cancellation)
             .map_err(no_write)?;
-        self.advance_selection(&request, &receipt);
+        self.advance_selection(request, &receipt);
         let Some(publication) = receipt.publication.take() else {
-            return Ok(replay(&self.graph, &self.queue, receipt, &fields));
+            return Ok(replay(&self.graph, &self.queue, receipt, fields));
         };
         let action = if edit.original().is_some() {
             "Updated"

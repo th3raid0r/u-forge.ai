@@ -1,4 +1,5 @@
 //! make test-rig-code-mode passes Cargo's exact helper artifact to this test only.
+mod precise;
 use super::*;
 use u_forge_core::MutationRun;
 
@@ -65,6 +66,7 @@ async fn begin(
         "edge_schema",
         "upsert_node",
         "upsert_edge",
+        "edit",
     ] {
         assert!(
             script["function"]["description"]
@@ -213,12 +215,14 @@ async fn ambiguous_names_and_caught_refusals_remain_visible() {
         try { await tools.read({op:'node',id:place.id}); } catch {}
         try { await tools.upsert_node({name:'X',object_type:'location',writable:true}); } catch {}
         try { await tools.apply_schema({}); } catch {}
+        try { await tools.upsert_edge({source:'Guardian',target:'Sanctum',edge_type:'protects'}); } catch {}
         return found.outcome;
     "#,
     )
     .await;
     assert_eq!(result["value"], "ambiguous");
-    assert_eq!(result["refused"], json!([2, 3, 4]));
+    assert_eq!(result["refused"], json!([2, 3, 4, 5]));
+    assert!(graph.get_all_edges().unwrap().is_empty());
     assert_eq!(result["committed"], json!([]));
     assert!(graph.find_by_name_only("X").unwrap().is_empty());
 }
