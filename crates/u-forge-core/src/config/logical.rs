@@ -59,26 +59,33 @@ impl ChatPicker {
         Self::factory(mode)
     }
 
+    // Logical catalog identities only. Shared tiers can occupy different
+    // positions; neither lineup is inferred from exact registration preferences.
+    const QWEN_0_8B: &'static str = "Qwen3.5-0.8B";
+    const QWEN_4B: &'static str = "Qwen3.5-4B";
+    const GEMMA_12B: &'static str = "gemma-4-12B-it";
+    const PERFORMANCE: [&'static str; 6] = [
+        "Qwen4-35B-A3B",
+        "gemma-4-26B-A4B-it",
+        Self::GEMMA_12B,
+        "gemma-4-E4B-it",
+        Self::QWEN_4B,
+        Self::QWEN_0_8B,
+    ];
+    const POWER_SAVER: [&'static str; 6] = [
+        Self::QWEN_0_8B,
+        "Qwen3.5-2B",
+        Self::QWEN_4B,
+        "Qwen3.5-9B",
+        Self::GEMMA_12B,
+        "Qwen3.6-35B-A3B",
+    ];
+
     pub fn factory(mode: Mode) -> Self {
-        // Catalog identities, not wire IDs. Saver prefers smaller models;
-        // selection still checks the actual artifact, context and available memory.
+        // Selection still checks the actual artifact, context and available memory.
         let tiers = match mode {
-            Mode::Performance => [
-                "Qwen4-35B-A3B",
-                "gemma-4-26B-A4B-it",
-                "gemma-4-12B-it",
-                "gemma-4-E4B-it",
-                "Qwen3.5-4B",
-                "Qwen3.5-0.8B",
-            ],
-            Mode::PowerSaver => [
-                "Qwen3.5-0.8B",
-                "Qwen3.5-2B",
-                "Qwen3.5-4B",
-                "Qwen3.5-9B",
-                "gemma-4-12B-it",
-                "Qwen3.6-35B-A3B",
-            ],
+            Mode::Performance => Self::PERFORMANCE,
+            Mode::PowerSaver => Self::POWER_SAVER,
         };
         let mut picker = Self {
             lineup: tiers.map(|s| LogicalModelId(s.into())).into(),

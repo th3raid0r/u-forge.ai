@@ -2,20 +2,8 @@ use crate::{Issue, Workspace};
 use serde::{Deserialize, Serialize};
 use u_forge_core::{EdgeTypeSchema, ObjectTypeSchema, schema::IdField};
 
-const PAGE_SIZE: usize = 32;
-
-#[derive(Debug, Serialize)]
-pub struct Page<T> {
-    pub items: Vec<T>,
-    pub next_offset: Option<usize>,
-}
-
-pub(crate) fn page<T>(items: impl Iterator<Item = T>, offset: usize) -> Page<T> {
-    let mut rest = items.skip(offset);
-    let items = rest.by_ref().take(PAGE_SIZE).collect();
-    let next_offset = rest.next().map(|_| offset + PAGE_SIZE);
-    Page { items, next_offset }
-}
+pub use u_forge_core::graph::read::Page;
+use u_forge_core::graph::read::page;
 
 #[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
