@@ -4,7 +4,7 @@ use std::{fs, path::Path};
 
 use gpui::TestAppContext;
 #[cfg(target_os = "linux")]
-use gpui::{AppContext, Modifiers};
+use gpui::{AppContext, Entity, Modifiers, VisualTestContext};
 use u_forge_core::{
     AppConfig, KnowledgeGraph,
     lemonade::{LemonadeConnection, cpu_chat::MODEL},
@@ -121,6 +121,83 @@ fn app(
     )
 }
 
+// Keep an independent handle before the first frame. A rendering panic can
+// leave the GPUI window unusable, so cleanup must not re-enter the view.
+#[cfg(target_os = "linux")]
+struct Retire<'a> {
+    rt: &'a tokio::runtime::Runtime,
+    launch: Option<CpuLaunch>,
+}
+
+#[cfg(target_os = "linux")]
+impl Retire<'_> {
+    fn serving(&self) -> Arc<CpuChat> {
+        let launch = self.launch.as_ref().unwrap();
+        self.rt.block_on(launch.result.clone()).unwrap()
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for Retire<'_> {
+    fn drop(&mut self) {
+        if let Some(launch) = self.launch.take()
+            && let Err(error) = self.rt.block_on(launch.shutdown())
+        {
+            eprintln!("CPU fixture retirement unconfirmed: {error:#}");
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn fixture_awaits_launch_cancellation_on_unwind() {
+    let (done, retired) = std::sync::mpsc::channel();
+    let result = std::panic::catch_unwind(|| {
+        let rt = runtime();
+        let cancellation = CancellationToken::new();
+        let token = cancellation.clone();
+        let _retire = Retire {
+            rt: &rt,
+            launch: Some(CpuLaunch {
+                cancellation,
+                result: async move {
+                    let _ = done.send(token.is_cancelled());
+                    Err(CpuChatLaunchError::Unavailable(Arc::new(
+                        std::io::Error::other("cancelled"),
+                    )))
+                }
+                .boxed()
+                .shared(),
+            }),
+        };
+        panic!("fixture failed before the first frame");
+    });
+    assert!(result.is_err());
+    assert!(retired.try_recv().unwrap());
+}
+
+#[cfg(target_os = "linux")]
+fn cpu_window<'a, 'rt>(
+    config: AppConfig,
+    graph: &Arc<KnowledgeGraph>,
+    rt: &'rt Arc<tokio::runtime::Runtime>,
+    cx: &'a mut TestAppContext,
+) -> (Entity<AppView>, &'a mut VisualTestContext, Retire<'rt>) {
+    let mut retire = Retire { rt, launch: None };
+    let view = cx.new(|cx| {
+        let view = app(config, graph.clone(), rt.clone(), None, cx);
+        let launch = view.cpu_launch.as_ref().unwrap();
+        retire.launch = Some(CpuLaunch {
+            cancellation: launch.cancellation.clone(),
+            result: launch.result.clone(),
+        });
+        view
+    });
+    let (_, cx) =
+        cx.add_window_view(|window, cx| gpui::component::Root::new(view.clone(), window, cx));
+    (view, cx, retire)
+}
+
 fn no_legacy(view: &AppView) {
     assert!(view.state.lemonade_connection.is_none());
     assert!(view.state.lemonade_catalog.is_none());
@@ -142,7 +219,7 @@ fn opted_profile_rejects_external_without_even_discovering_it(cx: &mut TestAppCo
         .add_text_chunk(id, "Tidebeacon".into(), u_forge_core::ChunkType::UserNote)
         .unwrap();
     let external = FakeLemonade::configured();
-    let (view, cx) = cx.add_window_view(|_, cx| {
+    let view = cx.new(|cx| {
         app(
             config,
             graph,
@@ -151,6 +228,8 @@ fn opted_profile_rejects_external_without_even_discovering_it(cx: &mut TestAppCo
             cx,
         )
     });
+    let (_, cx) =
+        cx.add_window_view(|window, cx| gpui::component::Root::new(view.clone(), window, cx));
     cx.update(|window, cx| {
         view.update(cx, |view, cx| {
             no_legacy(view);
@@ -207,11 +286,8 @@ fn desktop_native_cpu_chat_settings_and_search(cx: &mut TestAppContext) {
         .upsert_chunk_embedding(&space, chunk, &vector)
         .unwrap();
     let rt = runtime();
-    let (view, cx) = cx.add_window_view(|_, cx| app(config, graph.clone(), rt.clone(), None, cx));
-    let launch = view.read_with(cx, |view, _| {
-        view.cpu_launch.as_ref().unwrap().result.clone()
-    });
-    let serving = rt.block_on(launch).unwrap();
+    let (view, cx, fixture) = cpu_window(config, &graph, &rt, cx);
+    let serving = fixture.serving();
     cx.run_until_parked();
     cx.update(|window, cx| {
         view.update(cx, |view, cx| {
@@ -309,11 +385,8 @@ fn desktop_staged_cpu_search_reuses_owner_and_retires_exactly(cx: &mut TestAppCo
     let mut changes = graph.subscribe_changes();
 
     let rt = runtime();
-    let (view, cx) = cx.add_window_view(|_, cx| app(config, graph.clone(), rt.clone(), None, cx));
-    let launch = view.read_with(cx, |view, _| {
-        view.cpu_launch.as_ref().unwrap().result.clone()
-    });
-    let serving = rt.block_on(launch).unwrap();
+    let (view, cx, fixture) = cpu_window(config, &graph, &rt, cx);
+    let serving = fixture.serving();
     cx.run_until_parked();
     let cache = Path::new(&std::env::var_os("XDG_CACHE_HOME").unwrap()).join("u-forge");
     let snapshots = || {
@@ -413,20 +486,8 @@ fn desktop_native_cpu_embedding_index_and_search(cx: &mut TestAppContext) {
         .unwrap();
     let before = graph.search_chunks_fts("tidebeacon", 5).unwrap();
     let rt = runtime();
-    let (view, cx) = cx.add_window_view(|_, cx| app(config, graph.clone(), rt.clone(), None, cx));
-    let launch = view.read_with(cx, |view, _| {
-        view.cpu_launch.as_ref().unwrap().result.clone()
-    });
-    let serving = rt.block_on(launch).unwrap();
-    // The production app owns an awaited shutdown. Keep that guarantee even
-    // if a fixture assertion unwinds before the explicit retirement below.
-    struct Retire<'a>(&'a tokio::runtime::Runtime, &'a CpuChat);
-    impl Drop for Retire<'_> {
-        fn drop(&mut self) {
-            let _ = self.0.block_on(self.1.shutdown());
-        }
-    }
-    let _retire = Retire(&rt, &serving);
+    let (view, cx, fixture) = cpu_window(config, &graph, &rt, cx);
+    let serving = fixture.serving();
     assert!(serving.standard_embeddings().unwrap().is_some());
     cx.run_until_parked();
     let deadline = std::time::Instant::now() + Duration::from_secs(30);
