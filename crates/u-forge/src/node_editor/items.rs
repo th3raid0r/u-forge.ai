@@ -66,30 +66,24 @@ impl EditorTab {
             let retired = definition.retired.as_ref().is_some_and(|r| row[r] == true);
             let links = occasions.get(&item).map_or(&[][..], Vec::as_slice);
             let status = if retired { "Retired · " } else { "" };
-            let mut card = div()
-                .flex()
-                .flex_col()
-                .flex_none()
-                .gap_1()
-                .min_w_0()
-                .child(
-                    Label::new(format!(
-                        "{status}{} · {} · {} links",
-                        summary(row, &fields),
-                        self.visibility(collection),
-                        links.len()
-                    ))
-                    .w_full()
-                    .whitespace_normal(),
-                )
-                .child(
+            let mut card = div().flex().flex_col().flex_none().gap_1().min_w_0().child(
+                Label::new(format!(
+                    "{status}{} · {} · {} links",
+                    summary(row, &fields),
+                    self.visibility(collection),
+                    links.len()
+                ))
+                .w_full()
+                .whitespace_normal(),
+            );
+            let focus = trigger(owner, &item, window, cx);
+            if let Some(open) = form.filter(|f| f.item == item) {
+                card = card.child(
                     Label::new(id.to_owned())
                         .w_full()
                         .whitespace_normal()
                         .text_color(UiTheme::get(cx).colors.text_muted),
                 );
-            let focus = trigger(owner, &item, window, cx);
-            if let Some(open) = form.filter(|f| f.item == item) {
                 let cancel = item.clone();
                 let target = focus.clone();
                 card = card.on_key_down(cx.listener(
@@ -112,11 +106,12 @@ impl EditorTab {
                 if !links.is_empty() {
                     card = card.child("Linked items cannot be deleted. Corrections keep these links; a new item starts unlinked.");
                     let snapshot = snapshot.read();
+                    let names = directed::Names::new(self, &snapshot);
                     let mut ordered = links.to_vec();
                     ordered.sort_by_cached_key(|key| occasion(key, &snapshot));
                     for key in ordered {
                         card = card.child(
-                            Label::new(occasion(key, &snapshot))
+                            Label::new(self.edge_summary(key, &snapshot, &names))
                                 .w_full()
                                 .whitespace_normal(),
                         );

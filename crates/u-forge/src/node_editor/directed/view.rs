@@ -1,12 +1,6 @@
 use super::*;
 use gpui::{AnyElement, component::label::Label, div, px};
-use serde_json::Value;
-
-pub(super) struct Fact {
-    pub(super) anchor: EdgeAnchor,
-    pub(super) retired: bool,
-    description: String,
-}
+use summary::Fact;
 
 impl Form {
     // Read only the current tab's own draft. Even if the other owner has a
@@ -41,33 +35,18 @@ impl Form {
         } else {
             owner.properties.get(collection)
         };
-        rows.and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(|row| {
-                let key = row.get(&def.key)?.as_str()?;
-                let mut values = row
-                    .as_object()?
-                    .iter()
-                    .filter(|(k, _)| *k != &def.key && Some(*k) != def.retired.as_ref())
-                    .filter_map(|(k, v)| {
-                        let text = match v {
-                            Value::String(s) => s.clone(),
-                            Value::Bool(_) | Value::Number(_) => v.to_string(),
-                            _ => return None,
-                        };
-                        Some(format!("{k}: {text}"))
-                    })
-                    .collect::<Vec<_>>();
-                values.sort();
-                Some(Fact {
-                    anchor: EdgeAnchor::new(collection, key),
-                    retired: def.retired.as_ref().is_some_and(|r| row[r] == true),
-                    description: values.join(" · "),
-                })
-            })
-            .collect()
+        summary::facts(rows, def, collection)
     }
+}
+
+fn copy_ids(ids: String) -> Button {
+    Button::new(format!("copy-{ids}"))
+        .xsmall()
+        .label("Copy IDs")
+        .tooltip(ids.clone())
+        .on_click(move |_, _, cx| {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(ids.clone()))
+        })
 }
 
 fn line(text: impl Into<String>) -> Label {
@@ -177,6 +156,7 @@ impl NodeEditorPanel {
         let snapshot = self.snapshot.read();
         let mut rows = div().flex().flex_col().flex_none().min_w_0().gap_1();
         let choices = tab.routes();
+        let names = Names::new(tab, &snapshot);
         let mut existing = incident
             .into_iter()
             .filter(|(k, _)| k.is_anchored() || exact(&tab.baseline, k.edge_type.as_str()))
@@ -211,51 +191,42 @@ impl NodeEditorPanel {
         let mut count = 0;
         for (key, edge) in existing {
             let sentence = items::occasion(&key, &snapshot);
-            if let Some(route) = tab.route_for(&choices, &edge, &snapshot, None) {
-                let (direction, peer, local_item, remote_item) = if route.incoming {
-                    ("Incoming", key.from, &key.to_anchor, &key.from_anchor)
-                } else {
-                    ("Outgoing", key.to, &key.from_anchor, &key.to_anchor)
-                };
-                let name = snapshot
-                    .id_to_idx
-                    .get(&peer)
-                    .map(|i| snapshot.nodes[*i].name.as_str())
-                    .unwrap_or(&tab.name);
-                let item = |anchor: &Option<Box<EdgeAnchor>>| {
-                    anchor
-                        .as_ref()
-                        .map(|a| format!(" · {} [{}]", a.collection, a.key))
-                        .unwrap_or_default()
-                };
-                let arrow = if route.incoming { "←" } else { "→" };
-                let caption = format!(
-                    "{direction} · {}{} {arrow} {} {arrow} {name} [{peer}]{}",
-                    tab.name,
-                    item(local_item),
-                    route.display_label(tab),
-                    item(remote_item)
-                );
-                if !format!("{caption} {sentence}")
-                    .to_lowercase()
-                    .contains(&query)
-                {
-                    continue;
-                }
-                count += 1;
-                links = links.child(line(caption).flex_none()).child(tab.opener(
-                    route,
-                    Some(edge),
-                    format!("Edit {sentence}"),
-                    "Edit relationship",
-                    cx,
-                ));
-            } else {
-                if sentence.to_lowercase().contains(&query) {
-                    count += 1;
-                    links = links.child(line(format!("{sentence} · retained")).flex_none());
-                }
+            let route = tab.route_for(&choices, &edge, &snapshot, None);
+            let direction = match &route {
+                Some(r) if r.incoming => "Incoming",
+                Some(_) => "Outgoing",
+                None => "retained",
+            };
+            let caption = tab.edge_summary(&key, &snapshot, &names);
+            if !format!("{direction} {caption} {sentence}")
+                .to_lowercase()
+                .contains(&query)
+            {
+                continue;
             }
+            count += 1;
+            let mut row = div()
+                .flex()
+                .flex_col()
+                .flex_none()
+                .min_w_0()
+                .gap_1()
+                .child(line(format!("{direction} · {caption}")));
+            if let Some(route) = route {
+                row = row.child(
+                    tab.opener(
+                        route,
+                        Some(edge),
+                        format!("Edit {sentence}"),
+                        "Edit relationship",
+                        cx,
+                    )
+                    .accessibility_label(format!("Edit {caption}")),
+                );
+            } else {
+                row = row.child(copy_ids(sentence));
+            }
+            links = links.child(row);
         }
         if count > 0 {
             rows = rows.child(links);
@@ -294,6 +265,7 @@ impl NodeEditorPanel {
 
     fn owner_picker(
         &mut self,
+        names: &Names,
         index: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -321,8 +293,8 @@ impl NodeEditorPanel {
             .into_iter()
             .map(|(id, name)| Choice {
                 value: id,
-                title: format!("{name} · {kind}"),
-                search: id.to_string(),
+                title: names.get(id).to_owned(),
+                search: format!("{name} {id}"),
             })
             .collect();
         Picker::render(
@@ -355,7 +327,8 @@ impl NodeEditorPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let owners = self.owner_picker(index, window, cx);
+        let names = Names::new(&self.tabs[index], &self.snapshot.read());
+        let owners = self.owner_picker(&names, index, window, cx);
         let tab = &mut self.tabs[index];
         let form = tab.relationship.as_ref().unwrap();
         let mut local_facts = form.facts(tab, true);
@@ -366,9 +339,19 @@ impl NodeEditorPanel {
             .filter(|r| r.label == form.route.label && r.incoming == form.route.incoming)
             .map(|r| r.choice(tab))
             .collect::<Vec<_>>();
+        let snapshot = self.snapshot.read();
+        let replacement = form
+            .review
+            .as_ref()
+            .zip(form.original.as_ref())
+            .map(|(edge, old)| {
+                (
+                    tab.edge_summary(&old.into(), &snapshot, &names),
+                    tab.edge_summary(&edge.into(), &snapshot, &names),
+                )
+            });
         let form = tab.relationship.as_mut().unwrap();
         let route = &form.route;
-        let snapshot = self.snapshot.read();
         let root = div()
             .id("relationship-panel")
             .flex()
@@ -386,16 +369,16 @@ impl NodeEditorPanel {
                     }
                 }),
             );
-        let local = format!("{} [{}]", tab.name, tab.node_id);
+        let local = names.get(tab.node_id);
         let peer = form
             .peer
             .as_ref()
-            .map(|p| format!("{} [{}]", p.name, p.id))
+            .map(|p| names.get(p.id).to_owned())
             .unwrap_or_else(|| format!("Choose {}", route.peer_type));
         let (from, to) = if route.incoming {
-            (&peer, &local)
+            (peer.as_str(), local)
         } else {
-            (&local, &peer)
+            (local, peer.as_str())
         };
         let mut body = div()
             .flex()
@@ -405,7 +388,7 @@ impl NodeEditorPanel {
             .min_w_0()
             .p_2()
             .gap_1()
-            .child(line(format!("{} › Stage in {local}", form.origin)))
+            .child(line(format!("Stage in {local}")))
             .child(line(format!(
                 "From {from} → {} → To {to}",
                 route.label.replace('_', " ")
@@ -420,6 +403,22 @@ impl NodeEditorPanel {
         if form.original.is_some() {
             actions = actions.child(action("Unlink", Finish::Unlink));
         }
+        let endpoint = |id: ObjectId, anchor: Option<&EdgeAnchor>| match anchor {
+            Some(a) => format!("{id} · {} [{}]", a.collection, a.key),
+            None => id.to_string(),
+        };
+        let here = endpoint(tab.node_id, form.local.as_deref());
+        let there = form
+            .peer
+            .as_ref()
+            .map(|p| endpoint(p.id, form.remote.as_deref()))
+            .unwrap_or_default();
+        let (source, target) = if route.incoming {
+            (there, here)
+        } else {
+            (here, there)
+        };
+        actions = actions.child(copy_ids(format!("{source} → {} → {target}", route.label)));
         let stage = action(
             if form.review.is_some() {
                 "Confirm replacement"
@@ -495,7 +494,7 @@ impl NodeEditorPanel {
             if let Some(anchor) = chosen
                 && !facts.iter().any(|f| f.anchor == **anchor)
             {
-                body = body.child(line(format!("Missing item [{}]", anchor.key)));
+                body = body.child(line("Missing item"));
             }
             let mut choices = Vec::new();
             for fact in facts {
@@ -510,7 +509,7 @@ impl NodeEditorPanel {
                 if !fact.retired {
                     choices.push(Choice {
                         search: format!("#{} {}", fact.anchor.key, fact.description),
-                        title: fact.description.chars().take(48).collect(),
+                        title: fact.title,
                         value: fact.anchor,
                     });
                 }
@@ -558,11 +557,9 @@ impl NodeEditorPanel {
                 div().flex().flex_col().gap_2().child(facts).child(fields)
             });
         }
-        if let (Some(edge), Some(old)) = (&form.review, &form.original) {
+        if let (Some(edge), Some((old, new))) = (&form.review, replacement) {
             body = body.child(line(format!(
-                "Replace {}\nwith {}? Review the text to carry over:",
-                items::occasion(&old.into(), &snapshot),
-                items::occasion(&edge.into(), &snapshot)
+                "Replace {old}\nwith {new}? Review the text to carry over:"
             )));
             for (name, text) in &edge.metadata {
                 body = body.child(line(format!("{name}: {text}")));

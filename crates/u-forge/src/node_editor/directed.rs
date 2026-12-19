@@ -7,8 +7,10 @@ use gpui::{
 };
 use u_forge_core::{EdgeAnchor, EdgeKey, EdgeType, schema::Outgoing};
 mod picker;
+mod summary;
 mod view;
 use picker::{Choice, Picker};
+pub(super) use summary::Names;
 
 pub(super) fn exact(edit: &GraphEdit, label: &str) -> bool {
     edit.ontology()
@@ -189,7 +191,6 @@ pub(super) struct Form {
     endpoints: Option<Picker<Route>>,
     local_items: Option<Picker<EdgeAnchor>>,
     remote_items: Option<Picker<EdgeAnchor>>,
-    origin: String,
     error: Option<String>,
     review: Option<Edge>,
     focus: FocusHandle,
@@ -204,7 +205,6 @@ impl Form {
         route: Route,
         original: Option<Edge>,
         peer: Option<ObjectMetadata>,
-        origin: String,
         graph: &KnowledgeGraph,
         cx: &mut Context<NodeEditorPanel>,
     ) -> Self {
@@ -279,7 +279,6 @@ impl Form {
             endpoints: None,
             local_items: None,
             remote_items: None,
-            origin,
             error,
             review: None,
             focus: cx.focus_handle(),
@@ -418,8 +417,8 @@ impl NodeEditorPanel {
         {
             let tab = &self.tabs[owner];
             self.tabs[index].relationship_notice = Some(format!(
-                "Stage or cancel the open relationship in {} [{}] before opening this one.",
-                tab.name, tab.node_id
+                "Stage or cancel the open relationship in {} before opening this one.",
+                tab.name
             ));
             cx.notify();
             return;
@@ -449,7 +448,7 @@ impl NodeEditorPanel {
         } else {
             route
         };
-        let form = Form::open(tab, route, existing, peer, origin.clone(), &self.graph, cx);
+        let form = Form::open(tab, route, existing, peer, &self.graph, cx);
         window.focus(&form.focus, cx);
         tab.return_focus = (owner == index).then_some((origin, trigger));
         tab.relationship = Some(form);
