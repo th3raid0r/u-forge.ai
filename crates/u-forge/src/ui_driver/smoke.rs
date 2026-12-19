@@ -79,6 +79,51 @@ pub(super) fn wayland(command: Command, artifacts: &Path) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn avatar(command: Command, artifacts: &Path) -> Result<()> {
+    use Check::*;
+    execute(
+        command,
+        artifacts,
+        [
+            ("frame 3", Success),
+            ("click label:Mara", Success),
+            ("frame 3", Success),
+            ("click label:Avatar", Success),
+            ("frame 3", Success),
+            ("screenshot avatar.png", Capture),
+            ("resize 800 700", Resize(800, 700)),
+            ("frame 3", Success),
+            ("screenshot narrow.png", Capture),
+            ("click id:avatar-reset", Success),
+            ("frame 3", Success),
+            ("screenshot reset.png", Capture),
+        ],
+    )?;
+    // The narrow viewport is 1600 × 1400 physical pixels at 2×.
+    let narrow = image::open(artifacts.join("narrow.png"))?.into_rgba8();
+    for (x, y) in [(1086, 411), (665, 920)] {
+        let [r, g, b, _] = narrow.get_pixel(x, y).0;
+        ensure!(
+            r > 230 && g > 175 && b < 90,
+            "missing gold avatar at {x},{y}"
+        );
+    }
+    check_bust(&narrow, 1286, 311, "Ivo's node", false)?;
+    let reset = image::open(artifacts.join("reset.png"))?.into_rgba8();
+    // Selection brightens the type color. Compare the silhouette to the
+    // unselected actor one hundred logical pixels right and fifty up.
+    let dark = |x, y| reset.get_pixel(x, y).0[1] < 50;
+    for y in 397..425 {
+        for x in 1072..1100 {
+            ensure!(
+                dark(x, y) == dark(x + 200, y - 100),
+                "different reset silhouette at {x},{y}"
+            );
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn viewpoint(command: Command, artifacts: &Path) -> Result<()> {
     use Check::*;
     let ivo = "click id:viewpoint-00000002-0000-4000-8000-000000000000";
