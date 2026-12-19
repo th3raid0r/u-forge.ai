@@ -38,8 +38,15 @@ frames to redraw after each click. Expect `checked` to change from `false`
 to `true`. If nothing matches, use `find role:button` to see what’s on screen.
 
 Report the verdict, tested size, steps and observed behavior. For example,
-“At 800 × 700, Saved is fully visible and disabled.” For questions about
-native keyboard focus or compositor scaling, check those on a real desktop.
+“At 800 × 700, Saved is fully visible and disabled.” Don't list out-of-scope
+checks as verification gaps.
+
+If a finding depends on Wayland, run `make test-ui-wayland` and check the
+specific interaction in a native window. The target covers setup and dismissal,
+not focus return in another view. For example, to check Details focus, open
+a relationship, press Escape and confirm focus returns to the same Edit
+button. If native verification is blocked, report what you tried and why
+it couldn't run.
 
 Keep raw runs outside Git. Share paths for review and clean up unused frames.
 For requested documentation, commit only selected synthetic screenshots that
