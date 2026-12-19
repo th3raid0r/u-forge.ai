@@ -33,7 +33,7 @@ use u_forge_core::{
 
 use crate::{
     GraphAgent,
-    budget::{BudgetController, estimate_tool_definitions},
+    budget::{ContextHook, compose_preamble, estimate_tool_definitions},
     stream::{AgentRunRequest, drive_turns, rig_history},
     tools::{HybridSearchArgs, ToolError, format_search_response, validation},
 };
@@ -59,18 +59,16 @@ impl GraphAgent {
         params.budget.context_tokens = params.budget.context_tokens.min(route.context_tokens());
         let spec = validation::find(validation::HYBRID_NAME).expect("registered hybrid search");
         let definitions = [json!({"type":"function", "function":spec.definition()}).to_string()];
-        let budget = BudgetController::new(
-            params.budget.clone(),
+        let generation = *params.max_tokens.get_or_insert(256);
+        let budget = ContextHook::new(
+            &params,
             graph.ontology(),
-            system_prompt,
-            "Use search_hybrid once to look up relevant facts, then answer from the result.".into(),
-            request.prompt.clone(),
-            request
-                .history
-                .iter()
-                .map(|message| message.content.as_str())
-                .collect::<Vec<_>>()
-                .join("\n"),
+            compose_preamble(
+                &system_prompt,
+                "Use search_hybrid once to look up relevant facts, then answer from the result.",
+                "",
+            ),
+            &request.prompt,
             estimate_tool_definitions(&definitions),
         );
         let history = rig_history(&request.history);
@@ -92,11 +90,11 @@ impl GraphAgent {
                     flow: flow.clone(),
                 };
                 let mut builder = AgentBuilder::new(stage.clone())
-                    .preamble(&budget.base_preamble())
+                    .preamble(budget.base_preamble())
                     .add_hook(budget.clone())
                     .add_hook(stage)
                     .tool(NativeTool(flow.clone()))
-                    .max_tokens(params.max_tokens.unwrap_or(256));
+                    .max_tokens(generation);
                 if let Some(temp) = params.temperature {
                     builder = builder.temperature(temp);
                 }
