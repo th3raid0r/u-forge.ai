@@ -92,6 +92,7 @@ help:
 	@printf '%s\n' '  make test-benches  Smoke-test layout and inference lifecycle without a model'
 	@printf '%s\n' '  make test-canvas  Test graph view and desktop canvas offline'
 	@printf '%s\n' '  make test-ci    Test in parallel without provisioning or Lemonade tests'
+	@printf '%s\n' '  make test-js-worker lint-js-worker  Verify isolated JavaScript offline'
 	@printf '%s\n' '  make test-model-policy  Run offline catalog, routing and recorded chat fixtures'
 	@printf '%s\n' '  make test-backend-settings  Run offline GPUI, startup and provisioning fixtures'
 	@printf '%s\n' '  make check-lemonade-routes       Check the owned runtime pin (see BUILD.md)'
@@ -178,6 +179,13 @@ test: override export UFORGE_SPEECH_TEST_FILTER := $(if $(filter command line,$(
 test:
 	$(call run_silent,workspace test build,env -u UFORGE_SKIP_EMBEDDED_LEMONADE -u UFORGE_LEMOND_PATH UFORGE_REQUIRE_EMBEDDED_LEMONADE=1 $(CARGO) test --workspace --no-run)
 	@env -u UFORGE_LEMOND_PATH $(CARGO) run --quiet -p u-forge-core --example with_embedded_lemonade -- --prepare-speech $(MAKE) --no-print-directory _test-with-embedded-lemonade
+
+.PHONY: test-js-worker lint-js-worker
+test-js-worker:
+	$(call run_tests,native JS worker,$(CI_OFFLINE_ENV) $(CARGO) test --offline --locked -p u-forge-js-worker)
+
+lint-js-worker:
+	$(call run_silent,native JS worker lint,$(CI_OFFLINE_ENV) $(CARGO) clippy --offline --locked -p u-forge-js-worker --all-targets --no-deps -- -D warnings)
 
 .PHONY: test-model-policy
 test-model-policy:
