@@ -244,7 +244,7 @@ impl http::HttpClientExt for Stage {
             let mut body = crate::stream::http::chat_body(req)
                 .map_err(|e| http::Error::Permanent(e.into()))?;
             // Rig encodes consecutive user messages as separate parts of
-            // one message. The native owner checks the original suffix and
+            // one message. The native owner checks whole retained turns and
             // llama.cpp needs plain strings. Preserve each boundary.
             let messages = body["messages"]
                 .as_array_mut()
