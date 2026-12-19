@@ -8,7 +8,9 @@ use serde_json::Value as JsonValue;
 use u_forge_core::{KnowledgeGraph, ObjectId};
 
 use crate::layout::force_directed_layout_with_fixed;
-use crate::spatial::NodeEntry;
+
+/// Index by stable object ID rather than node order across snapshot rebuilds.
+pub type NodeEntry = rstar::primitives::GeomWithData<[f32; 2], ObjectId>;
 
 /// The package format also accepts line art. A return to an earlier
 /// vertex can trace interior details that would disappear inside a fill.
@@ -116,10 +118,10 @@ impl GraphSnapshot {
     /// Return indices of nodes whose positions fall within the given rectangle.
     pub fn nodes_in_viewport(&self, min: Vec2, max: Vec2) -> Vec<usize> {
         use rstar::AABB;
-        let envelope = AABB::from_corners([min.x, min.y], [max.x, max.y]);
+        let envelope = AABB::from_corners(min.to_array(), max.to_array());
         self.spatial_index
             .locate_in_envelope(envelope)
-            .filter_map(|entry| self.id_to_idx.get(&entry.id).copied())
+            .filter_map(|entry| self.id_to_idx.get(&entry.data).copied())
             .collect()
     }
 
@@ -129,14 +131,11 @@ impl GraphSnapshot {
         if !position.is_finite() || node.position == position {
             return;
         }
-        let mut entry = NodeEntry {
-            id: node.id,
-            position: node.position.to_array(),
-        };
-        self.spatial_index.remove(&entry);
+        self.spatial_index
+            .remove(&NodeEntry::new(node.position.to_array(), node.id));
         node.position = position;
-        entry.position = position.to_array();
-        self.spatial_index.insert(entry);
+        self.spatial_index
+            .insert(NodeEntry::new(position.to_array(), node.id));
     }
 
     /// Return the index of the node closest to `world_pos` within `max_dist` world units,
@@ -204,10 +203,7 @@ fn build_spatial_index(nodes: &[NodeView]) -> RTree<NodeEntry> {
     RTree::bulk_load(
         nodes
             .iter()
-            .map(|n| NodeEntry {
-                id: n.id,
-                position: [n.position.x, n.position.y],
-            })
+            .map(|n| NodeEntry::new(n.position.to_array(), n.id))
             .collect(),
     )
 }
@@ -533,6 +529,26 @@ mod tests {
         let a_pos = snap.nodes[edge.source_idx].position;
         let b_pos = snap.nodes[edge.target_idx].position;
         assert_ne!(a_pos, b_pos, "connected nodes should not overlap");
+    }
+
+    #[test]
+    fn moving_one_overlapping_node_preserves_both_hit_targets() -> Result<()> {
+        let (_dir, graph) = test_graph();
+        for name in ["Alice", "Bob"] {
+            ObjectBuilder::character(name.to_string()).add_to_graph(&graph)?;
+        }
+        let mut snap = build_snapshot(&graph)?;
+        snap.move_node(0, Vec2::ZERO);
+        snap.move_node(1, Vec2::ZERO);
+        let moved = Vec2::new(-12.5, 20.0);
+        snap.move_node(1, moved);
+
+        assert_eq!(snap.spatial_index.size(), 2);
+        assert_eq!(snap.node_at_position(Vec2::ZERO, 0.0), Some(0));
+        let corner = moved + Vec2::splat(2.0);
+        assert_eq!(snap.node_at_point_aabb(corner, 2.0), Some(1));
+        assert_eq!(snap.node_at_position(corner, 2.0), None);
+        Ok(())
     }
 
     #[test]
