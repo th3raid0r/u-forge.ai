@@ -473,6 +473,21 @@ impl Render for Dock {
     }
 }
 
+fn reveal_row(
+    list: &Entity<MessageScrollerState>,
+    item_ix: usize,
+    offset_in_item: Pixels,
+    cx: &mut VisualTestContext,
+) {
+    let offset = gpui::ListOffset {
+        item_ix,
+        offset_in_item,
+    };
+    assert!(list.update(cx, |state, cx| state.scroll_to_offset(offset, cx)));
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+}
+
 #[gpui::test]
 fn pending_replacement_preserves_reader_and_bottom(cx: &mut TestAppContext) {
     let (_dir, panel, cx) = offline_panel(cx);
@@ -499,15 +514,7 @@ fn pending_replacement_preserves_reader_and_bottom(cx: &mut TestAppContext) {
             });
             cx.run_until_parked();
             if !pinned {
-                assert!(list.update(cx, |state, cx| state.scroll_to_offset(
-                    gpui::ListOffset {
-                        item_ix: 3,
-                        offset_in_item: px(5.),
-                    },
-                    cx
-                )));
-                cx.update(|window, _| window.refresh());
-                cx.run_until_parked();
+                reveal_row(&list, 3, px(5.), cx);
             }
             let before = row_bounds(cx, 3);
             panel.update(cx, |panel, cx| {
@@ -562,17 +569,7 @@ fn selecting_history_releases_offscreen_streamed_selection(cx: &mut TestAppConte
     });
     cx.run_until_parked();
     assert!(highlighted(&doc, 4, cx));
-    let reveal = |ix, cx: &mut VisualTestContext| {
-        assert!(list.update(cx, |state, cx| state.scroll_to_offset(
-            gpui::ListOffset {
-                item_ix: ix,
-                offset_in_item: px(0.),
-            },
-            cx
-        )));
-        cx.update(|window, _| window.refresh());
-        cx.run_until_parked();
-    };
+    let reveal = |ix, cx: &mut VisualTestContext| reveal_row(&list, ix, px(0.), cx);
     reveal(0, cx);
     assert!(row_bounds(cx, 60).is_none());
     let other = panel.read_with(cx, |panel, cx| {
@@ -725,15 +722,7 @@ fn streaming_respects_the_cached_list_anchor(cx: &mut TestAppContext) {
     );
 
     let reveal = |ix, cx: &mut VisualTestContext| {
-        assert!(list.update(cx, |state, cx| state.scroll_to_offset(
-            gpui::ListOffset {
-                item_ix: ix,
-                offset_in_item: px(0.),
-            },
-            cx
-        )));
-        cx.update(|window, _| window.refresh());
-        cx.run_until_parked();
+        reveal_row(&list, ix, px(0.), cx);
         row_bounds(cx, ix).unwrap()
     };
     let before = reveal(2, cx);

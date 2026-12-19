@@ -1460,18 +1460,12 @@ mod tests {
             redraw(cx); // Apply the body height measured during the first prepaint.
             let cold = start.elapsed();
             let height = row_bounds(cx, item_ix).unwrap().size.height;
-            assert!(
-                height
-                    > cx.update(|window, _| gpui::base::test_support::find(
-                        window,
-                        &[],
-                        &"chat-messages".into()
-                    )
+            let viewport = cx.update(|window, _| {
+                gpui::base::test_support::find(window, &[], &"chat-messages".into())
                     .unwrap()
-                    .bounds())
-                        .size
-                        .height
-            );
+                    .bounds()
+            });
+            assert!(height > viewport.size.height);
 
             let document = row.read_with(cx, |row, cx| {
                 let document = row.document();
