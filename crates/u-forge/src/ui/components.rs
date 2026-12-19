@@ -1,10 +1,28 @@
-//! Workspace status readouts. Interactive controls live in Component.
+//! Shared workspace rows and status readouts.
 use super::theme::UiTheme;
-use gpui::component::{label::Label, tooltip::Tooltip};
+use gpui::component::{button::Button, h_flex, label::Label, list::ListItem, tooltip::Tooltip};
 use gpui::{
     App, ElementId, IntoElement, ParentElement, RenderOnce, SharedString, Window, div, prelude::*,
     px,
 };
+
+/// Give the virtual list a full-width layout root, but keep short rows
+/// and their hit targets at their natural width.
+pub(crate) fn dock_list_row(item: ListItem) -> gpui::AnyElement {
+    h_flex()
+        .w_full()
+        .child(item.min_w_0().py_0().role(gpui::Role::ListItem))
+        .into_any_element()
+}
+
+/// Component 1.0's ListItem content can push its suffix out of the dock.
+/// Keep the action a sibling, with only the title allowed to shrink.
+pub(crate) fn row_with_action(title: impl IntoElement + Styled, action: Button) -> gpui::Div {
+    h_flex()
+        .gap_1()
+        .child(title.min_w_0().flex_shrink_1())
+        .child(action)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StatusTone {

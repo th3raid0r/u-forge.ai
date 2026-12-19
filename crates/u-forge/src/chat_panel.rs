@@ -1587,14 +1587,17 @@ mod tests {
     #[gpui::test]
     fn history_trigger_and_delete_do_not_load_a_conversation(cx: &mut TestAppContext) {
         let (_dir, panel, cx) = assistant_controls(cx);
+        cx.simulate_resize(gpui::size(px(300.), px(600.)));
         panel.update(cx, |p, cx| {
-            p.push_text_message(ChatMessageRole::User, "Saved turn".into(), cx);
+            let prompt = "Who holds the night watch at the Drowned Observatory?";
+            p.push_text_message(ChatMessageRole::User, prompt.into(), cx);
             p.new_session(cx);
         });
         cx.run_until_parked();
         let history = "Conversation history: New Chat";
         activate_by_keyboard(cx, history);
         assert_eq!(control(cx, history).expanded(), Some(true));
+        assert!(control(cx, "Delete conversation").bounds().right() <= px(300.));
         crate::ui::click_control(cx, "Delete conversation");
         panel.read_with(cx, |p, _| {
             assert!(p.session_list.is_empty());

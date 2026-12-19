@@ -2,6 +2,7 @@
 //! execution and persistence state transitions.
 
 use super::*;
+use crate::ui::components::{dock_list_row, row_with_action};
 use gpui::assets::IconName as Glyph;
 use gpui::base::ElementExt as _;
 use gpui::base::TestSupportExt as _;
@@ -65,17 +66,14 @@ impl ChatPanel {
                 let delete_locked = panel.streaming && is_current;
 
                 ListItem::new(format!("hist-{sid_load}"))
-                    .role(gpui::Role::ListItem)
                     .accessibility_label(title.clone())
                     .selected(is_current)
                     .aria_selected(is_current)
                     .px_2()
-                    .py_0()
-                    .child(
+                    .child(row_with_action(
                         Button::new("load")
                             .ghost()
                             .small()
-                            .w_full()
                             .h(px(24.0))
                             .accessibility_label(format!("Load conversation: {title}"))
                             .disabled(panel.controls_locked())
@@ -83,10 +81,6 @@ impl ChatPanel {
                             .on_click(move |_, _, cx| {
                                 entity_load.update(cx, |this, cx| this.load_session(&sid_load, cx));
                             }),
-                    )
-                    .suffix(move |_, _| {
-                        let entity_del = entity_del.clone();
-                        let sid_del = sid_del.clone();
                         Button::new("delete")
                             .ghost()
                             .xsmall()
@@ -95,9 +89,9 @@ impl ChatPanel {
                             .disabled(delete_locked)
                             .on_click(move |_, _, cx| {
                                 entity_del.update(cx, |this, cx| this.delete_session(&sid_del, cx));
-                            })
-                    })
-                    .into_any_element()
+                            }),
+                    ))
+                    .map(dock_list_row)
             },
         )
     }
