@@ -1,9 +1,9 @@
 ---
 name: gpui-driver
-description: Reproduce desktop UI bugs without opening a window. Check clicks, layout, and Assistant replies using screenshots.
+description: Check desktop clicks, layout and Assistant replies headlessly, or inspect native Wayland decorations.
 ---
 
-# Check the desktop without opening a window
+# Check the desktop with GPUI Kit
 
 > /skill:gpui-driver Is the Saved button cut off at 800 × 700?
 
