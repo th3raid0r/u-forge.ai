@@ -165,6 +165,22 @@ impl LemonadeConnection {
         )
     }
 
+    /// Only infallible URL adapters may substitute an endpoint. Never forward
+    /// credentials intended for the supplied URL to the fallback.
+    pub(super) fn compatibility(url: &str) -> Self {
+        Self::external(url).unwrap_or_else(|_| {
+            tracing::warn!("invalid Lemonade URL; HTTP calls will fail");
+            Self::with_credentials(
+                "http://127.0.0.1:1/v1",
+                LemonadeOwnership::External,
+                None,
+                None,
+                LemonadeTimeouts::default(),
+            )
+            .expect("static fallback Lemonade URL is valid")
+        })
+    }
+
     /// Build a connection with explicit credentials.
     pub fn with_credentials(
         url: &str,
@@ -393,20 +409,7 @@ pub struct LemonadeHttpClient {
 impl LemonadeHttpClient {
     /// Construct from a URL and optional environment credentials.
     pub fn new(base_url: &str) -> Self {
-        let connection = LemonadeConnection::external(base_url).unwrap_or_else(|error| {
-            tracing::warn!(%error, "invalid Lemonade URL; HTTP calls will fail");
-            // Preserve the old constructor's infallible behavior for provider
-            // factories. The fallback URL is deliberately unreachable.
-            LemonadeConnection::with_credentials(
-                "http://127.0.0.1:1/v1",
-                LemonadeOwnership::External,
-                None,
-                None,
-                LemonadeTimeouts::default(),
-            )
-            .expect("static fallback Lemonade URL is valid")
-        });
-        Self::from_connection(Arc::new(connection))
+        Self::from_connection(Arc::new(LemonadeConnection::compatibility(base_url)))
     }
 
     /// Keep ordinary local embedding traffic on the explicitly selected
@@ -744,17 +747,7 @@ pub fn make_lemonade_openai_client_for(connection: &LemonadeConnection) -> Clien
 
 /// Compatibility constructor using environment credentials.
 pub fn make_lemonade_openai_client(base_url: &str) -> Client<OpenAIConfig> {
-    let connection = LemonadeConnection::external(base_url).unwrap_or_else(|_| {
-        LemonadeConnection::with_credentials(
-            "http://127.0.0.1:1/v1",
-            LemonadeOwnership::External,
-            None,
-            None,
-            LemonadeTimeouts::default(),
-        )
-        .expect("static fallback Lemonade URL is valid")
-    });
-    make_lemonade_openai_client_for(&connection)
+    make_lemonade_openai_client_for(&LemonadeConnection::compatibility(base_url))
 }
 
 #[cfg(test)]

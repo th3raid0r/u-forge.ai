@@ -363,11 +363,8 @@ pub(super) async fn check_chat(
 impl LemonadeChatProvider {
     /// Construct with an explicit base URL and model ID.
     pub fn new(base_url: &str, model: &str) -> Self {
-        let connection = Arc::new(LemonadeConnection::external(base_url).unwrap_or_else(|_| {
-            LemonadeConnection::external("http://127.0.0.1:1/v1")
-                .expect("static fallback Lemonade URL is valid")
-        }));
-        Self::from_connection(connection, model)
+        let connection = LemonadeConnection::compatibility(base_url);
+        Self::from_connection(Arc::new(connection), model)
     }
 
     pub fn from_connection(connection: Arc<LemonadeConnection>, model: &str) -> Self {
@@ -981,6 +978,65 @@ mod tests {
     use crate::lemonade::LemonadeTimeouts;
     use crate::test_helpers::{GPU_CPU_TEST_LLM_MODEL, require_integration_url};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[test]
+    fn compatibility_credentials_follow_only_valid_urls() {
+        use crate::lemonade::{LemonadeRuntime, make_lemonade_openai_client};
+        use async_openai::config::Config;
+
+        const API: &str = "fixture-inference";
+        const ADMIN: &str = "fixture-management";
+
+        // Exercise the public constructors without mutating the shared test environment.
+        if std::env::var_os("UFORGE_COMPAT_FIXTURE").is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .arg("--exact")
+                .arg(std::thread::current().name().unwrap())
+                .env_clear()
+                .env("UFORGE_COMPAT_FIXTURE", "1")
+                .env("LEMONADE_API_KEY", API)
+                .env("LEMONADE_ADMIN_API_KEY", ADMIN)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "compatibility fixture failed");
+            assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+            return;
+        }
+
+        let invalid = "not a URL";
+        assert!(LemonadeConnection::external(invalid).is_err());
+        let explicit = LemonadeConnection::with_credentials(
+            invalid,
+            crate::lemonade::LemonadeOwnership::External,
+            Some(API.into()),
+            Some(ADMIN.into()),
+            LemonadeTimeouts::default(),
+        );
+        assert!(explicit.is_err());
+        for (url, base, valid) in [
+            ("https://example.test/", "https://example.test/v1", true),
+            (invalid, "http://127.0.0.1:1/v1", false),
+        ] {
+            let http = LemonadeHttpClient::new(url);
+            let chat = LemonadeChatProvider::new(url, "fixture");
+            let runtime = LemonadeRuntime::new(url);
+            for connection in [
+                http.connection(),
+                chat.client.connection(),
+                runtime.connection(),
+            ] {
+                assert_eq!(connection.api_base(), base);
+                assert_eq!(connection.timeouts(), LemonadeTimeouts::default());
+                assert!(connection.api_key() == valid.then_some(API));
+                assert!(connection.admin_api_key() == valid.then_some(ADMIN));
+            }
+
+            let sdk = make_lemonade_openai_client(url);
+            assert_eq!(sdk.config().api_base(), base);
+            let expected = if valid { API } else { "lemonade" };
+            assert!(sdk.config().headers()["authorization"] == format!("Bearer {expected}"));
+        }
+    }
 
     pub(super) async fn mock_stream_provider(
         writes: Vec<(std::time::Duration, &[u8])>,

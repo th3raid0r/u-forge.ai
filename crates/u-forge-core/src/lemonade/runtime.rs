@@ -226,10 +226,7 @@ pub struct LemonadeRuntime {
 
 impl LemonadeRuntime {
     pub fn new(base_url: impl AsRef<str>) -> Self {
-        let connection = LemonadeConnection::external(base_url.as_ref()).unwrap_or_else(|_| {
-            LemonadeConnection::external("http://127.0.0.1:1/v1")
-                .expect("static fallback Lemonade URL is valid")
-        });
+        let connection = LemonadeConnection::compatibility(base_url.as_ref());
         Self::from_connection(Arc::new(connection))
     }
 
