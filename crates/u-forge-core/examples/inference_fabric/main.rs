@@ -112,7 +112,7 @@ impl Model {
         if self.parallel.is_none()
             && self.backend == "cpu"
             && self.backend_version == "b12973"
-            && runtime == Some("2026.50.10")
+            && runtime == Some("2026.51.5")
             && model_type == "embedding"
         {
             // The pinned runtime appends one engine slot to embedding loads
@@ -1193,7 +1193,7 @@ mod tests {
         ))
         .unwrap();
         config.validate().unwrap();
-        assert_eq!(config.runtime_version, "2026.50.10");
+        assert_eq!(config.runtime_version, "2026.51.5");
         assert_eq!(config.embeddings.len(), 1);
         assert!(config.concurrent.is_empty() && config.search.is_none());
         let cpu = &config.embeddings["cpu"];

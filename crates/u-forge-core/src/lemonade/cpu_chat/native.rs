@@ -16,7 +16,7 @@ use crate::lemonade::{
     chat::direct_admission::routing::OwnedChatRouting,
     embedded::{private_cache_root, private_telemetry},
     owned_native::cpu_members,
-    process_artifact::{LEMOND_2026_50_10_SHA256, digest_file},
+    process_artifact::{LEMOND_2026_51_5_SHA256, digest_file},
 };
 use crate::routing_activation::RoutingControl;
 
@@ -289,17 +289,17 @@ fn snapshot_inputs(
     copy_verified(
         &inputs.join("lemond"),
         &router,
-        LEMOND_2026_50_10_SHA256,
+        LEMOND_2026_51_5_SHA256,
         true,
     )?;
     for (name, hash) in [
         (
             "defaults.json",
-            "1236054202becfe5df61c7b6675a4e7138943a72c6370a20b1a50538a659b69a",
+            "711d134c018ff193af14473caa293f51dd045ae47a5a7a5af7ce4cd1928c4640",
         ),
         (
             "backend_versions.json",
-            "c334ff5fe959f0715c3ac81ebb8b76400ab43152b6afea29e98274549c17dcf0",
+            "44aa102a0fa47a6c0968888f4ebc9e7eb766cc474d7eedbd750507d0c4647142",
         ),
     ] {
         copy_verified(

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Exercise the production CPU input layout using existing local artifacts only.
 set -euo pipefail
-: "${UFORGE_CPU_ROUTER_DIR:?set the extracted Lemonade 2026.50.10 archive directory}"
+: "${UFORGE_CPU_ROUTER_DIR:?set the extracted Lemonade 2026.51.5 archive directory}"
 : "${UFORGE_CPU_BACKEND_DIR:?set the extracted llama.cpp b12973 CPU archive directory}"
 : "${UFORGE_CPU_GGUF:?set the cached Gemma-4-E4B-it Q4_K_M GGUF}"
 root=$(mktemp -d "${UFORGE_CPU_TMPDIR:-${XDG_CACHE_HOME:-$HOME/.cache}}/u-forge-desktop-cpu.XXXXXXXX")

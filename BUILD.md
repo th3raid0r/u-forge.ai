@@ -84,7 +84,7 @@ UFORGE_ROUTE_RUNTIME="$PWD/target/debug/lemonade" make check-lemonade-routes
 
 The second target uses verified private copies of `lemond`, `resources/defaults.json`
 and `resources/backend_versions.json`, empty model storage and one read of
-`/internal/routes`. It checks the [consumed API subset](crates/u-forge-core/src/test_helpers/route_contract/2026.50.10.json),
+`/internal/routes`. It checks the [consumed API subset](crates/u-forge-core/src/test_helpers/route_contract/2026.51.5.json),
 not a successful inference call.
 
 1. Check the current pin. Verify the candidate archive's published SHA-256.
@@ -122,7 +122,7 @@ server is needed.
   not a UI feature. `make test-native-cpu-turn-seam`, `make test-native-rig-search`
   and `make test-isolated-retirement` use offline fixtures.
 - `make test-owned-chat` and `make test-owned-embedding` instead take the
-  original Ubuntu x64 archives (`lemonade-embeddable-2026.50.10-ubuntu-x64.tar.gz`
+  original Ubuntu x64 archives (`lemonade-embeddable-2026.51.5-ubuntu-x64.tar.gz`
   and `llama-b12973-bin-ubuntu-x64.tar.gz`). Set `UFORGE_CHAT_PROOF_ROUTER_ARCHIVE`,
   `UFORGE_CHAT_PROOF_CPU_ARCHIVE`, `UFORGE_CHAT_PROOF_GGUF` and optionally
   `UFORGE_CHAT_PROOF_TMPDIR`. The chat fixture requires a reflink on the GGUF

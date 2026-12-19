@@ -32,7 +32,7 @@ Supply read-only inputs under
 `${XDG_CACHE_HOME:-$HOME/.cache}/u-forge/cpu-routing-inputs/`:
 
 - `lemond`, `resources/defaults.json` and `resources/backend_versions.json`
-  from the unmodified Lemonade 2026.50.10 Ubuntu x64 embeddable release.
+  from the unmodified Lemonade 2026.51.5 Ubuntu x64 embeddable release.
 - Extracted llama.cpp b12973 Ubuntu x64 CPU release under `cpu/`.
 - `gemma-4-E4B-it-Q4_K_M.gguf` from `unsloth/gemma-4-E4B-it-GGUF`,
   revision `bfc15c382204943c3a8fff0c750b94ae2364d7a3`.
@@ -75,7 +75,7 @@ Supply `embeddinggemma-300M-Q8_0.gguf` in the same XDG
 revision: `0f741b5a6585bd53aeb15cd1372c56f2a0f65e12`, SHA-256
 `b5ce9d77a3fc4b3b39ccb5643c36777911cc4eb46a66962eadfa3f5f60490d63`.
 The launcher verifies its independent copy and uses a local registry for
-exactly that checkpoint in the same private offline Lemonade 2026.50.10 /
+exactly that checkpoint in the same private offline Lemonade 2026.51.5 /
 llama.cpp b12973 session as chat. It does not copy a user catalog or consult
 other caches. The verified embedding profile uses context 2048 and the
 matching micro-batch, not additional application workers or a new global
