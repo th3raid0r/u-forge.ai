@@ -354,7 +354,8 @@ fn graph_with_edge_contract() -> (Arc<KnowledgeGraph>, TempDir, ObjectId, Object
     );
     schema.add_object_type(
         "location".to_string(),
-        ObjectTypeSchema::new("location".to_string(), "Location".to_string()),
+        ObjectTypeSchema::new("location".to_string(), "Location".to_string())
+            .with_property("description".into(), PropertySchema::string("Description")),
     );
     schema.add_edge_type(
         "protects".to_string(),

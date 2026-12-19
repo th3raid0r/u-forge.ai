@@ -1,4 +1,4 @@
-mod mutation;
+pub(crate) mod mutation;
 mod search;
 mod viewpoint;
 pub use viewpoint::{ViewpointArgs, ViewpointTool};
