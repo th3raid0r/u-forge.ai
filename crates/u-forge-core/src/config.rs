@@ -2124,6 +2124,26 @@ mod tests {
     }
 
     #[test]
+    fn ui_save_keeps_newer_inference_edits_that_block_a_stale_settings_save() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("custom.toml");
+        std::fs::write(&path, "[chat.gpu]\nmodel = 'original'\n")?;
+        let stale = AppConfig::load(&path)?;
+        let newer = "[chat.gpu]\nmodel = 'new' # keep pin\n\n[other]\ncustom = 42\n";
+        std::fs::write(&path, newer)?;
+
+        assert_eq!(stale.persist_ui_settings(16.0, 1.0, true, false)?, path);
+        let saved = std::fs::read_to_string(&path)?;
+        assert!(saved.starts_with(newer));
+        assert_eq!(AppConfig::load(&path)?.ui.font_size, 16.0);
+
+        let error = stale.persist_settings(&stale).unwrap_err();
+        assert!(error.to_string().contains("Inference preferences changed"));
+        assert_eq!(std::fs::read_to_string(&path)?, saved);
+        Ok(())
+    }
+
+    #[test]
     fn setup_and_mode_saves_reject_competing_profile_edits_before_writing() {
         use crate::routing_policy::ManualRoutingPreference::{Performance, PowerSaver};
         let dir = tempfile::tempdir().unwrap();
