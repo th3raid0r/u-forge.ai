@@ -7,7 +7,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use serde_json::Value;
 
-const BASELINE: &str = include_str!("route_contract/2026.50.10.json");
+const BASELINE: &str = include_str!("route_contract/2026.51.5.json");
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

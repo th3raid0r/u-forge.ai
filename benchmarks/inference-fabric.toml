@@ -1,6 +1,6 @@
 # Historical Strix Halo profile, with its former implicit overrides made explicit.
 # NOT a runnable persisted-lane baseline on the current pin; see docs/inference-fabric.md.
-runtime_version = "2026.50.10"
+runtime_version = "2026.51.5"
 hardware = "AMD Ryzen AI Max+ 395 / Radeon 8060S / XDNA2"
 fabric = "unified"
 power_profile = "performance"

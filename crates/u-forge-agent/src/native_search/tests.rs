@@ -118,7 +118,7 @@ impl Fixture {
         }
         self.next("GET /v1/health HTTP/1.1")
             .await
-            .json(json!({"status":"ok","version":"2026.50.10","all_models_loaded":loaded}))
+            .json(json!({"status":"ok","version":"2026.51.5","all_models_loaded":loaded}))
             .await;
     }
 
@@ -830,7 +830,7 @@ async fn desktop_route_refuses_revoked_or_stale_preparation_without_posting() {
         if revoke {
             cpu.request_mode(RoutingMode::PowerSaver);
         }
-        health.json(json!({"status":"ok","version":"2026.50.10","all_models_loaded":[{
+        health.json(json!({"status":"ok","version":"2026.51.5","all_models_loaded":[{
             "model_name":"chat", "type":"llm", "recipe":"llamacpp", "device":"cpu",
             "checkpoint":"fixture/weights.gguf", "recipe_options":{"ctx_size": if revoke {4096} else {2048}, "llamacpp_backend":"cpu", "llamacpp_args":"--ubatch-size 4096"}
         }]})).await;

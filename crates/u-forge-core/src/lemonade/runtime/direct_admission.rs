@@ -17,7 +17,7 @@ use crate::{
     queue::{CancellationToken, InferenceError, InferenceResult, TimeoutClass},
 };
 
-const ROUTER_VERSION: &str = "2026.50.10";
+const ROUTER_VERSION: &str = "2026.51.5";
 
 pub(in crate::lemonade) struct DirectProfile {
     key: LoadedProfileKey,

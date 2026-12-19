@@ -2,7 +2,7 @@
 # Run the private pinned proof with copies of explicitly supplied cached files.
 set -euo pipefail
 
-: "${UFORGE_EMBEDDING_PROOF_ROUTER_ARCHIVE:?set the cached Lemonade 2026.50.10 archive}"
+: "${UFORGE_EMBEDDING_PROOF_ROUTER_ARCHIVE:?set the cached Lemonade 2026.51.5 archive}"
 : "${UFORGE_EMBEDDING_PROOF_CPU_ARCHIVE:?set the cached llama.cpp b12973 CPU archive}"
 : "${UFORGE_EMBEDDING_PROOF_GGUF:?set the cached EmbeddingGemma 300M Q8_0 GGUF}"
 tmp_base=${UFORGE_EMBEDDING_PROOF_TMPDIR:-${XDG_CACHE_HOME:-$HOME/.cache}}
@@ -29,7 +29,7 @@ mkdir -p "$root/router" "$root/xdg" "$root/xdg-data" "$cpu" "$repo/refs" "$(dirn
 cp --reflink=auto -L -- "$UFORGE_EMBEDDING_PROOF_ROUTER_ARCHIVE" "$root/router.tar.gz"
 cp --reflink=auto -L -- "$UFORGE_EMBEDDING_PROOF_CPU_ARCHIVE" "$root/cpu.tar.gz"
 cp --reflink=auto -L -- "$UFORGE_EMBEDDING_PROOF_GGUF" "$gguf"
-check_hash 56deab304c058da23d435bb090baa3ea5af731d76d72b9e68b3798479e357909 "$root/router.tar.gz"
+check_hash aacdf5e1cc4e4ec963013eedc5525fdf762cf9f06ed5ee983c5831ecd8c50898 "$root/router.tar.gz"
 check_hash ab43171d0d7abe93d89c5eb87f4e0979ed1f576a151e60ffda3562d6fd347b04 "$root/cpu.tar.gz"
 check_hash b5ce9d77a3fc4b3b39ccb5643c36777911cc4eb46a66962eadfa3f5f60490d63 "$gguf"
 tar --no-same-owner -xzf "$root/router.tar.gz" -C "$root/router" --strip-components=1

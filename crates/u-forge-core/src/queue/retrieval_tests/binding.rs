@@ -70,7 +70,7 @@ fn resident(sel: &SelectedModel) -> Value {
 }
 
 fn health(rows: &[Value]) -> Value {
-    json!({"status":"ok","version":"2026.50.10","max_models":{"embedding":2},"all_models_loaded":rows})
+    json!({"status":"ok","version":"2026.51.5","max_models":{"embedding":2},"all_models_loaded":rows})
 }
 
 async fn build(

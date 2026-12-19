@@ -19,21 +19,25 @@ use super::{
     owned_http::OwnedHttp,
     owned_native::BackendProof,
     process_artifact::{
-        FileStamp, LEMOND_2026_50_10_SHA256, ProcessSnapshot, digest_file, digest_reader,
+        FileStamp, LEMOND_2026_51_5_SHA256, ProcessSnapshot, digest_file, digest_reader,
         process_snapshot,
     },
 };
 use crate::EmbeddingSpace;
 
 // Exact lemond members of the checksum-pinned upstream Ubuntu x64 archives.
-// Both implement the same embedding forwarding contract (see docs/embedding-attestation.md).
+// All implement the same embedding forwarding contract (see docs/embedding-attestation.md).
 // Health versions are cross-checked, never used as proof of executable bytes.
-const VERIFIED_ROUTERS: [(&str, &str); 2] = [
+const VERIFIED_ROUTERS: [(&str, &str); 3] = [
     (
         "2026.50.5",
         "f54905410ea09ecb778fe4e10ddfd390a2cedc225fd53e771966722b9950dada",
     ),
-    ("2026.50.10", LEMOND_2026_50_10_SHA256),
+    (
+        "2026.50.10",
+        "beffef2e73acffdf08afc3cf502da0fa07bb4e2890e6953260226954af28c03e",
+    ),
+    ("2026.51.5", LEMOND_2026_51_5_SHA256),
 ];
 const ROUTER_CONTRACT: &str = "lemond:openai-embedding-forward:v1";
 
@@ -158,7 +162,7 @@ async fn staged_live_backend(
 ) -> Result<Option<(String, LiveBackend)>> {
     let health: StagedHealth = http.get("/health").await?;
     ensure!(
-        health.status == "ok" && health.version == "2026.50.10",
+        health.status == "ok" && health.version == "2026.51.5",
         "unexpected owned embedding health"
     );
     matching_backend(
@@ -196,7 +200,7 @@ impl IdentityRouter {
             Self::Legacy(router) => router.check_version(version),
             Self::Staged(_) => {
                 ensure!(
-                    version == "2026.50.10",
+                    version == "2026.51.5",
                     "unexpected owned embedding health version"
                 );
                 Ok(())

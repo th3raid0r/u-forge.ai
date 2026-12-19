@@ -24,7 +24,7 @@ async fn record(
         let socket = model_fixture::accept(&listener, |path| {
             if path == "/v1/health" {
                 return Some(
-                    json!({"status":"ok", "version":"2026.50.10", "all_models_loaded":loaded}),
+                    json!({"status":"ok", "version":"2026.51.5", "all_models_loaded":loaded}),
                 );
             }
             let id = path.strip_prefix("/v1/models/")?;

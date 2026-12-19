@@ -11,8 +11,8 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
 
-pub(super) const LEMOND_2026_50_10_SHA256: &str =
-    "beffef2e73acffdf08afc3cf502da0fa07bb4e2890e6953260226954af28c03e";
+pub(super) const LEMOND_2026_51_5_SHA256: &str =
+    "95c1d374873cc361e2e105f2e4aac919a36655f8ebb3fe166ac0bac7f8bf5ea4";
 
 pub(super) fn digest_file(path: &Path) -> Result<String> {
     digest_reader(&mut File::open(path)?)
