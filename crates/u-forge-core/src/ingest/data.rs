@@ -190,6 +190,7 @@ impl NodeResolution {
 
 struct PendingImportObject {
     source_id: String,
+    aliases: Vec<String>,
     node_type: String,
     name: String,
     properties_json: String,
@@ -369,7 +370,8 @@ impl<'a> DataIngestion<'a> {
                 .push(object.id);
         }
         let existing_load_duration_ms = existing_load_start.elapsed().as_millis() as u64;
-        let mut pending = Vec::new();
+        let mut pending: Vec<PendingImportObject> = Vec::new();
+        let mut pending_by_identity = HashMap::<_, usize>::new();
 
         let prepare_start = Instant::now();
         for entry in nodes {
@@ -424,14 +426,7 @@ impl<'a> DataIngestion<'a> {
                     continue;
                 }
                 if let Some(existing) = existing_id.first().copied() {
-                    self.record_reused_object(
-                        format!("object:{node_type}"),
-                        format!("{name}: source_id={source_id}; existing_id={existing}"),
-                    );
-                    warn!(
-                        "Skipping duplicate '{}' (type: '{}'), reusing existing id {}",
-                        name, node_type, existing
-                    );
+                    self.record_reused_object(&node_type, &name, &source_id, existing);
                     let candidate = ResolutionCandidate {
                         id: existing,
                         object_type: node_type.clone(),
@@ -440,6 +435,13 @@ impl<'a> DataIngestion<'a> {
                     push_candidate(name_to_candidates, candidate.clone());
                     push_source_candidate(source_id_to_candidates, &source_id, candidate);
                     id_to_type.insert(existing, node_type);
+                    continue;
+                }
+
+                // A same-file duplicate can only reuse its target if that write commits.
+                let identity = (node_type.clone(), name.clone());
+                if let Some(&index) = pending_by_identity.get(&identity) {
+                    pending[index].aliases.push(source_id);
                     continue;
                 }
 
@@ -466,12 +468,10 @@ impl<'a> DataIngestion<'a> {
                     };
                 cancellation.check_cancelled()?;
 
-                existing_by_type_name
-                    .entry((node_type.clone(), name.clone()))
-                    .or_default()
-                    .push(object_metadata.id);
+                pending_by_identity.insert(identity, pending.len());
                 pending.push(PendingImportObject {
                     source_id,
+                    aliases: Vec::new(),
                     node_type,
                     name,
                     properties_json,
@@ -555,6 +555,12 @@ impl<'a> DataIngestion<'a> {
                             pending.name, pending.properties_json
                         ),
                     );
+                    for alias in pending.aliases {
+                        self.record_object_validation_drop(
+                            format!("object:{}:storage", pending.node_type),
+                            format!("{}: source_id={alias}; {error}", pending.name),
+                        );
+                    }
                     warn!(
                         source_id = pending.source_id,
                         object_type = pending.node_type,
@@ -574,6 +580,10 @@ impl<'a> DataIngestion<'a> {
                 name: pending.name,
             };
             push_candidate(name_to_candidates, candidate.clone());
+            for alias in pending.aliases {
+                self.record_reused_object(&pending.node_type, &candidate.name, &alias, id);
+                push_source_candidate(source_id_to_candidates, &alias, candidate.clone());
+            }
             push_source_candidate(source_id_to_candidates, &pending.source_id, candidate);
             id_to_type.insert(id, pending.node_type);
             self.stats.objects_created += 1;
@@ -820,7 +830,10 @@ impl<'a> DataIngestion<'a> {
         record_diagnostic_sample(&mut self.dropped_property_diagnostics, key, sample);
     }
 
-    fn record_reused_object(&mut self, key: String, sample: String) {
+    fn record_reused_object(&mut self, node_type: &str, name: &str, source_id: &str, id: ObjectId) {
+        let key = format!("object:{node_type}");
+        let sample = format!("{name}: source_id={source_id}; existing_id={id}");
+        warn!("Skipping duplicate '{name}' (type: '{node_type}'), reusing existing id {id}");
         self.stats.objects_reused += 1;
         self.record_diagnostic("reused_object", &key, &sample);
         record_diagnostic_sample(&mut self.reused_object_diagnostics, key, sample);
@@ -1337,6 +1350,121 @@ mod tests {
         let temp_dir = TempDir::new().unwrap();
         let graph = KnowledgeGraph::new(temp_dir.path()).unwrap();
         (temp_dir, graph)
+    }
+
+    fn reject_middle_node(dir: &TempDir) -> Result<()> {
+        rusqlite::Connection::open(dir.path().join("knowledge.db"))?.execute_batch(
+            "CREATE TRIGGER reject_middle BEFORE INSERT ON nodes WHEN NEW.name = 'Middle'
+             BEGIN SELECT RAISE(ABORT, 'rejected middle node'); END;",
+        )?;
+        Ok(())
+    }
+
+    fn source_id(id: u128) -> ObjectId {
+        ObjectId(uuid::Uuid::from_u128(id))
+    }
+
+    fn node(source: u128, node_type: &str, name: &str) -> JsonEntry {
+        JsonEntry::Node {
+            id: source_id(source).to_string(),
+            node_type: node_type.into(),
+            properties: Map::from_iter([("name".into(), json!(name))]),
+        }
+    }
+
+    #[test]
+    fn bulk_and_retry_publish_only_committed_identities() -> Result<()> {
+        for reject in [false, true] {
+            let (dir, graph) = create_test_graph();
+            save_location_schema(&graph);
+            let mut nodes = vec![node(1, "npc", "First")];
+            if reject {
+                reject_middle_node(&dir)?;
+                nodes.push(node(2, "location", "Middle"));
+            }
+            nodes.extend([node(3, "location", "Last"), node(4, "npc", "First")]);
+
+            let mut import = DataIngestion::new(&graph);
+            let mut names = HashMap::new();
+            let mut sources = HashMap::new();
+            let mut types = HashMap::new();
+            let token = CancellationToken::new();
+            import.create_objects(nodes, &mut names, &mut sources, &mut types, &token)?;
+
+            let rows = graph.get_all_objects()?;
+            assert_eq!(rows.len(), 2);
+            assert_eq!(import.stats.objects_created, 2);
+            assert_eq!(import.stats.objects_reused, 1);
+            assert_eq!(import.stats.object_records_skipped, usize::from(reject));
+            assert_eq!(import.stats.validation_errors, usize::from(reject));
+            assert!(graph.search_pending()?);
+            assert_eq!((names.len(), sources.len(), types.len()), (2, 3, 2));
+            for row in rows {
+                let source = match row.name.as_str() {
+                    "First" => 1,
+                    "Last" => 3,
+                    _ => panic!("unexpected committed row: {}", row.name),
+                };
+                assert_eq!(types[&row.id], row.object_type);
+                let candidate = ResolutionCandidate {
+                    id: row.id,
+                    object_type: row.object_type,
+                    name: row.name.clone(),
+                };
+                assert_eq!(names[&row.name], [candidate]);
+                assert_eq!(sources[&source_id(source)], names[&row.name]);
+            }
+            assert_eq!(sources[&source_id(4)], names["First"]);
+            if reject {
+                let diagnostic = &import.validation_diagnostics["object:location:storage"];
+                assert_eq!(diagnostic.count, 1);
+                assert!(diagnostic.items[0].contains("Middle"));
+                assert!(diagnostic.items[0].contains("rejected middle node"));
+            }
+            let edge = |target| JsonEntry::Edge {
+                from: source_id(4).to_string(),
+                to: source_id(target).to_string(),
+                edge_type: "located_in".into(),
+            };
+            import.create_relationships(
+                vec![edge(3), edge(2)],
+                &names,
+                &sources,
+                &types,
+                &mut NameResolutionCache::default(),
+                &token,
+            )?;
+            let edges = graph.get_all_edges()?;
+            assert_eq!(edges.len(), 1);
+            assert_eq!(edges[0].from, names["First"][0].id);
+            assert_eq!(edges[0].to, names["Last"][0].id);
+            assert_eq!(import.stats.relationships_created, 1);
+            assert_eq!(import.stats.edge_records_skipped, 1);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn rejected_same_file_identity_never_publishes_its_duplicate() -> Result<()> {
+        let (dir, graph) = create_test_graph();
+        reject_middle_node(&dir)?;
+        let mut import = DataIngestion::new(&graph);
+        let mut names = HashMap::new();
+        let mut sources = HashMap::new();
+        let mut types = HashMap::new();
+        import.create_objects(
+            vec![node(1, "location", "Middle"), node(2, "location", "Middle")],
+            &mut names,
+            &mut sources,
+            &mut types,
+            &CancellationToken::new(),
+        )?;
+        assert!(graph.get_all_objects()?.is_empty());
+        assert!(names.is_empty() && sources.is_empty() && types.is_empty());
+        assert_eq!(import.stats.objects_created, 0);
+        assert_eq!(import.stats.objects_reused, 0);
+        assert_eq!(import.stats.object_records_skipped, 2);
+        Ok(())
     }
 
     #[tokio::test]
