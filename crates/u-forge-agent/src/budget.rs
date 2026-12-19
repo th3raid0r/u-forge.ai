@@ -11,7 +11,7 @@ use rig::agent::{
 };
 use rig::completion::message::{AssistantContent, Message, UserContent};
 use tiktoken_rs::CoreBPE;
-use u_forge_core::lemonade::AgentBudgetDiagnostics;
+use u_forge_core::lemonade::{AgentBudgetDiagnostics, chat::HISTORY_OMISSION_NOTICE};
 use u_forge_core::{EffectiveAgentBudget, EffectiveOntology, ObjectTypeSchema};
 
 use crate::{HistoryMessage, tools::validation};
@@ -20,7 +20,6 @@ const TOKENS_PER_MESSAGE: usize = 4;
 const REPLY_PRIMING_TOKENS: usize = 3;
 const REQUEST_ENVELOPE_TOKENS: usize = 32;
 const SCHEMA_HEADER: &str = "## Knowledge Graph Schema\n\n### Available Types\n";
-const HISTORY_OMISSION_NOTICE: &str = "[Conversation context: earlier messages were omitted to make room in the active context. This is part of a longer conversation. Ask before assuming missing details.]";
 
 static O200K_BPE: LazyLock<Result<CoreBPE, String>> = LazyLock::new(|| {
     tiktoken_rs::o200k_harmony().map_err(|error| format!("o200k tokenizer unavailable: {error}"))

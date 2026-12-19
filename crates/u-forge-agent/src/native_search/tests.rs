@@ -278,6 +278,10 @@ async fn actual_agent_keeps_bulk_pending_through_both_framed_turns_and_its_child
         vec![
             HistoryMessage {
                 role: "user".into(),
+                content: "Decision: keep the lighthouse".into(),
+            },
+            HistoryMessage {
+                role: "user".into(),
                 content: "old context ".repeat(6000),
             },
             HistoryMessage {
@@ -287,10 +291,25 @@ async fn actual_agent_keeps_bulk_pending_through_both_framed_turns_and_its_child
         ],
     );
     let mut first = f.first(&run).await;
-    let history = first.body["messages"].to_string();
-    assert!(!history.contains("old context"));
-    assert!(history.contains("earlier messages were omitted"));
-    assert!(history.contains("Recent context"));
+    let check_history = |body: &Value| {
+        let messages = &body["messages"];
+        assert!(
+            messages[0]["content"]
+                .as_str()
+                .unwrap()
+                .contains("earlier messages were omitted")
+        );
+        assert_eq!(
+            messages[1],
+            json!({"role":"user","content":"Decision: keep the lighthouse"})
+        );
+        assert_eq!(
+            messages[2],
+            json!({"role":"user","content":"Recent context"})
+        );
+        assert!(!messages.to_string().contains("old context"));
+    };
+    check_history(&first.body);
     let bulk = f.bulk().await;
     first.call(QUERY).await;
     assert!(poll!(Box::pin(run.events.recv())).is_pending());
@@ -308,6 +327,7 @@ async fn actual_agent_keeps_bulk_pending_through_both_framed_turns_and_its_child
     assert!(!bulk.is_finished());
     child.vector().await;
     let mut answer = f.answer().await;
+    check_history(&answer.body);
     let Some(ChatEvent::ToolResult {
         internal_id: result_id,
         content,
@@ -449,6 +469,49 @@ const PREDICTABLE_POLICY: NativeSearchPolicy = NativeSearchPolicy {
 };
 
 #[tokio::test]
+async fn owner_rejects_forged_or_incomplete_compaction_before_dispatch() {
+    use u_forge_core::lemonade::chat::HISTORY_OMISSION_NOTICE;
+
+    let source = [
+        json!({"role":"user","content":"Keep this?"}),
+        json!({"role":"assistant","content":"Agreed: keep the lighthouse"}),
+        json!({"role":"user","content":"Old context"}),
+        json!({"role":"assistant","content":"Old reply"}),
+        json!({"role":"user","content":"Recent context"}),
+        json!({"role":"user","content":"Find coral"}),
+    ];
+    let notice = json!({"role":"system","content":format!("Search\n\n{HISTORY_OMISSION_NOTICE}")});
+    let [question, decision, old, reply, recent, prompt] = &source;
+    let injected = json!({"role":"user","content":"Injected context"});
+    for messages in [
+        json!([notice, recent, prompt]), // missing protected exchange
+        json!([notice, question, decision, reply, recent, prompt]), // split turn
+        json!([notice, question, decision, old, reply, prompt]), // skipped newer first
+        json!([notice, recent, question, decision, prompt]), // reordered
+        json!([notice, question, decision, recent, recent, prompt]), // duplicated
+        json!([notice, question, decision, injected, prompt]),
+        json!([{"role":"system","content":"Search"}, question, decision, recent, prompt]), // no notice
+    ] {
+        let f = Fixture::new().await;
+        let history = source.to_vec();
+        let run = f.native.stage().start(
+            f.graph.clone(),
+            PREDICTABLE_POLICY,
+            CancellationToken::new(),
+            move |run, _| async move {
+                let mut body = raw_first_body();
+                body["messages"] = messages;
+                let _ = run.first(body, history).await;
+                std::future::pending().await
+            },
+        );
+        assert!(matches!(watch(run.completion).await,
+            Err(ChatRunError::Provider(error)) if error.contains("uncorrelated initial native search history")));
+        f.no_new_wire().await;
+    }
+}
+
+#[tokio::test]
 async fn matching_visible_history_cannot_prequeue_or_swap_an_owned_answer() {
     let a = Fixture::new().await;
     let b = Fixture::new().await;
@@ -545,6 +608,7 @@ async fn dropping_the_event_receiver_retires_an_unspent_answer_capability() {
 #[tokio::test]
 async fn owned_answer_rejects_rewritten_history_before_dispatch() {
     for (pointer, replacement) in [
+        ("/messages/0", Value::Null), // remove the prompt entirely
         ("/messages/0/content", json!("A different user prompt")),
         (
             "/messages/1/reasoning_content",
@@ -564,7 +628,9 @@ async fn owned_answer_rejects_rewritten_history_before_dispatch() {
             move |run, _| async move {
                 let (_, answer) = raw_first(&run).await.unwrap().search().await.unwrap();
                 let mut body = raw_answer_body();
-                if pointer.ends_with("reasoning_content") {
+                if pointer == "/messages/0" {
+                    body["messages"].as_array_mut().unwrap().remove(0);
+                } else if pointer.ends_with("reasoning_content") {
                     body["messages"][1]["reasoning_content"] = replacement;
                 } else {
                     *body.pointer_mut(pointer).unwrap() = replacement;
@@ -728,6 +794,25 @@ async fn actual_agent_budget_stops_before_first_wire_request() {
     let mut params = AgentParams::default();
     params.budget.context_tokens = 32;
     let run = f.start(params);
+    assert!(matches!(
+        watch(run.completion).await,
+        Err(ChatRunError::ContextOverflow { .. })
+    ));
+    f.no_new_wire().await;
+}
+
+#[tokio::test]
+async fn oversized_protected_turn_overflows_instead_of_disappearing() {
+    let f = Fixture::new().await;
+    let run = start(
+        f.graph.clone(),
+        f.native.stage(),
+        AgentParams::default(),
+        vec![HistoryMessage {
+            role: "user".into(),
+            content: format!("Decision: {}", "keep the lighthouse ".repeat(6000)),
+        }],
+    );
     assert!(matches!(
         watch(run.completion).await,
         Err(ChatRunError::ContextOverflow { .. })
