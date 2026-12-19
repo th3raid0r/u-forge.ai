@@ -155,7 +155,9 @@ async fn offline_assistant_cites_oath_and_rejects_stale_bell_link() -> anyhow::R
     assert!(error.to_string().contains("ontology changed"), "{error}");
     assert!(graph.get_relationships(second)?.is_empty());
     assert_eq!(graph.get_relationships(oath)?[0].to, bell);
-    tool.call(&mut ctx, link).await?;
+    tool.with_delivery(delivery(&graph))
+        .call(&mut ctx, link)
+        .await?;
     assert_eq!(graph.get_relationships(second)?[0].from, oath);
     Ok(())
 }

@@ -66,7 +66,17 @@ impl GraphAgent {
             estimate_tool_definitions(&definitions),
         );
         let history = rig_history(&request.history);
-        let mut original:Vec<_>=request.history.iter().map(|m|json!({"role":match m.role.as_str(){"assistant"=>"assistant","system"=>"system",_=>"user"},"content":m.content})).collect();
+        let mut original: Vec<_> = request
+            .history
+            .iter()
+            .map(|m| {
+                let role = match m.role.as_str() {
+                    "assistant" | "system" => m.role.as_str(),
+                    _ => "user",
+                };
+                json!({"role":role,"content":m.content})
+            })
+            .collect();
         original.push(json!({"role":"user","content":request.prompt}));
         Ok(route.start(
             graph,
@@ -232,22 +242,37 @@ impl http::HttpClientExt for Stage {
         let stage = self.clone();
         async move {
             let mut body = crate::stream::http::chat_body(req)?;
-            for message in body["messages"]
+            // Rig encodes consecutive user messages as separate parts of
+            // one message. The native owner checks the original suffix and
+            // llama.cpp needs plain strings. Preserve each boundary.
+            let messages = body["messages"]
                 .as_array_mut()
-                .ok_or_else(|| http::Error::Permanent("missing messages".into()))?
-            {
-                // llama.cpp's pinned template requires plain text.
-                if let Some(parts) = message["content"].as_array() {
-                    let text = parts
-                        .iter()
-                        .map(|part| part["text"].as_str())
-                        .collect::<Option<String>>()
-                        .ok_or_else(|| {
-                            http::Error::Permanent("native search requires plain text".into())
-                        })?;
-                    message["content"] = json!(text);
+                .ok_or_else(|| http::Error::Permanent("missing messages".into()))?;
+            let mut plain = Vec::with_capacity(messages.len());
+            for mut message in messages.drain(..) {
+                if let Value::Array(parts) = &mut message["content"] {
+                    let parts = std::mem::take(parts);
+                    if parts.is_empty() || (parts.len() != 1 && message["role"] != "user") {
+                        return Err(http::Error::Permanent(
+                            "unexpected native multipart message".into(),
+                        ));
+                    }
+                    for part in parts {
+                        let text = part["text"]
+                            .as_str()
+                            .filter(|_| part["type"] == "text")
+                            .ok_or_else(|| {
+                                http::Error::Permanent("native search requires plain text".into())
+                            })?;
+                        let mut single = message.clone();
+                        single["content"] = json!(text);
+                        plain.push(single);
+                    }
+                } else {
+                    plain.push(message);
                 }
             }
+            *messages = plain;
             let model = body["model"].clone();
             let phase = std::mem::replace(
                 &mut *stage.flow.lock().expect("native search state"),
@@ -268,8 +293,16 @@ impl http::HttpClientExt for Stage {
                 *stage.flow.lock().expect("native search state") = Phase::Finished;
                 "stop"
             };
-            let usage=turn.usage.map(|u|json!({"prompt_tokens":u.prompt_tokens,"completion_tokens":u.completion_tokens,"total_tokens":u.total_tokens}));
-            let chunk = json!({"id":"native","object":"chat.completion.chunk","created":0,"model":model,"choices":[{"index":0,"delta":delta,"finish_reason":finish}],"usage":usage});
+            let usage = turn.usage.map(|u| {
+                json!({
+                    "prompt_tokens": u.prompt_tokens, "completion_tokens": u.completion_tokens,
+                    "total_tokens": u.total_tokens,
+                })
+            });
+            let chunk = json!({
+                "id":"native", "object":"chat.completion.chunk", "created":0, "model":model,
+                "choices":[{"index":0,"delta":delta,"finish_reason":finish}], "usage":usage,
+            });
             let bytes = http::Bytes::from(format!("data: {chunk}\n\ndata: [DONE]\n\n"));
             Ok(http::Response::builder()
                 .header("content-type", "text/event-stream")
