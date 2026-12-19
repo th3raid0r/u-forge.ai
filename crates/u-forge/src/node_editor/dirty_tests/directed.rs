@@ -403,7 +403,7 @@ fn incoming_disclosure_and_item_navigation_share_one_draft(cx: &mut TestAppConte
     add(&g, "actor", "Mara", json!({}));
     let (panel, cx) = open_panel(g.clone(), ivo, cx);
     relationships(cx);
-    click_control(cx, "Incoming was told by · actor · there: secrets");
+    pick(cx, "Add relationship", "Incoming was told by actor secrets");
     pick(cx, "Choose owner", &mara.to_string());
     cx.update(|w, _| {
         assert!(
@@ -412,7 +412,7 @@ fn incoming_disclosure_and_item_navigation_share_one_draft(cx: &mut TestAppConte
                 .any(|s| s.label() == Some("From secrets old"))
         )
     });
-    click_control(cx, "From secrets entrance");
+    pick(cx, "From secrets", "#entrance");
     assert!(contains(cx, "third floorboard"));
     click_control(cx, "Stage");
     assert!(contains(cx, "message is required"));
@@ -515,10 +515,10 @@ fn retarget_one_completion_by_key_after_reorder_and_reject_collision(cx: &mut Te
     let (panel, cx) = open_panel(g.clone(), actor, cx);
     relationships(cx);
     open_edge(cx, "objectives [a]");
-    click_control(cx, "To objectives b");
+    pick(cx, "To objectives", "#b");
     click_control(cx, "Stage");
     assert!(contains(cx, "already exists"));
-    click_control(cx, "To objectives c");
+    pick(cx, "To objectives", "#c");
     click_control(cx, "Stage");
     assert!(contains(cx, "Result a"));
     assert_eq!(g.get_relationships(actor).unwrap(), before);
@@ -754,17 +754,18 @@ fn two_pickers_use_saved_peer_facts_and_enum_and_follow_keys_through_remote_reor
     });
     cx.run_until_parked();
     click_control(cx, "Relationships");
-    click_control(
+    pick(
         cx,
-        "Incoming compares · actor · here: objectives · there: rumors",
+        "Add relationship",
+        "Incoming compares actor objectives rumors",
     );
     pick(cx, "Choose owner", &empty.to_string());
     assert!(contains(cx, "No active rumors item"));
     click_control(cx, "Stage");
     assert!(g.get_relationships(target).unwrap().is_empty());
     pick(cx, "Choose owner", &source.to_string());
-    click_control(cx, "From rumors same");
-    click_control(cx, "To objectives same");
+    pick(cx, "From rumors", "#same");
+    pick(cx, "To objectives", "#same");
     assert!(contains(cx, "Saved report"));
     assert!(!contains(cx, "Unsaved report"));
     click_control(cx, "for");

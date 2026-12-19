@@ -178,6 +178,7 @@ pub(crate) struct EditorTab {
     /// Text field entities for the form — keyed by field name.
     pub(crate) field_entities: HashMap<String, Entity<TextFieldView>>,
 
+    pub(super) browser: super::directed::Browser,
     pub(super) relationship: Option<super::directed::Form>,
     pub(super) return_focus: Option<(String, gpui::FocusHandle)>,
     pub(super) item_forms: HashMap<String, super::items::ItemForm>,
@@ -237,6 +238,7 @@ impl EditorTab {
             dirty: is_new,
             current_page: 0,
             field_entities: HashMap::new(),
+            browser: Default::default(),
             relationship: None,
             return_focus: None,
             item_forms: HashMap::new(),

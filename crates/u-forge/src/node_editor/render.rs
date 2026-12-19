@@ -1024,7 +1024,7 @@ impl NodeEditorPanel {
                 )),
         );
 
-        section = section.child(self.directed_rows(active_idx, incident, cx));
+        section = section.child(self.directed_rows(active_idx, incident, window, cx));
         // ── Edge rows ─────────────────────────────────────────────────────
         let snapshot = self.snapshot.read();
         if has_edges {
@@ -1106,6 +1106,7 @@ impl NodeEditorPanel {
             .on_click(cx.listener(|this, _, _, cx| this.add_edge_row(cx)));
         // Shrink to content width instead of stretching to fill the column.
         add_btn.style().align_self = Some(gpui::AlignItems::Start);
+        let tab = &self.tabs[active_idx];
         let ontology = tab.baseline.ontology();
         if ontology.is_empty()
             || ontology

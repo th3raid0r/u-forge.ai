@@ -25,6 +25,12 @@ struct Route {
     remote: Option<String>,
 }
 
+#[derive(Default)]
+pub(super) struct Browser {
+    add: Option<Picker<Route>>,
+    filter: Option<(Entity<TextFieldView>, Subscription)>,
+}
+
 impl EditorTab {
     fn routes(&self) -> Vec<Route> {
         let ontology = self.baseline.ontology();
@@ -124,6 +130,19 @@ impl Route {
         label.replace('_', " ")
     }
 
+    fn choice(&self, tab: &EditorTab) -> Choice<Self> {
+        let direction = if self.incoming {
+            "Incoming"
+        } else {
+            "Outgoing"
+        };
+        Choice {
+            value: self.clone(),
+            title: format!("{direction} {}", self.caption(tab)),
+            search: self.label.clone(),
+        }
+    }
+
     fn caption(&self, tab: &EditorTab) -> String {
         let mut caption = format!("{} · {}", self.display_label(tab), self.peer_type);
         if let Some(name) = &self.local {
@@ -167,6 +186,9 @@ pub(super) struct Form {
     remote: Option<Box<EdgeAnchor>>,
     fields: Vec<Field>,
     owners: Option<Picker<ObjectId>>,
+    endpoints: Option<Picker<Route>>,
+    local_items: Option<Picker<EdgeAnchor>>,
+    remote_items: Option<Picker<EdgeAnchor>>,
     origin: String,
     error: Option<String>,
     review: Option<Edge>,
@@ -254,6 +276,9 @@ impl Form {
             remote,
             fields,
             owners: None,
+            endpoints: None,
+            local_items: None,
+            remote_items: None,
             origin,
             error,
             review: None,

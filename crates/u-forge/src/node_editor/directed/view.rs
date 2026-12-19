@@ -167,12 +167,13 @@ impl EditorTab {
 
 impl NodeEditorPanel {
     pub(in crate::node_editor) fn directed_rows(
-        &self,
+        &mut self,
         index: usize,
         incident: HashMap<EdgeKey, Edge>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let tab = &self.tabs[index];
+        let tab = &mut self.tabs[index];
         let snapshot = self.snapshot.read();
         let mut rows = div().flex().flex_col().flex_none().min_w_0().gap_1();
         let choices = tab.routes();
@@ -181,6 +182,33 @@ impl NodeEditorPanel {
             .filter(|(k, _)| k.is_anchored() || exact(&tab.baseline, k.edge_type.as_str()))
             .collect::<Vec<_>>();
         existing.sort_by_cached_key(|(k, _)| items::occasion(k, &snapshot));
+        let query = if existing.len() > 3 {
+            let (input, _) = tab.browser.filter.get_or_insert_with(|| {
+                let input = cx.new(|cx| TextFieldView::new(false, "Filter relationships", cx));
+                let change = cx.subscribe(&input, |_, _, _: &TextChanged, cx| cx.notify());
+                (input, change)
+            });
+            rows = rows.child(
+                div()
+                    .debug_selector(|| "filter-relationships".to_string())
+                    .child(input.clone()),
+            );
+            input.read(cx).value(cx).trim().to_lowercase()
+        } else {
+            tab.browser.filter = None;
+            String::new()
+        };
+        let mut links = div()
+            .id("directed-links")
+            .flex()
+            .flex_col()
+            .min_w_0()
+            .gap_1()
+            .flex_none()
+            .when(existing.len() > 3, |list| {
+                list.max_h(px(300.)).overflow_y_scroll()
+            });
+        let mut count = 0;
         for (key, edge) in existing {
             let sentence = items::occasion(&key, &snapshot);
             if let Some(route) = tab.route_for(&choices, &edge, &snapshot, None) {
@@ -208,7 +236,14 @@ impl NodeEditorPanel {
                     route.display_label(tab),
                     item(remote_item)
                 );
-                rows = rows.child(line(caption)).child(tab.opener(
+                if !format!("{caption} {sentence}")
+                    .to_lowercase()
+                    .contains(&query)
+                {
+                    continue;
+                }
+                count += 1;
+                links = links.child(line(caption).flex_none()).child(tab.opener(
                     route,
                     Some(edge),
                     format!("Edit {sentence}"),
@@ -216,26 +251,43 @@ impl NodeEditorPanel {
                     cx,
                 ));
             } else {
-                rows = rows.child(line(format!("{sentence} · retained")));
+                if sentence.to_lowercase().contains(&query) {
+                    count += 1;
+                    links = links.child(line(format!("{sentence} · retained")).flex_none());
+                }
             }
         }
-        for incoming in [false, true] {
-            let heading = if incoming { "Incoming" } else { "Outgoing" };
-            let mut routes = choices.iter().filter(|r| r.incoming == incoming).peekable();
-            if routes.peek().is_none() {
-                continue;
-            }
-            rows = rows.child(format!("Add · {heading}"));
-            for route in routes {
-                let caption = route.caption(tab);
-                rows = rows.child(line(&caption)).child(tab.opener(
-                    route.clone(),
-                    None,
-                    format!("{heading} {caption}"),
-                    "Add",
-                    cx,
-                ));
-            }
+        if count > 0 {
+            rows = rows.child(links);
+        } else if !choices.is_empty() {
+            rows = rows.child(line(if query.is_empty() {
+                "No relationships yet"
+            } else {
+                "No matching relationships"
+            }));
+        }
+        if !choices.is_empty() {
+            let routes = choices.iter().map(|route| route.choice(tab)).collect();
+            rows = rows.child(Picker::render(
+                &mut tab.browser.add,
+                "Add relationship",
+                routes,
+                None,
+                window,
+                cx,
+                |panel, route, trigger, window, cx| {
+                    if let Some(index) = panel.active_tab {
+                        panel.begin_relationship(
+                            index,
+                            route,
+                            None,
+                            ("Add relationship".into(), trigger),
+                            window,
+                            cx,
+                        );
+                    }
+                },
+            ));
         }
         rows.into_any_element()
     }
@@ -304,8 +356,17 @@ impl NodeEditorPanel {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let owners = self.owner_picker(index, window, cx);
-        let tab = &self.tabs[index];
+        let tab = &mut self.tabs[index];
         let form = tab.relationship.as_ref().unwrap();
+        let mut local_facts = form.facts(tab, true);
+        let mut remote_facts = form.facts(tab, false);
+        let alternatives = tab
+            .routes()
+            .into_iter()
+            .filter(|r| r.label == form.route.label && r.incoming == form.route.incoming)
+            .map(|r| r.choice(tab))
+            .collect::<Vec<_>>();
+        let form = tab.relationship.as_mut().unwrap();
         let route = &form.route;
         let snapshot = self.snapshot.read();
         let root = div()
@@ -359,31 +420,42 @@ impl NodeEditorPanel {
         if form.original.is_some() {
             actions = actions.child(action("Unlink", Finish::Unlink));
         }
+        let stage = action(
+            if form.review.is_some() {
+                "Confirm replacement"
+            } else {
+                "Stage"
+            },
+            Finish::Stage,
+        );
         body = body.child(actions);
-        for alternative in tab.routes().into_iter().filter(|other| {
-            other.label == route.label && other.incoming == route.incoming && other != route
-        }) {
-            let caption = alternative.caption(tab);
-            body = body.child(line(&caption)).child(
-                Button::new(format!("route-{alternative:?}"))
-                    .xsmall()
-                    .label("Switch endpoint")
-                    .accessibility_label(format!("Switch to {caption}"))
-                    .on_click(cx.listener(move |panel, _, _, cx| {
-                        let form = panel.tabs[index].relationship.as_mut().unwrap();
-                        if form.route.local != alternative.local {
-                            form.local = None;
-                        }
-                        if form.route.peer_type != alternative.peer_type {
-                            form.peer = None;
-                        }
+        if alternatives.len() > 1 {
+            body = body.child(Picker::render(
+                &mut form.endpoints,
+                "Change endpoint",
+                alternatives,
+                Some(route),
+                window,
+                cx,
+                |panel, alternative, _, _, _| {
+                    let form = panel.tabs[panel.active_tab.unwrap()]
+                        .relationship
+                        .as_mut()
+                        .unwrap();
+                    if form.route.local != alternative.local {
+                        form.local = None;
+                    }
+                    if form.route.peer_type != alternative.peer_type {
+                        form.peer = None;
                         form.remote = None;
-                        form.route = alternative.clone();
-                        form.review = None;
-                        form.error = None;
-                        cx.notify();
-                    })),
-            );
+                    } else if form.route.remote != alternative.remote {
+                        form.remote = None;
+                    }
+                    form.route = alternative;
+                    form.review = None;
+                    form.error = None;
+                },
+            ));
         }
         body = body
             .child(line(format!(
@@ -410,7 +482,11 @@ impl NodeEditorPanel {
                 "From"
             };
             body = body.child(line(format!("{side} · {collection}")));
-            let facts = form.facts(tab, local);
+            let facts = std::mem::take(if local {
+                &mut local_facts
+            } else {
+                &mut remote_facts
+            });
             if !facts.iter().any(|f| !f.retired) {
                 body = body.child(line(format!(
                     "No active {collection} item. Add one on its owner first."
@@ -421,35 +497,48 @@ impl NodeEditorPanel {
             {
                 body = body.child(line(format!("Missing item [{}]", anchor.key)));
             }
+            let mut choices = Vec::new();
             for fact in facts {
                 let selected = chosen.as_deref() == Some(&fact.anchor);
-                if fact.retired && !selected {
-                    continue;
-                }
-                let id = &fact.anchor.key;
-                let summary = fact.description.chars().take(64).collect::<String>();
                 if selected {
                     let status = if fact.retired { "Retired" } else { "Selected" };
                     previews.push(line(format!(
-                        "{side} · {collection} · {status} [{id}]\n{}",
+                        "{side} · {collection} · {status}\n{}",
                         fact.description
                     )));
-                } else {
-                    body = body.child(line(format!("{summary} [{id}]"))).child(
-                        Button::new(format!("fact-{side}-{id}"))
-                            .xsmall()
-                            .label("Select item")
-                            .accessibility_label(format!("{side} {collection} {id}"))
-                            .on_click(cx.listener(move |panel, _, _, cx| {
-                                let f = panel.tabs[index].relationship.as_mut().unwrap();
-                                let slot = if local { &mut f.local } else { &mut f.remote };
-                                *slot = Some(Box::new(fact.anchor.clone()));
-                                f.review = None;
-                                f.error = None;
-                                cx.notify();
-                            })),
-                    );
                 }
+                if !fact.retired {
+                    choices.push(Choice {
+                        search: format!("#{} {}", fact.anchor.key, fact.description),
+                        title: fact.description.chars().take(48).collect(),
+                        value: fact.anchor,
+                    });
+                }
+            }
+            if !choices.is_empty() {
+                let slot = if local {
+                    &mut form.local_items
+                } else {
+                    &mut form.remote_items
+                };
+                body = body.child(Picker::render(
+                    slot,
+                    &format!("{side} {collection}"),
+                    choices,
+                    chosen.as_deref(),
+                    window,
+                    cx,
+                    move |panel, anchor, _, _, _| {
+                        let f = panel.tabs[panel.active_tab.unwrap()]
+                            .relationship
+                            .as_mut()
+                            .unwrap();
+                        let slot = if local { &mut f.local } else { &mut f.remote };
+                        *slot = Some(Box::new(anchor));
+                        f.review = None;
+                        f.error = None;
+                    },
+                ));
             }
         }
         let fields = form.payload_fields(index, cx);
@@ -482,14 +571,7 @@ impl NodeEditorPanel {
         if let Some(error) = &form.error {
             body = body.child(line(error));
         }
-        body = body.child(action(
-            if form.review.is_some() {
-                "Confirm replacement"
-            } else {
-                "Stage"
-            },
-            Finish::Stage,
-        ));
+        body = body.child(stage);
         root.child(body).into_any_element()
     }
 }
