@@ -22,6 +22,11 @@ pub(super) struct Lens {
     pub(super) reasons: gpui::ScrollHandle,
 }
 
+fn actor(node: &u_forge_graph_view::NodeView) -> bool {
+    node.object_type.eq_ignore_ascii_case("actor")
+        || node.object_type.eq_ignore_ascii_case("character")
+}
+
 impl GraphCanvas {
     pub(crate) fn refresh_viewpoint(
         &mut self,
@@ -40,6 +45,19 @@ impl GraphCanvas {
             }
         }
         cx.notify();
+    }
+
+    pub(super) fn pin_actor(&mut self, id: ObjectId, cx: &mut Context<Self>) {
+        let eligible = {
+            let snap = self.snapshot.read();
+            snap.id_to_idx
+                .get(&id)
+                .is_some_and(|&i| actor(&snap.nodes[i]))
+        };
+        if eligible {
+            self.lens.choosing = false;
+            self.pin(id, cx);
+        }
     }
 
     fn pin(&mut self, id: ObjectId, cx: &mut Context<Self>) {
@@ -83,10 +101,6 @@ impl GraphCanvas {
     pub(super) fn viewpoint_controls(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let selected = self.selection.read(cx).selected_node_id;
         let snap = self.snapshot.read();
-        let actor = |node: &u_forge_graph_view::NodeView| {
-            node.object_type.eq_ignore_ascii_case("actor")
-                || node.object_type.eq_ignore_ascii_case("character")
-        };
         let lookup = |id| snap.id_to_idx.get(&id).map(|&i| &snap.nodes[i]);
         let pinned = self.lens.pin.and_then(lookup);
         let shortcut = selected.and_then(lookup).filter(|n| actor(n));
@@ -189,8 +203,7 @@ impl GraphCanvas {
                         .xsmall()
                         .label("Use selected actor")
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.lens.choosing = false;
-                            this.pin(id, cx);
+                            this.pin_actor(id, cx);
                         })),
                 );
             }
@@ -210,8 +223,7 @@ impl GraphCanvas {
                                 .label(node.name.clone())
                                 .tooltip(format!("Pin {} · {id}", node.name))
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.lens.choosing = false;
-                                    this.pin(id, cx);
+                                    this.pin_actor(id, cx);
                                 })),
                         )
                         .child(div().child(id.to_string())),
