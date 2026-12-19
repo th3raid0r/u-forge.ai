@@ -17,6 +17,9 @@ pub enum ChatRunError {
         reason: String,
         diagnostics: AgentBudgetDiagnostics,
     },
+    TurnLimit {
+        max_turns: usize,
+    },
     RepeatStop {
         reason: String,
         diagnostics: AgentBudgetDiagnostics,
