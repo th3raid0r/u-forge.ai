@@ -455,7 +455,7 @@ impl<'a> LemonadeTopology<'a> {
     }
 
     pub fn exclusive_claim(&self) -> FabricClaim {
-        let limitation = if self.catalog.server_version.as_deref() == Some("2026.50.10") {
+        let limitation = if self.catalog.server_version.as_deref() == Some("2026.51.5") {
             BindingLimitation::ModelNameRouting
         } else {
             BindingLimitation::UnverifiedServerContract

@@ -227,7 +227,7 @@ async fn live_backend(
     owned.check_router()?;
     let health: Health = client.get_json("/health").await?;
     ensure!(
-        health.status == "ok" && health.version == "2026.50.10",
+        health.status == "ok" && health.version == "2026.51.5",
         "unexpected owned chat router health"
     );
     let mut loaded = health
