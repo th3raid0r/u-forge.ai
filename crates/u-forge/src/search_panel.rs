@@ -1,6 +1,7 @@
 use gpui::component::tooltip::Tooltip;
 use std::sync::Arc;
 
+use crate::ui::components::dock_list_row;
 use crate::ui::graph_colors::node_type_color;
 use gpui::{
     App, Context, Entity, FocusHandle, Focusable, ListAlignment, ListState, MouseButton,
@@ -828,11 +829,9 @@ impl Render for SearchPanel {
                 let select_entity = entity.clone();
 
                 ListItem::new(("search-result", idx))
-                    .role(gpui::Role::ListItem)
                     .accessibility_label(result.name.clone())
                     .selected(is_selected)
                     .aria_selected(is_selected)
-                    .py_0()
                     .cursor_pointer()
                     .on_mouse_down(
                         MouseButton::Left,
@@ -874,7 +873,7 @@ impl Render for SearchPanel {
                             },
                         )
                     })
-                    .into_any_element()
+                    .map(dock_list_row)
             },
         );
         result_rows.style().flex_grow = Some(1.0);

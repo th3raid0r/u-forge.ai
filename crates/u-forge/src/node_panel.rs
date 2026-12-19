@@ -19,6 +19,7 @@ use u_forge_graph_view::GraphSnapshot;
 
 use crate::actions::{ContextActionId, ContextActionState, ContextScope};
 use crate::selection_model::SelectionModel;
+use crate::ui::components::{dock_list_row, row_with_action};
 use crate::ui::graph_colors::node_type_color;
 use crate::ui::graph_icon::paint_world_icon;
 use crate::ui::popup::{Popup, context_items};
@@ -390,13 +391,11 @@ impl Render for NodePanel {
                         .size(theme.typography.icon_medium.min(px(18.)))
                         .flex_shrink_0();
                         ListItem::new(("world-group", index))
-                            .role(gpui::Role::ListItem)
                             .accessibility_label(format!("{type_name} ({count})"))
                             .secondary_selected(cursor_index == Some(index))
                             .h(px(24.0))
-                            .py_0()
                             .px_2()
-                            .child(
+                            .child(row_with_action(
                                 Button::new(("world-group-toggle", index))
                                     .ghost()
                                     .xsmall()
@@ -413,6 +412,7 @@ impl Render for NodePanel {
                                         div()
                                             .min_w_0()
                                             .truncate()
+                                            .text_base()
                                             .text_color(rgb(color))
                                             .child(format!("{type_name} ({count})")),
                                     )
@@ -423,14 +423,10 @@ impl Render for NodePanel {
                                             cx.notify();
                                         });
                                     }),
-                            )
-                            .suffix(move |_, _| {
-                                let add_entity = add_entity.clone();
-                                let add_name = add_name.clone();
                                 Button::new(("world-group-add", index))
                                     .ghost()
                                     .xsmall()
-                                    .tooltip(add_tooltip.clone())
+                                    .tooltip(add_tooltip)
                                     .icon(IconName::Plus)
                                     .on_click(move |_, _, cx| {
                                         add_entity.update(cx, |panel, cx| {
@@ -439,8 +435,8 @@ impl Render for NodePanel {
                                             cx.emit(CreateNodeRequest(add_name.clone()));
                                             cx.notify();
                                         });
-                                    })
-                            })
+                                    }),
+                            ))
                             .on_mouse_down(
                                 MouseButton::Left,
                                 move |_event: &MouseDownEvent, _window, cx: &mut App| {
@@ -464,7 +460,7 @@ impl Render for NodePanel {
                                     });
                                 },
                             )
-                            .into_any_element()
+                            .map(dock_list_row)
                     }
                     WorldRow::Item { name, node_id } => {
                         let is_selected = selected_id == Some(node_id);
@@ -473,11 +469,9 @@ impl Render for NodePanel {
                         let context_entity = list_entity.clone();
                         let delete_tooltip = format!("Delete {name}");
                         ListItem::new(("world-item", index))
-                            .role(gpui::Role::ListItem)
                             .accessibility_label(name.clone())
                             .selected(is_selected)
                             .aria_selected(is_selected)
-                            .py_0()
                             .pl(px(20.0))
                             .pr_1()
                             .on_mouse_down(
@@ -499,9 +493,10 @@ impl Render for NodePanel {
                                 },
                             )
                             // A delete press must not first open the item for editing.
-                            .child(
+                            .child(row_with_action(
                                 div()
                                     .h(px(24.0))
+                                    .text_sm()
                                     .flex()
                                     .items_center()
                                     .cursor_pointer()
@@ -518,22 +513,19 @@ impl Render for NodePanel {
                                         },
                                     )
                                     .child(div().truncate().child(name)),
-                            )
-                            .suffix(move |_, _| {
-                                let delete_entity = delete_entity.clone();
                                 Button::new(("world-item-delete", index))
                                     .ghost()
                                     .xsmall()
-                                    .tooltip(delete_tooltip.clone())
+                                    .tooltip(delete_tooltip)
                                     .icon(IconName::Trash)
                                     .on_click(move |_, _, cx| {
                                         cx.stop_propagation();
                                         delete_entity.update(cx, |_panel, cx| {
                                             cx.emit(DeleteNodeRequest(node_id));
                                         });
-                                    })
-                            })
-                            .into_any_element()
+                                    }),
+                            ))
+                            .map(dock_list_row)
                     }
                 }
             },
