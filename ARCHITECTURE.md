@@ -209,9 +209,18 @@ including on continuations. A missing or busy helper, a direct-chat-only route
 or a model that skips the call gives an error instead of falling back.
 Leave the switch off (default) to let the model choose among available tools.
 
-In Eel Gate, try “Which of Siv’s objectives is retired, and how far along is
-the other one?” Expand **run_js** in the transcript to see the JavaScript,
-returned facts and host receipts.
+In Eel Gate, try “What is Siv trying to achieve at Eel Gate, how far along
+is it, and which objective has been retired? Check the world records and
+cite the relevant IDs. Don't change anything.” Expand **run_js** to inspect
+the program, returned facts and host receipts. Check that the script joins
+an objective to its target rather than treating every objective as local.
+
+When scripts are available, the [Code Mode guidance](crates/u-forge-agent/src/code_mode.md)
+and saved macro descriptions follow the schema in the budgeted prompt.
+The Assistant can reuse a matching macro or write a program. Keep paging,
+filtering and intermediate records in JavaScript. Answer from sufficient
+evidence; another call can discover an operation, correct an error or fill
+a gap. The ordinary repeat checks still apply.
 
 The Assistant can combine reads and edits in one `run_js` call.
 Ask, for example, “Find the Guardian, create Port with
@@ -301,6 +310,7 @@ async function aims(actor, place) {
   const a = await graph.resolve(actor), b = await graph.resolve(place);
   if (a.outcome !== "unique" || b.outcome !== "unique") return {a, b};
   const objectives = await graph.items(a, "objectives");
+  if (!objectives) return null;
   const matches = [];
   let offset = 0;
   do {
@@ -310,14 +320,27 @@ async function aims(actor, place) {
       if (e.edge_type !== "targets" || e.to !== b.id) continue;
       const item = objectives.find(i => i.id === e.from &&
         i.anchor.collection === e.from_anchor?.collection && i.anchor.key === e.from_anchor.key);
-      if (item) matches.push({item, target: e.to, targetAnchor: e.to_anchor});
+      if (item) {
+        const {aim, progress, threshold} = item.value;
+        matches.push({key: item.anchor.key, aim, progress, threshold});
+      }
     }
     offset = page.next_offset;
   } while (offset !== null);
-  return matches;
+  const retired = objectives.filter(i => i.value.retired)
+    .map(i => ({key: i.anchor.key, aim: i.value.aim}));
+  return {sourceIds: {[actor]: a.id, [place]: b.id}, matches, retired};
 }
 return aims("Siv", "Eel Gate");
 ```
+
+To cite records without having the model retype UUIDs, return a top-level
+`sourceIds` object mapping distinct labels to UUIDs alongside the facts.
+The Assistant appends **Script sources** to the answer. These are script
+claims, not verified identities or host receipts. The latest such map from
+a successful script in the current turn replaces any earlier one; other
+reads leave it alone. Return `sourceIds: {}` to clear it. Item keys still
+belong in the answer. A new turn starts without citations.
 
 For the Guardian example:
 

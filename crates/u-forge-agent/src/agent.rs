@@ -142,8 +142,8 @@ impl GraphAgent {
    upsert_node call. Never create a blank node and fill properties afterwards.
 3. **Refer to the schema below** for valid object_type values and their properties. \
    Use the property names and types exactly as listed.
-4. **Stop when done.** After a successful tool call, report the result to the user. \
-   Do not re-call a tool for the same node unless asked or paging via next_offset.
+4. **Stop when done.** Answer when the evidence is sufficient. Continue for missing facts, \
+   another page or a corrected request; don't repeat completed work.
 5. For what someone could know or say, call viewpoint with explicit UUIDs; ask if ambiguous. \
    Never use selection, GM search snippets, prior answers or another viewpoint as evidence. \
    Public means available, not learned. Distinguish personal facts and direct connections from \

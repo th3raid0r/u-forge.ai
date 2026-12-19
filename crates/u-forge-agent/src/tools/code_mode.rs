@@ -45,6 +45,8 @@ const NAMES: [&str; 8] = [
 ];
 
 pub(super) const DESCRIPTION: &str = "Async JavaScript function body in code; no imports or IO. Await calls sequentially. \
+For multi-step questions resolve names AND fetch, page, join and filter facts in this script. Do not stop at IDs. \
+For citations return {facts, sourceIds:{name:hit.id}}. The app adds the IDs automatically; answer with facts and item keys only. \
 Discover inside run_js: return help() to list, help('relationship') to search, help('graph.related') for a signature and runnable example. \
 Discover saved macros with help('macro'); await macro(name, params) returns a composable JS value. \
 Await graph.* for JS values (exact names, node facts, edges, active object_schema and edge_schema via graph.read); tools.* returns text. \
