@@ -43,7 +43,9 @@ with no credentials, query or fragment. A bare origin selects `/v1`; `/v0`,
 `/api/v1` and `/api/v0` are also accepted. Check [data sharing](../docs/manual-routing-policy.md#local-models-only)
 before connecting: the selected server receives requests even in local-only
 mode. Use `LEMONADE_API_KEY` for inference and `LEMONADE_ADMIN_API_KEY` for
-management. On split-key servers the [pin](../packaging/lemonade-embeddable.sha256)
+management. [External management changes](../crates/u-forge-core/src/lemonade/management.rs)
+require **both keys**, confirmation for that action and a successful admin
+probe of `/config`. On split-key servers the [pin](../packaging/lemonade-embeddable.sha256)
 requires admin authorization to load with `llamacpp_args`, even generated
 batch parameters. Don't rely on empty admin keys bypassing authentication.
 

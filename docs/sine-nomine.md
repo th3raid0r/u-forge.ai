@@ -6,7 +6,8 @@ from a playtest package.
 
 ## Tell one person
 
-In this [separate example](ui-driver.md#viewpoint), Mara is a miller. Her `role` is public; her `secrets` are private:
+In this [separate example](ui-driver.md#viewpoint), Mara is a miller.
+Her `role` is public; her `secrets` are private:
 
 ```json
 [
@@ -28,9 +29,10 @@ relationship looks like this (names stand in for UUIDs):
 }
 ```
 
-Select Mara. Open **Viewpoint**, choose the recipient Ivo, then click **Why?**. The tip is highlighted, Mara's occupation
-is background, and the latch, destination and password are unavailable. The
-GM can still inspect everything. Correcting the note doesn't rewrite the tip.
+Select Mara. Open **Viewpoint**, choose the recipient Ivo, then click **Why?**
+The tip is highlighted. Mara's occupation is background. The latch, destination
+and password are unavailable to Ivo. The GM can still inspect everything.
+Correcting the note doesn't rewrite the tip.
 One key stores one account; use separate Events for significant retellings.
 See [visibility and disclosure](../.rulesdir/schema-system.mdc#viewpoint).
 

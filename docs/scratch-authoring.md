@@ -149,6 +149,11 @@ changes. Optional `--config PATH` selects retrieval settings, not the world
 or vector width. Use downloaded compatible models. Queries never repair
 indexes; physical counts don't prove [compatibility](embedding-attestation.md).
 
+HQ is off by default. In a flat config set `[embedding].high_quality_embedding`
+to `true` and `[embedding.high_quality].llamacpp_device` to `"gpu"`. Use a
+profile that permits the GPU and a server reporting at least two embedding
+slots. MCP's external connection can't attest CPU HQ.
+
 - `backfill_embeddings` reconciles one lane, `standard` before `hq`. A changed
   verified model requires an atomic rebuild. Retry interrupted work with the
   same call. HQ requires complete standard coverage.

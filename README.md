@@ -9,6 +9,9 @@ an actor could know, or search your notes. Your world lives in SQLite.
 
 ## Run on Linux
 
+**[Back up an existing world](docs/graph-checkpoint.md) before running
+another build.** Startup can upgrade the database before the window opens.
+
 Download the x86_64 [AppImage](COMPAT.md) and its `.sha256` file from
 [Releases](https://github.com/th3raid0r/u-forge.ai/releases/latest). In a
 directory containing just that release, verify before running:
@@ -21,8 +24,6 @@ sha256sum --check u-forge-*-x86_64.AppImage.sha256 &&
 
 This is alpha software. The instructions below describe the checkout; a
 released build may differ. [Build from source](BUILD.md) for these features.
-**[Back up an existing world](docs/graph-checkpoint.md) before opening it
-with another build.** Opening can upgrade the database.
 
 ## Start a world
 
@@ -30,9 +31,10 @@ with another build.** Opening can upgrade the database.
    This opens [Eel Gate](defaults/example_data/eel-gate/) with 16 items and
    31 relationships. Choose **Start without initial data** for just the
    [Sine Nomine rules](docs/sine-nomine.md), or [supply your own](.rulesdir/schema-system.mdc).
-2. To reproduce the screenshot, select **Siv** in World. Open **Relationships**
-   in Details, then **Viewpoint → Use selected actor** on the canvas. The
-   diamond on the line to Eel Gate ties it to one objective: *Exempt bread boats*.
+2. Select **Siv** in World. Open **Relationships** in Details, then choose
+   **Viewpoint → Use selected actor** on the canvas. Zoom in to see the
+   diamond on the line to Eel Gate. It marks a link to one of Siv’s
+   objectives: *Exempt bread boats*.
 3. Try **Words** search for *Witness*. Two assets share the name. Follow each
    `current_recording` to a recording event, then `involves` to its operator.
    [Custody and authorship can differ](docs/sine-nomine.md#keep-a-history-another-gm-can-read).
@@ -42,9 +44,9 @@ inspectable, including [the source of a shared clue](docs/sine-nomine.md#tell-on
 
 ## Optional Assistant
 
-[Lemonade](https://github.com/lemonade-sdk/lemonade)
-models add semantic search, reranking and Assistant chat. Tool-capable chat
-can also change facts. Review [model settings and data sharing](docs/manual-routing-policy.md)
+Open **File → Backend Settings** to choose [Lemonade](https://github.com/lemonade-sdk/lemonade)
+models for semantic search, reranking and chat. A tool-capable Assistant can
+also change facts. Review [model settings and data sharing](docs/manual-routing-policy.md)
 before using an external service or enabling remote chat. Even a local server
 can forward history and tool results to a remote provider.
 
@@ -60,7 +62,7 @@ images aren't fetched.
   Nomine v1 campaign from a package-backed scratch world, including secrets.
 - [Ontology releases](docs/ontology-packages.md): share rules without facts.
 - [Offline checkpoint](docs/graph-checkpoint.md): recover a committed graph
-  or rehearse an upgrade. Chat history needs a separate backup.
+  or rehearse an upgrade. Back up chat and portraits separately.
 
 ## Development
 

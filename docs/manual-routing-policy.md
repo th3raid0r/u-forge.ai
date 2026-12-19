@@ -42,7 +42,12 @@ turn off **Local models only**, select an explicit Remote chat pin and Save.
 Messages, history, system instructions and tool results can leave the machine.
 Re-enabling local-only cancels active remote chat and disables the retained
 pin. It can't recall sent content. Select Auto or a local model to resume.
-Auto and non-chat operations remain local.
+Auto and non-chat operations select local models on the configured server.
+
+Local-only isn't network isolation. The [service clients](../crates/u-forge-core/src/lemonade/client.rs)
+bypass proxies and refuse redirects. Fresh [managed roots](../crates/u-forge-core/src/lemonade/embedded.rs)
+disable telemetry and usage logging. Existing logging choices are preserved.
+An external operator controls its own logging and forwarding.
 
 Discovery isn't consent. Under [admission](fabric-admission.md), recheck the
 exact local registration, permitted recipe, operation, download and bound

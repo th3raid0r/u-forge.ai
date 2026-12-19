@@ -61,8 +61,10 @@ FTS and vector rowids. Neither rebuilds indexes nor certifies model compatibilit
 Only `restore` runs the migrating graph opener. Discard incomplete output and
 retry at a new path. There is no automatic cutover or power-loss guarantee.
 
-Back up `chat_history.db` with its journals and `workspace-ui.json` separately
-with writers stopped. They have no shared snapshot with the graph. **Don't
+With writers stopped, separately back up `chat_history.db` and its journals,
+`workspace-ui.json` and [portraits](../crates/u-forge/src/avatar.rs) in
+`<db_path>/workspace-avatars/<ObjectId>.png`. Restore these only with the
+matching world. They have no shared snapshot with the graph. **Don't
 pair newer chat history with a rolled-back graph:** Retry bindings are in chat,
 but receipts for later commits are missing. Also retain any scratch package
 lineage and workspace marker separately. Drafts, source files, profiles,

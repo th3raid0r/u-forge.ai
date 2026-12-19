@@ -19,7 +19,9 @@ sudo apt-get install --yes \
 
 ## Build and run
 
-From the checkout root:
+[Checkpoint existing worlds](docs/graph-checkpoint.md) before launching
+a new build. The desktop opens and can migrate its configured graph before
+showing the window. From the checkout root:
 
 ```bash
 make build
@@ -45,7 +47,7 @@ make clippy
 make test
 ```
 
-`make check` includes selected examples, benches and workspace Clippy;
+`make check` includes the inference benchmark example, benches and workspace Clippy;
 `make clippy` denies warnings. `make test` is the full local suite. It requires
 x86_64 GNU/Linux and a cached or downloadable pinned runtime. The runner owns
 one private Lemonade process tree and stops it afterward. Don't substitute
@@ -60,7 +62,9 @@ and [PR gates](.rulesdir/development-workflow.mdc).
 Use `TEST_THREADS=8` to bound independent tests, `TEST_THREADS=1` for unsplit
 serial execution, `V=1` for full output. `make test TEST_FILTER=whispercpp`
 selects one literal substring, including speech preparation. `make help`
-lists focused checks. Start with the [UI driver](docs/ui-driver.md) for layout,
+lists focused checks. Generate the API reference with
+`cargo doc --locked --workspace --no-deps`; run the examples and compile
+checks with `cargo test --locked --workspace --doc`. Start with the [UI driver](docs/ui-driver.md) for layout,
 [checkpoint drill](docs/graph-checkpoint.md) for storage changes and
 [benchmark protocol](docs/inference-fabric.md) for contention measurements.
 

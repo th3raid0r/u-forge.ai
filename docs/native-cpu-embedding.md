@@ -45,6 +45,12 @@ as authority. Don't expose the connection or a general queue.
 
 ## Optional standard lane
 
+In the active profile's `models.load_params` entry for
+`ggml-org/embeddinggemma-300M-GGUF`, **remove the shipped `batch_size = 2048`**.
+The [pilot](../crates/u-forge-core/src/lemonade/cpu_chat/standard.rs) rejects
+any explicit batch size or `llamacpp_args`. Keep `ctx_size` and `ubatch_size`
+at 2048 or omit them. Then edit the corresponding embedding sections:
+
 ```toml
 [embedding]
 native_cpu_standard_model = "ggml-org/embeddinggemma-300M-GGUF"
