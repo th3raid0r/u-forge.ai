@@ -6,7 +6,7 @@ from a playtest package.
 
 ## Tell one person
 
-Mara is a miller. Her `role` is public; her `secrets` are private:
+In this [separate example](ui-driver.md#viewpoint), Mara is a miller. Her `role` is public; her `secrets` are private:
 
 ```json
 [
@@ -28,11 +28,13 @@ relationship looks like this (names stand in for UUIDs):
 }
 ```
 
-Pin Ivo and turn on **Viewpoint**. The tip is highlighted, Mara's occupation
+Select Mara. Open **Viewpoint**, choose the recipient Ivo, then click **Why?**. The tip is highlighted, Mara's occupation
 is background, and the latch, destination and password are unavailable. The
 GM can still inspect everything. Correcting the note doesn't rewrite the tip.
 One key stores one account; use separate Events for significant retellings.
 See [visibility and disclosure](../.rulesdir/schema-system.mdc#viewpoint).
+
+![Ivo’s Viewpoint highlights Mara’s exact tip in gold but marks the source secret as private to another actor](../assets/images/viewpoint.png)
 
 A clue can justify an easier knowledge check. Missing evidence doesn't prove
 ignorance or prevent a lucky roll. Record what the table decides.
