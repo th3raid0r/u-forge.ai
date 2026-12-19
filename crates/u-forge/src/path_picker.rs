@@ -33,6 +33,23 @@ impl BrowseRequest {
         cx: &mut Context<T>,
         owner: fn(&T) -> &Self,
     ) {
+        self.choose(mode, cx, owner, move |_, result, cx| {
+            if let Ok(Some(path)) = result {
+                field.update(cx, |field, cx| {
+                    field.set_content(&path.to_string_lossy(), cx);
+                });
+            }
+        });
+    }
+
+    /// Preserve native paths and distinguish a cancelled prompt from a failed one.
+    pub(crate) fn choose<T: 'static>(
+        &mut self,
+        mode: PickerMode,
+        cx: &mut Context<T>,
+        owner: fn(&T) -> &Self,
+        complete: impl FnOnce(&mut T, Result<Option<PathBuf>, ()>, &mut Context<T>) + 'static,
+    ) {
         self.invalidate();
         let generation = self.generation;
         let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
@@ -42,17 +59,13 @@ impl BrowseRequest {
             prompt: None,
         });
         self.task = Some(cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(paths))) = rx.await else {
-                return;
-            };
-            let Some(path) = paths.into_iter().next() else {
-                return;
+            let result = match rx.await {
+                Ok(Ok(paths)) => Ok(paths.and_then(|paths| paths.into_iter().next())),
+                _ => Err(()),
             };
             this.update(cx, |form, cx| {
                 if owner(form).generation == generation {
-                    field.update(cx, |field, cx| {
-                        field.set_content(&path.to_string_lossy(), cx);
-                    });
+                    complete(form, result, cx);
                 }
             })
             .ok();
