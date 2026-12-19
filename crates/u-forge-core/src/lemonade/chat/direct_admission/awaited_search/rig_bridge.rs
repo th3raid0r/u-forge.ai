@@ -200,10 +200,7 @@ impl StagedNativeSearch {
         drop(rx);
         prepare_body(&mut body, self.model(), true)?;
         let messages = body["messages"].as_array().expect("prepared messages");
-        if history.last().is_none_or(|prompt| prompt["role"] != "user")
-            || messages.last() != history.last()
-            || !matches_fitted_history(messages, &history)
-        {
+        if !matches_fitted_history(messages, &history) {
             return Err(rejected("uncorrelated initial native search history"));
         }
         let route = self.route;
@@ -364,15 +361,63 @@ fn prepare_body(body: &mut Value, model: &str, first: bool) -> InferenceResult<(
 }
 
 fn matches_fitted_history(messages: &[Value], history: &[Value]) -> bool {
-    // Rig can independently refit the system preamble and trim the oldest
-    // conversation messages on either turn, but it cannot rewrite history.
-    history.ends_with(messages)
-        || messages.split_first().is_some_and(|(system, rest)| {
-            system["role"] == "system"
-                && system["content"].is_string()
-                && system.as_object().is_some_and(|fields| fields.len() == 2)
-                && history.ends_with(rest)
-        })
+    use crate::lemonade::chat::{HISTORY_OMISSION_NOTICE, disposable_history_text};
+
+    // Bind the prompt on both calls, outside the set of removable turns.
+    let (Some((prompt, source)), Some((last, prior))) =
+        (history.split_last(), messages.split_last())
+    else {
+        return false;
+    };
+    if prompt["role"] != "user" || last != prompt {
+        return false;
+    }
+    if prior == source {
+        return true;
+    }
+    let Some((system, mut retained)) = prior.split_first() else {
+        return false;
+    };
+    let Some(preamble) = system["content"].as_str() else {
+        return false;
+    };
+    if system["role"] != "system" || !system.as_object().is_some_and(|fields| fields.len() == 2) {
+        return false;
+    }
+    if retained == source {
+        return true;
+    }
+    if !preamble.ends_with(HISTORY_OMISSION_NOTICE) {
+        return false;
+    }
+
+    // Replay the fitter's oldest-eligible-first order. The length difference
+    // fixes the stopping point even if two turns have identical content.
+    let Some(mut missing) = source.len().checked_sub(retained.len()) else {
+        return false;
+    };
+    for turn in source.chunk_by(|_, next| next["role"] != "user") {
+        if missing > 0
+            && turn[0]["role"] == "user"
+            && turn.iter().all(|message| {
+                matches!(message["role"].as_str(), Some("user" | "assistant"))
+                    && message.as_object().is_some_and(|fields| fields.len() == 2)
+                    && message["content"]
+                        .as_str()
+                        .is_some_and(disposable_history_text)
+            })
+        {
+            let Some(left) = missing.checked_sub(turn.len()) else {
+                return false;
+            };
+            missing = left;
+        } else if let Some(rest) = retained.strip_prefix(turn) {
+            retained = rest;
+        } else {
+            return false;
+        }
+    }
+    missing == 0 && retained.is_empty()
 }
 
 fn check_continuation(
@@ -475,7 +520,7 @@ pub struct NativeSearchRun {
 
 impl NativeSearchRun {
     /// `history` is the normalized original conversation, with the user prompt
-    /// and without Rig's fitted preamble. Each turn can fit its own suffix.
+    /// and without Rig's fitted preamble. Each call can refit independently.
     pub async fn first(&self, body: Value, history: Vec<Value>) -> InferenceResult<NativeTurn> {
         let (reply, result) = oneshot::channel();
         self.tx

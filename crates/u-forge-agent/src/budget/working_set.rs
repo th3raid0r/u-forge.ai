@@ -105,23 +105,7 @@ fn user_turn(message: &Message) -> bool {
 /// tool calls, receipts, or mixed content. Preserve explicit references and
 /// decisions even when they occur outside the newest turn.
 fn archived_text(message: &Message) -> bool {
-    let disposable = |text: &str| {
-        !text
-            .split(|ch: char| !ch.is_ascii_hexdigit() && ch != '-')
-            .any(|word| word.len() >= 32 && u_forge_core::ObjectId::parse_str(word).is_ok())
-            && !text.to_lowercase().split_whitespace().any(|word| {
-                matches!(
-                    word.trim_matches(|c: char| !c.is_alphabetic()),
-                    "decision"
-                        | "decided"
-                        | "agreed"
-                        | "approved"
-                        | "committed"
-                        | "error"
-                        | "failed"
-                )
-            })
-    };
+    use u_forge_core::lemonade::chat::disposable_history_text as disposable;
     match message {
         Message::User { content } => content
             .iter()

@@ -236,7 +236,7 @@ async fn cold_then_warm(
             "recipe":profile.recipe, "checkpoint":profile.checkpoint
         });
         let resident = json!({
-            "status":"ok", "version":"2026.50.10", "all_models_loaded":[{
+            "status":"ok", "version":"2026.51.5", "all_models_loaded":[{
                 "model_name":profile.model_id, "recipe":profile.recipe, "type":"llm",
                 "device":profile.device, "checkpoint":profile.checkpoint,
                 "status":"ready", "loaded":true, "backend_alive":true, "backend_health":"ready",

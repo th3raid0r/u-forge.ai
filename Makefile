@@ -90,6 +90,7 @@ help:
 	@printf '%s\n' '  make test       Test in parallel with one pinned embedded Lemonade server'
 	@printf '%s\n' '  make test TEST_FILTER=substring  Focus owned tests and speech preparation'
 	@printf '%s\n' '  make test-flm-preparation        Check speech fixtures offline'
+	@printf '%s\n' '  make test-benches  Smoke-test layout and inference lifecycle without a model'
 	@printf '%s\n' '  make test-canvas  Test graph view and desktop canvas offline'
 	@printf '%s\n' '  make test-ci    Test in parallel without provisioning or Lemonade tests'
 	@printf '%s\n' '  make test-js-worker lint-js-worker  Verify isolated JavaScript offline'
@@ -171,6 +172,11 @@ check:
 	$(call run_silent,u-forge-graph-view benchmark check,$(CARGO) check -p u-forge-graph-view --benches)
 	$(call run_silent,workspace clippy check,$(CARGO) clippy $(CARGO_CLIPPY_FLAGS))
 
+.PHONY: test-benches
+test-benches: export UFORGE_SKIP_EMBEDDED_LEMONADE := 1
+test-benches:
+	$(call run_silent,benchmark smoke tests,$(CARGO) test --locked -p u-forge-core -p u-forge-graph-view --bench inference_lifecycle --bench layout)
+
 test: override export UFORGE_SPEECH_TEST_FILTER := $(if $(filter command line,$(origin TEST_FILTER)),$(value TEST_FILTER))
 test:
 	$(call run_silent,workspace test build,env -u UFORGE_SKIP_EMBEDDED_LEMONADE -u UFORGE_LEMOND_PATH UFORGE_REQUIRE_EMBEDDED_LEMONADE=1 $(CARGO) test --workspace --no-run)
@@ -208,6 +214,9 @@ test-ci:
 test-backend-settings test-native-cpu-turn-seam test-isolated-retirement: TEST_THREADS ?= 1
 .PHONY: test-backend-settings
 test-backend-settings:
+ifndef TEST_FILTER
+	$(call run_tests,portable cache,$(CI_OFFLINE_ENV) $(CARGO) test --offline --locked -p u-forge-core --lib -- lemonade::embedded::tests::owned_restart lemonade::embedded::tests::private_root_seeds --test-threads=$(TEST_THREADS))
+endif
 	$(call run_tests,backend settings,$(CI_OFFLINE_ENV) $(CARGO) test --offline --locked -p u-forge --lib -- $(if $(TEST_FILTER),$(TEST_FILTER),settings_view:: setup_panel:: startup_tests:: app_view::lemonade::provisioning:: app_view::cpu_routing::tests::opted_profile) --test-threads=$(TEST_THREADS))
 
 .PHONY: test-flm-preparation

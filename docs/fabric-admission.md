@@ -42,7 +42,7 @@ first response; role, ID and keepalive alone don't. Management needs a named
 job terminal, not 100%, EOF or chat's marker. Losing the progress observer
 doesn't cancel a durable job. Keep the guard until the decoder exposes raw
 bytes, strict fields, a hard size limit and unfinished input at clean EOF.
-Keep direct JSON for [flat sampling extensions](https://github.com/lemonade-sdk/lemonade/blob/v2026.50.10/docs/api/openai.md#post-v1chatcompletions)
+Keep direct JSON for [flat sampling extensions](https://github.com/lemonade-sdk/lemonade/blob/v2026.51.5/docs/api/openai.md#post-v1chatcompletions)
 until the SDK preserves keyless authorization, timeout and no-retry behavior
 without custom mapping. Rig's adapter also needs backpressure, cancellation
 and independent transport settlement.
@@ -56,14 +56,14 @@ load and recheck health before chat proceeds. An acknowledgement isn't evidence
 of effective options. Lemonade owns same-registration replacement. A policy
 handoff alone doesn't unload anything. A cold HQ load needs known spare
 embedding capacity; don't speculate about eviction. A pinned occupant counts.
-[FLM has one slot per type](https://github.com/lemonade-sdk/lemonade/blob/v2026.50.10/src/cpp/server/router.cpp#L1226-L1241)
+[FLM has one slot per type](https://github.com/lemonade-sdk/lemonade/blob/v2026.51.5/src/cpp/server/router.cpp#L1226-L1241)
 even with a higher server limit. Reconcile a resident HQ model in its own slot.
 
 Apply [local or remote consent](manual-routing-policy.md#local-models-only)
 before content leaves the client, including continuations and singleton retries.
 Keep request, health and release names distinct:
 
-- Keep the selected ID on the wire. For a bare name [check](https://github.com/lemonade-sdk/lemonade/blob/v2026.50.10/src/cpp/include/lemon/canonical_id.h#L13-L29) `user.`, `extra.`,
+- Keep the selected ID on the wire. For a bare name [check](https://github.com/lemonade-sdk/lemonade/blob/v2026.51.5/src/cpp/include/lemon/canonical_id.h#L13-L29) `user.`, `extra.`,
   then `builtin.`; only a 404 advances. Require import evidence for `extra.`.
   Real registrations precede aliases. Only after excluding direct winners can
   a verified alias chain establish a downloaded target with matching recipe
@@ -75,7 +75,7 @@ Keep request, health and release names distinct:
 - Health uses the public name. A direct load echoes the request; an alias
   load or refusal can name the target cache key (`user.X`, `extra.X`, or
   bare `X` for a built-in). Reject aliases to shadowed built-ins: resolving
-  the [rewritten bare key](https://github.com/lemonade-sdk/lemonade/blob/v2026.50.10/src/cpp/server/model_manager.cpp#L767-L770)
+  the [rewritten bare key](https://github.com/lemonade-sdk/lemonade/blob/v2026.51.5/src/cpp/server/model_manager.cpp#L767-L770)
   can select a different model. Release a built-in by
   `builtin.X`. Never accept a changed name on prefix or weight similarity.
 - A complete, correlated refusal before execution (missing/unsupported model,

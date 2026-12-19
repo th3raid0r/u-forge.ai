@@ -672,6 +672,7 @@ mod tests {
 
     #[test]
     fn embedding_slots_respect_downloads_device_flags_preferences_and_quality() {
+        let hq_id = crate::ai::embeddings::QwenProfile::DEFAULT.model;
         let catalog = catalog_with(
             vec![
                 not_downloaded("missing", "flm", &["embeddings"]),
@@ -679,7 +680,7 @@ mod tests {
                 model("other-gpu", "llamacpp", &["embeddings"]),
                 model("preferred-flm", "flm", &["embeddings"]),
                 model("preferred-gpu", "llamacpp", &["embeddings"]),
-                model("Qwen3-Embedding-4B-GGUF", "llamacpp", &["embeddings"]),
+                model(hq_id, "llamacpp", &["embeddings"]),
             ],
             vec![
                 installed_backend("flm", "npu", &["amd_npu"]),
@@ -704,7 +705,7 @@ mod tests {
         let mut devices = default_embedding_cfg();
         let npu = ("preferred-flm".to_owned(), QualityTier::Standard);
         let gpu = ("preferred-gpu".to_owned(), QualityTier::Standard);
-        let hq = ("Qwen3-Embedding-4B-GGUF".to_owned(), QualityTier::High);
+        let hq = (hq_id.to_owned(), QualityTier::High);
         assert_eq!(selected(&devices), [npu, gpu.clone(), hq.clone()]);
         devices.standard.npu_enabled = false;
         assert_eq!(selected(&devices), [gpu, hq.clone()]);
@@ -808,10 +809,11 @@ mod tests {
 
     #[test]
     fn test_select_reranker_picks_preference_first() {
+        let preferred = crate::config::factory::RERANKER;
         let catalog = catalog_with(
             vec![
                 model("other-reranker", "llamacpp", &["reranking"]),
-                model("bge-reranker-v2-m3-GGUF", "llamacpp", &["reranking"]),
+                model(preferred, "llamacpp", &["reranking"]),
             ],
             vec![installed_backend("llamacpp", "rocm", &["amd_igpu"])],
         );
@@ -820,7 +822,7 @@ mod tests {
         let selector = ModelSelector::new(&catalog, &cfg, &emb);
 
         let result = selector.select_reranker(LlamaCppDevice::Gpu).unwrap();
-        assert_eq!(result.model_id, "bge-reranker-v2-m3-GGUF");
+        assert_eq!(result.model_id, preferred);
         assert_eq!(result.quality_tier, QualityTier::NotApplicable);
     }
 

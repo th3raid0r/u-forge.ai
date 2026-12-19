@@ -472,33 +472,7 @@ fn response_body(configured: bool, method: &str, path: &str) -> String {
     }
     if path.contains("/models") {
         let models = if configured {
-            vec![
-                model(
-                    "ggml-org/embeddinggemma-300M-GGUF",
-                    "llamacpp",
-                    &["embeddings"],
-                    "ggml-org/embeddinggemma-300M-GGUF:Q8_0",
-                ),
-                model(
-                    "bge-reranker-v2-m3-GGUF",
-                    "llamacpp",
-                    &["reranking"],
-                    "bge-reranker-v2-m3-GGUF",
-                ),
-                model(
-                    "Gemma-4-E4B-it-GGUF",
-                    "llamacpp",
-                    &["chat", "tool-calling"],
-                    "Gemma-4-E4B-it-GGUF",
-                ),
-                serde_json::json!({
-                    "id": "Qwen3-Embedding-4B-GGUF",
-                    "checkpoint": "Qwen/Qwen3-Embedding-4B-GGUF:Qwen3-Embedding-4B-Q8_0.gguf",
-                    "recipe": "llamacpp",
-                    "labels": ["embeddings"],
-                    "downloaded": false
-                }),
-            ]
+            configured_models()
         } else {
             Vec::new()
         };
@@ -557,6 +531,36 @@ fn response_body(configured: bool, method: &str, path: &str) -> String {
         .to_string();
     }
     serde_json::json!({}).to_string()
+}
+
+pub(crate) fn configured_models() -> Vec<serde_json::Value> {
+    vec![
+        model(
+            "ggml-org/embeddinggemma-300M-GGUF",
+            "llamacpp",
+            &["embeddings"],
+            "ggml-org/embeddinggemma-300M-GGUF:Q8_0",
+        ),
+        model(
+            "bge-reranker-v2-m3-GGUF",
+            "llamacpp",
+            &["reranking"],
+            "bge-reranker-v2-m3-GGUF",
+        ),
+        model(
+            "Gemma-4-E4B-it-GGUF",
+            "llamacpp",
+            &["chat", "tool-calling"],
+            "Gemma-4-E4B-it-GGUF",
+        ),
+        serde_json::json!({
+            "id": "Qwen3-Embedding-4B-GGUF",
+            "checkpoint": "Qwen/Qwen3-Embedding-4B-GGUF:Qwen3-Embedding-4B-Q8_0.gguf",
+            "recipe": "llamacpp",
+            "labels": ["embeddings"],
+            "downloaded": false
+        }),
+    ]
 }
 
 fn model(id: &str, recipe: &str, labels: &[&str], checkpoint: &str) -> serde_json::Value {
