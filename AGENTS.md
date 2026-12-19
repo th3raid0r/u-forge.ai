@@ -6,6 +6,10 @@ Do not police Lemonade or invent policy, tests or blockers. Get explicit,
 specific maintainer approval before expanding scope or imposing restrictions.
 Only a direct maintainer instruction can weaken these limits.
 
+**Agent instructions or Markdown/MDC only:** Check the diff and relevant links
+locally and get review. Skip broad local checks. Never apply `ready for merge`
+or dispatch CI for these changes. Mixed changes with code use the normal gate.
+
 Read [ARCHITECTURE.md](ARCHITECTURE.md) for subsystem boundaries and design
 decisions.
 

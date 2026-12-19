@@ -24,6 +24,10 @@ workers do not manage a queue.
 
 ## Verification by stage
 
+- **Agent instructions or Markdown/MDC only:** Use only relevant local checks
+  such as inspecting the diff and validating links. Skip broad local checks,
+  never apply `ready for merge` or dispatch CI, and still get independent
+  review. Mixed changes with code follow the normal stages and CI gate.
 - **Implementation:** Run focused [Make checks](../BUILD.md#verification)
   for the affected behavior. For inference-sensitive changes, include targeted
   [live proof](testing-debugging.mdc#live-test-rules) with the owned fixture
@@ -32,7 +36,7 @@ workers do not manage a queue.
 - **Independent review:** Inspect the source and evidence without routinely
   rerunning checks. After corrections, verify the affected behavior at the new
   head and have the changes reviewed again.
-- **Final PR:** [Hosted CI](#hosted-ci-gate) owns the broad checks once.
+- **CI-eligible final PR:** [Hosted CI](#hosted-ci-gate) owns the broad checks once.
 - **Before release:** Run unfiltered `make test` with the owned runtime on
   the integrated `main` release candidate. Record the revision and results
   with the release evidence. Keep release-specific, [pin](../BUILD.md#lemonade-pin-review)
@@ -50,8 +54,8 @@ workers do not manage a queue.
 ## Hosted CI gate
 
 [.github/workflows/ci.yml](../.github/workflows/ci.yml) ignores changes limited
-to `.md` and `.mdc` files. For other changes (including `.rules`), only the
-first application of `ready for merge` is eligible. The gate checks label
+to the root `.rules` file and any `.md` or `.mdc` files. For other changes,
+only the first application of `ready for merge` is eligible. The gate checks label
 history and verifies that the PR is still open, non-draft, labeled, and on the
 same head and base before starting build work. Pushes, relabels, and manual
 reruns do not start another build. A failed or stale run is not evidence for
