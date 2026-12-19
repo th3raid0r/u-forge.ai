@@ -248,7 +248,7 @@ pub struct AppView {
     import_cancellation: Option<CancellationToken>,
     import_task: Option<gpui::Task<()>>,
     projection_task: Option<(CancellationToken, gpui::Task<()>)>,
-    keyword_status: Option<&'static str>,
+    keyword_status: Option<KeywordStatus>,
     failed_editor_save: Option<EditorSaveResult>,
     import_generation: u64,
     // ── Path picker modal ─────────────────────────────────────────────────────
@@ -287,6 +287,25 @@ pub struct AppView {
     /// per frame to compute `avg_ms`. Fixed array avoids any per-frame
     /// allocation from the prior `VecDeque`.
     pub(crate) frame_times_us: FrameTimeRing,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KeywordStatus {
+    Current,
+    Indexing,
+    Retry,
+}
+
+impl KeywordStatus {
+    // A previous save can finish indexing after a later save failed.
+    // Only the editor's result should report what was saved.
+    fn notice(self) -> Option<&'static str> {
+        match self {
+            Self::Current => None,
+            Self::Indexing => Some("Indexing keywords…"),
+            Self::Retry => Some("Keyword indexing pending — retry on Save or reopen"),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1489,7 +1508,7 @@ impl AppView {
 
         let mut graph_changes = view.state.graph.subscribe_changes();
         if view.state.graph.search_pending().unwrap_or(true) {
-            view.keyword_status = Some("Keyword indexing pending — retry on Save or reopen");
+            view.keyword_status = Some(KeywordStatus::Retry);
         }
         view._graph_change_task = Some(cx.spawn(async move |this, cx| {
             loop {
@@ -2017,10 +2036,10 @@ impl AppView {
                         view._world_setup_subs.clear();
                         view.state.data_status = Some(match stats {
                             Ok(Some(stats)) => format!(
-                                "World created: {} items, {} relationships",
+                                "World created\nImported {} items and {} relationships.",
                                 stats.objects_created, stats.relationships_created
                             ),
-                            Ok(None) => "World created with an empty schema-backed graph".to_string(),
+                            Ok(None) => "Empty world created".to_string(),
                             Err(error) if starter => format!("World created; search indexing failed: {error:#}."),
                             Err(error) => format!("Definitions applied; data import failed: {error:#}. Retry via File → Import Data."),
                         });
@@ -2219,7 +2238,7 @@ impl AppView {
         }
         match self.state.graph.refresh_search_after_save() {
             Ok(Some(ids)) => {
-                self.keyword_status = Some("Saved · keyword search current");
+                self.keyword_status = Some(KeywordStatus::Current);
                 self.state.embedding_plan.enqueue_rechunks(ids);
                 self.run_embedding_plan(true, cx);
                 return;
@@ -2227,7 +2246,7 @@ impl AppView {
             Ok(None) => {}
             Err(error) => tracing::warn!(%error, "Retrying keyword indexing after commit"),
         }
-        self.keyword_status = Some("Saved · keyword indexing pending");
+        self.keyword_status = Some(KeywordStatus::Indexing);
         let graph = self.state.graph.clone();
         let token = CancellationToken::new();
         let worker = token.clone();
@@ -2241,14 +2260,13 @@ impl AppView {
                 .await;
             this.update(cx, |view, cx| {
                 if matches!(result, Ok(false)) {
-                    view.keyword_status = Some("Saved · keyword search current");
+                    view.keyword_status = Some(KeywordStatus::Current);
                     view.run_embedding_plan(true, cx);
                 } else {
                     if let Err(error) = result {
                         tracing::warn!(%error, "Keyword indexing remains pending");
                     }
-                    view.keyword_status =
-                        Some("Saved · keyword indexing pending — retry on Save or reopen");
+                    view.keyword_status = Some(KeywordStatus::Retry);
                 }
                 cx.notify();
             })

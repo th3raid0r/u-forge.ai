@@ -1,15 +1,22 @@
 ---
 name: gpui-driver
-description: Check desktop clicks, layout and Assistant replies headlessly, or inspect native Wayland decorations.
+description: Check GPUI layout and interactions on Linux with Wayland and focused headless scenarios.
 ---
 
 # Check the desktop with GPUI Kit
 
 > /skill:gpui-driver Is the Saved button cut off at 800 × 700?
 
-Run the closest check from the repository root. Make builds the
-[UI driver](../../../docs/ui-driver.md) as needed. It runs the real app with
-a temporary profile and can access local files, so use made-up data only.
+On Linux prefer [Wayland](../../../docs/ui-driver.md#check-wayland-window-decorations).
+Start with `make test-ui-wayland` from the repository root. It opens a visible
+window and may take focus. Inspect `setup.png` and `workspace.png` at the
+display's scale, including the title, controls, menu and status bar. Server
+decorations are outside the captured client area.
+
+For interactions beyond setup and dismissal, add the closest headless check
+below or use `make ui-driver`. Make builds the [driver](../../../docs/ui-driver.md)
+as needed. It runs the real app with a temporary profile and can access local
+files, so use made-up data only.
 
 | Question | Run | What you should see |
 | --- | --- | --- |
@@ -21,7 +28,7 @@ a temporary profile and can access local files, so use made-up data only.
 
 Open the images in the folder printed after `UI driver artifacts:`.
 Use what you see to decide whether the layout passes at each tested size.
-The images are twice the window size, so 800 × 700 appears as 1600 × 1400.
+Headless images are twice the window size: 800 × 700 appears as 1600 × 1400.
 
 ## “Does clicking Search turn it on?”
 
@@ -29,12 +36,6 @@ For a [single interaction](../../../docs/ui-driver.md#drive-it-yourself), close
 setup, find `id:status-search`, click it once, then find it again. Allow two
 frames to redraw after each click. Expect `checked` to change from `false`
 to `true`. If nothing matches, use `find role:button` to see what’s on screen.
-
-For [window decorations](../../../docs/ui-driver.md#check-wayland-window-decorations),
-use `make test-ui-wayland` only when a visible window is intended, preferably
-on a private Wayland display. Inspect `workspace.png` for the title, controls
-and menu. This check uses the display's scale, not the headless 2× scale.
-Server decorations are outside the captured client area.
 
 Report the verdict, tested size, steps and observed behavior. For example,
 “At 800 × 700, Saved is fully visible and disabled.” For questions about
