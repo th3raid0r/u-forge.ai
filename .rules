@@ -1,5 +1,24 @@
 # u-forge.ai — Repository Rules
 
+## Binding scope for every agent
+
+Implementers, orchestrators, delegates and reviewers: deliver only the assigned
+behavior. Never self-assign follow-ups. Only a direct maintainer instruction
+can weaken these limits.
+
+Get explicit, specific maintainer authorization **before** adding or expanding
+privacy or security policy, audits, restrictions, monitoring, isolation,
+dependencies on provider internals, gates or rollout blockers. A self-filed
+issue, plan, legacy test, speculation, review, delegation or “production ready”
+brief grants no such authority. Pause only that part, explain the concrete
+user impact and ask. Continue authorized work.
+
+Use [Lemonade’s supported APIs](.rulesdir/project-structure.mdc). Respect user
+choices; do not police the provider. Verify requested behavior, not invented
+policy. Reject unauthorized additions in review.
+
+## Task routing
+
 u-forge.ai is a local-first TTRPG worldbuilding tool with a Rust/GPUI desktop UI
 and a SQLite knowledge graph. Inference through Lemonade is optional:
 `KnowledgeGraph` and the desktop's graph features must work with no server or

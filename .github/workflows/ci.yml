@@ -6,6 +6,7 @@ on:
     paths-ignore:
       - '**/*.md'
       - '**/*.mdc'
+      - '.rules'
 
 permissions:
   contents: read
