@@ -22,6 +22,21 @@ pub(super) struct Lens {
     pub(super) reasons: gpui::ScrollHandle,
 }
 
+#[cfg(feature = "ui-driver")]
+impl crate::GraphOnlyDriver {
+    /// Read the published lens, not just the pending request.
+    pub fn viewpoint_state(
+        view: &crate::AppView,
+        cx: &gpui::App,
+    ) -> (Option<ObjectId>, Option<ObjectId>) {
+        let canvas = view.graph_canvas.read(cx);
+        (
+            canvas.selection.read(cx).selected_node_id,
+            canvas.lens.view.as_ref().map(|lens| lens.id),
+        )
+    }
+}
+
 fn actor(node: &u_forge_graph_view::NodeView) -> bool {
     node.object_type.eq_ignore_ascii_case("actor")
         || node.object_type.eq_ignore_ascii_case("character")

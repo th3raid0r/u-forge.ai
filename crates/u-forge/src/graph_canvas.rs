@@ -42,7 +42,7 @@ pub(crate) struct GraphCanvas {
     /// Identity of the node being dragged, if any.
     dragging_node: Option<ObjectId>,
     /// GPUI counts clicks across the entire canvas, not per painted node.
-    first_click: Option<ObjectId>,
+    first_click: Option<(ObjectId, Point<Pixels>)>,
     moved_node: bool,
     last_mouse: Point<Pixels>,
     /// Canvas bounds in window coordinates, updated each paint frame.
@@ -109,20 +109,21 @@ impl GraphCanvas {
 
     fn finish_gesture(&mut self, release: Option<&MouseUpEvent>, cx: &mut Context<Self>) {
         self.panning = false;
-        let first_click = self.first_click.take();
         let Some(node_id) = self.dragging_node.take() else {
+            self.first_click = None;
             return;
         };
         if !self.moved_node {
-            if let Some(event) = release {
-                match event.click_count {
-                    1 => self.first_click = Some(node_id),
-                    2 if first_click == Some(node_id) => self.pin_actor(node_id, cx),
-                    _ => {}
+            match release.map(|event| event.click_count) {
+                Some(1) => {}
+                Some(2) if self.first_click.take().is_some_and(|(id, _)| id == node_id) => {
+                    self.pin_actor(node_id, cx);
                 }
+                _ => self.first_click = None,
             }
             return;
         }
+        self.first_click = None;
         let position = {
             let snapshot = self.snapshot.read();
             snapshot
@@ -238,10 +239,19 @@ impl Render for GraphCanvas {
                     this.last_mouse = event.position;
 
                     let (canvas_size, origin) = this.canvas_metrics();
-                    // Convert window-space position to canvas-local.
+                    // Opening Details after the first press can move the canvas
+                    // center between clicks. Hit-test both in the same frame of
+                    // reference without changing the camera or using selection.
+                    let center = this.canvas_bounds.get().center();
+                    let mut position = event.position;
+                    if event.click_count == 2
+                        && let Some((_, previous_center)) = this.first_click
+                    {
+                        position += center - previous_center;
+                    }
                     let screen_pos = Vec2::new(
-                        f32::from(event.position.x) - origin.x,
-                        f32::from(event.position.y) - origin.y,
+                        f32::from(position.x) - origin.x,
+                        f32::from(position.y) - origin.y,
                     );
                     let Ok(viewport) = this.viewport(canvas_size) else {
                         return;
@@ -262,6 +272,9 @@ impl Render for GraphCanvas {
                         });
                         this.dragging_node = Some(node_id);
                         this.moved_node = false;
+                        if event.click_count == 1 {
+                            this.first_click = Some((node_id, center));
+                        }
                     } else {
                         this.suppress_pan = true;
                         this.selection.update(cx, |sel, cx| sel.clear(cx));

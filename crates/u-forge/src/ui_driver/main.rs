@@ -211,6 +211,10 @@ fn drive(scenario: Option<&str>) -> Result<()> {
                     && words.next().is_none()
             }) {
             json!({"ok":false,"error":"screenshot needs a simple .png filename"})
+        } else if scenario == Some("--viewpoint") && line == "viewpoint-state" {
+            let (selected, viewpoint) =
+                cx.update(|cx| GraphOnlyDriver::viewpoint_state(view.read(cx), cx));
+            json!({"ok":true,"selected":selected,"viewpoint":viewpoint})
         } else if scenario == Some("--viewpoint") && line == "unlink-tip" {
             cx.update(|cx| GraphOnlyDriver::unlink_tip(view.read(cx)))?;
             cx.run_until_parked();
