@@ -1,5 +1,6 @@
 //! Ordinary GraphAgent through Rig's real HTTP, hooks and tools. No CPU pilot.
 mod backfill;
+mod cassette;
 mod remote;
 mod viewpoint;
 use super::*;
