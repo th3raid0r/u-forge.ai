@@ -431,6 +431,18 @@ mod tests {
         fs::write(&config_path, &profile).unwrap();
         let config = AppConfig::load(&config_path).unwrap();
         let chat = CpuChat::launch(&config, token.clone()).await.unwrap();
+        let snapshot = chat.inner.launcher.data_root().parent().unwrap();
+        // An installed Lemonade can otherwise mask a missing private package.
+        let resources = snapshot.join("runtime/resources");
+        for name in ["defaults.json", "backend_versions.json"] {
+            let metadata = fs::symlink_metadata(resources.join(name)).unwrap();
+            assert!(metadata.is_file());
+            assert_eq!(metadata.permissions().mode() & 0o777, 0o400);
+        }
+        assert_eq!(
+            fs::read(resources.join("server_models.json")).unwrap(),
+            b"{}"
+        );
         let mut status = chat.changes().unwrap();
         assert_eq!(
             status.borrow().effective().unwrap().mode,
