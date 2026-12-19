@@ -622,8 +622,10 @@ mod tests {
             vec![chat],
             vec![installed_backend("llamacpp", "vulkan", &["gpu"])],
         );
-        let mut config = ModelConfig::default();
-        config.default_gpu_runtime = GpuRuntimePreference::Vulkan;
+        let mut config = ModelConfig {
+            default_gpu_runtime: GpuRuntimePreference::Vulkan,
+            ..Default::default()
+        };
         config.load_params.insert(
             "chat".into(),
             ModelLoadParams {

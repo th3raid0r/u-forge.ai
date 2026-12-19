@@ -1213,7 +1213,7 @@ mod tests {
 
         apply_rerank_scores(&mut results, &scores).unwrap();
         let mut expected = vec![first, second];
-        expected.sort_by(|left, right| left.0.cmp(&right.0));
+        expected.sort_by_key(|row| row.0);
         assert_eq!(
             results
                 .iter()

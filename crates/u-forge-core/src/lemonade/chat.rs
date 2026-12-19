@@ -1321,9 +1321,11 @@ mod tests {
 
     #[tokio::test]
     async fn stream_enforces_first_semantic_token_and_idle_timeouts() {
-        let mut timeouts = LemonadeTimeouts::default();
-        timeouts.first_token = std::time::Duration::from_millis(40);
-        timeouts.stream_idle = std::time::Duration::from_millis(40);
+        let timeouts = LemonadeTimeouts {
+            first_token: std::time::Duration::from_millis(40),
+            stream_idle: std::time::Duration::from_millis(40),
+            ..Default::default()
+        };
         let (provider, server) = mock_stream_provider(
             vec![
                 (std::time::Duration::from_millis(10), b": keepalive\n\n"),

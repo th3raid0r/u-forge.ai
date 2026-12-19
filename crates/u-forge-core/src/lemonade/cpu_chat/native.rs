@@ -346,6 +346,31 @@ fn snapshot_inputs(
     Ok((root, router, data, checkpoint))
 }
 
+pub(super) fn copy_verified(
+    source: &Path,
+    target: &Path,
+    hash: &str,
+    executable: bool,
+) -> Result<()> {
+    // Verify the independent private copy, never the mutable source path.
+    ensure!(
+        source.is_file(),
+        "Missing cached input {}",
+        source.display()
+    );
+    fs::copy(source, target).with_context(|| format!("Could not snapshot {}", source.display()))?;
+    fs::set_permissions(
+        target,
+        fs::Permissions::from_mode(if executable { 0o500 } else { 0o400 }),
+    )?;
+    ensure!(
+        digest_file(target)? == hash,
+        "Unexpected checksum for cached input {}",
+        source.display()
+    );
+    Ok(())
+}
+
 #[cfg(test)]
 #[path = "standard_live.rs"]
 mod standard_live;
@@ -582,29 +607,4 @@ mod tests {
         assert!(!Path::new(&format!("/proc/{router}")).exists());
         assert!(!Path::new(&format!("/proc/{pid}")).exists());
     }
-}
-
-pub(super) fn copy_verified(
-    source: &Path,
-    target: &Path,
-    hash: &str,
-    executable: bool,
-) -> Result<()> {
-    // Verify the independent private copy, never the mutable source path.
-    ensure!(
-        source.is_file(),
-        "Missing cached input {}",
-        source.display()
-    );
-    fs::copy(source, target).with_context(|| format!("Could not snapshot {}", source.display()))?;
-    fs::set_permissions(
-        target,
-        fs::Permissions::from_mode(if executable { 0o500 } else { 0o400 }),
-    )?;
-    ensure!(
-        digest_file(target)? == hash,
-        "Unexpected checksum for cached input {}",
-        source.display()
-    );
-    Ok(())
 }

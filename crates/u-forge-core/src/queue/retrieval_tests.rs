@@ -2128,8 +2128,8 @@ async fn verified_alias_correlates_explicit_and_automatic_loads_without_changing
         "message":"All loaded models are pinned", "param":"model", "requested_model":"user.Ranker",
         "type":"slots_pinned_error", "code":"slots_pinned_error"
     }});
+    let submit = || rank.submit_rerank("term", vec!["doc".into()], None);
     let resolve = async |models: Value| {
-        let job = rank.submit_rerank("term", vec!["doc".into()], None);
         service
             .next("GET /v1/health")
             .await
@@ -2137,10 +2137,10 @@ async fn verified_alias_correlates_explicit_and_automatic_loads_without_changing
             .await;
         service.alias("rank", "Ranker", "llamacpp", "weights");
         service.registration("user.Ranker", "Ranker", "huggingface");
-        job
     };
 
-    let explicit = resolve(json!([])).await;
+    let explicit = submit();
+    resolve(json!([])).await;
     let load = service.next("POST /v1/load").await;
     assert_eq!(load.body["model_name"], "rank");
     load.reply_status("409 Conflict", denied.clone()).await;
@@ -2149,7 +2149,8 @@ async fn verified_alias_correlates_explicit_and_automatic_loads_without_changing
         Err(InferenceError::CapabilityUnavailable { .. })
     ));
 
-    let automatic = resolve(json!([])).await;
+    let automatic = submit();
+    resolve(json!([])).await;
     service
         .next("POST /v1/load")
         .await
@@ -2164,7 +2165,8 @@ async fn verified_alias_correlates_explicit_and_automatic_loads_without_changing
     ));
 
     // Reuse the same public health row, not a second cold load.
-    let warm = resolve(json!([{
+    let warm = submit();
+    resolve(json!([{
         "model_name":"Ranker", "recipe":"llamacpp", "checkpoint":"weights", "device":"gpu",
         "recipe_options":{"ctx_size":2048,"llamacpp_backend":"vulkan",
             "llamacpp_args":"--threads 6 --ubatch-size 8 --batch-size 128"}

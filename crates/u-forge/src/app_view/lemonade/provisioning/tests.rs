@@ -603,8 +603,10 @@ fn retrieval_desktop(
     config.embedding.high_quality.llamacpp_device = LlamaCppDevice::Disabled;
     config.chat.rerank = false;
     let path = dir.join("u-forge.toml");
-    let mut baseline = AppConfig::default();
-    baseline.source_path = Some(path.clone());
+    let baseline = AppConfig {
+        source_path: Some(path.clone()),
+        ..Default::default()
+    };
     baseline.persist_settings(&config).unwrap();
     let config = AppConfig::load(&path).unwrap();
     let graph = Arc::new(KnowledgeGraph::with_storage_config(&config.storage).unwrap());
@@ -2158,8 +2160,7 @@ async fn setup_rejects_requested_hq_without_an_embedding_lane() {
         f.lock.clone(),
     )
     .await
-    .err()
-    .expect("an explicit HQ request without an eligible lane should fail");
+    .expect_err("an explicit HQ request without an eligible lane should fail");
 
     assert!(
         error
@@ -2194,7 +2195,7 @@ async fn assert_invalid_hq_request(
     )
     .await;
 
-    let error = result.err().expect("invalid HQ request was accepted");
+    let error = result.expect_err("invalid HQ request was accepted");
     assert!(error.to_string().contains(expected), "{error:#}");
 
     assert!(f.paths().is_empty());
