@@ -1,6 +1,7 @@
 //! Normalize by source, then adapt compiled failures to world diagnostics.
 use super::{ObjectTypeSchema, PropertySchema, PropertyType, Selected};
 use jsonschema::{Validator, error::ValidationErrorKind as Failure};
+use serde::Deserialize;
 use serde_json::{Map, Number, Value};
 use std::collections::HashMap;
 use std::fmt;
@@ -260,7 +261,7 @@ pub(super) fn diagnostics(
                     PropertyIssue::InvalidEnum {
                         key,
                         value: text.into(),
-                        allowed: serde_json::from_value(options.clone()).unwrap(),
+                        allowed: Vec::deserialize(options.as_ref()).unwrap(),
                     },
                 )
             }
@@ -639,6 +640,23 @@ mod tests {
                 "property 'rows[5]': expected object, got null",
             ]
         );
+    }
+
+    #[test]
+    fn strict_patterns_preserve_rust_anchors_and_unicode_scripts() {
+        let schema = ObjectTypeSchema::new("record".into(), String::new()).with_property(
+            "code".into(),
+            PropertySchema::string("code")
+                .with_validation(ValidationRule::new().with_pattern(r"\A\p{Greek}+\z".into())),
+        );
+        for (text, valid) in [("Ω", true), ("aΩ", false), ("Ω\n", false)] {
+            let result = normalize_object_properties(
+                &schema,
+                json!({"code":text}).as_object().unwrap(),
+                NormalizationPolicy::STRICT,
+            );
+            assert_eq!(result.errors.is_empty(), valid, "{text:?}");
+        }
     }
 
     #[test]

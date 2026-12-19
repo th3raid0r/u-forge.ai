@@ -63,7 +63,8 @@ macro_rules! schema_accessors {
 
         fn $validator_fn() -> &'static jsonschema::Validator {
             static VALIDATOR: LazyLock<jsonschema::Validator> = LazyLock::new(|| {
-                jsonschema::validator_for($schema_fn())
+                jsonschema::draft202012::options()
+                    .build($schema_fn())
                     .expect(concat!(stringify!($args), " validator compiles"))
             });
             &VALIDATOR
