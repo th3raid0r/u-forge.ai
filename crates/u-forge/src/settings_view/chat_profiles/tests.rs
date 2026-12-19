@@ -132,7 +132,11 @@ fn open_config(
     cx: &mut TestAppContext,
     connection: Arc<u_forge_core::lemonade::LemonadeConnection>,
     config: AppConfig,
-) -> (Entity<AppView>, Entity<SettingsView>, &mut VisualTestContext) {
+) -> (
+    Entity<AppView>,
+    Entity<SettingsView>,
+    &mut VisualTestContext,
+) {
     let timeline = StartupTimeline::default();
     let prepared = crate::startup::prepare_app(&config, &timeline).unwrap();
     let runtime = tokio::runtime::Builder::new_multi_thread()

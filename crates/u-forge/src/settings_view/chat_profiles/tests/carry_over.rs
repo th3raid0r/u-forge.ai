@@ -1,7 +1,7 @@
 use super::*;
 use serde_json::json;
 use std::{fs, path::Path, process::Command};
-use u_forge_core::config::UserPaths;
+use u_forge_core::{config::UserPaths, lemonade::LemonadeOwnership};
 
 // The unmodified defaults/config/u-forge.toml from v0.1.1 (31acc767).
 fn seed_released_profile(root: &Path) {
@@ -42,6 +42,7 @@ fn desktop_profile_restart(cx: &mut TestAppContext) {
                         std::thread::current().name().unwrap(),
                         "--nocapture",
                     ])
+                    .current_dir(root)
                     .env_clear()
                     .env("HOME", root)
                     .env("XDG_CONFIG_HOME", root.join("config"))
@@ -59,8 +60,12 @@ fn desktop_profile_restart(cx: &mut TestAppContext) {
     };
     let released = std::env::var("UFORGE_FIXTURE_RELEASED").unwrap() == "true";
     let defaults = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../defaults");
-    let config = AppConfig::load_user(&defaults).unwrap();
     let paths = UserPaths::discover().unwrap();
+    let root = std::env::current_dir().unwrap();
+    assert_eq!(paths.config_dir, root.join("config/u-forge"));
+    assert_eq!(paths.data_dir, root.join("data/u-forge"));
+    assert_eq!(paths.cache_dir, root.join("cache/u-forge"));
+    let config = AppConfig::load_user(&defaults).unwrap();
     assert_eq!(config.storage.db_path, paths.db_dir);
     assert!(paths.cache_dir.join("lemonade").is_dir());
     assert!(
@@ -93,23 +98,45 @@ fn desktop_profile_restart(cx: &mut TestAppContext) {
     if phase != "missing" {
         models.push("Picked-GGUF");
     }
-    let rows: Vec<_> = models.into_iter().map(|id| json!({
-        "id": id, "checkpoint": id, "downloaded": true, "labels": ["chat"], "recipe": "llamacpp"
-    })).collect();
+    // Both embedding lanes and reranking are cached too: on first launch the
+    // GPU hardware profile enables HQ and would otherwise request its weights.
+    let mut rows = crate::startup_tests::configured_models();
+    rows.retain(|row| row["id"] != "Gemma-4-E4B-it-GGUF");
+    for row in &mut rows {
+        row["downloaded"] = json!(true);
+    }
+    rows.extend(models.into_iter().map(|id| {
+        json!({"id": id, "checkpoint": id, "downloaded": true,
+                   "labels": ["chat"], "recipe": "llamacpp"})
+    }));
     server.respond("/v1/models", Some(json!({"data":rows})));
     let turns = server.hold_turns();
     cx.update(UiTheme::init);
-    let (app, settings, cx) = open_config(cx, server.management_connection(), config);
+    server.respond(
+        "/internal/config",
+        Some(json!({"max_loaded_models": if released { 3 } else { 2 }})),
+    );
+    let connection = server.connection_with_ownership(LemonadeOwnership::Embedded);
+    let (app, settings, cx) = open_config(cx, connection, config);
     let (panel, rt) = app.read_with(cx, |a, _| (a.chat_panel.clone(), a.state.tokio_rt.clone()));
-    let dispatch = |cx: &mut VisualTestContext, expected: &str| {
-        let task = panel.update(cx, |p, cx| p.send_cpu_test_message("Hello", cx));
-        let turn = turns
-            .recv_timeout(std::time::Duration::from_secs(3))
-            .unwrap();
-        turn.reply.send(done(expected)).unwrap();
-        rt.block_on(task).unwrap();
+    let dispatch = |cx: &mut VisualTestContext, expected: &'static str| {
+        // Managed sends first queue for discovery. Join before GPUI polls
+        // the observer for the asynchronously created run.
+        let _observer = app.update(cx, |_, cx| {
+            cx.observe(&panel, move |_, panel, cx| {
+                if let Some(task) = panel.read(cx).test_completion() {
+                    let turn = turns
+                        .recv_timeout(std::time::Duration::from_secs(3))
+                        .unwrap();
+                    turn.reply.send(done(expected)).unwrap();
+                    rt.block_on(task).unwrap();
+                    assert_eq!(turn.request["model"], expected);
+                }
+            })
+        });
+        panel.update(cx, |p, cx| p.queue_startup_turn(cx));
         cx.run_until_parked();
-        assert_eq!(turn.request["model"], expected);
+        assert_eq!(server.request_count("/v1/chat/completions"), 1);
         assert_eq!(server.loaded_options()["model_name"], expected);
     };
     match phase.as_str() {
@@ -138,5 +165,7 @@ fn desktop_profile_restart(cx: &mut TestAppContext) {
         }
         _ => unreachable!(),
     }
-    assert!(server.pulls().is_empty());
+    assert!(server.request_count("/internal/config") > 0);
+    assert_eq!(server.request_count("/internal/set"), 0);
+    assert_eq!(server.pulls(), Vec::<String>::new());
 }
