@@ -80,41 +80,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn panel_positions_and_sizes_are_canonical() {
-        assert_eq!(PanelId::World.position(), DockPosition::Left);
-        assert_eq!(PanelId::Search.position(), DockPosition::Left);
-        assert_eq!(PanelId::Assistant.position(), DockPosition::Right);
-        assert_eq!(PanelId::Details.position(), DockPosition::Bottom);
-
-        let details = PanelDescriptor::for_panel(PanelId::Details);
-        assert_eq!(details.default_size, 320.0);
-        assert_eq!(details.min_size, 200.0);
-    }
-
-    #[test]
-    fn stable_panel_ids_round_trip_through_json() {
-        for id in [
-            PanelId::World,
-            PanelId::Search,
-            PanelId::Assistant,
-            PanelId::Details,
-        ] {
-            let json = serde_json::to_string(&id).unwrap();
-            assert_eq!(serde_json::from_str::<PanelId>(&json).unwrap(), id);
-        }
+    fn existing_workspace_panel_ids_remain_readable() {
+        let panels: Vec<PanelId> =
+            serde_json::from_str(r#"["world","search","assistant","details"]"#).unwrap();
         assert_eq!(
-            serde_json::to_string(&PanelId::Assistant).unwrap(),
-            "\"assistant\""
-        );
-    }
-
-    #[test]
-    fn world_canvas_exposes_connections_and_settings_views() {
-        assert_eq!(WorldCanvasViewId::Connections.title(), "Connections");
-        assert_eq!(WorldCanvasViewId::Settings.title(), "Settings");
-        assert_eq!(
-            WorldCanvasViewId::BackendSettings.title(),
-            "Backend Settings"
+            panels,
+            [
+                PanelId::World,
+                PanelId::Search,
+                PanelId::Assistant,
+                PanelId::Details
+            ]
         );
     }
 }

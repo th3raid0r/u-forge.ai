@@ -507,7 +507,7 @@ fn oath_id_picker_and_atomic_rejected_replacement_keep_draft(cx: &mut TestAppCon
     let (panel, cx) = open_panel(graph.clone(), oath, cx);
     click_control(cx, "Choose Bell by ID (binds)");
     let title = format!("Bell · Bell [{bell}]");
-    assert_eq!(candidates(cx), [title.clone()]);
+    assert_eq!(candidates(cx), std::slice::from_ref(&title));
     click_control(cx, &title);
     panel.update(cx, |panel, cx| {
         assert_eq!(panel.save_active_tab(cx).saved_ids, [oath]);

@@ -145,10 +145,11 @@ fn unkeyed_stats_are_visible_before_whole_list_publication(cx: &mut TestAppConte
     let (panel, cx) = open_panel(graph.clone(), id, cx);
     show_properties(&panel, cx, 3600.);
     for entry in stats.as_array().unwrap() {
+        let expected = entry.to_string();
         assert!(cx.update(|window, _| {
             texts(window)
                 .iter()
-                .any(|t| t.visible() && t.text() == entry.to_string())
+                .any(|t| t.visible() && t.text() == expected)
         }));
     }
     let visible = || {

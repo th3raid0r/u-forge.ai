@@ -1,10 +1,7 @@
 use serde_json::json;
 
 use super::*;
-use crate::{
-    KnowledgeGraph,
-    lemonade::{InstalledBackend, LoadedModel},
-};
+use crate::lemonade::{InstalledBackend, LoadedModel};
 
 fn fixture(devices: Value) -> LemonadeServerCatalog {
     let raw = json!({ "devices": devices });
@@ -488,12 +485,10 @@ fn missing_or_stale_external_inventory_does_not_use_client_hardware() {
 }
 
 #[test]
-fn no_inference_catalog_does_not_gate_graph_open() {
+fn empty_catalog_reports_missing_model() {
     let catalog = LemonadeServerCatalog::default();
     assert_eq!(
         embed(&catalog, "cpu").reasons,
         [Ineligibility::ModelNotListed]
     );
-    let dir = tempfile::tempdir().unwrap();
-    assert!(KnowledgeGraph::new(dir.path()).is_ok());
 }

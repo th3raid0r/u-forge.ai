@@ -124,15 +124,3 @@ fn preedit_enter_does_not_submit_or_replace_marked_text(cx: &mut TestAppContext)
     assert!(submits.try_recv().is_ok());
     assert!(submits.try_recv().is_err());
 }
-
-#[gpui::test]
-fn editable_text_field_window_launches_paints_and_closes(cx: &mut TestAppContext) {
-    cx.update(UiTheme::init);
-    let (_field, cx) = cx.add_window_view(|window, cx| {
-        window.on_window_should_close(cx, |_window, _cx| true);
-        TextFieldView::new(false, "Search", cx)
-    });
-    cx.update(|window, _cx| window.refresh());
-    cx.run_until_parked();
-    assert!(cx.simulate_close());
-}

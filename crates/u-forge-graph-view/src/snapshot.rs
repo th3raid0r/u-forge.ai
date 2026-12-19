@@ -516,14 +516,6 @@ mod tests {
     }
 
     #[test]
-    fn build_snapshot_empty_graph() {
-        let (_dir, graph) = test_graph();
-        let snap = build_snapshot(&graph).unwrap();
-        assert!(snap.nodes.is_empty());
-        assert!(snap.edges.is_empty());
-    }
-
-    #[test]
     fn build_snapshot_with_nodes_and_edges() {
         let (_dir, graph) = test_graph();
 
@@ -541,10 +533,9 @@ mod tests {
         assert_eq!(snap.nodes.len(), 2);
         assert_eq!(snap.edges.len(), 1);
 
-        // Edge indices should be valid
         let edge = &snap.edges[0];
-        assert!(edge.source_idx < snap.nodes.len());
-        assert!(edge.target_idx < snap.nodes.len());
+        assert_eq!(snap.nodes[edge.source_idx].id, id_a);
+        assert_eq!(snap.nodes[edge.target_idx].id, id_b);
 
         // Nodes should have non-zero positions (layout ran)
         let a_pos = snap.nodes[edge.source_idx].position;
@@ -566,55 +557,21 @@ mod tests {
             .connect_objects(id_a, id_b, EdgeType::new("knows"))
             .unwrap();
 
-        // First build assigns layout-computed positions.
-        let snap1 = build_snapshot(&graph).unwrap();
-        let pos_a = snap1.nodes.iter().find(|n| n.id == id_a).unwrap().position;
-        let pos_b = snap1.nodes.iter().find(|n| n.id == id_b).unwrap().position;
-
-        // Save those positions — simulates a user who has arranged the graph.
+        let (a, b) = (Vec2::new(75.0, 25.0), Vec2::new(-75.0, -25.0));
         graph
-            .save_layout(&[(id_a, pos_a.x, pos_a.y), (id_b, pos_b.x, pos_b.y)])
+            .save_layout(&[(id_a, a.x, a.y), (id_b, b.x, b.y)])
             .unwrap();
-
-        // Second build must skip layout and use the saved positions exactly.
-        let snap2 = build_snapshot(&graph).unwrap();
-        let p2_a = snap2.nodes.iter().find(|n| n.id == id_a).unwrap().position;
-        let p2_b = snap2.nodes.iter().find(|n| n.id == id_b).unwrap().position;
-
-        assert_eq!(
-            p2_a, pos_a,
-            "saved position for Alice must be restored exactly"
-        );
-        assert_eq!(
-            p2_b, pos_b,
-            "saved position for Bob must be restored exactly"
-        );
-    }
-
-    #[test]
-    fn viewport_culling() {
-        let (_dir, graph) = test_graph();
-
-        for i in 0..10 {
-            ObjectBuilder::character(format!("Node{i}"))
-                .add_to_graph(&graph)
-                .unwrap();
-        }
-
         let snap = build_snapshot(&graph).unwrap();
-        assert_eq!(snap.nodes.len(), 10);
-
-        // Query the full bounding box — should return all nodes
-        let all = snap.nodes_in_viewport(Vec2::splat(-10000.0), Vec2::splat(10000.0));
-        assert_eq!(all.len(), 10);
-
-        // Query a tiny box at the origin — should return fewer
-        let near_origin = snap.nodes_in_viewport(Vec2::splat(-1.0), Vec2::splat(1.0));
-        assert!(near_origin.len() <= 10);
+        assert_eq!(snap.nodes[snap.id_to_idx[&id_a]].position, a);
+        assert_eq!(snap.nodes[snap.id_to_idx[&id_b]].position, b);
+        assert_eq!(
+            snap.nodes_in_viewport(a - Vec2::ONE, a + Vec2::ONE),
+            [snap.id_to_idx[&id_a]]
+        );
     }
 
     #[test]
-    fn incremental_snapshot_add_node_reuses_rtree() {
+    fn incremental_add_preserves_positions_and_updates_visible_nodes_and_legend() {
         let (_dir, graph) = test_graph();
 
         let id_a = ObjectBuilder::character("Alice".to_string())
@@ -640,6 +597,8 @@ mod tests {
         // Incremental rebuild must include all three nodes.
         let snap2 = build_snapshot_incremental(&graph, &snap1).unwrap();
         assert_eq!(snap2.nodes.len(), 3);
+        assert_eq!(snap2.legend_types, snap1.legend_types);
+        assert_eq!(snap2.type_counts["character"], 3);
         assert!(snap2.id_to_idx.contains_key(&id_a));
         assert!(snap2.id_to_idx.contains_key(&id_b));
         assert!(snap2.id_to_idx.contains_key(&id_c));
@@ -709,50 +668,6 @@ mod tests {
         assert_eq!(updated.legend_types, ["location"]);
         assert_eq!(updated.type_counts, HashMap::from([("location".into(), 1)]));
         assert_eq!(updated.nodes[0].position, Vec2::new(11.0, 22.0));
-    }
-
-    #[test]
-    fn incremental_snapshot_legend_unchanged_when_types_unchanged() {
-        let (_dir, graph) = test_graph();
-
-        let id_a = ObjectBuilder::character("Alice".to_string())
-            .add_to_graph(&graph)
-            .unwrap();
-        let id_b = ObjectBuilder::character("Bob".to_string())
-            .add_to_graph(&graph)
-            .unwrap();
-
-        let snap1 = build_snapshot(&graph).unwrap();
-        let pos_a = snap1.nodes.iter().find(|n| n.id == id_a).unwrap().position;
-        let pos_b = snap1.nodes.iter().find(|n| n.id == id_b).unwrap().position;
-        graph
-            .save_layout(&[(id_a, pos_a.x, pos_a.y), (id_b, pos_b.x, pos_b.y)])
-            .unwrap();
-
-        // Add another character — same type, no new type in legend.
-        let id_c = ObjectBuilder::character("Carol".to_string())
-            .add_to_graph(&graph)
-            .unwrap();
-        // Carol needs a saved position so all_saved stays true on next build.
-        // (We give her Alice's position; spatial index handles them as distinct entries.)
-        graph
-            .save_layout(&[
-                (id_a, pos_a.x, pos_a.y),
-                (id_b, pos_b.x, pos_b.y),
-                (id_c, 10.0, 10.0),
-            ])
-            .unwrap();
-
-        let snap2 = build_snapshot_incremental(&graph, &snap1).unwrap();
-
-        // Legend must still contain exactly the same type(s).
-        assert_eq!(
-            snap1.legend_types, snap2.legend_types,
-            "legend must be identical when no type change"
-        );
-        // But count for that type should have increased.
-        let char_type = snap1.legend_types[0].as_str();
-        assert_eq!(snap2.type_counts[char_type], 3);
     }
 
     #[test]

@@ -779,6 +779,7 @@ mod tests {
                 entries: vec![("Bryn".into(), ObjectId::new_v4())],
             },
         ];
+        assert_eq!(NodePanel::flatten_rows(&groups, &HashSet::new()).len(), 4);
         let collapsed = HashSet::from(["NPC".to_string()]);
         let rows = NodePanel::flatten_rows(&groups, &collapsed);
         assert_eq!(rows.len(), 3);
@@ -788,39 +789,6 @@ mod tests {
         assert!(matches!(rows[1], WorldRow::Item { ref name, .. } if name == "Alderaan"));
         assert!(
             matches!(rows[2], WorldRow::Group { ref type_name, collapsed: true, .. } if type_name == "NPC")
-        );
-    }
-
-    #[test]
-    fn initially_expanded_groups_include_every_item_row() {
-        let groups = vec![
-            TypeGroup {
-                type_name: "Location".into(),
-                entries: vec![
-                    ("Alderaan".into(), ObjectId::new_v4()),
-                    ("Bespin".into(), ObjectId::new_v4()),
-                ],
-            },
-            TypeGroup {
-                type_name: "NPC".into(),
-                entries: vec![("Bryn".into(), ObjectId::new_v4())],
-            },
-        ];
-
-        let rows = NodePanel::flatten_rows(&groups, &HashSet::new());
-
-        assert_eq!(rows.len(), 5);
-        assert_eq!(
-            rows.iter()
-                .filter(|row| matches!(row, WorldRow::Group { .. }))
-                .count(),
-            2
-        );
-        assert_eq!(
-            rows.iter()
-                .filter(|row| matches!(row, WorldRow::Item { .. }))
-                .count(),
-            3
         );
     }
 }

@@ -1812,46 +1812,6 @@ async fn selected_embedding_keeps_explicit_engine_args_separate_from_request_bat
 }
 
 #[tokio::test]
-async fn downloaded_queue_embedding_delivers_the_request_after_the_probe() {
-    use crate::lemonade::{CatalogModel, LemonadeServerCatalog};
-    use crate::test_helpers::{exercise_embedding_queue, queue_embedding_model};
-
-    let _guard = SHARED_OWNER_TEST.lock().await;
-    let service = Service::new().await;
-    let catalog = LemonadeServerCatalog {
-        models: vec![CatalogModel {
-            id: "standard".into(),
-            recipe: "llamacpp".into(),
-            checkpoint: "weights".into(),
-            labels: ["embeddings".into()].into(),
-            downloaded: true,
-            ..Default::default()
-        }],
-        ..Default::default()
-    };
-    let selected = queue_embedding_model(&catalog).unwrap();
-    let serve = async {
-        for (input, value) in [
-            ("dimension probe", 1.0),
-            ("The foundation stood for a thousand years", 2.0),
-        ] {
-            let load = service.next("POST /v1/load").await;
-            assert_eq!(load.body["model_name"], "standard");
-            load.selected_load(&service, "standard", "standard", "llamacpp", "weights")
-                .await;
-            let request = service.next("POST /v1/embeddings").await;
-            assert_eq!(request.body, json!({"model":"standard", "input":[input]}));
-            request.vector("standard", value).await;
-        }
-    };
-    let (vector, ()) = tokio::join!(
-        exercise_embedding_queue(service.connection(), &selected),
-        serve
-    );
-    assert_eq!(vector, vec![2.0]);
-}
-
-#[tokio::test]
 async fn factory_load_and_probe_keep_one_grant_across_connections() {
     let _guard = SHARED_OWNER_TEST.lock().await;
     let service = Service::new().await;
@@ -2168,8 +2128,8 @@ async fn verified_alias_correlates_explicit_and_automatic_loads_without_changing
         "message":"All loaded models are pinned", "param":"model", "requested_model":"user.Ranker",
         "type":"slots_pinned_error", "code":"slots_pinned_error"
     }});
+    let submit = || rank.submit_rerank("term", vec!["doc".into()], None);
     let resolve = async |models: Value| {
-        let job = rank.submit_rerank("term", vec!["doc".into()], None);
         service
             .next("GET /v1/health")
             .await
@@ -2177,10 +2137,10 @@ async fn verified_alias_correlates_explicit_and_automatic_loads_without_changing
             .await;
         service.alias("rank", "Ranker", "llamacpp", "weights");
         service.registration("user.Ranker", "Ranker", "huggingface");
-        job
     };
 
-    let explicit = resolve(json!([])).await;
+    let explicit = submit();
+    resolve(json!([])).await;
     let load = service.next("POST /v1/load").await;
     assert_eq!(load.body["model_name"], "rank");
     load.reply_status("409 Conflict", denied.clone()).await;
@@ -2189,7 +2149,8 @@ async fn verified_alias_correlates_explicit_and_automatic_loads_without_changing
         Err(InferenceError::CapabilityUnavailable { .. })
     ));
 
-    let automatic = resolve(json!([])).await;
+    let automatic = submit();
+    resolve(json!([])).await;
     service
         .next("POST /v1/load")
         .await
@@ -2204,7 +2165,8 @@ async fn verified_alias_correlates_explicit_and_automatic_loads_without_changing
     ));
 
     // Reuse the same public health row, not a second cold load.
-    let warm = resolve(json!([{
+    let warm = submit();
+    resolve(json!([{
         "model_name":"Ranker", "recipe":"llamacpp", "checkpoint":"weights", "device":"gpu",
         "recipe_options":{"ctx_size":2048,"llamacpp_backend":"vulkan",
             "llamacpp_args":"--threads 6 --ubatch-size 8 --batch-size 128"}

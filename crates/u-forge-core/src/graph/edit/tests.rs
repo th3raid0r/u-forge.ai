@@ -254,7 +254,10 @@ fn create_with_assigned_id_and_self_loop_publishes_once_then_noop_is_silent() ->
     );
     assert_eq!(receipt.affected_ids, HashSet::from([id]));
     assert_eq!(receipt.committed.edges().len(), 1);
-    assert_eq!(graph.get_relationships(id)?, [loopback.clone()]);
+    assert_eq!(
+        graph.get_relationships(id)?,
+        std::slice::from_ref(&loopback)
+    );
     for event in receipt.changes {
         assert_eq!(events.try_recv()?, event);
     }
@@ -503,7 +506,7 @@ fn touched_edge_revisions_include_payload_and_absence_but_not_unrelated_edits() 
     assert!(
         matches!(commit(&graph, &edit), Err(EditError::EdgeChanged(key)) if key == (&old).into())
     );
-    assert_eq!(graph.get_all_edges()?, [changed.clone()]);
+    assert_eq!(graph.get_all_edges()?, std::slice::from_ref(&changed));
     assert_eq!(graph.get_object(old.from)?.unwrap().name, "Store");
 
     let mut insert = graph.begin_patch(old.from)?;
@@ -640,7 +643,7 @@ fn legacy_violation_can_be_deferred_then_repaired_without_erasing_edge_evidence(
     assert!(
         matches!(commit(&graph, &repair), Err(EditError::PreexistingViolation { key, .. }) if key == (&evidence).into())
     );
-    assert_eq!(graph.get_all_edges()?, [evidence.clone()]);
+    assert_eq!(graph.get_all_edges()?, std::slice::from_ref(&evidence));
     quiet(&mut events);
 
     // The GM confirms a corrected source type. No reconstructed edge, guessed
@@ -739,7 +742,7 @@ fn edge_only_write_cannot_escape_the_subject_or_report_a_node_update() -> anyhow
     assert_eq!(receipt.committed.node(), &patch.node);
     assert_eq!(receipt.affected_ids, HashSet::from([old.from, old.to]));
     let expected = GraphChange::EdgeUpserted(changed.clone());
-    assert_eq!(receipt.changes, [expected.clone()]);
+    assert_eq!(receipt.changes, std::slice::from_ref(&expected));
     assert_eq!(events.try_recv()?, expected);
     quiet(&mut events);
     assert_eq!(graph.get_all_edges()?, [changed]);

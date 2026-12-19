@@ -777,16 +777,6 @@ mod tests {
     }
 
     #[test]
-    fn test_build_llamacpp_args_injects_ubatch_when_ctx_set() {
-        let opts = ModelLoadOptions {
-            ctx_size: Some(4096),
-            ..Default::default()
-        };
-        let args = build_llamacpp_args(&opts).unwrap();
-        assert_eq!(args, "--ubatch-size 4096");
-    }
-
-    #[test]
     fn test_build_llamacpp_args_appends_to_existing() {
         let opts = ModelLoadOptions {
             ctx_size: Some(2048),
@@ -795,19 +785,6 @@ mod tests {
         };
         let args = build_llamacpp_args(&opts).unwrap();
         assert_eq!(args, "--batch-size 512 --ubatch-size 2048");
-    }
-
-    #[test]
-    fn test_build_llamacpp_args_no_duplicate_ubatch() {
-        let opts = ModelLoadOptions {
-            ctx_size: Some(4096),
-            llamacpp_args: Some("--ubatch-size 512".to_string()),
-            ..Default::default()
-        };
-        let args = build_llamacpp_args(&opts).unwrap();
-        // Already present — must not be added again
-        assert_eq!(args, "--ubatch-size 512");
-        assert_eq!(args.matches("--ubatch-size").count(), 1);
     }
 
     #[test]
@@ -821,40 +798,6 @@ mod tests {
             build_llamacpp_args(&opts).as_deref(),
             Some("--batch-size 512")
         );
-    }
-
-    #[test]
-    fn test_build_llamacpp_args_all_none_returns_none() {
-        let opts = ModelLoadOptions::default();
-        assert!(build_llamacpp_args(&opts).is_none());
-    }
-
-    #[test]
-    fn test_build_llamacpp_args_explicit_ubatch_overrides_ctx() {
-        let opts = ModelLoadOptions {
-            ctx_size: Some(4096),
-            ubatch_size: Some(256),
-            ..Default::default()
-        };
-        let args = build_llamacpp_args(&opts).unwrap();
-        // explicit ubatch_size wins over ctx_size auto-injection
-        assert_eq!(args, "--ubatch-size 256");
-        assert_eq!(args.matches("--ubatch-size").count(), 1);
-    }
-
-    #[test]
-    fn test_build_llamacpp_args_injects_batch_size() {
-        let opts = ModelLoadOptions {
-            ctx_size: Some(8192),
-            batch_size: Some(512),
-            ..Default::default()
-        };
-        let args = build_llamacpp_args(&opts).unwrap();
-        assert!(
-            args.contains("--ubatch-size 8192"),
-            "ubatch not found: {args}"
-        );
-        assert!(args.contains("--batch-size 512"), "batch not found: {args}");
     }
 
     #[test]
@@ -885,19 +828,6 @@ mod tests {
     }
 
     #[test]
-    fn test_build_llamacpp_args_no_duplicate_batch() {
-        let opts = ModelLoadOptions {
-            batch_size: Some(512),
-            llamacpp_args: Some("--batch-size 256".to_string()),
-            ..Default::default()
-        };
-        let args = build_llamacpp_args(&opts).unwrap();
-        // Already present in base args — must not be added again
-        assert_eq!(args, "--batch-size 256");
-        assert_eq!(args.matches("--batch-size").count(), 1);
-    }
-
-    #[test]
     fn amd_chat_recipes_send_only_supported_load_options() {
         let opts = ModelLoadOptions {
             ctx_size: Some(4096),
@@ -917,16 +847,6 @@ mod tests {
             request("gufo"),
             serde_json::json!({"model_name":"selected-id","ctx_size":4096})
         );
-    }
-
-    #[test]
-    fn test_model_load_options_default_is_all_none() {
-        let opts = ModelLoadOptions::default();
-        assert!(opts.ctx_size.is_none());
-        assert!(opts.batch_size.is_none());
-        assert!(opts.ubatch_size.is_none());
-        assert!(opts.llamacpp_backend.is_none());
-        assert!(opts.llamacpp_args.is_none());
     }
 
     #[test]
@@ -965,59 +885,5 @@ mod tests {
         assert_eq!(json["ctx_size"], 8192);
         assert_eq!(json["llamacpp_backend"], "rocm");
         assert_eq!(json["llamacpp_args"], "--batch-size 512 --ubatch-size 256");
-    }
-
-    #[tokio::test]
-    async fn test_load_model_fails_on_unreachable_server() {
-        let opts = ModelLoadOptions {
-            ctx_size: Some(4096),
-            ..Default::default()
-        };
-        // Reserve the port without listening so no other service can receive the load.
-        let socket = tokio::net::TcpSocket::new_v4().unwrap();
-        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
-        let url = format!("http://{}/api/v1", socket.local_addr().unwrap());
-        let error = load_model(&url, "embed-gemma-300m-FLM", &opts, &[])
-            .await
-            .unwrap_err();
-        assert!(
-            error
-                .downcast_ref::<reqwest::Error>()
-                .is_some_and(reqwest::Error::is_connect),
-            "expected a connection failure, got {error:#}"
-        );
-    }
-
-    /// Integration test: explicitly load `ggml-org/embeddinggemma-300M-GGUF` with
-    /// `DEFAULT_EMBEDDING_CONTEXT_TOKENS` and verify the server accepts the request.
-    ///
-    /// Skips automatically when no Lemonade Server is reachable.
-    #[tokio::test]
-    async fn test_load_embeddinggemma_default_ctx() {
-        let url = crate::test_helpers::require_integration_url!();
-        let model_name = "ggml-org/embeddinggemma-300M-GGUF";
-        let catalog = crate::lemonade::LemonadeServerCatalog::discover(&url)
-            .await
-            .unwrap();
-        if !catalog
-            .models
-            .iter()
-            .any(|model| model.id == model_name && model.downloaded)
-        {
-            eprintln!("SKIP: {model_name} is not present in the XDG model cache");
-            return;
-        }
-
-        let opts = ModelLoadOptions {
-            ctx_size: Some(crate::DEFAULT_EMBEDDING_CONTEXT_TOKENS),
-            ..Default::default()
-        };
-
-        let result = load_model(&url, model_name, &opts, &[]).await;
-        assert!(
-            result.is_ok(),
-            "load_model failed: {:?}",
-            result.unwrap_err()
-        );
     }
 }

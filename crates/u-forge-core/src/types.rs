@@ -538,102 +538,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_object_metadata_creation() {
-        let mut obj = ObjectMetadata::new("character".to_string(), "Gandalf".to_string())
-            .with_description("A wise wizard".to_string())
-            .with_property("race".to_string(), "Maiar".to_string());
-
-        assert_eq!(obj.name, "Gandalf");
-        assert_eq!(obj.object_type, "character");
-        assert_eq!(
-            obj.get_property("description"),
-            Some("A wise wizard".to_string())
-        );
-        assert_eq!(obj.get_property("race"), Some("Maiar".to_string()));
-
-        obj.add_tag("wizard".to_string());
-        obj.add_tag("wizard".to_string()); // Should not duplicate
-        let tags = obj
-            .get_json_property("tags")
-            .and_then(|v| v.as_array())
-            .unwrap();
-        assert_eq!(tags.len(), 1);
-        assert_eq!(tags[0].as_str(), Some("wizard"));
-    }
-
-    #[test]
-    fn test_object_metadata_json_properties() {
-        let obj = ObjectMetadata::new("spell".to_string(), "Fireball".to_string())
-            .with_json_property(
-                "level".to_string(),
-                serde_json::Value::Number(serde_json::Number::from(3)),
-            )
-            .with_json_property(
-                "damage".to_string(),
-                serde_json::json!({"dice": "8d6", "type": "fire"}),
-            );
-
-        assert_eq!(obj.get_json_property("level").unwrap().as_u64(), Some(3));
-        assert!(obj.get_json_property("damage").unwrap().is_object());
-    }
-
-    #[test]
-    fn test_edge_creation() {
-        let id1 = ObjectId::new_v4();
-        let id2 = ObjectId::new_v4();
-
-        let edge = Edge::new(id1, id2, EdgeType::new("knows"))
-            .with_weight(0.8)
-            .with_metadata("context".to_string(), "fellowship".to_string());
-
-        assert_eq!(edge.from, id1);
-        assert_eq!(edge.to, id2);
-        assert_eq!(edge.edge_type, EdgeType::new("knows"));
-        assert_eq!(edge.weight, 0.8);
-        assert_eq!(
-            edge.metadata.get("context"),
-            Some(&"fellowship".to_string())
-        );
-    }
-
-    #[test]
-    fn test_edge_type_from_string() {
-        let edge_type = EdgeType::new("led_by");
-        assert_eq!(edge_type.as_str(), "led_by");
-
-        let edge_type2 = EdgeType::new("governs");
-        assert_eq!(edge_type2.as_str(), "governs");
-    }
-
-    #[test]
-    fn test_text_chunk_creation() {
-        let obj_id = ObjectId::new_v4();
-        let content = "This is a test description with some content.".to_string();
-
-        let chunk = TextChunk::new(obj_id, content.clone(), ChunkType::Description);
-
-        assert_eq!(chunk.object_id, obj_id);
-        assert_eq!(chunk.content, content);
-        assert!(chunk.token_count > 0);
-    }
-
-    #[test]
-    fn test_query_result_token_budget() {
-        let mut result = QueryResult::new();
-        let obj_id = ObjectId::new_v4();
-
-        let chunk1 = TextChunk::new(obj_id, "Short text".to_string(), ChunkType::Description);
-        let chunk2 = TextChunk::new(
-            obj_id,
-            "This is a much longer piece of text that should have more tokens".to_string(),
-            ChunkType::UserNote,
-        );
-
-        result.add_chunk(chunk1);
-        assert!(!result.would_exceed_budget(&chunk2, 100));
-
-        result.add_chunk(chunk2);
-        let large_chunk = TextChunk::new(obj_id, "x".repeat(1000), ChunkType::Description);
-        assert!(result.would_exceed_budget(&large_chunk, 100));
+    fn adding_the_same_tag_twice_keeps_one_entry() {
+        let mut obj = ObjectMetadata::new("character".into(), "Gandalf".into());
+        obj.add_tag("wizard".into());
+        obj.add_tag("wizard".into());
+        assert_eq!(obj.properties["tags"], serde_json::json!(["wizard"]));
     }
 }

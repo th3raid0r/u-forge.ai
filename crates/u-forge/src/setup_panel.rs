@@ -1709,8 +1709,7 @@ mod tests {
             panel
                 .chat_models
                 .iter()
-                .filter(|m| m.is_recommended())
-                .next()
+                .find(|m| m.is_recommended())
                 .unwrap()
                 .id,
             "recommended"

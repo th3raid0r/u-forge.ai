@@ -129,7 +129,7 @@ own canonical pretty encoding. No volatile envelope fields or source token.
   with a host file chooser and a new workspace. Do not route this through
   desktop JSONL, project the canvas, or expose arbitrary paths to an agent.
 
-Run `make test-handoff` offline. The [stdio tests](../crates/u-forge-author/tests/stdio/handoff.rs)
-author both an ambiguous and an enriched hearing, remove the original,
-import, reopen, check the answers and compare the re-export byte for byte.
-A schema-valid shell swap must fail the story check, not generic validation.
+Run `make test-handoff` offline. The [stdio test](../crates/u-forge-author/tests/stdio/handoff.rs)
+imports a disposable copy of Eel Gate, removes the bundle, reopens the workspace
+and checks both Witness recordings by ID. The re-export must match the shipped
+manifest, rules and fact streams byte for byte.

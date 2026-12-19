@@ -163,7 +163,7 @@ impl QueueMetrics {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::queue::{InferenceResult, TimeoutClass};
+    use crate::queue::TimeoutClass;
 
     #[test]
     fn pending_terminal_matrix_records_one_classification_per_submission() {
@@ -198,122 +198,79 @@ mod tests {
 
     #[test]
     fn started_terminal_matrix_records_one_service_transition() {
-        struct Case {
-            result: InferenceResult<()>,
-            succeeded: u64,
-            provider_failed: u64,
-            unavailable: u64,
-            cancelled_active: u64,
-            timed_out: u64,
-            superseded: u64,
-            worker_dropped: u64,
-        }
-
-        let cases = [
-            Case {
-                result: Ok(()),
-                succeeded: 1,
-                provider_failed: 0,
-                unavailable: 0,
-                cancelled_active: 0,
-                timed_out: 0,
-                superseded: 0,
-                worker_dropped: 0,
+        let base = QueueCounters {
+            submitted: 1,
+            started: 1,
+            queue_wait: LatencySummary {
+                samples: 1,
+                total_us: 17,
+                max_us: 17,
             },
-            Case {
-                result: Err(InferenceError::ProviderFailed {
+            service_time: LatencySummary {
+                samples: 1,
+                total_us: 23,
+                max_us: 23,
+            },
+            ..Default::default()
+        };
+        let cancelled = QueueCounters {
+            cancelled_active: 1,
+            ..base
+        };
+        for (result, expected) in [
+            (
+                Ok(()),
+                QueueCounters {
+                    succeeded: 1,
+                    ..base
+                },
+            ),
+            (
+                Err(InferenceError::ProviderFailed {
                     message: "provider failed".into(),
                 }),
-                succeeded: 0,
-                provider_failed: 1,
-                unavailable: 0,
-                cancelled_active: 0,
-                timed_out: 0,
-                superseded: 0,
-                worker_dropped: 0,
-            },
-            Case {
-                result: Err(InferenceError::Cancelled),
-                succeeded: 0,
-                provider_failed: 0,
-                unavailable: 0,
-                cancelled_active: 1,
-                timed_out: 0,
-                superseded: 0,
-                worker_dropped: 0,
-            },
-            Case {
-                result: Err(InferenceError::Superseded),
-                succeeded: 0,
-                provider_failed: 0,
-                unavailable: 0,
-                cancelled_active: 1,
-                timed_out: 0,
-                superseded: 1,
-                worker_dropped: 0,
-            },
-            Case {
-                result: Err(InferenceError::TimedOut {
+                QueueCounters {
+                    provider_failed: 1,
+                    ..base
+                },
+            ),
+            (Err(InferenceError::Cancelled), cancelled),
+            (
+                Err(InferenceError::Superseded),
+                QueueCounters {
+                    superseded: 1,
+                    ..cancelled
+                },
+            ),
+            (
+                Err(InferenceError::TimedOut {
                     class: TimeoutClass::Provider,
                 }),
-                succeeded: 0,
-                provider_failed: 0,
-                unavailable: 0,
-                cancelled_active: 1,
-                timed_out: 1,
-                superseded: 0,
-                worker_dropped: 0,
-            },
-            Case {
-                result: Err(InferenceError::WorkerDropped),
-                succeeded: 0,
-                provider_failed: 0,
-                unavailable: 0,
-                cancelled_active: 0,
-                timed_out: 0,
-                superseded: 0,
-                worker_dropped: 1,
-            },
-            Case {
-                result: Err(InferenceError::CapabilityUnavailable { capability: "test" }),
-                succeeded: 0,
-                provider_failed: 0,
-                unavailable: 1,
-                cancelled_active: 0,
-                timed_out: 0,
-                superseded: 0,
-                worker_dropped: 0,
-            },
-        ];
-
-        for case in cases {
+                QueueCounters {
+                    timed_out: 1,
+                    ..cancelled
+                },
+            ),
+            (
+                Err(InferenceError::WorkerDropped),
+                QueueCounters {
+                    worker_dropped: 1,
+                    ..base
+                },
+            ),
+            (
+                Err(InferenceError::CapabilityUnavailable { capability: "test" }),
+                QueueCounters {
+                    unavailable: 1,
+                    ..base
+                },
+            ),
+        ] {
             let metrics = QueueMetrics::default();
             metrics.submitted();
             metrics.started(17);
-            metrics.finished(&case.result.as_ref().map(|_| ()), 23);
-
-            let counters = metrics.snapshot();
-            assert_eq!(counters.submitted, 1);
-            assert_eq!(counters.started, 1);
-            assert_eq!(counters.succeeded, case.succeeded);
-            assert_eq!(counters.provider_failed, case.provider_failed);
-            assert_eq!(counters.unavailable, case.unavailable);
-            assert_eq!(counters.cancelled_active, case.cancelled_active);
-            assert_eq!(counters.timed_out, case.timed_out);
-            assert_eq!(counters.superseded, case.superseded);
-            assert_eq!(counters.worker_dropped, case.worker_dropped);
-            assert_eq!(counters.queue_wait.samples, 1);
-            assert_eq!(counters.queue_wait.total_us, 17);
-            assert_eq!(counters.service_time.samples, 1);
-            assert_eq!(counters.service_time.total_us, 23);
-            assert_eq!(
-                counters.started,
-                counters.succeeded
-                    + counters.provider_failed
-                    + counters.unavailable
-                    + counters.cancelled_active
-                    + counters.worker_dropped
-            );
+            metrics.finished(&result.as_ref().map(|_| ()), 23);
+            assert_eq!(metrics.snapshot(), expected, "{result:?}");
         }
     }
 }

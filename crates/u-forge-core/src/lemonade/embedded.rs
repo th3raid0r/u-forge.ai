@@ -1673,6 +1673,21 @@ mod tests {
     }
 
     #[cfg(unix)]
+    async fn launch_fixture(
+        binary: PathBuf,
+        data: &tempfile::TempDir,
+        ports: impl IntoIterator<Item = u16>,
+    ) -> Arc<EmbeddedLemonade> {
+        let timeouts = LemonadeTimeouts {
+            readiness_load: Duration::from_secs(3),
+            ..Default::default()
+        };
+        EmbeddedLemonade::launch_from(binary, data.path().to_path_buf(), ports, timeouts)
+            .await
+            .unwrap()
+    }
+
+    #[cfg(unix)]
     #[tokio::test]
     async fn owned_process_retries_ports_becomes_ready_and_shuts_down() {
         let Some((occupied_port, launch_port)) = two_available_ports() else {
@@ -1683,16 +1698,7 @@ mod tests {
         let package = tempfile::tempdir().unwrap();
         let data = tempfile::tempdir().unwrap();
         let binary = fake_binary(package.path(), false, false, None);
-        let mut timeouts = LemonadeTimeouts::default();
-        timeouts.readiness_load = Duration::from_secs(3);
-        let embedded = EmbeddedLemonade::launch_from(
-            binary,
-            data.path().to_path_buf(),
-            [occupied_port, launch_port],
-            timeouts,
-        )
-        .await
-        .unwrap();
+        let embedded = launch_fixture(binary, &data, [occupied_port, launch_port]).await;
         assert_eq!(
             embedded.connection.origin(),
             format!("http://127.0.0.1:{launch_port}")
@@ -1789,12 +1795,7 @@ mod tests {
         let package = tempfile::tempdir().unwrap();
         let data = tempfile::tempdir().unwrap();
         let binary = fake_binary(package.path(), true, false, None);
-        let mut timeouts = LemonadeTimeouts::default();
-        timeouts.readiness_load = Duration::from_secs(3);
-        let embedded =
-            EmbeddedLemonade::launch_from(binary, data.path().to_path_buf(), [port], timeouts)
-                .await
-                .unwrap();
+        let embedded = launch_fixture(binary, &data, [port]).await;
         shutdown_parts_with_timeouts(
             embedded.connection.clone(),
             embedded.child.clone(),
@@ -1820,12 +1821,7 @@ mod tests {
         let data = tempfile::tempdir().unwrap();
         let descendant_pid_file = data.path().join("descendant.pid");
         let binary = fake_binary(package.path(), false, false, Some(&descendant_pid_file));
-        let mut timeouts = LemonadeTimeouts::default();
-        timeouts.readiness_load = Duration::from_secs(3);
-        let embedded =
-            EmbeddedLemonade::launch_from(binary, data.path().to_path_buf(), [port], timeouts)
-                .await
-                .unwrap();
+        let embedded = launch_fixture(binary, &data, [port]).await;
 
         let descendant_pid = tokio::time::timeout(Duration::from_secs(1), async {
             loop {
@@ -1861,12 +1857,7 @@ mod tests {
         let package = tempfile::tempdir().unwrap();
         let data = tempfile::tempdir().unwrap();
         let binary = fake_binary(package.path(), false, true, None);
-        let mut timeouts = LemonadeTimeouts::default();
-        timeouts.readiness_load = Duration::from_secs(3);
-        let embedded =
-            EmbeddedLemonade::launch_from(binary, data.path().to_path_buf(), [port], timeouts)
-                .await
-                .unwrap();
+        let embedded = launch_fixture(binary, &data, [port]).await;
         LemonadeHttpClient::from_connection(embedded.connection())
             .get_json::<serde_json::Value>("/health")
             .await

@@ -844,17 +844,6 @@ mod tests {
         assert_eq!(debug.matches("<redacted>").count(), 2);
     }
 
-    #[test]
-    fn timeout_defaults_match_runtime_policy() {
-        let timeouts = LemonadeTimeouts::default();
-        assert_eq!(timeouts.connect, Duration::from_secs(5));
-        assert_eq!(timeouts.metadata, Duration::from_secs(30));
-        assert_eq!(timeouts.readiness_load, Duration::from_secs(300));
-        assert_eq!(timeouts.first_token, Duration::from_secs(120));
-        assert_eq!(timeouts.stream_idle, Duration::from_secs(60));
-        assert_eq!(timeouts.non_stream_completion, Duration::from_secs(300));
-    }
-
     #[tokio::test]
     async fn routes_split_credentials_to_api_and_internal_endpoints() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

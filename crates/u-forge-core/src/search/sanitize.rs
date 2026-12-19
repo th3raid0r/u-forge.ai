@@ -37,62 +37,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_fts5_sanitize_strips_question_mark() {
+    fn punctuation_separates_terms_without_leaking_fts_operators() {
         assert_eq!(
-            fts5_sanitize("Who founded the Foundation?"),
-            Some("Who founded the Foundation".to_string())
+            fts5_sanitize("  (Z-Rho's)\n  誓約?! ").as_deref(),
+            Some("Z Rho s 誓約")
         );
-    }
-
-    #[test]
-    fn test_fts5_sanitize_strips_punctuation() {
-        assert_eq!(
-            fts5_sanitize("What happened to the Galactic Empire!"),
-            Some("What happened to the Galactic Empire".to_string())
-        );
-    }
-
-    #[test]
-    fn test_fts5_sanitize_strips_parentheses_and_apostrophes() {
-        assert_eq!(
-            fts5_sanitize("psychohistory (Hari's plan)"),
-            Some("psychohistory Hari s plan".to_string())
-        );
-    }
-
-    #[test]
-    fn test_fts5_sanitize_converts_hyphen_to_space() {
-        // Hyphens become spaces so "Z-Rho" is tokenised as two terms rather
-        // than parsed by FTS5 as "Z NOT Rho".
-        assert_eq!(fts5_sanitize("Z-Rho"), Some("Z Rho".to_string()));
-        assert_eq!(
-            fts5_sanitize("well-known mathematician"),
-            Some("well known mathematician".to_string())
-        );
-    }
-
-    #[test]
-    fn test_fts5_sanitize_collapses_whitespace() {
-        // Multiple spaces/punctuation between words collapse to a single space.
-        let result = fts5_sanitize("empire,  collapse!  foundation");
-        assert_eq!(result, Some("empire collapse foundation".to_string()));
-    }
-
-    #[test]
-    fn test_fts5_sanitize_empty_string_returns_none() {
-        assert_eq!(fts5_sanitize(""), None);
-    }
-
-    #[test]
-    fn test_fts5_sanitize_only_punctuation_returns_none() {
         assert_eq!(fts5_sanitize("??? !!! ..."), None);
-    }
-
-    #[test]
-    fn test_fts5_sanitize_plain_keywords_unchanged() {
-        assert_eq!(
-            fts5_sanitize("empire foundation terminus"),
-            Some("empire foundation terminus".to_string())
-        );
     }
 }

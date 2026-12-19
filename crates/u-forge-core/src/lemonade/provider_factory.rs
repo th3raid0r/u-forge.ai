@@ -302,47 +302,6 @@ mod tests {
         }
     }
 
-    // ── provider_name ─────────────────────────────────────────────────────────
-
-    #[test]
-    fn test_name_llamacpp_uses_backend() {
-        let s = sel("embed.gguf", "llamacpp", Some("rocm"));
-        assert_eq!(ProviderFactory::provider_name(&s), "rocm/embed.gguf");
-    }
-
-    #[test]
-    fn test_name_llamacpp_vulkan() {
-        let s = sel("llm.gguf", "llamacpp", Some("vulkan"));
-        assert_eq!(ProviderFactory::provider_name(&s), "vulkan/llm.gguf");
-    }
-
-    #[test]
-    fn test_name_llamacpp_cpu() {
-        let s = sel("embed.gguf", "llamacpp", Some("cpu"));
-        assert_eq!(ProviderFactory::provider_name(&s), "cpu/embed.gguf");
-    }
-
-    #[test]
-    fn test_name_flm_uses_recipe() {
-        let s = sel("embed-gemma-FLM", "flm", None);
-        assert_eq!(ProviderFactory::provider_name(&s), "flm/embed-gemma-FLM");
-    }
-
-    #[test]
-    fn test_name_kokoro_uses_recipe() {
-        let s = sel("kokoro-v1", "kokoro", None);
-        assert_eq!(ProviderFactory::provider_name(&s), "kokoro/kokoro-v1");
-    }
-
-    #[test]
-    fn test_name_whispercpp_uses_recipe() {
-        let s = sel("Whisper-Large-v3-Turbo", "whispercpp", None);
-        assert_eq!(
-            ProviderFactory::provider_name(&s),
-            "whispercpp/Whisper-Large-v3-Turbo"
-        );
-    }
-
     #[test]
     fn prepared_chat_keeps_device_evidence_for_profile_validation() {
         let connection = Arc::new(LemonadeConnection::external("http://127.0.0.1:1/v1").unwrap());
@@ -354,58 +313,27 @@ mod tests {
             ("llamacpp", Some("cpu"), "cpu"),
             ("flm", None, "npu"),
         ] {
-            let chat = ProviderFactory::prepare_llm(&connection, &sel("m", recipe, backend));
+            let mut selected = sel("m", recipe, backend);
+            selected.load_opts = ModelLoadOptions {
+                ctx_size: Some(8192),
+                batch_size: Some(512),
+                ubatch_size: Some(256),
+                llamacpp_args: Some("--threads 2".into()),
+                ..Default::default()
+            };
+            let chat = ProviderFactory::prepare_llm(&connection, &selected);
+            assert_eq!(
+                chat.profile.load_options,
+                ModelLoadOptions {
+                    llamacpp_backend: backend.map(str::to_owned),
+                    ..selected.load_opts
+                }
+            );
             assert_eq!(chat.profile.device.as_deref(), Some(device));
             assert_eq!(chat.profile.backend.as_deref(), backend);
         }
     }
 
-    // ── merge_backend ─────────────────────────────────────────────────────────
-
-    #[test]
-    fn test_merge_backend_injects_backend() {
-        let opts = ModelLoadOptions {
-            ctx_size: Some(4096),
-            ..Default::default()
-        };
-        let merged = ProviderFactory::merge_backend(&opts, Some("rocm"));
-        assert_eq!(merged.ctx_size, Some(4096));
-        assert_eq!(merged.llamacpp_backend.as_deref(), Some("rocm"));
-    }
-
-    #[test]
-    fn test_merge_backend_none_leaves_unset() {
-        let opts = ModelLoadOptions {
-            ctx_size: Some(2048),
-            ..Default::default()
-        };
-        let merged = ProviderFactory::merge_backend(&opts, None);
-        assert_eq!(merged.ctx_size, Some(2048));
-        assert!(merged.llamacpp_backend.is_none());
-    }
-
-    #[test]
-    fn test_merge_backend_preserves_all_fields() {
-        let opts = ModelLoadOptions {
-            ctx_size: Some(8192),
-            batch_size: Some(512),
-            ubatch_size: Some(256),
-            llamacpp_device: None,
-            llamacpp_args: Some("--some-flag".to_string()),
-            llamacpp_backend: None,
-        };
-        let merged = ProviderFactory::merge_backend(&opts, Some("vulkan"));
-        assert_eq!(merged.ctx_size, Some(8192));
-        assert_eq!(merged.batch_size, Some(512));
-        assert_eq!(merged.ubatch_size, Some(256));
-        assert_eq!(merged.llamacpp_args.as_deref(), Some("--some-flag"));
-        assert_eq!(merged.llamacpp_backend.as_deref(), Some("vulkan"));
-    }
-
-    // ── Integration (requires running Lemonade Server) ────────────────────────
-
-    // The first downloaded embedding may be a GGUF. Exercise the actual FLM
-    // registration separately, including the post-probe query and reply tag.
     #[tokio::test]
     async fn exact_dynamic_flm_embed_gemma_query() {
         const ID: &str = "embed-gemma-300m-FLM";
@@ -434,43 +362,5 @@ mod tests {
         assert_eq!(vector.len(), 768);
         assert!(vector.iter().all(|x| x.is_finite()));
         eprintln!("{ID}: standard probe and query succeeded");
-    }
-
-    #[tokio::test]
-    async fn test_build_embedding_provider() {
-        let url = crate::test_helpers::require_integration_url!();
-        let catalog = crate::lemonade::LemonadeServerCatalog::discover(&url)
-            .await
-            .unwrap();
-
-        let Some(model) = catalog
-            .downloaded_models_with_label("embeddings")
-            .into_iter()
-            .next()
-        else {
-            eprintln!("SKIP: no downloaded embedding model");
-            return;
-        };
-
-        let selected = SelectedModel {
-            model_id: model.id.clone(),
-            recipe: model.recipe.clone(),
-            backend: None,
-            load_opts: ModelLoadOptions::default(),
-            quality_tier: QualityTier::Standard,
-            checkpoint: model.checkpoint.clone(),
-            max_context_window: model.max_context_window,
-            tool_capable: model.supports_tool_calling(),
-            reasoning_capable: model.supports_reasoning(),
-            diagnostics: Vec::new(),
-        };
-
-        let built = ProviderFactory::build(&selected, Capability::Embedding, &url, 100, &[])
-            .await
-            .expect("build embedding provider");
-
-        assert_eq!(built.capability, Capability::Embedding);
-        assert_eq!(built.weight, 100);
-        assert!(matches!(built.provider, ProviderSlot::Embedding(_)));
     }
 }

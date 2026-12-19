@@ -49,10 +49,10 @@ the graph, since the directory is deleted when the guard drops.
 
 ## Mock providers
 
-`MockEmbeddingProvider` and `MockTranscriptionProvider` are deterministic
-in-memory impls — mock vectors vary by text length, mock transcripts echo the
-filename. Copy the pattern when you need a provider in a unit test without a
-live server.
+Use deterministic in-memory providers to exercise the consumer. For example,
+`EchoFilename` lets the queue test match each concurrent response to its
+caller. Assert on dispatch, persistence or search results, not the mock's
+own implementation.
 
 Examples in `u-forge-core`:
 - [search/mod.rs](../crates/u-forge-core/src/search/mod.rs): embedding
@@ -99,13 +99,13 @@ For direct `cargo test`, `UFORGE_INTEGRATION_TESTS` controls the guard:
 - `skip`: skip even when a server is available.
 - Explicit API base URL: health-check that URL or fail.
 
-Live GPU/CPU LLM tests are pinned to `Gemma-4-E4B-it-GGUF` and skip when it is
-not downloaded; they must not fall back to the production model preference
-order because that can load a much larger model during the serial test flow.
+If adding a live GPU/CPU LLM test to the shared suite, pin it to
+`Gemma-4-E4B-it-GGUF` and skip when it is not downloaded. Do not fall back to
+the production preference order: that can load a much larger model.
 Use `gemma4-it-e4b-FLM` for any live NPU LLM test. For speech, use the [owned fixtures](../BUILD.md#owned-speech-tests).
 Keep the runner's test-name filter in sync when adding or renaming live
 speech tests. Never use URL discovery or require mode as permission to pull.
-Direct and factory tests share exact IDs; a disappeared prepared model fails.
+Factory tests use exact IDs; a disappeared prepared model fails.
 Only count successful requests, not unsupported skips or local empty-input
 rejection. Run `make test-flm-preparation` for deterministic coverage.
 

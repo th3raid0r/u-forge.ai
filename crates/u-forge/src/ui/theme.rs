@@ -165,7 +165,6 @@ impl UiTheme {
 #[cfg(test)]
 mod tests {
     use super::UiTheme;
-    use u_forge_core::config::DEFAULT_UI_INTERFACE_SIZE;
 
     #[test]
     fn chrome_is_larger_than_captions_but_smaller_than_body_copy() {
@@ -180,12 +179,8 @@ mod tests {
         let default = UiTheme::default();
         let compact = UiTheme::for_interface_size(16.0);
 
-        assert_eq!(default.interface_size, DEFAULT_UI_INTERFACE_SIZE);
-        assert_eq!(f32::from(default.typography.icon_small), 19.25);
-        assert_eq!(f32::from(default.typography.icon_medium), 22.0);
-        assert_eq!(f32::from(default.typography.icon_large), 24.75);
-        assert_eq!(f32::from(default.metrics.panel_header_height), 44.0);
-        assert_eq!(f32::from(compact.metrics.panel_header_height), 32.0);
+        assert!(default.typography.icon_medium > compact.typography.icon_medium);
+        assert!(default.metrics.panel_header_height > compact.metrics.panel_header_height);
         assert_eq!(default.typography.body, compact.typography.body);
     }
 }

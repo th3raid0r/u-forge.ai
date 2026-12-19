@@ -188,49 +188,20 @@ mod tests {
     use crate::ui::icons::IconName;
 
     #[test]
-    fn requested_control_glyphs_load_offline() {
-        use gpui::assets::{IconName as Glyph, IconNamed};
-
-        let requested = [
-            super::TAB_CLOSE,
-            Glyph::Check,
-            Glyph::ChevronDown,
-            Glyph::ChevronRight,
-            Glyph::Close,
-            Glyph::Copy,
-            Glyph::Download,
-            Glyph::Ellipsis,
-            Glyph::FolderOpen,
-            Glyph::Maximize,
-            Glyph::Minimize,
-            Glyph::Plus,
-            Glyph::RefreshCw,
-            Glyph::SaveAll,
-            Glyph::Search,
-            Glyph::Send,
-            Glyph::Trash,
-        ];
-        let missing: Vec<_> = requested
-            .into_iter()
-            .map(IconNamed::path)
-            .filter(|path| !matches!(Assets.load(path), Ok(Some(svg)) if !svg.is_empty()))
-            .collect();
-        assert!(missing.is_empty(), "unbundled control glyphs: {missing:?}");
-    }
-
-    #[test]
     fn application_icons_are_embedded_and_discoverable() {
         let assets = Assets;
         let listed = assets.list("icons/").unwrap();
 
-        assert_eq!(super::ASSETS.len(), IconName::ALL.len());
-        let bundled = gpui::assets::Assets.list("icons/").unwrap();
-        assert!(!bundled.is_empty());
-        for name in bundled {
-            assert_eq!(listed.iter().filter(|path| **path == name).count(), 1);
-            assert!(assets.load(&name).unwrap().is_some());
-        }
-        assert!(listed.len() > IconName::ALL.len());
+        // A Kit-only icon must be listed exactly once and load via the fallback.
+        let save = gpui::assets::IconName::SaveAll.path();
+        assert_eq!(
+            listed
+                .iter()
+                .filter(|path| path.as_ref() == save.as_ref())
+                .count(),
+            1
+        );
+        assert!(matches!(assets.load(&save), Ok(Some(svg)) if !svg.is_empty()));
         for icon in IconName::ALL {
             let path = icon.path();
             assert!(

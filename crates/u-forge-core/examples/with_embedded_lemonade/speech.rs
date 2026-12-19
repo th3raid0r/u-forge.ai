@@ -16,23 +16,14 @@ pub const FIXTURES: [Speech; 3] = [Speech::Flm, Speech::Kokoro, Speech::Tiny];
 impl Speech {
     // Libtest uses a substring filter. Only the owned suite opts in to prefetch.
     pub fn selected(self, filter: &str) -> bool {
-        let names: &[&str] = match self {
-            Self::Flm => &[
-                "ai::transcription::tests::test_lemonade_transcribe_silence_wav_flm",
-                "ai::transcription::tests::test_lemonade_transcribe_error_on_empty_body",
-                "queue::dispatch::tests::test_queue_transcribe_via_provider_factory_flm",
-                "queue::dispatch::tests::test_queue_two_transcription_workers_compete",
-            ],
-            Self::Tiny => &[
-                "ai::transcription::tests::test_lemonade_transcribe_silence_wav_whispercpp",
-                "queue::dispatch::tests::test_queue_transcribe_via_provider_factory_whispercpp",
-            ],
-            Self::Kokoro => &[
-                "lemonade::tts::tests::test_tts_returns_audio_bytes",
-                "queue::dispatch::tests::test_queue_synthesize_via_provider_factory",
-            ],
+        let name = match self {
+            Self::Flm => "queue::dispatch::tests::test_queue_transcribe_via_provider_factory_flm",
+            Self::Tiny => {
+                "queue::dispatch::tests::test_queue_transcribe_via_provider_factory_whispercpp"
+            }
+            Self::Kokoro => "queue::dispatch::tests::test_queue_synthesize_via_provider_factory",
         };
-        names.iter().any(|name| name.contains(filter))
+        name.contains(filter)
     }
 }
 
@@ -201,9 +192,15 @@ mod tests {
         assert_eq!(selected(""), FIXTURES);
         assert!(selected("graph::").is_empty());
         assert!(selected("test_select_stt").is_empty());
-        assert_eq!(selected("test_tts_returns_audio_bytes"), [Speech::Kokoro]);
+        assert_eq!(
+            selected("synthesize_via_provider_factory"),
+            [Speech::Kokoro]
+        );
         assert_eq!(selected("whispercpp"), [Speech::Tiny]);
-        assert_eq!(selected("two_transcription_workers"), [Speech::Flm]);
+        assert_eq!(
+            selected("transcribe_via_provider_factory_flm"),
+            [Speech::Flm]
+        );
     }
 
     #[tokio::test]

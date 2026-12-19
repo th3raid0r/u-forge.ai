@@ -95,17 +95,17 @@ external server for preparation.
 
 | Fixture | Required ready backend | Behavioral check |
 | --- | --- | --- |
-| `whisper-v3-turbo-FLM` | FLM NPU | Direct, one-worker and two-worker transcription |
-| `Whisper-Tiny` | whispercpp | Direct and factory transcription |
-| `kokoro-v1` | Kokoro CPU | Direct and factory synthesis |
+| `whisper-v3-turbo-FLM` | FLM NPU | Factory and queue transcription |
+| `Whisper-Tiny` | whispercpp | Factory and queue transcription |
+| `kokoro-v1` | Kokoro CPU | Factory and queue synthesis |
 
 A missing compatible backend is reported as unsupported. On a ready backend,
 missing registrations, offline cold caches, existing jobs for the model,
 pull failures or unconfirmed downloads fail preparation. Check Lemonade
 Downloads before retrying. Each fixture has a 15-minute preparation limit;
 fresh inventory must confirm downloaded weights, not model residency.
-Silence may return an empty JSON text string. Buffered Kokoro tests require
-`ffmpeg` on PATH to decode MP3 or WAV and check for non-silent samples.
+Silence may return an empty JSON text string. The synthesis check requires
+a nonempty response, not a particular container or audio signal.
 
 Run `RUST_TEST_NOCAPTURE=1 make test V=1` to see service successes and
 skips separately. For focused work, `make test TEST_FILTER=whispercpp`

@@ -59,48 +59,6 @@ impl Speech {
     }
 }
 
-// Kokoro's buffered default can be MP3, not just WAV. Use a decoder rather
-// than checking container magic. Only allow local bytes, never URLs/playlists.
-pub fn has_speech_samples(bytes: &[u8]) -> bool {
-    use std::io::{Seek, Write};
-    let mut input = tempfile::tempfile().unwrap();
-    input.write_all(bytes).unwrap();
-    input.rewind().unwrap();
-    let decoded = std::process::Command::new("ffmpeg")
-        .args([
-            "-v",
-            "error",
-            "-xerror",
-            "-protocol_whitelist",
-            "pipe",
-            "-format_whitelist",
-            "mp3,wav",
-            "-i",
-            "pipe:0",
-            "-map",
-            "0:a:0",
-            "-t",
-            "10",
-            "-ac",
-            "1",
-            "-ar",
-            "16000",
-            "-f",
-            "s16le",
-            "pipe:1",
-        ])
-        .stdin(input)
-        .output()
-        .expect("ffmpeg required for buffered Kokoro audio validation");
-    decoded.status.success()
-        && decoded
-            .stdout
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .any(|s| *s != [0, 0])
-}
-
 #[test]
 fn exact_fixture_or_no_dispatch() {
     use crate::lemonade::{CatalogModel, InstalledBackend};

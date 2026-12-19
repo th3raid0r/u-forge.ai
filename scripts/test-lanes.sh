@@ -30,13 +30,8 @@ while IFS= read -r entry; do
     name=${entry%: test}
     case $name in
         # Live tests, including callers outside the Lemonade namespace.
-        ai::*::test_lemonade_embed_batch|ai::*::test_lemonade_provider_connect_and_dimensions|\
-        ai::*::test_lemonade_transcribe_*|*via_provider_factory*|*two_transcription_workers_compete*|\
-        lemonade::catalog::tests::test_catalog_discover|lemonade::chat::tests::test_chat_request_*|\
-        lemonade::embedding_identity::tests::owned_*|lemonade::load::tests::test_load_embeddinggemma_*|\
-        lemonade::provider_factory::tests::exact_dynamic_flm_embed_gemma_query|\
-        lemonade::provider_factory::tests::test_build_embedding_provider|\
-        lemonade::tts::tests::test_tts_returns_audio_bytes)
+        *via_provider_factory*|lemonade::embedding_identity::tests::owned_*|\
+        lemonade::provider_factory::tests::exact_dynamic_flm_embed_gemma_query)
             live+=("$name") ;;
         # Serial offline fixtures: shared port selection, tracing subscribers,
         # and loopback tests that need an uncontended process-wide serving owner.
