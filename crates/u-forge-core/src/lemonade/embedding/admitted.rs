@@ -711,9 +711,10 @@ impl Target {
         }
         .map_err(|error| InferenceError::classify_timeout(error, kind.timeout_class()))?;
         let status = response.status();
-        let bytes = response.bytes().await.map_err(|error| {
-            InferenceError::classify_timeout(error, kind.timeout_class())
-        })?;
+        let bytes = response
+            .bytes()
+            .await
+            .map_err(|error| InferenceError::classify_timeout(error, kind.timeout_class()))?;
         if !status.is_success() {
             return Err(InferenceError::provider(format!(
                 "Lemonade {} returned {status}",

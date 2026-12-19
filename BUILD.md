@@ -134,7 +134,7 @@ not a successful inference call.
 4. On acceptance replace the projection, name it for the pin and update
    `BASELINE`. Keep only consumed facts, never raw manifests or diagnostics.
    Review [catalog evidence](docs/logical-catalog.md#refresh-chat-evidence)
-   and [router attestation](docs/embedding-attestation.md). Repeat both checks,
+   and [embedding compatibility](docs/embedding-attestation.md). Repeat both checks,
    relevant hardware proofs and targeted live tests for the accepted pin.
 
 ### Private CPU proofs

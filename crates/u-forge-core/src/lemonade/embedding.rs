@@ -209,6 +209,7 @@ impl LemonadeProvider {
         let identity = session
             .prepare(async {
                 if registered.is_none() && let Some(opts) = lane
+                    && response.model == model && probe.iter().all(|v| v.is_finite())
                     && connection.ownership() == super::LemonadeOwnership::Embedded
                 {
                     match EmbeddingIdentity::attest(connection.clone(), &model, dimensions, opts)

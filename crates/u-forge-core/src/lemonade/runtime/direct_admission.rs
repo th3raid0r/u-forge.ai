@@ -192,11 +192,6 @@ async fn checked_health(
     let health = LemonadeHealth::fetch_with_client(client)
         .await
         .map_err(|error| InferenceError::classify_timeout(error, TimeoutClass::ModelActivation))?;
-    if health.status != "ok" {
-        return Err(InferenceError::provider(
-            "Lemonade is not ready for CPU chat",
-        ));
-    }
     trust.check_router().map_err(InferenceError::provider)?;
     Ok(health)
 }

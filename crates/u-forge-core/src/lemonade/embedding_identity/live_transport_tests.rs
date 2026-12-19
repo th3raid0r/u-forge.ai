@@ -206,6 +206,30 @@ async fn exercise(launcher: Arc<EmbeddedLemonade>) {
     let stale = identity.resident().await.unwrap().unwrap();
     assert_eq!(space, EmbeddingSpace::standard_gemma());
 
+    // The ordinary lane and the pilot must use each other's persisted vectors.
+    let ordinary =
+        crate::LemonadeProvider::from_connection_for_lane(connection.clone(), MODEL, &opts)
+            .await
+            .unwrap();
+    assert_eq!(ordinary.embedding_space().as_ref(), Some(&space));
+    let dir = tempfile::tempdir().unwrap();
+    let graph = KnowledgeGraph::new(dir.path().join("world")).unwrap();
+    let node = ObjectBuilder::location("Port Ember".into())
+        .add_to_graph(&graph)
+        .unwrap();
+    let chunk = graph
+        .add_text_chunk(node, text.into(), ChunkType::Description)
+        .unwrap()[0];
+    let vector = ordinary.embed(text).await.unwrap();
+    graph
+        .upsert_chunk_embedding(&space, chunk, &vector)
+        .unwrap();
+    drop(graph);
+    let graph = KnowledgeGraph::new(dir.path().join("world")).unwrap();
+    let results = graph.search_chunks_semantic(&space, &before, 1).unwrap();
+    assert_eq!(results[0].0, chunk);
+    assert!(results[0].3.abs() <= 1e-5);
+
     // Evict the exact child. A stale saved pin must not certify a terminal
     // or authorize output, and user search must not activate a replacement.
     unload_model_with_connection(connection.clone(), MODEL)
