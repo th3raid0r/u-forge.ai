@@ -165,8 +165,9 @@ fn change(
         }
         return Ok(None);
     };
-    let pixels = decode(source, false)
-        .map_err(|_| "Choose a readable PNG, JPEG or GIF up to 16 MiB and 4096 × 4096.")?;
+    let pixels = decode(source, false).map_err(
+        |_| "Choose a readable PNG, JPEG or GIF up to 16 MiB, 4096 × 4096 and 64 MiB decoded.",
+    )?;
     save(directory, &destination, &pixels)
         .map_err(|_| "Cannot save avatar. Check workspace permissions and free space.")?;
     Ok(Some(render(pixels)))

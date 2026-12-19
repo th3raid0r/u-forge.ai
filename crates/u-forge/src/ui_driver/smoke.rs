@@ -17,6 +17,8 @@ enum Check {
     NativeWindow,
     NativeCapture,
     DockWidth(u32),
+    Viewpoint(Option<u8>, Option<u8>),
+    CanvasFocus(bool),
 }
 
 pub(super) fn run(command: Command, artifacts: &Path) -> Result<()> {
@@ -133,6 +135,72 @@ pub(super) fn viewpoint(command: Command, artifacts: &Path) -> Result<()> {
         artifacts,
         [
             ("frame 2", Success),
+            // Painted nodes have no element IDs. At 1200×800 the origin is
+            // Mara; Ivo and Mill use their saved offsets from the fixture.
+            ("viewpoint-state", Viewpoint(None, None)),
+            ("click 633 493", Success),
+            ("frame 2", Success),
+            ("viewpoint-state", Viewpoint(Some(3), None)),
+            ("canvas-focused", CanvasFocus(true)),
+            ("click 633 493", Success),
+            ("frame 3", Success),
+            ("screenshot lower-second.png", Capture),
+            ("viewpoint-state", Viewpoint(Some(3), Some(3))),
+            ("canvas-focused", CanvasFocus(true)),
+            // A subsequent press here belongs to Details, not the canvas.
+            ("click 633 493", Success),
+            ("frame 2", Success),
+            ("canvas-focused", CanvasFocus(false)),
+            ("click id:viewpoint-off", Success),
+            ("frame 2", Success),
+            ("click 743 380", Success),
+            ("frame 2", Success),
+            ("click id:status-details", Success),
+            ("frame 2", Success),
+            ("viewpoint-state", Viewpoint(None, None)),
+            // A drag over the new dock is not a click, even back at its origin.
+            ("down 633 493", Success),
+            ("frame 2", Success),
+            ("up 633 493", Success),
+            ("down 633 493", Success),
+            ("frame 2", Success),
+            ("canvas-focused", CanvasFocus(true)),
+            ("move 663 493", Success),
+            ("move 633 493", Success),
+            ("up 633 493", Success),
+            ("frame 3", Success),
+            ("viewpoint-state", Viewpoint(Some(3), None)),
+            ("click 743 380", Success),
+            ("frame 2", Success),
+            ("click id:status-details", Success),
+            ("frame 2", Success),
+            ("viewpoint-state", Viewpoint(None, None)),
+            // Let Details open and resize the canvas between the two presses.
+            ("click 743 418", Success),
+            ("frame 2", Success),
+            ("click 743 418", Success),
+            ("frame 3", Success),
+            ("screenshot mara.png", Capture),
+            ("viewpoint-state", Viewpoint(Some(1), Some(1))),
+            ("click 843 205", Success),
+            ("frame 3", Success),
+            ("viewpoint-state", Viewpoint(Some(2), Some(1))),
+            ("click id:viewpoint-why", Success),
+            ("frame 2", Success),
+            ("screenshot inspect.png", Capture),
+            ("click id:viewpoint-why", Success),
+            ("frame 2", Success),
+            ("click 843 205 count=2", Success),
+            ("frame 3", Success),
+            ("viewpoint-state", Viewpoint(Some(2), Some(2))),
+            ("click 918 285 count=2", Success),
+            ("frame 3", Success),
+            ("viewpoint-state", Viewpoint(Some(4), Some(2))),
+            ("click id:viewpoint-off", Success),
+            ("frame 2", Success),
+            ("viewpoint-state", Viewpoint(Some(4), None)),
+            ("find id:viewpoint-toggle", Button("Viewpoint", None)),
+            ("click 743 380", Success),
             ("click id:viewpoint-toggle", Success),
             ("frame 2", Success),
             ("screenshot choose.png", Capture),
@@ -307,6 +375,15 @@ fn execute<const N: usize>(
         ensure!(reply["ok"] == true, "{line}: {reply}");
         match check {
             Success => (),
+            CanvasFocus(expected) => ensure!(reply["focused"] == expected, "{line}: {reply}"),
+            Viewpoint(selected, pinned) => {
+                let id = |index: u8| format!("{index:08}-0000-4000-8000-000000000000");
+                ensure!(
+                    reply["selected"] == serde_json::json!(selected.map(id))
+                        && reply["viewpoint"] == serde_json::json!(pinned.map(id)),
+                    "expected selection {selected:?}, viewpoint {pinned:?}: {reply}"
+                );
+            }
             DockWidth(expected) => {
                 let seam = &reply["elements"][0];
                 ensure!(
@@ -359,8 +436,8 @@ fn execute<const N: usize>(
                 );
                 if file == "pinned.png" {
                     check_bust(&image, 74, 174, "the World group", true)?;
-                    check_bust(&image, 1486, 837, "Mara's node", false)?;
-                    check_bust(&image, 2096, 1433, "the legend", false)?;
+                    check_bust(&image, 1486, 511, "Mara's node", false)?;
+                    check_bust(&image, 2094, 778, "the legend", false)?;
                 }
                 println!("{file}: {}×{}", image.width(), image.height());
             }
