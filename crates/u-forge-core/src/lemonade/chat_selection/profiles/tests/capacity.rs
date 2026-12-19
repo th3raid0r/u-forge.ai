@@ -83,7 +83,7 @@ fn fresh_tiers_resolve_pinned_packages_and_skip_oversized_models() {
         "qwen3.5:4b",
         "qwen3.5:9b",
         "gemma4-it:12b",
-        "qwen3.6-moe:35b-a3b",
+        "qwen4:35b-a3b",
     ];
     let performance = [
         "Qwen4-35B-A3B",
@@ -157,6 +157,94 @@ fn fresh_tiers_resolve_pinned_packages_and_skip_oversized_models() {
             assert_eq!(&deferred.configured_target().unwrap().logical, preferred);
         }
     }
+}
+
+#[test]
+fn saver_qwen4_requires_the_discovered_npu_package_and_room_to_run() {
+    let mut cfg = config();
+    cfg.chat.routing_preference = Some(PowerSaver);
+    let mut c = machine(false, true, Some(48.));
+    let wire = "qwen4-35b-a3b-FLM";
+    // Lemonade builds these registrations dynamically from flm list --json.
+    let package = |id, checkpoint: &str| CatalogModel {
+        checkpoint: checkpoint.into(),
+        size_gb: Some(25.),
+        labels: ["chat", "vision", "reasoning", "tool-calling"]
+            .map(String::from)
+            .into(),
+        ..model(id, "flm")
+    };
+    let preview = "qwen4-oga-hipep-35b-a3b-FLM";
+    c.models = vec![
+        package(preview, "qwen4-oga-hipep:35b-a3b"),
+        package(wire, "qwen4:35b-a3b"),
+    ];
+    c.models[0].size_gb = None; // The preview has no manifest footprint.
+    let id = logical(&c, wire);
+    assert_eq!(id.as_str(), "Qwen4-35B-A3B");
+    assert_ne!(logical(&c, preview), id);
+    assert_eq!(cfg.chat_picker().backends[&id], ChatBackend::Flm);
+    c.memory_gb = 48.; // 64 GB is a recommendation, not a hard minimum.
+    let selected = choice(&c, &cfg, None);
+    assert_eq!((selected.model.as_str(), selected.backend()), (wire, "npu"));
+
+    let unavailable = |c: &LemonadeServerCatalog| {
+        let profiles = ChatProfiles::from_catalog(c, &cfg);
+        assert!(profiles.resolve(PowerSaver, &cfg.chat).profile.is_none());
+    };
+    c.models[1].downloaded = false;
+    // An explicit choice must not substitute the preview. Unpinned Auto
+    // can fall back outside an entirely unavailable lineup.
+    let pinned = ChatProfiles::for_logical(&c, &cfg, Some(&id), &[], false);
+    assert!(pinned.resolve(PowerSaver, &cfg.chat).profile.is_none());
+    c.models[0].downloaded = false;
+    unavailable(&c);
+    c.models[1].downloaded = true;
+    c.memory_gb = 16.;
+    unavailable(&c);
+    c.models.push(CatalogModel {
+        checkpoint: "qwen3.5:4b".into(),
+        size_gb: Some(4.),
+        ..model("qwen3.5-4b-FLM", "flm")
+    });
+    assert_eq!(choice(&c, &cfg, None).model, "qwen3.5-4b-FLM");
+    c.memory_gb = 64.;
+    c.backends.retain(|b| b.recipe != "flm");
+    unavailable(&c);
+    c.models.push(CatalogModel {
+        checkpoint: "unsloth/gemma-4-E4B-it-GGUF:Q4_K_M".into(),
+        size_gb: Some(5.97),
+        ..model(GEMMA, "llamacpp")
+    });
+    assert_eq!(choice(&c, &cfg, None).backend(), "cpu");
+}
+
+#[test]
+fn saved_saver_qwen36_round_trips_and_resolves_the_old_registration() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.toml");
+    let app = AppConfig::load(&path).unwrap();
+    let mut c = machine(false, true, Some(48.));
+    let old = "qwen3.6-moe-35b-a3b-FLM";
+    c.models.push(CatalogModel {
+        checkpoint: "qwen3.6-moe:35b-a3b".into(),
+        size_gb: Some(20.6),
+        ..model(old, "flm")
+    });
+    let id = logical(&c, old);
+    assert_eq!(id.as_str(), "Qwen3.6-35B-A3B");
+    let mut pair = app.backend_profiles();
+    pair.active = PowerSaver;
+    let picker = pair.picker_mut(PowerSaver);
+    let current = picker.lineup.pop().unwrap();
+    picker.backends.remove(&current);
+    picker.lineup.push(id.clone());
+    picker.backends.insert(id.clone(), ChatBackend::Flm);
+    picker.chat = Some(id);
+    app.persist_backend_profiles(&pair).unwrap();
+    let reopened = AppConfig::load(&path).unwrap();
+    assert_eq!(reopened.chat_picker(), pair.picker(PowerSaver));
+    assert_eq!(choice(&c, &reopened, None).model, old);
 }
 
 #[test]

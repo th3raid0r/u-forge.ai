@@ -22,7 +22,7 @@ fn fixture(devices: Value) -> LemonadeServerCatalog {
     };
     LemonadeServerCatalog {
         base_url: "https://serving-host.example/v1".into(),
-        server_version: Some("2026.50.10".into()),
+        server_version: Some("2026.51.5".into()),
         topology_observation: TopologyObservation::from_system_info(&raw, &amd)
             .with_context(LemonadeOwnership::External, Instant::now()),
         amd_devices: amd,

@@ -1768,10 +1768,22 @@ fn default_llamacpp_backend_preference() -> Vec<String> {
     vec!["rocm".to_string(), "vulkan".to_string(), "cpu".to_string()]
 }
 
+/// Exact registration preferences, not logical picker IDs or artifact evidence.
+/// Setup also needs the custom GGUF pull name, distinct from its catalog ID.
+pub(crate) mod factory {
+    pub const GEMMA_FLM: &str = "embed-gemma-300m-FLM";
+    pub const GEMMA_GGUF: &str = "ggml-org/embeddinggemma-300M-GGUF";
+    pub const GEMMA_CUSTOM: &str = "user.ggml-org/embeddinggemma-300M-GGUF";
+    pub const RERANKER: &str = "bge-reranker-v2-m3-GGUF";
+    pub const STT: [&str; 2] = ["whisper-v3-turbo-FLM", "Whisper-Large-v3-Turbo"];
+    pub const LLM: [&str; 2] = ["Gemma-4-26B-A4B-it-GGUF", "qwen3.5-4B-FLM"];
+    pub const TTS: &str = "kokoro-v1";
+}
+
 pub(crate) const STANDARD_GEMMA_REGISTRATIONS: &[&str] = &[
-    "embed-gemma-300m-FLM",
-    "ggml-org/embeddinggemma-300M-GGUF",
-    "user.ggml-org/embeddinggemma-300M-GGUF",
+    factory::GEMMA_FLM,
+    factory::GEMMA_GGUF,
+    factory::GEMMA_CUSTOM,
 ];
 
 fn default_embedding_model_preferences() -> Vec<String> {
@@ -1782,25 +1794,19 @@ fn default_embedding_model_preferences() -> Vec<String> {
 }
 
 fn default_reranker_model_preferences() -> Vec<String> {
-    vec!["bge-reranker-v2-m3-GGUF".to_string()]
+    vec![factory::RERANKER.into()]
 }
 
 fn default_stt_model_preferences() -> Vec<String> {
-    vec![
-        "whisper-v3-turbo-FLM".to_string(),
-        "Whisper-Large-v3-Turbo".to_string(),
-    ]
+    factory::STT.map(String::from).into()
 }
 
 fn default_llm_model_preferences() -> Vec<String> {
-    vec![
-        "Gemma-4-26B-A4B-it-GGUF".to_string(),
-        "qwen3.5-4B-FLM".to_string(),
-    ]
+    factory::LLM.map(String::from).into()
 }
 
 fn default_tts_model_preferences() -> Vec<String> {
-    vec!["kokoro-v1".to_string()]
+    vec![factory::TTS.into()]
 }
 
 /// Built-in load parameters for known models.
@@ -1812,17 +1818,15 @@ fn default_model_load_params() -> HashMap<String, ModelLoadParams> {
         }
     }
     let mut m = HashMap::new();
-    m.insert("embed-gemma-300m-FLM".to_string(), ctx(2048));
-    m.insert("embed-gemma-300M-GGUF".to_string(), ctx(2048));
-    m.insert("ggml-org/embeddinggemma-300M-GGUF".to_string(), ctx(2048));
-    m.insert(
-        "user.ggml-org/embeddinggemma-300M-GGUF".to_string(),
-        ctx(2048),
-    );
+    for &id in STANDARD_GEMMA_REGISTRATIONS {
+        m.insert(id.into(), ctx(2048));
+    }
+    // Older profiles can still specify this non-preferred registration.
+    m.insert("embed-gemma-300M-GGUF".into(), ctx(2048));
     for profile in [QwenProfile::DEFAULT, QwenProfile::LEGACY] {
         m.insert(profile.model.to_string(), ctx(profile.context));
     }
-    m.insert("bge-reranker-v2-m3-GGUF".to_string(), ctx(8192));
+    m.insert(factory::RERANKER.into(), ctx(8192));
     m
 }
 
