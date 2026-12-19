@@ -31,7 +31,7 @@ impl ChatPanel {
             .iter()
             .find_map(|h| {
                 let m = h.read(cx);
-                if matches!(m.role, ChatMessageRole::User) {
+                if matches!(m.role, ChatMessageRole::User | ChatMessageRole::Macro) {
                     Some(m.text().to_string())
                 } else {
                     None

@@ -155,7 +155,8 @@ impl ChatPanel {
                 },
             );
 
-            if can_retry || show_delete || role == ChatMessageRole::Assistant {
+            let script = msg.read(cx).successful_script();
+            if script.is_some() || can_retry || show_delete || role == ChatMessageRole::Assistant {
                 let del_entity = list_entity.clone();
                 let retry_entity = list_entity.clone();
 
@@ -163,7 +164,7 @@ impl ChatPanel {
                 let msg_for_copy = msg.clone();
 
                 let bubble_bg = match role {
-                    ChatMessageRole::User => rgb(0x313244),
+                    ChatMessageRole::User | ChatMessageRole::Macro => rgb(0x313244),
                     ChatMessageRole::Thinking => rgb(0x181825),
                     ChatMessageRole::Assistant | ChatMessageRole::ToolCall => rgb(0x1e1e2e),
                 };
@@ -178,6 +179,20 @@ impl ChatPanel {
                     .py(px(2.0))
                     .bg(bubble_bg);
 
+                if let Some(script) = script {
+                    let panel = list_entity.downgrade();
+                    action_bar = action_bar.child(
+                        Button::new(("save-macro", ix))
+                            .ghost()
+                            .xsmall()
+                            .label("Save macro")
+                            .on_click(move |_, _, cx| {
+                                let _ = panel.update(cx, |this, cx| {
+                                    this.edit_macro(None, script.clone(), cx)
+                                });
+                            }),
+                    );
+                }
                 if can_retry {
                     action_bar = action_bar.child(
                         Button::new(("retry", ix))
@@ -494,7 +509,11 @@ impl Render for ChatPanel {
             .border_color(rgb(0x313244))
             .when(panel_focused, |panel| {
                 panel.border_1().border_color(rgba(0xb4befeff))
-            })
+            });
+        if let Some(page) = &self.macro_page {
+            return root.child(self.macro_view(page, cx));
+        }
+        let root = root
             // ── Header: chat history selector ────────────────────────────────
             .child(
                 div()
@@ -517,6 +536,13 @@ impl Render for ChatPanel {
                             .gap(px(theme.metrics.space_2))
                             .child(history)
                             .child(new_chat)
+                            .child(Button::new("macros-btn").small().label("Macros").on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.history_dropdown_open = false;
+                                    this.macro_page = Some(macros::Page::Library);
+                                    cx.notify();
+                                }),
+                            ))
                             .child(div().flex_1())
                             .child(options)
                             .child(zoom),

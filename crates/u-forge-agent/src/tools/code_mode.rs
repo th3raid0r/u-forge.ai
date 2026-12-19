@@ -46,6 +46,7 @@ const NAMES: [&str; 8] = [
 
 pub(super) const DESCRIPTION: &str = "Async JavaScript function body in code; no imports or IO. Await calls sequentially. \
 Discover inside run_js: return help() to list, help('relationship') to search, help('graph.related') for a signature and runnable example. \
+Discover saved macros with help('macro'); await macro(name, params) returns a composable JS value. \
 Await graph.* for JS values (exact names, node facts, edges, active object_schema and edge_schema via graph.read); tools.* returns text. \
 For personal knowledge use only graph.viewpoint for evidence, never GM reads or search. \
 Only when asked to write: inspect graph.upsert_node, graph.upsert_edge or graph.edit first. No schema edits. Refusals throw and are reported by call number even if caught. Commits survive failure; never retry writes. \
@@ -60,6 +61,7 @@ pub(super) struct Program {
 #[derive(Deserialize, JsonSchema)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Read {
+    Stats,
     Exact {
         name: String,
         #[serde(default)]
@@ -110,6 +112,7 @@ pub(crate) async fn available(path: PathBuf) -> bool {
 
 #[derive(Clone)]
 pub(crate) struct CodeMode {
+    pub(crate) macros: Arc<[crate::ScriptMacro]>,
     pub(crate) path: PathBuf,
     pub(crate) graph: Arc<KnowledgeGraph>,
     pub(crate) tools: AgentTools,
@@ -144,6 +147,16 @@ impl Tool for CodeMode {
 
     async fn call(&self, _: &mut ToolContext, raw: Value) -> Result<Value, ToolError> {
         let Program { code } = validation::decode(RUN_JS, raw)?;
+        self.run(code, None).await
+    }
+}
+
+impl CodeMode {
+    pub(crate) async fn run(
+        &self,
+        code: String,
+        params: Option<serde_json::Map<String, Value>>,
+    ) -> Result<Value, ToolError> {
         let bridge = Bridge::new(LIMITS, code, NAMES.map(String::from).into())
             .map_err(|e| ToolError::Input(e.to_string()))?;
         let permit = WORKERS
@@ -160,7 +173,7 @@ impl Tool for CodeMode {
         // same permit covers synchronous graph work even if Rig drops us.
         let mut job = tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            tokio::runtime::Handle::current().block_on(host.execute(bridge))
+            tokio::runtime::Handle::current().block_on(host.execute(bridge, params))
         });
         let result = tokio::select! {
             result = &mut job => result,
@@ -173,13 +186,17 @@ impl Tool for CodeMode {
             ToolError::Diagnostic("Host stopped; check receipts before further edits".into())
         })
     }
-}
 
-impl CodeMode {
-    async fn execute(&self, bridge: Bridge) -> Value {
+    async fn execute(
+        &self,
+        bridge: Bridge,
+        params: Option<serde_json::Map<String, Value>>,
+    ) -> Value {
         let mut committed = Vec::new();
         let mut refused = Vec::new();
-        let result = self.drive(bridge, &mut committed, &mut refused).await;
+        let result = self
+            .drive(bridge, params, &mut committed, &mut refused)
+            .await;
         let error = match result {
             Ok(value) => {
                 // Count the actual model-visible JSON, including escaping and
@@ -202,6 +219,7 @@ impl CodeMode {
     async fn drive(
         &self,
         mut bridge: Bridge,
+        params: Option<serde_json::Map<String, Value>>,
         committed: &mut Vec<MutationOutcome>,
         refused: &mut Vec<u64>,
     ) -> Result<String, String> {
@@ -230,7 +248,17 @@ impl CodeMode {
                         {
                             refused.push(*id);
                         }
-                        let frame = serde_json::to_string(&message).map_err(|_| "invalid reply")?;
+                        // Extend only the local exec frame; neither names nor
+                        // argument values are interpolated into JavaScript.
+                        let frame = if matches!(message, HostToWorker::Exec { .. }) {
+                            let mut exec =
+                                serde_json::to_value(message).map_err(|_| "invalid program")?;
+                            exec["bindings"] =
+                                json!({"macros":self.macros.as_ref(), "params":params});
+                            exec.to_string()
+                        } else {
+                            serde_json::to_string(&message).map_err(|_| "invalid reply")?
+                        };
                         worker.post(frame).map_err(|e| e.to_string())?;
                     }
                     Action::CallTool { id, name, args } => {
@@ -263,6 +291,10 @@ impl CodeMode {
             let ontology = &self.tools.ontology;
             let id = |s: &str| ObjectId::parse_str(s).map_err(|_| "invalid UUID");
             return match read {
+                Read::Stats => {
+                    let stats = graph.get_stats().map_err(|_| "world report failed")?;
+                    encode(&json!({"nodes":stats.node_count,"relationships":stats.edge_count}))
+                }
                 Read::Exact { name, offset } => encode(
                     &graph
                         .find_exact(&name, offset)

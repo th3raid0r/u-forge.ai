@@ -1,0 +1,281 @@
+//! World-local script library. Editing and running are separate actions.
+use super::*;
+use gpui::component::{
+    Disableable, Sizable,
+    button::{Button, ButtonVariants},
+};
+
+pub(super) enum Page {
+    Library,
+    Editor(Draft),
+}
+
+pub(super) struct Draft {
+    index: Option<usize>,
+    name: Entity<TextFieldView>,
+    description: Entity<TextFieldView>,
+    params: Entity<TextFieldView>,
+    code: Entity<TextFieldView>,
+    error: Option<String>,
+}
+
+impl Draft {
+    fn read(&self, cx: &App) -> anyhow::Result<ScriptMacro> {
+        let name = self.name.read(cx).value(cx).trim().to_owned();
+        let description = self.description.read(cx).value(cx).trim().to_owned();
+        let code = self.code.read(cx).value(cx).to_string();
+        anyhow::ensure!(
+            !name.is_empty() && !description.is_empty() && !code.trim().is_empty(),
+            "Enter a name, description and JavaScript."
+        );
+        let input = self.params.read(cx).value(cx);
+        let params = if input.trim().is_empty() {
+            Default::default()
+        } else {
+            serde_json::from_str(&input)
+                .map_err(|e| anyhow::anyhow!("Use a JSON object for params: {e}"))?
+        };
+        Ok(ScriptMacro {
+            name,
+            description,
+            params,
+            code,
+        })
+    }
+}
+
+impl ChatPanel {
+    pub(super) fn edit_macro(
+        &mut self,
+        index: Option<usize>,
+        script: ScriptMacro,
+        cx: &mut Context<Self>,
+    ) {
+        let mut field = |multiline, hint: &str, text: &str| {
+            cx.new(|cx| {
+                let mut field = TextFieldView::new(multiline, hint, cx);
+                field.set_content(text, cx);
+                field
+            })
+        };
+        self.macro_page = Some(Page::Editor(Draft {
+            index,
+            name: field(false, "Macro name", &script.name),
+            description: field(false, "When to use this macro", &script.description),
+            params: field(
+                false,
+                "{}",
+                &serde_json::Value::Object(script.params).to_string(),
+            ),
+            code: field(true, "return …", &script.code),
+            error: None,
+        }));
+        cx.notify();
+    }
+
+    fn submit_macro(&mut self, run: bool, cx: &mut Context<Self>) {
+        if self.controls_locked() {
+            return;
+        }
+        if let Err(error) = self.apply_macro(run, cx)
+            && let Some(Page::Editor(draft)) = &mut self.macro_page
+        {
+            draft.error = Some(error.to_string());
+        }
+        cx.notify();
+    }
+
+    fn apply_macro(&mut self, run: bool, cx: &mut Context<Self>) -> anyhow::Result<()> {
+        let Some(Page::Editor(draft)) = &self.macro_page else {
+            return Ok(());
+        };
+        let mut script = draft.read(cx)?;
+        let (graph, selection) = self
+            .workspace
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("No world open"))?;
+        if run {
+            let saved = draft
+                .index
+                .and_then(|i| self.macros.get(i))
+                .ok_or_else(|| anyhow::anyhow!("Save first"))?;
+            anyhow::ensure!(
+                saved.name == script.name
+                    && saved.code == script.code
+                    && saved.description == script.description,
+                "Save script changes before running."
+            );
+            let mut params = saved.params.clone();
+            params.extend(script.params);
+            let title = format!(
+                "{} {}",
+                script.name,
+                serde_json::Value::Object(params.clone())
+            );
+            script.params = params;
+            let binding = graph.begin_mutation_run(selection.read(cx).selected_node_id, true)?;
+            self.macro_page = None;
+            self.send_turn(title, Ok(Some(binding)), Some(script), cx);
+        } else {
+            anyhow::ensure!(
+                !self
+                    .macros
+                    .iter()
+                    .enumerate()
+                    .any(|(i, m)| Some(i) != draft.index
+                        && m.name.to_lowercase() == script.name.to_lowercase()),
+                "That name is already in use."
+            );
+            anyhow::ensure!(
+                script.code.len() <= 16 * 1024,
+                "Code Mode accepts up to 16 KiB of JavaScript."
+            );
+            let mut library = self.macros.to_vec();
+            if let Some(index) = draft.index {
+                library[index] = script;
+            } else {
+                library.push(script);
+            }
+            self.history_store
+                .as_ref()
+                .ok_or_else(|| anyhow::anyhow!("Chat storage unavailable"))?
+                .save_macros(graph.world_id()?, &library)?;
+            self.macros = library.into();
+            if let Some(agent) = &mut self.agent {
+                Arc::make_mut(agent).set_macros(self.macros.clone());
+            }
+            self.macro_page = Some(Page::Library);
+        }
+        Ok(())
+    }
+
+    pub(super) fn macro_view(
+        &self,
+        page: &Page,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let mut view = div()
+            .id("macro-library")
+            .flex()
+            .flex_col()
+            .size_full()
+            .min_h_0()
+            .overflow_y_scroll()
+            .p_3()
+            .gap_2()
+            .text_sm()
+            .text_color(rgb(0xcdd6f4))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child("World macros")
+                    .child(
+                        Button::new("macro-close")
+                            .small()
+                            .label("Back to chat")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.macro_page = None;
+                                cx.notify();
+                            })),
+                    ),
+            );
+        if let Some(error) = &self.macro_error {
+            return view.child(error.clone());
+        }
+        match page {
+            Page::Library => {
+                view = view.child("Inspect a script before running it. Save a successful run_js from chat to add one.");
+                for (i, m) in self.macros.iter().enumerate() {
+                    view = view.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_none()
+                            .gap_1()
+                            .child(
+                                Button::new(("macro-open", i))
+                                    .small()
+                                    .label(m.name.clone())
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.edit_macro(Some(i), this.macros[i].clone(), cx);
+                                    })),
+                            )
+                            .child(m.description.clone()),
+                    );
+                }
+                view
+            }
+            Page::Editor(draft) => {
+                for (id, label, field) in [
+                    ("macro-name", "Name", &draft.name),
+                    ("macro-description", "Description", &draft.description),
+                    (
+                        "macro-source",
+                        "JavaScript · use params.name for a name input",
+                        &draft.code,
+                    ),
+                    (
+                        "macro-params",
+                        "params · JSON object, saved as defaults",
+                        &draft.params,
+                    ),
+                ] {
+                    view = view.child(
+                        div()
+                            .id(id)
+                            .flex()
+                            .flex_col()
+                            .flex_none()
+                            .gap_1()
+                            .child(label)
+                            .child(field.clone()),
+                    );
+                }
+                view.child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .gap_2()
+                        .child(
+                            Button::new("macro-cancel")
+                                .small()
+                                .label("Cancel")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.macro_page = Some(Page::Library);
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            Button::new("macro-save")
+                                .small()
+                                .label("Save")
+                                .disabled(self.controls_locked())
+                                .on_click(
+                                    cx.listener(|this, _, _, cx| this.submit_macro(false, cx)),
+                                ),
+                        )
+                        .when(draft.index.is_some(), |row| {
+                            row.child(
+                                Button::new("macro-run")
+                                    .small()
+                                    .primary()
+                                    .label("Run")
+                                    .disabled(self.controls_locked())
+                                    .on_click(
+                                        cx.listener(|this, _, _, cx| this.submit_macro(true, cx)),
+                                    ),
+                            )
+                        }),
+                )
+                .when_some(draft.error.clone(), |el, error| {
+                    el.child(div().text_color(rgb(0xf38ba8)).child(error))
+                })
+                .when(draft.index.is_some(), |el| {
+                    el.child("Run uses these inputs once. Scripts can change the world.")
+                })
+            }
+        }
+    }
+}

@@ -18,6 +18,11 @@ const CHAT_SCHEMA: &str = r#"
 PRAGMA journal_mode=WAL;
 PRAGMA foreign_keys=ON;
 
+CREATE TABLE IF NOT EXISTS script_libraries (
+    world_id TEXT PRIMARY KEY,
+    scripts TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS chat_sessions (
     id         TEXT PRIMARY KEY,
     title      TEXT NOT NULL,
@@ -53,6 +58,7 @@ pub(crate) struct ChatSessionSummary {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum StoredRole {
     User,
+    Macro,
     Assistant,
     Thinking,
     ToolCall,
@@ -62,6 +68,7 @@ impl StoredRole {
     pub(crate) fn as_str(self) -> &'static str {
         match self {
             StoredRole::User => "user",
+            StoredRole::Macro => "macro",
             StoredRole::Assistant => "assistant",
             StoredRole::Thinking => "thinking",
             StoredRole::ToolCall => "tool_call",
@@ -71,6 +78,7 @@ impl StoredRole {
     pub(crate) fn from_str(s: &str) -> Self {
         match s {
             "user" => StoredRole::User,
+            "macro" => StoredRole::Macro,
             "thinking" => StoredRole::Thinking,
             "tool_call" => StoredRole::ToolCall,
             _ => StoredRole::Assistant,
@@ -143,6 +151,31 @@ impl ChatHistoryStore {
         })
     }
 
+    pub fn macros(&self, world: Uuid) -> Result<Vec<u_forge_agent::ScriptMacro>> {
+        use rusqlite::OptionalExtension;
+        let scripts: Option<String> = self
+            .conn
+            .lock()
+            .query_row(
+                "SELECT scripts FROM script_libraries WHERE world_id=?1",
+                [world.to_string()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        match scripts {
+            Some(json) => Ok(serde_json::from_str(&json)?),
+            None => Ok(u_forge_agent::ScriptMacro::examples()),
+        }
+    }
+
+    pub fn save_macros(&self, world: Uuid, scripts: &[u_forge_agent::ScriptMacro]) -> Result<()> {
+        self.conn.lock().execute(
+            "INSERT OR REPLACE INTO script_libraries(world_id,scripts) VALUES (?1,?2)",
+            params![world.to_string(), serde_json::to_string(scripts)?],
+        )?;
+        Ok(())
+    }
+
     /// Create a new empty session. Returns the session ID.
     pub fn create_session(&self, title: &str) -> Result<String> {
         let id = Uuid::new_v4().to_string();
@@ -195,7 +228,7 @@ impl ChatHistoryStore {
                 };
                 // The correlation column is role-scoped. Legacy user rows
                 // have NULL; tool rows retain Rig's internal ID verbatim.
-                let mutation_run = if role == StoredRole::User {
+                let mutation_run = if matches!(role, StoredRole::User | StoredRole::Macro) {
                     row.get::<_, Option<String>>(4)?
                         .map(|value| {
                             serde_json::from_str(&value).map_err(|error| {

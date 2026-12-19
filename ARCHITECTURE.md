@@ -238,6 +238,31 @@ For the active world's rules, inspect `help('graph.read')` and request the
 relevant definition separately, e.g.
 `return await graph.read({op:'edge_schema', name:'targets'});`.
 
+### Save and run world macros
+
+On a successful **run_js** row, click **Save macro**. Give the script a
+unique name and describe what it does (including writes). Replace literals
+in the JavaScript with e.g. `params.name`, and enter `{"name":"Siv"}` in
+**params**. **Save** stores the body and JSON defaults in the world's
+`chat_history.db`, keyed by world ID, independently of conversation history.
+Open **Macros** to inspect or edit a script. Neither opening nor saving runs it.
+
+Select **characterBrief** and change the inputs, or **worldReport** for a
+no-argument example. **Run** merges inputs over saved defaults for one new
+turn, not a model request or a retry. Expand **run_js** to check results,
+refusals and committed edits. Review the body first: scripts can write.
+
+In Code Mode, `return help('macro');` lists the library. Inspect
+`return help('macro.characterBrief');` for defaults, source and a runnable
+example. Every call uses the current graph. Compose the returned value
+directly in the same worker, sharing the caller's permissions and limits:
+
+```js
+const actor = await macro("characterBrief", {name: "Siv"});
+if (!actor?.id) return actor;
+return {actor, links: await graph.related(actor), report: await macro("worldReport")};
+```
+
 ### Script graph API
 
 - `graph.resolve(name, offset = 0)` matches an exact name across types.
@@ -258,7 +283,8 @@ relevant definition separately, e.g.
   `"out"`, `"in"` or `"self"` relative to ref. Pass `edge.other` to
   `graph.node` to fetch the opposite endpoint. Follow non-null offsets on
   resolve and related (32 rows per page; separate calls aren't a snapshot).
-- `graph.read(args)` decodes the raw read operations: `{op:"exact", name, offset?}`,
+- `graph.read(args)` decodes the raw read operations: `{op:"stats"}` →
+  `{nodes, relationships}` (counts), `{op:"exact", name, offset?}`,
   `{op:"node", id}`, `{op:"edges", id, offset?}` (without derived fields),
   `{op:"object_schema", name, schema?}` or `{op:"edge_schema", name}`
   (definition or null). These and the helpers above are unprojected GM reads.

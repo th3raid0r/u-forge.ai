@@ -28,6 +28,7 @@ use body::MessageBody;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ChatMessageRole {
     User,
+    Macro,
     Assistant,
     /// Model thinking/reasoning — rendered separately from content.
     Thinking,
@@ -105,6 +106,7 @@ impl ChatMessageView {
     pub(crate) fn from_stored(msg: StoredChatMessage, cx: &mut Context<Self>) -> Self {
         let role = match msg.role {
             StoredRole::User => ChatMessageRole::User,
+            StoredRole::Macro => ChatMessageRole::Macro,
             StoredRole::Assistant => ChatMessageRole::Assistant,
             StoredRole::Thinking => ChatMessageRole::Thinking,
             StoredRole::ToolCall => ChatMessageRole::ToolCall,
@@ -126,6 +128,7 @@ impl ChatMessageView {
     pub(crate) fn to_stored(&self) -> StoredChatMessage {
         let stored_role = match self.role {
             ChatMessageRole::User => StoredRole::User,
+            ChatMessageRole::Macro => StoredRole::Macro,
             ChatMessageRole::Assistant => StoredRole::Assistant,
             ChatMessageRole::Thinking => StoredRole::Thinking,
             ChatMessageRole::ToolCall => StoredRole::ToolCall,
@@ -150,6 +153,21 @@ impl ChatMessageView {
 
     pub(crate) fn text(&self) -> &str {
         &self.text
+    }
+
+    pub(crate) fn successful_script(&self) -> Option<u_forge_agent::ScriptMacro> {
+        if self.role != ChatMessageRole::ToolCall || self.text() != "run_js" {
+            return None;
+        }
+        let result: serde_json::Value = serde_json::from_str(self.tool_result.as_ref()?).ok()?;
+        result["value"].as_str()?;
+        let args: serde_json::Value = serde_json::from_str(self.tool_args.as_ref()?).ok()?;
+        Some(u_forge_agent::ScriptMacro {
+            name: String::new(),
+            description: String::new(),
+            code: args["code"].as_str()?.into(),
+            params: args["params"].as_object().cloned().unwrap_or_default(),
+        })
     }
 
     pub(crate) fn copy_text(&self) -> String {
@@ -230,6 +248,7 @@ impl ChatMessageView {
 
     fn render_text(&mut self, cx: &mut Context<Self>) -> gpui::Div {
         let (bg, label_color, label, text_color) = match self.role {
+            ChatMessageRole::Macro => (rgb(0x313244), rgba(0x89b4faff), "Macro", rgba(0xcdd6f4ff)),
             ChatMessageRole::User => (rgb(0x313244), rgba(0x89b4faff), "You", rgba(0xcdd6f4ff)),
             ChatMessageRole::Assistant => (
                 rgb(0x1e1e2e),

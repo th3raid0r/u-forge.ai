@@ -93,7 +93,12 @@ fn call(name: String, encoded: String, id: u32) -> Result<String> {
     Ok(wire::read(stdin())?)
 }
 
-fn evaluate(context: &Context, code: &str, tools: Vec<String>) -> rquickjs::Result<String> {
+fn evaluate(
+    context: &Context,
+    code: &str,
+    tools: Vec<String>,
+    bindings: String,
+) -> rquickjs::Result<String> {
     context.with(|ctx| {
         let run: Function = ctx.eval(include_str!("program.js"))?;
         let invoke = Function::new(ctx.clone(), |name, args, id| {
@@ -105,7 +110,7 @@ fn evaluate(context: &Context, code: &str, tools: Vec<String>) -> rquickjs::Resu
             }
         })?;
         let help: Function = ctx.eval(include_str!("help.js"))?;
-        let result: Promise = run.call((code, invoke, log, tools, help))?;
+        let result: Promise = run.call((code, invoke, log, tools, help, bindings))?;
         result.finish()
     })
 }
@@ -119,7 +124,7 @@ pub fn run() -> Result<()> {
         .as_str()
         .ok_or_else(|| anyhow::anyhow!("missing source"))?;
     let tools = serde_json::from_value(exec["tools"].clone())?;
-    let outcome = match evaluate(&context, code, tools) {
+    let outcome = match evaluate(&context, code, tools, exec["bindings"].to_string()) {
         Ok(text) => {
             let frame = json!({"type":"done","ok":true,"value":text,"error":null}).to_string();
             if frame.len() <= wire::FRAME {

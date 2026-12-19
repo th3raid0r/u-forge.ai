@@ -1,5 +1,5 @@
 // Generic, local help. Only the script's graph.read calls consult the world.
-((tools, graph) => {
+((tools, graph, macros) => {
     const ref = "ref = UUID string, node, candidate or unique resolve result with id.";
     const page = "Follow next_offset until null (32 rows/page, separate reads).";
     const receipt = "One object per call → {operation_id,node_id,edges,replayed}. Refusals throw.";
@@ -50,7 +50,7 @@ return matches;`
         read: {
             task: "GM read: active world schema definitions or raw graph records",
             args: "args",
-            returns: `{op:'object_schema',name,schema?} (type and optional schema_name) or {op:'edge_schema',name} → definition or null. {op:'exact',name,offset?} → resolve result without top-level id. {op:'node',id} → node or null. {op:'edges',id,offset?} → related page without direction/other or null. id: UUID. ${page}`,
+            returns: `{op:'stats'} → {nodes,relationships}. {op:'object_schema',name,schema?} (type and optional schema_name) or {op:'edge_schema',name} → definition or null. {op:'exact',name,offset?} → resolve result without top-level id. {op:'node',id} → node or null. {op:'edges',id,offset?} → related page without direction/other or null. id: UUID. ${page}`,
             example: `return await graph.read({op:'edge_schema', name:'targets'});`
         },
         viewpoint: {
@@ -111,6 +111,14 @@ if (i >= 0) return await graph.edit({op:'patch',id:n.id,version:n.version,path:'
                 example: doc.example?.replace(`graph.${key}(`, `${name}(`) ?? `return await ${name}({query:'Siv', limit:3});`
             });
         }
+    }
+    for (const {name, description, params, code} of macros) {
+        const args = Object.keys(params).length ? ", " + JSON.stringify(params) : "";
+        const signature = `macro(${JSON.stringify(name)}${args})`;
+        entries.set("macro." + name, {
+            task: description, signature, params, code,
+            example: `return await ${signature};`
+        });
     }
     return (query = "") => {
         const q = query.trim().toLowerCase();

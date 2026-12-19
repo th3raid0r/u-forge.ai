@@ -99,6 +99,7 @@ impl Default for AgentParams {
 pub struct GraphAgent {
     pub(crate) connection: Arc<u_forge_core::lemonade::LemonadeConnection>,
     pub(crate) graph: Arc<KnowledgeGraph>,
+    pub(crate) macros: Arc<[crate::ScriptMacro]>,
     queue: Arc<InferenceQueue>,
     hq_queue: Option<Arc<InferenceQueue>>,
     base_prompt: String,
@@ -152,6 +153,7 @@ impl GraphAgent {
         let tool_definitions = validation::serialized_tool_definitions()?;
 
         Ok(Self {
+            macros: crate::ScriptMacro::examples().into(),
             connection,
             graph,
             queue,
@@ -229,6 +231,53 @@ impl GraphAgent {
         .await;
     }
 
+    fn generation_tools(
+        &self,
+        tools: &AgentTools,
+    ) -> (
+        UpsertNodeTool,
+        UpsertEdgeTool,
+        HybridSearchTool,
+        SemanticSearchTool,
+    ) {
+        let nodes = UpsertNodeTool::new(
+            self.graph.clone(),
+            self.queue.clone(),
+            self.hq_queue.clone(),
+        )
+        .during_generation(tools.clone());
+        let edges = UpsertEdgeTool::new(
+            self.graph.clone(),
+            self.queue.clone(),
+            self.hq_queue.clone(),
+        )
+        .during_generation(tools.clone());
+        let hybrid = HybridSearchTool::new(self.graph.clone(), self.queue.clone())
+            .with_hq_queue(self.hq_queue.clone());
+        let semantic = SemanticSearchTool::new(self.graph.clone(), self.queue.clone())
+            .with_hq_queue(self.hq_queue.clone());
+        (nodes, edges, hybrid, semantic)
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    pub(crate) fn code_host(
+        &self,
+        path: &std::path::Path,
+        tools: &AgentTools,
+    ) -> crate::tools::code_mode::CodeMode {
+        let (nodes, edges, hybrid, semantic) = self.generation_tools(tools);
+        crate::tools::code_mode::CodeMode {
+            path: path.into(),
+            graph: self.graph.clone(),
+            tools: tools.clone(),
+            macros: self.macros.clone(),
+            hybrid,
+            semantic,
+            nodes,
+            edges,
+        }
+    }
+
     pub(crate) fn build_agent_with_params(
         &self,
         model_id: &str,
@@ -257,33 +306,10 @@ impl GraphAgent {
             builder = builder.additional_params(additional);
         }
 
-        let nodes = UpsertNodeTool::new(
-            self.graph.clone(),
-            self.queue.clone(),
-            self.hq_queue.clone(),
-        )
-        .during_generation(tools.clone());
-        let edges = UpsertEdgeTool::new(
-            self.graph.clone(),
-            self.queue.clone(),
-            self.hq_queue.clone(),
-        )
-        .during_generation(tools.clone());
-        let hybrid = HybridSearchTool::new(self.graph.clone(), self.queue.clone())
-            .with_hq_queue(self.hq_queue.clone());
-        let semantic = SemanticSearchTool::new(self.graph.clone(), self.queue.clone())
-            .with_hq_queue(self.hq_queue.clone());
+        let (nodes, edges, hybrid, semantic) = self.generation_tools(tools);
         #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
         if let Some(path) = &tools.worker {
-            builder = builder.tool(crate::tools::code_mode::CodeMode {
-                path: path.clone(),
-                graph: self.graph.clone(),
-                tools: tools.clone(),
-                hybrid: hybrid.clone(),
-                semantic: semantic.clone(),
-                nodes: nodes.clone(),
-                edges: edges.clone(),
-            });
+            builder = builder.tool(self.code_host(path, tools));
         }
         if params.force_code_mode {
             return builder.build();

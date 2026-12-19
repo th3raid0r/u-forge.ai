@@ -162,8 +162,16 @@ impl Drop for Worker {
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 enum CommandKind {
-    Exec { code: String, tools: Vec<String> },
-    ToolReply { id: u64, result: Reply },
+    Exec {
+        code: String,
+        tools: Vec<String>,
+        #[serde(default, rename = "bindings")]
+        _bindings: Option<serde::de::IgnoredAny>,
+    },
+    ToolReply {
+        id: u64,
+        result: Reply,
+    },
     Terminate,
 }
 
@@ -211,7 +219,8 @@ fn exchange(
     }
     events.try_send(ready).map_err(|_| Gone)?;
     let exec = commands.recv_blocking().map_err(|_| Gone)?;
-    let CommandKind::Exec { code, tools } = serde_json::from_str(&exec).map_err(|_| Protocol)?
+    let CommandKind::Exec { code, tools, .. } =
+        serde_json::from_str(&exec).map_err(|_| Protocol)?
     else {
         return Err(Protocol);
     };

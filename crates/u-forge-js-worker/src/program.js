@@ -1,7 +1,7 @@
 // Native counterpart of Rig's worker_bootstrap.js. The synchronous pipe
 // rendezvous keeps even Promise.all at one outstanding host call. Tool
 // replies are text, not implicitly parsed JSON. Authority stays in Rig.
-(async (source, invoke, log, names, makeHelp) => {
+(async (source, invoke, log, names, makeHelp, bindings) => {
     "use strict";
     const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
     const encode = JSON.stringify;
@@ -67,10 +67,20 @@
             return page;
         }
     };
-    globalThis.help = makeHelp(tools, globalThis.graph);
+    const {macros = [], params} = decode(bindings) ?? {};
+    globalThis.help = makeHelp(tools, globalThis.graph, macros);
     const print = (...values) => log(values.map(text).join(" "));
     const console = Object.freeze({log: print, info: print, warn: print, error: print, debug: print});
     globalThis.console = console;
-    const value = await new AsyncFunction("tools", "console", source)(tools, console);
+    const runMacro = (code, params) =>
+        new AsyncFunction("tools", "console", "params", code)(tools, console, params);
+    globalThis.macro = async (name, input = {}) => {
+        const saved = macros.find(m => m.name === name);
+        if (!saved) throw new Error("Unknown macro: " + name);
+        return runMacro(saved.code, {...decode(encode(saved.params)), ...input});
+    };
+    const value = params == null
+        ? await new AsyncFunction("tools", "console", source)(tools, console)
+        : await runMacro(source, params);
     return value === undefined ? "" : text(value);
 })

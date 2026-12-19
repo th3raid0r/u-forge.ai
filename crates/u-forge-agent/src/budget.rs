@@ -533,6 +533,25 @@ fn admit_completion(
 
 impl ContextHook {
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    pub(crate) fn include_macros(&mut self, macros: &[crate::ScriptMacro]) {
+        if macros.is_empty() {
+            return;
+        }
+        // Only advertise metadata in the budgeted preamble. Full bodies and
+        // default values are available on demand through help.
+        self.preamble
+            .push_str("\nWorld macros (name, task, input keys):");
+        for m in macros {
+            let entry =
+                serde_json::json!([m.name, m.description, m.params.keys().collect::<Vec<_>>()]);
+            self.preamble.push_str(&format!("\n{entry}"));
+        }
+        self.preamble.push_str("\nFor a matching request use the saved macro instead of the generic lookup above. \
+            In run_js, return help('macro') to list, help('macro.NAME') for source and example, \
+            or return await macro('NAME', {name:'Siv'}) with the requested inputs. Calls return JS values and can be composed.");
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     pub(crate) fn include_code_mode(&mut self) {
         if self.force_code_mode {
             self.definitions = TokenEstimate {

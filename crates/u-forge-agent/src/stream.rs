@@ -165,6 +165,7 @@ impl GraphAgent {
                 {
                     tools.worker = Some(path.clone());
                     budget.include_code_mode();
+                    budget.include_macros(&self.macros);
                 }
                 tools
             };
