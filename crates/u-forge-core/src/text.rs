@@ -68,6 +68,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn ordinary_harmony_keeps_special_looking_text_and_exact_chunk_limits() {
+        assert_eq!(count_tokens("<|endoftext|>"), 7);
+        for n in [1023, 1024, 1025] {
+            let text = " a".repeat(n);
+            assert_eq!(count_tokens(text.trim()), n);
+            let pieces = split_text_with_counts(&text);
+            assert_eq!(pieces.len(), n.div_ceil(MAX_CHUNK_TOKENS));
+            assert_eq!(
+                pieces.iter().map(|(s, _)| s.as_str()).collect::<String>(),
+                text.trim()
+            );
+            for (piece, count) in pieces {
+                assert_eq!(count, count_tokens(&piece));
+                assert!(count <= MAX_CHUNK_TOKENS);
+            }
+        }
+    }
+
+    #[test]
     fn authored_text_trims_only_the_outer_whitespace_and_records_ordinary_counts() {
         assert!(split_text_with_counts(" \n\t ").is_empty());
         let source = "  Watch\n\n  <|endoftext|>  ";

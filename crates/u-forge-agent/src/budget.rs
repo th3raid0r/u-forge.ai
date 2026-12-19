@@ -1395,6 +1395,17 @@ mod tests {
     }
 
     #[test]
+    fn harmony_budget_recognizes_special_tokens() {
+        assert_eq!(
+            estimate_tokens("<|endoftext|>"),
+            TokenEstimate {
+                tokens: 1,
+                used_fallback: false,
+            }
+        );
+    }
+
+    #[test]
     fn byte_fallback_propagates_without_disclosing_content() {
         let text = "秘密🪐";
         let mut budget = controller(None, 4096);
