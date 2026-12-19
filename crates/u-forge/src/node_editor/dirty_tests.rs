@@ -1088,7 +1088,13 @@ fn open_panel(
     cx.update(UiTheme::init);
     let panel = cx.new(|cx| {
         let selection = cx.new(|_| SelectionModel::new(snapshot.clone()));
-        let mut panel = NodeEditorPanel::new(snapshot, selection, graph, cx);
+        let mut panel = NodeEditorPanel::new(
+            snapshot,
+            selection,
+            graph,
+            cx.new(|_| Default::default()),
+            cx,
+        );
         panel.open_or_focus_tab(id, cx);
         panel
     });

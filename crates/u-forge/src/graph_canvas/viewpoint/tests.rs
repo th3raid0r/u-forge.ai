@@ -11,7 +11,15 @@ fn releasing_over_explanation_finishes_canvas_gestures(cx: &mut gpui::TestAppCon
     let [mara, ivo, ..] = super::super::viewpoint_fixture::seed(&graph).unwrap();
     let snapshot = Arc::new(RwLock::new(build_snapshot(&graph).unwrap()));
     let selection = cx.new(|_| SelectionModel::new(snapshot.clone()));
-    let canvas = cx.new(|cx| GraphCanvas::new(snapshot.clone(), graph.clone(), selection, cx));
+    let canvas = cx.new(|cx| {
+        GraphCanvas::new(
+            snapshot.clone(),
+            graph.clone(),
+            selection,
+            cx.new(|_| Default::default()),
+            cx,
+        )
+    });
     let (_, cx) =
         cx.add_window_view(|window, cx| gpui::component::Root::new(canvas.clone(), window, cx));
     cx.simulate_resize(size(px(800.), px(700.)));
@@ -65,8 +73,15 @@ fn pin_inspect_switch_unlink_and_clear(cx: &mut gpui::TestAppContext) {
     let [mara, ivo, stranger, mill, yard] = super::super::viewpoint_fixture::seed(&graph).unwrap();
     let snapshot = Arc::new(RwLock::new(build_snapshot(&graph).unwrap()));
     let selection = cx.new(|_| SelectionModel::new(snapshot.clone()));
-    let canvas =
-        cx.new(|cx| GraphCanvas::new(snapshot.clone(), graph.clone(), selection.clone(), cx));
+    let canvas = cx.new(|cx| {
+        GraphCanvas::new(
+            snapshot.clone(),
+            graph.clone(),
+            selection.clone(),
+            cx.new(|_| Default::default()),
+            cx,
+        )
+    });
     let (_, cx) =
         cx.add_window_view(|window, cx| gpui::component::Root::new(canvas.clone(), window, cx));
     selection.update(cx, |s, cx| s.select_by_id(Some(ivo), cx));
@@ -114,6 +129,7 @@ fn pin_inspect_switch_unlink_and_clear(cx: &mut gpui::TestAppContext) {
         Some(snap.id_to_idx[&mara]),
         1.,
         Some(&lens),
+        &Default::default(),
     );
     assert_eq!(
         scene
@@ -129,7 +145,7 @@ fn pin_inspect_switch_unlink_and_clear(cx: &mut gpui::TestAppContext) {
             .iter()
             .any(|n| n.selected && n.emphasis == Availability::Connected)
     );
-    let ordinary = prepare_scene(&snap, &viewport, None, 1., None);
+    let ordinary = prepare_scene(&snap, &viewport, None, 1., None, &Default::default());
     assert_eq!(ordinary.edges.len(), scene.edges.len());
     assert_eq!(ordinary.edges.iter().filter(|e| e.item).count(), 1);
     assert_eq!(snap.edges.len(), 2, "no additional layout springs");

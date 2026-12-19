@@ -15,7 +15,7 @@ use crate::ui::icons::{Icon, IconName, IconSize};
 use crate::ui::popup::{Popup, context_items};
 use crate::ui::theme::UiTheme;
 
-use u_forge_core::{PropertyType, schema::Visibility};
+use u_forge_core::{ObjectId, PropertyType, schema::Visibility};
 
 use super::field_spec::SubTab;
 use super::{
@@ -696,6 +696,9 @@ impl Render for NodeEditorPanel {
             form_area.style().flex_basis = Some(relative(0.).into());
 
             form_area = form_area
+                .when(tab.baseline.original().is_some(), |form| {
+                    form.child(self.avatar_row(tab.node_id, &tab.object_type, cx))
+                })
                 .children(tab.inactive_visibility_controls(cx))
                 .children(self.relationship_fields(active_idx, window, cx))
                 .child(columns_div);
@@ -878,6 +881,111 @@ impl super::EditorTab {
 }
 
 impl NodeEditorPanel {
+    fn avatar_row(&self, id: ObjectId, kind: &str, cx: &mut Context<Self>) -> gpui::AnyElement {
+        use crate::ui::{graph_colors::node_type_color, graph_icon::paint_swatch};
+        use gpui::component::label::Label;
+
+        let theme = *UiTheme::get(cx);
+        let store = self.avatars.read(cx);
+        let image = store.images.get(&id);
+        let busy = store.busy;
+        let error = store.error.filter(|(owner, _)| *owner == id);
+        let side = theme.metrics.control_height * 1.5;
+        let preview = if let Some(image) = image {
+            gpui::img(image.clone())
+                .size(side)
+                .rounded_md()
+                .into_any_element()
+        } else {
+            let shape = self.snapshot.read().legend_icons.get(kind).cloned();
+            let color = node_type_color(kind);
+            canvas(
+                |_, _, _| (),
+                move |bounds, _, window, _| {
+                    paint_swatch(window, bounds, color, shape.as_deref());
+                },
+            )
+            .size(side)
+            .into_any_element()
+        };
+        let choose = Button::new("avatar-choose")
+            .label("Choose avatar…")
+            .tooltip("PNG, JPEG or GIF (first frame)")
+            .disabled(busy)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.avatar_browse.choose(
+                    crate::path_picker::PickerMode::File,
+                    cx,
+                    |panel| &panel.avatar_browse,
+                    move |panel, result, cx| {
+                        if !panel
+                            .active_tab
+                            .and_then(|i| panel.tabs.get(i))
+                            .is_some_and(|tab| {
+                                tab.node_id == id && tab.baseline.original().is_some()
+                            })
+                        {
+                            return;
+                        }
+                        panel.avatars.update(cx, |store, cx| match result {
+                            Ok(Some(path)) => store.change(id, Some(path), cx),
+                            Ok(None) => (),
+                            Err(()) => {
+                                store.error =
+                                    Some((id, "Cannot open the file chooser. Try again."));
+                                cx.notify();
+                            }
+                        });
+                    },
+                );
+            }));
+        div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .px_3()
+            .pt_2()
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(div().flex_none().size(side).child(preview))
+                    .child(choose)
+                    .when(image.is_some(), |row| {
+                        row.child(
+                            Button::new("avatar-reset")
+                                .ghost()
+                                .label("Reset")
+                                .accessibility_label("Reset avatar to schema icon")
+                                .tooltip("Reset avatar to schema icon")
+                                .disabled(busy)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.avatar_browse.invalidate();
+                                    this.avatars
+                                        .update(cx, |store, cx| store.change(id, None, cx));
+                                })),
+                        )
+                    })
+                    .child(
+                        Label::new("Local canvas only · Applies immediately")
+                            .whitespace_normal()
+                            .text_color(theme.colors.text_muted),
+                    ),
+            )
+            .when_some(error, |row, (_, message)| {
+                row.child(
+                    Label::new(message)
+                        .w_full()
+                        .whitespace_normal()
+                        .text_color(theme.colors.danger),
+                )
+            })
+            .into_any_element()
+    }
+
     fn set_visibility(
         &mut self,
         owner: u_forge_core::ObjectId,
