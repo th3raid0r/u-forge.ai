@@ -24,6 +24,10 @@ pub(super) struct Lens {
 
 #[cfg(feature = "ui-driver")]
 impl crate::GraphOnlyDriver {
+    pub fn canvas_focused(view: &crate::AppView, window: &Window, cx: &gpui::App) -> bool {
+        view.graph_canvas.read(cx).focus.is_focused(window)
+    }
+
     /// Read the published lens, not just the pending request.
     pub fn viewpoint_state(
         view: &crate::AppView,
@@ -37,7 +41,7 @@ impl crate::GraphOnlyDriver {
     }
 }
 
-fn actor(node: &u_forge_graph_view::NodeView) -> bool {
+pub(super) fn actor(node: &u_forge_graph_view::NodeView) -> bool {
     node.object_type.eq_ignore_ascii_case("actor")
         || node.object_type.eq_ignore_ascii_case("character")
 }

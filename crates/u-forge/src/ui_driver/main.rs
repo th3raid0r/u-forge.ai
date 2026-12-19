@@ -211,6 +211,11 @@ fn drive(scenario: Option<&str>) -> Result<()> {
                     && words.next().is_none()
             }) {
             json!({"ok":false,"error":"screenshot needs a simple .png filename"})
+        } else if scenario == Some("--viewpoint") && line == "canvas-focused" {
+            let focused = cx.update_window(window, |_, window, cx| {
+                GraphOnlyDriver::canvas_focused(view.read(cx), window, cx)
+            })?;
+            json!({"ok":true,"focused":focused})
         } else if scenario == Some("--viewpoint") && line == "viewpoint-state" {
             let (selected, viewpoint) =
                 cx.update(|cx| GraphOnlyDriver::viewpoint_state(view.read(cx), cx));
