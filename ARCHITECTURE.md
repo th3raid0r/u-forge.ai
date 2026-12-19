@@ -220,20 +220,53 @@ Use `read` with `node` or `edges` and a UUID `id`; follow `next_offset`
 with `offset` on edges and exact names. These are unprojected GM facts,
 **not** evidence for a viewpoint. Use `viewpoint` separately. Inspect active
 definitions by name with `object_schema` or `edge_schema`. No schema writes.
-Update nodes by passing `node_id` and changed properties to `upsert_node`.
-Read both endpoint selectors but write only plain relationships.
+The ordinary `upsert_node` requires name and type even on update;
+`upsert_edge` writes only plain links. Use `tools.edit` inside a script
+for exact changes. It returns the same JSON receipt as an upsert.
+Copy the opaque `version` from the node or individual edge you read;
+a changed fact invalidates that version. It does not grant permission.
+
+- `{op:"patch", id, version, path:"/objectives/0/progress", value:"2/2"}`
+  replaces one **existing** value. The non-root JSON Pointer is relative
+  to properties. Check the item at that index before patching. Use
+  `{op:"replace", id, version, properties}` only for a complete replacement:
+  omitted properties are removed. Neither changes name or type.
+- `{op:"link", edge}` requires an absent directed key. Each endpoint is
+  `{id, anchor}`: UUID only, explicit `null` for the owner or
+  `{collection, key}` for an item. Never substitute a label or array index.
+  `{op:"update", edge, version}` requires an existing key and a change.
+  Both take optional `weight` (0–1) and `metadata` (complete string map).
+  Omitted fields on update are preserved.
+- `{op:"unlink", edge, version}` removes only the specified key.
+  `{op:"move", edge, version, to}` changes only its target endpoint,
+  atomically refusing an occupied destination. The receipt lists removed
+  then added keys. Weight and metadata carry over unless new metadata
+  is supplied; moving a disclosure requires explicit reviewed metadata.
+  Serialized `edge` and replacement `to` are limited to 512 and 192 bytes.
+
+For example, after selecting one directed row `e` from an edges page:
+
+```js
+const edge = {
+  from: {id: e.from, anchor: e.from_anchor ?? null},
+  to: {id: e.to, anchor: e.to_anchor ?? null},
+  edge_type: e.edge_type
+};
+return JSON.parse(await tools.edit({op: "update", edge, version: e.version, weight: 0.5}));
+```
 
 The [host](crates/u-forge-agent/src/tools/code_mode.rs) uses Rig's Bridge
 directly and a [fresh isolated worker](crates/u-forge-js-worker/README.md).
 If the sibling fails its readiness probe or both worker slots are occupied,
 the six ordinary tools remain. No automatic retry. Each program has 5 seconds,
-16 KiB source, 32 sequential calls, 8 committed upserts, 32 KiB per nested
+16 KiB source, 32 sequential calls, 8 committed writes, 32 KiB per nested
 reply and 4096 bytes of final text. Console and intermediate replies stay
 out of history. The host separately reports committed IDs on success or
 failure, plus refused call numbers even when caught. These host fields are
 authoritative; script text is not. Cancellation can
 interrupt result delivery, not an existing commit. Redeliver the same
-bound turn with the same mutation slots and arguments to recover receipts,
+bound turn with the same mutation slots and arguments (including original
+versions, not refreshed reads) to recover receipts,
 not a new message. The example stops if Port exists: rerunning it will not
 resume a missing link. Check the committed IDs and inspect both endpoints
 before requesting a separate repair. Synchronous SQLite
