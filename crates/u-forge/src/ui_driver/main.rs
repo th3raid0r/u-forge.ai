@@ -37,7 +37,7 @@ fn main() -> Result<()> {
     }
 
     // Re-exec before GPUI or Tokio starts threads. Don't mutate process-wide
-    // environment or inherit server URLs, XDG paths, display or Kit settings.
+    // environment. Pass only the settings needed by the selected scenario.
     let home = tempfile::Builder::new()
         .prefix("u-forge-profile-")
         .tempdir_in("/tmp")?;
@@ -101,7 +101,14 @@ fn main() -> Result<()> {
             child.arg("--saved-chat");
             smoke::saved_chat(child, &artifacts)?;
         }
-        _ => {
+        scenario => {
+            if scenario == Some("--live") {
+                // Only the explicit live run uses the owned test runner's connection.
+                child.arg("--live");
+                for name in ["LEMONADE_URL", "LEMONADE_API_KEY", "LEMONADE_ADMIN_API_KEY"] {
+                    child.env(name, env::var_os(name).context("use make ui-driver-live")?);
+                }
+            }
             let status = child.status()?;
             ensure!(status.success(), "UI driver exited with {status}");
         }
@@ -139,7 +146,9 @@ fn open_workspace(
         GraphOnlyDriver::seed_encounter(&config.storage.db_path)?;
     }
     let runtime = Arc::new(tokio::runtime::Runtime::new()?);
-    cx.set_global(GraphOnlyDriver);
+    if scenario != Some("--live") {
+        cx.set_global(GraphOnlyDriver);
+    }
     UiTheme::init(cx);
     cx.bind_keys(action_key_bindings(cx));
     Ok(gpui::open_window(options, cx, move |_, cx| {
@@ -183,6 +192,10 @@ fn workspace(
                 .map(Some)
         },
     );
+    if scenario == Some("--live") {
+        // The live workspace awaits real I/O outside GPUI's test executor.
+        cx.allow_parking();
+    }
     let opening = cx.update(|cx| {
         open_workspace(
             cx,
@@ -259,6 +272,16 @@ fn drive(scenario: Option<&str>) -> Result<()> {
                 cx.update_window(window, |_, window, cx| window.bounds_changed(cx))?;
             }
             cx.run_until_parked();
+            if command == Some("frame") && reply["ok"] == true {
+                // Kit pumps the renderer but not the headless clock. Let debounced
+                // graph changes reach the workspace after creation and edits.
+                let count = words
+                    .next()
+                    .and_then(|s| s.parse::<u64>().ok())
+                    .unwrap_or(1);
+                cx.advance_clock(std::time::Duration::from_millis(16 * count));
+                cx.run_until_parked();
+            }
             reply
         };
         writeln!(out, "{reply}")?;

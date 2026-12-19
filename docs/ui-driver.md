@@ -7,12 +7,12 @@ fonts and a working WGPU adapter:
 env -u DISPLAY -u WAYLAND_DISPLAY CARGO_BUILD_JOBS=4 make test-ui-driver
 ```
 
-GPUI Kit drives the real `AppView` without a browser, account or model. The
-[debug host](../crates/u-forge/src/ui_driver/main.rs) starts a child with a
-cleared environment and temporary home, bypasses inference and deletes the
-profile on exit. **Not a filesystem sandbox:** use synthetic data and trusted
-commands only. Make skips runtime provisioning; set `CARGO_NET_OFFLINE=true`
-with cached dependencies. `make lint-ui-driver` checks the optional feature.
+GPUI Kit drives the real `AppView`. The [debug host](../crates/u-forge/src/ui_driver/main.rs)
+starts a child with a cleared environment and temporary home, then deletes
+the profile on exit. **Not a filesystem sandbox:** use synthetic data and
+trusted commands only. Except for [live mode](#use-live-assistant-and-search),
+the driver skips runtime provisioning and inference. With cached dependencies
+set `CARGO_NET_OFFLINE=true`. `make lint-ui-driver` checks the optional feature.
 
 Inspect the folder printed after `UI driver artifacts:`. Headless PNGs have
 twice the logical dimensions. Check clipping, wrapping and contrast, not hashes:
@@ -81,11 +81,70 @@ Send one [Kit command](https://gpui-kit.com/docs/driver/) per line. Blank
 lines and comments get no reply. Expect one JSON object per command; Search's
 `checked` should change from false to true. Zero matches isn't an error.
 Discover controls with `find role:button`; disambiguate with `within=` or
-`nth=`. Prefer `frame N`: synchronous `wait` settles a frame, not wall time.
+`nth=`. `frame N` also advances the headless clock by 16 ms per frame for
+UI timers. Synchronous `wait` settles a frame, not wall time.
 `record` and `foreground` need the running driver. Use a bare `.png` name
 (ASCII letters, digits, dots, underscores or hyphens). EOF or `quit` exits;
 any `ok: false` makes the final status nonzero. No fallback renderer or
 placeholder masks a graphics failure.
+
+## Use live Assistant and search
+
+Run `make ui-driver-live` interactively for real inference. It uses the
+[owned test runtime](../crates/u-forge-core/examples/with_embedded_lemonade.rs)
+and the normal Lemonade cache (typically `~/.cache/u-forge`), not a running
+server. The world and app settings are still temporary. The runtime can load
+models and use your accelerators. Use cached chat and Standard embedding
+models and allow time for startup. The driver connects to the runner's
+server, so Backend Settings calls it **External**. Check **Advanced: execution
+details and engines** there for the actual session route.
+
+Accept the shipped schema and data. Wait until `find role:dialog` returns
+zero matches before opening Search with Ctrl+Shift+F:
+
+```text
+frame 3
+click id:world-setup-primary
+frame 3
+click id:world-setup-primary
+frame 4
+find role:dialog
+key ctrl-shift-f
+frame 3
+find label:Meaning
+```
+
+Once indexing finishes and **Meaning** is enabled, try:
+
+```text
+click label:Meaning
+click role:textinput within=search-panel
+type toll exemption
+key enter
+frame 4
+find label:Siv within=search-panel
+screenshot meaning.png
+click id:status-assistant
+frame 3
+find id:model-selector-btn
+find id:send-btn
+```
+
+Check that **Siv** appears. If search is limited during generation, retry
+when the turn finishes. When the button reads **Send**, submit a question:
+
+```text
+click role:multilinetextinput within=chat-panel
+type What happened to Siv at Eel Gate?
+key enter
+frame 3
+find id:send-btn
+```
+
+Repeat `frame 3` and `find id:send-btn` while **Stop** is visible. Allow
+real time for model loading and replies. When **Send** returns, capture
+`screenshot answer.png` and check for a reply, not just a button change.
+Use `quit` or EOF to let the runner shut down.
 
 ## Check Wayland window decorations
 
