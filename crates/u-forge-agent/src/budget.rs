@@ -46,6 +46,7 @@ impl TokenEstimate {
 // Track aggregate input size, not tokenizer invocation order or cache internals.
 #[cfg(test)]
 thread_local! {
+    static SERIALIZATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static ESTIMATED_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -583,6 +584,8 @@ impl ContextHook {
 }
 
 fn serialize_message(message: &Message) -> String {
+    #[cfg(test)]
+    SERIALIZATIONS.set(SERIALIZATIONS.get() + 1);
     serde_json::to_string(message).unwrap_or_else(|_| format!("{message:?}"))
 }
 
@@ -1448,8 +1451,20 @@ mod tests {
             .iter()
             .map(|m| serialize_message(m).len())
             .sum::<usize>();
-        let budget = controller(None, 512);
         let prompt = Message::user("now");
+        for context in [32_768, 100] {
+            let budget = controller(Some(schema()), context);
+            SERIALIZATIONS.set(0);
+            let fit = budget.fit(&prompt, &history, context);
+            assert_eq!(SERIALIZATIONS.take(), history.len() + 1);
+            assert_eq!(fit.history.is_some(), context == 100);
+            let kept = fit.history.as_deref().unwrap_or(&history);
+            assert_eq!(
+                fit.estimate,
+                request_tokens(&fit.preamble, &prompt, kept, 10)
+            );
+        }
+        let budget = controller(None, 512);
         ESTIMATED_BYTES.set(0);
         let fit = budget.fit(&prompt, &history, 512);
         assert!(ESTIMATED_BYTES.take() < bytes + 1024);

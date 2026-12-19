@@ -11,8 +11,8 @@ fn pressure(context: usize) -> usize {
     context - context / 10
 }
 
-fn message_cost(message: &Message) -> TokenEstimate {
-    let mut estimate = estimate_tokens(&serialize_message(message));
+fn message_cost(serialized: &str) -> TokenEstimate {
+    let mut estimate = estimate_tokens(serialized);
     estimate.tokens = estimate.tokens.saturating_add(TOKENS_PER_MESSAGE);
     estimate
 }
@@ -151,22 +151,25 @@ impl ContextHook {
         let reserve = self.response_reserve;
         let target = pressure(context).saturating_sub(1).saturating_sub(reserve);
         let limit = context.saturating_sub(reserve);
-        let mut input = message_cost(prompt).plus(self.definitions);
+        let prompt_json = serialize_message(prompt);
+        let mut input = message_cost(&prompt_json).plus(self.definitions);
         input.tokens = input
             .tokens
             .saturating_add(REPLY_PRIMING_TOKENS + REQUEST_ENVELOPE_TOKENS);
-        let costs: Vec<_> = history.iter().map(message_cost).collect();
+        let mut serialized: Vec<_> = history.iter().map(serialize_message).collect();
+        let costs: Vec<_> = serialized.iter().map(|text| message_cost(text)).collect();
         for cost in &costs {
             input = input.plus(*cost);
         }
         let base = self.base_preamble();
-        let schema = |messages: &[Option<Cow<'_, Message>>], available| {
+        let schema = |messages: &[Option<Cow<'_, Message>>], serialized: &[String], available| {
             if self.ontology.is_empty() {
                 return String::new();
             }
             let mut retained = String::new();
-            let mut tools = serialize_message(prompt);
-            for message in messages.iter().flatten() {
+            let mut tools = prompt_json.clone();
+            for (message, json) in messages.iter().zip(serialized) {
+                let Some(message) = message else { continue };
                 let text = if matches!(message.as_ref(), Message::User { content } if content.iter().any(|item| matches!(item, UserContent::ToolResult(_))))
                 {
                     &mut tools
@@ -174,7 +177,7 @@ impl ContextHook {
                     &mut retained
                 };
                 text.push('\n');
-                text.push_str(&serialize_message(message));
+                text.push_str(json);
             }
             let summary = bounded_schema_summary(
                 &self.ontology,
@@ -195,7 +198,7 @@ impl ContextHook {
             .iter()
             .map(|m| Some(Cow::Borrowed(m)))
             .collect::<Vec<_>>();
-        let full = schema(&messages, usize::MAX);
+        let full = schema(&messages, &serialized, usize::MAX);
         let preamble = |records: &str, omitted: bool| {
             let mut text = base.to_owned();
             if !records.is_empty() {
@@ -272,9 +275,11 @@ impl ContextHook {
                     else {
                         continue;
                     };
-                    let cost = message_cost(&projected);
+                    let json = serialize_message(&projected);
+                    let cost = message_cost(&json);
                     if cost.tokens < costs[index].tokens {
                         input.tokens -= costs[index].tokens - cost.tokens;
+                        serialized[index] = json;
                         messages[index] = Some(Cow::Owned(projected));
                         projected_read = true;
                     }
@@ -283,7 +288,7 @@ impl ContextHook {
         }
         if input.plus(overhead).tokens > target && !full.is_empty() {
             let fixed = input.plus(estimate_tokens(&preamble("", omitted)));
-            let summary = schema(&messages, target.saturating_sub(fixed.tokens));
+            let summary = schema(&messages, &serialized, target.saturating_sub(fixed.tokens));
             let candidate = preamble(&summary, omitted);
             let cost = estimate_tokens(&candidate);
             if cost.tokens < overhead.tokens {
