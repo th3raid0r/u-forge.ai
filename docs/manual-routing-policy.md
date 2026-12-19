@@ -14,6 +14,14 @@ unless explicitly authorized. Gufo needs a compatible AMD GPU **and** XDNA.
 Vendor/Vulkan chooses the GPU implementation, not a different model. Fit is
 an [estimate](logical-catalog.md#capacity), not a promise of free memory.
 
+Power saver's sixth factory favorite is now Qwen4-35B-A3B on FLM, after
+the same five smaller models. Saved lineups keep their choices. Compared with
+Qwen3.6-35B-A3B, the [FLM manifest](https://github.com/FastFlowLM/FastFlowLM/blob/v1.0.15/src/model_list.json)
+reports a larger footprint (25 vs 20.6 GB) and a roughly 45 GB install for
+Qwen4. Look for `qwen4-35b-a3b-FLM` on XDNA 2 with FLM 1.0.15 or later,
+not the GPU preview. Upstream recommends 64 GB or more of RAM; the app
+estimates fit from discovery and context rather than enforcing that cutoff.
+
 - Check up to six favorites in order. For unpinned **Auto**, ready favorites
   lead within their device class. Membership doesn't pin or request a download.
   **Backend** restricts just that model. **Pin this model** sets the default

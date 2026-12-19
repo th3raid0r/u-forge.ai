@@ -1,8 +1,6 @@
 use std::sync::Arc;
 
-use rig::client::AgentClientExt;
-
-use rig::providers::openai::CompletionsClient;
+use rig::{AgentBuilder, providers::openai::OpenAIConfig};
 use u_forge_core::queue::InferenceQueue;
 use u_forge_core::{EffectiveAgentBudget, KnowledgeGraph};
 
@@ -62,9 +60,9 @@ pub struct AgentParams {
     pub seed: Option<u64>,
     /// Stop sequences.
     pub stop: Option<Vec<String>>,
-    /// Maximum tool-call round-trips per user message.
+    /// Maximum model calls per user message, including the final answer.
     pub max_tool_turns: usize,
-    /// Active-model-safe context, cumulative, output, and repeat limits.
+    /// Reconciled model context and independent repeat policy.
     pub budget: EffectiveAgentBudget,
 }
 
@@ -81,7 +79,7 @@ impl Default for AgentParams {
             repetition_penalty: None,
             seed: None,
             stop: None,
-            max_tool_turns: 5,
+            max_tool_turns: u_forge_core::ChatConfig::default_max_tool_turns(),
             budget: EffectiveAgentBudget::default(),
         }
     }
@@ -190,42 +188,14 @@ impl GraphAgent {
     pub(crate) fn prepare_budget(
         &self,
         user_message: &str,
-        history: &[HistoryMessage],
         params: &AgentParams,
-    ) -> (budget::BudgetController, Vec<HistoryMessage>) {
-        (
-            self.budget_for(
-                user_message,
-                history,
-                params,
-                &self.tool_guidance,
-                self.tool_definition_tokens,
-            ),
-            history.to_vec(),
-        )
-    }
-
-    pub(crate) fn budget_for(
-        &self,
-        user_message: &str,
-        history: &[HistoryMessage],
-        params: &AgentParams,
-        guidance: &str,
-        tool_definition_tokens: TokenEstimate,
-    ) -> budget::BudgetController {
-        let history_text = history
-            .iter()
-            .map(|message| message.content.as_str())
-            .collect::<Vec<_>>()
-            .join("\n");
-        budget::BudgetController::new(
-            params.budget.clone(),
+    ) -> budget::ContextHook {
+        budget::ContextHook::new(
+            params,
             self.graph.ontology(),
-            self.base_prompt.clone(),
-            guidance.to_owned(),
-            user_message.to_string(),
-            history_text,
-            tool_definition_tokens,
+            budget::compose_preamble(&self.base_prompt, &self.tool_guidance, ""),
+            user_message,
+            self.tool_definition_tokens,
         )
     }
 
@@ -256,19 +226,15 @@ impl GraphAgent {
         reasoning: u_forge_core::ReasoningPolicy,
         params: &AgentParams,
         tools: &AgentTools,
-        budget: budget::BudgetController,
+        budget: budget::ContextHook,
         chat: u_forge_core::lemonade::chat::AgentChat,
-    ) -> anyhow::Result<rig::agent::Agent<rig::providers::openai::CompletionModel<AgentHttp>>> {
-        let client = CompletionsClient::builder()
-            .api_key(self.connection.api_credential().unwrap_or("lemonade"))
-            .base_url(self.connection.api_base())
-            .http_client(AgentHttp(Some(chat)))
-            .build()?;
-        // The hook adds schema context after measuring the first (and every
-        // subsequent) request, so don't format a provisional schema here.
-        let mut builder = client
-            .agent(model_id)
-            .preamble(&budget.base_preamble())
+    ) -> rig::agent::Agent {
+        // Only the bound chat can reach the network. No provider credentials here.
+        let model = OpenAIConfig::new("unused")
+            .connect(AgentHttp(chat))
+            .chat(model_id);
+        let mut builder = AgentBuilder::new(model)
+            .preamble(budget.base_preamble())
             .add_hook(budget);
         if let Some(temp) = params.temperature {
             builder = builder.temperature(temp);
@@ -282,7 +248,7 @@ impl GraphAgent {
             builder = builder.additional_params(additional);
         }
 
-        Ok(builder
+        builder
             .tool(
                 HybridSearchTool::new(self.graph.clone(), self.queue.clone())
                     .with_hq_queue(self.hq_queue.clone())
@@ -314,6 +280,6 @@ impl GraphAgent {
                 self.graph.clone(),
                 tools.cancellation.clone(),
             ))
-            .build())
+            .build()
     }
 }

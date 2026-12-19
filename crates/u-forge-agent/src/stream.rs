@@ -6,9 +6,9 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use futures::StreamExt;
-use rig::agent::{MultiTurnStreamItem, StreamingError, StreamingResult};
-use rig::completion::{PromptError, message::ToolResultContent};
-use rig::streaming::{StreamedAssistantContent, StreamedUserContent, StreamingPrompt};
+use rig::agent::{MultiTurnStreamItem, StreamingResult};
+use rig::completion::PromptError;
+use rig::streaming::{Item, StreamEvent};
 use u_forge_core::lemonade::{
     ChatEvent, ChatEventSink, ChatRunContext, ChatRunError, ChatRunHandle, ChatRunOutcome,
     ChatUsage,
@@ -16,7 +16,7 @@ use u_forge_core::lemonade::{
 use u_forge_core::{MutationRun, ReasoningPolicy};
 
 use crate::agent::{AgentParams, GraphAgent, HistoryMessage};
-use crate::budget::{BudgetController, BudgetTermination};
+use crate::budget::{BudgetTermination, ContextHook};
 
 /// Mutations commit through the normal tools. Their optional embedding work
 /// cannot recursively queue behind its own chat, so coalesce changed IDs and
@@ -100,7 +100,7 @@ impl AgentTools {
     }
 }
 
-/// Host-supplied Rig ToolContext extension for redelivery outside a stream.
+/// Explicit host binding for redelivery outside a stream.
 #[derive(Clone)]
 pub struct MutationDelivery {
     pub run: MutationRun,
@@ -147,8 +147,7 @@ impl GraphAgent {
     ) -> ChatRunHandle {
         let parent = request.context.cancellation.clone();
         // Capture before waiting for admission. Prompt and tools share one immutable view.
-        let (mut budget, history) =
-            self.prepare_budget(&request.prompt, &request.history, &request.params);
+        let mut budget = self.prepare_budget(&request.prompt, &request.params);
         if let Some(id) = run.selection() {
             budget.bind_selection(id);
         }
@@ -162,23 +161,21 @@ impl GraphAgent {
                 Some(provider) => chat.with_provider(&provider),
                 None => chat,
             };
-            let agent = self
-                .build_agent_with_params(
-                    &request.model_id,
-                    request.reasoning,
-                    &request.params,
-                    &tools,
-                    budget.clone(),
-                    chat,
-                )
-                .map_err(|e| ChatRunError::Agent(format!("{e:#}")))?;
-            let rig_history = rig_history(&history);
+            let agent = self.build_agent_with_params(
+                &request.model_id,
+                request.reasoning,
+                &request.params,
+                &tools,
+                budget.clone(),
+                chat,
+            );
+            let rig_history = rig_history(&request.history);
             let stream = agent
-                .stream_prompt(&request.prompt)
+                .prompt(request.prompt)
                 .history(rig_history)
                 .tool_concurrency(1)
                 .max_turns(request.params.max_tool_turns)
-                .await;
+                .stream();
             let outcome = drive_turns(stream, &sink, &budget).await;
             drop(agent);
             self.finish_indexing(&tools).await;
@@ -200,14 +197,19 @@ pub(crate) fn rig_history(history: &[HistoryMessage]) -> Vec<rig::completion::me
 }
 
 fn agent_error(
-    error: StreamingError,
+    error: PromptError,
     stop: Option<BudgetTermination>,
     diagnostics: u_forge_core::lemonade::AgentBudgetDiagnostics,
 ) -> ChatRunError {
-    // Only a deliberate hook stop can turn a Rig error into a policy outcome.
+    // Rig counts all model calls, including the final answer. Discard the
+    // prompt and history carried by this error at the provider boundary.
+    if let PromptError::MaxTurns { max_turns, .. } = error {
+        return ChatRunError::TurnLimit { max_turns };
+    }
+
+    // Only a deliberate hook stop can turn cancellation into a policy outcome.
     // A transport/tool failure must not inherit a pending repeat observation.
-    if matches!(&error, StreamingError::Prompt(e) if matches!(**e, PromptError::PromptCancelled { .. }))
-    {
+    if matches!(&error, PromptError::Cancelled { .. }) {
         match stop {
             Some(BudgetTermination::Budget(reason)) => {
                 return ChatRunError::ContextOverflow {
@@ -224,19 +226,34 @@ fn agent_error(
             None => (),
         }
     }
+    // The streaming driver may surface a typed report rather than the
+    // original provider error (including for denied continuation requests).
+    use rig::error::ErrorKind;
     match error {
-        StreamingError::Completion(_) => ChatRunError::Provider(error.to_string()),
-        StreamingError::Prompt(ref e) if matches!(**e, PromptError::CompletionError(_)) => {
+        PromptError::Provider(_) => ChatRunError::Provider(error.to_string()),
+        PromptError::Report(ref report)
+            if matches!(
+                report.kind,
+                ErrorKind::Http
+                    | ErrorKind::Json
+                    | ErrorKind::Url
+                    | ErrorKind::Request
+                    | ErrorKind::Response
+                    | ErrorKind::Provider
+                    | ErrorKind::ProviderResponse
+                    | ErrorKind::Timeout
+            ) =>
+        {
             ChatRunError::Provider(error.to_string())
         }
         _ => ChatRunError::Agent(error.to_string()),
     }
 }
 
-pub(crate) async fn drive_turns<R>(
-    mut stream: StreamingResult<R>,
+pub(crate) async fn drive_turns(
+    mut stream: StreamingResult,
     sink: &ChatEventSink,
-    budget: &BudgetController,
+    budget: &ContextHook,
 ) -> ChatRunOutcome {
     loop {
         // A ready stream may yield multiple items in one executor poll. Do not
@@ -248,65 +265,57 @@ pub(crate) async fn drive_turns<R>(
             .ok_or(ChatRunError::Incomplete("Agent"))?
             .map_err(|e| agent_error(e, budget.termination(), budget.diagnostics()))?;
         match item {
-            MultiTurnStreamItem::StreamAssistantItem(content) => match content {
-                StreamedAssistantContent::Text(t) => {
-                    sink.send(ChatEvent::TextDelta(t.text)).await?
-                }
-                StreamedAssistantContent::Reasoning(r) => {
-                    for chunk in &r.content {
-                        if let rig::completion::message::ReasoningContent::Text { text, .. } = chunk
-                        {
-                            sink.send(ChatEvent::ReasoningDelta(text.clone())).await?;
-                        }
-                    }
-                }
-                StreamedAssistantContent::ReasoningDelta { reasoning, .. } => {
-                    sink.send(ChatEvent::ReasoningDelta(reasoning)).await?
-                }
-                StreamedAssistantContent::ToolCall {
-                    tool_call,
-                    internal_call_id,
-                } => {
-                    let args_display = serde_json::to_string_pretty(&tool_call.function.arguments)
-                        .unwrap_or_else(|_| tool_call.function.arguments.to_string());
-                    sink.send(ChatEvent::ToolCallStart {
-                        internal_id: internal_call_id,
-                        name: tool_call.function.name,
-                        args_display,
-                    })
-                    .await?;
-                }
-                _ => (),
-            },
-            MultiTurnStreamItem::StreamUserItem(StreamedUserContent::ToolResult {
-                tool_result,
-                internal_call_id,
-            }) => {
-                let content = tool_result
-                    .content
-                    .iter()
-                    .filter_map(ToolResultContent::as_text)
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                sink.send(ChatEvent::ToolResult {
-                    internal_id: internal_call_id,
-                    content,
+            MultiTurnStreamItem::StreamAssistantItem(Item::Event(StreamEvent::Text {
+                text,
+                ..
+            })) => sink.send(ChatEvent::TextDelta(text)).await?,
+            MultiTurnStreamItem::StreamAssistantItem(Item::Event(StreamEvent::Reasoning {
+                text,
+                ..
+            })) => sink.send(ChatEvent::ReasoningDelta(text)).await?,
+            MultiTurnStreamItem::ToolCall { tool_call } => {
+                sink.send(ChatEvent::ToolCallStart {
+                    internal_id: tool_call.id.to_string(),
+                    name: tool_call.function.name.to_string(),
+                    args_display: serde_json::to_string_pretty(&tool_call.function.arguments)
+                        .unwrap_or_default(),
                 })
                 .await?;
             }
-            MultiTurnStreamItem::FinalResponse(response) => {
-                let usage = response.usage();
-                if usage.total_tokens > 0 {
+            MultiTurnStreamItem::ToolResult { tool_result } => {
+                sink.send(ChatEvent::ToolResult {
+                    internal_id: tool_result.call.to_string(),
+                    content: tool_result
+                        .content
+                        .iter()
+                        .map(|p| p.to_text("[image]"))
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                })
+                .await?;
+            }
+            // Emit reported usage per model call. Missing earlier calls
+            // must not turn a partial sum into a purported run total.
+            MultiTurnStreamItem::CompletionCall(call) => {
+                let usage = call.usage;
+                if usage.total_tokens.unwrap_or_default() > 0 {
                     sink.send(ChatEvent::Usage(ChatUsage {
-                        prompt_tokens: usage.input_tokens.min(u32::MAX as u64) as u32,
-                        completion_tokens: usage.output_tokens.min(u32::MAX as u64) as u32,
-                        total_tokens: usage.total_tokens.min(u32::MAX as u64) as u32,
+                        prompt_tokens: usage.input_tokens.unwrap_or_default().min(u32::MAX as u64)
+                            as u32,
+                        completion_tokens: usage
+                            .output_tokens
+                            .unwrap_or_default()
+                            .min(u32::MAX as u64) as u32,
+                        total_tokens: usage.total_tokens.unwrap_or_default().min(u32::MAX as u64)
+                            as u32,
                     }))
                     .await?;
                 }
+            }
+            MultiTurnStreamItem::FinalResponse(response) => {
                 sink.send(ChatEvent::AgentDiagnostics(budget.diagnostics()))
                     .await?;
-                return Ok(Some(response.output().to_string()));
+                return Ok(Some(response.output()));
             }
             _ => (),
         }

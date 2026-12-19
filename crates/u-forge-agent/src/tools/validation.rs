@@ -43,11 +43,11 @@ impl ToolSpec {
     }
 
     pub(crate) fn definition(&self) -> ToolDefinition {
-        ToolDefinition {
-            name: self.name.to_string(),
-            description: self.description.to_string(),
-            parameters: self.parameters(),
-        }
+        ToolDefinition::new(
+            rig::completion::message::ToolName::new(self.name).expect("registered tool name"),
+            self.description,
+            self.parameters(),
+        )
     }
 }
 
@@ -156,8 +156,9 @@ pub(crate) fn validate_tool_args(
     tool_name: &'static str,
     raw: &serde_json::Value,
 ) -> Result<(), ToolError> {
-    let spec = find(tool_name)
-        .ok_or_else(|| ToolError(format!("no validator registered for tool '{tool_name}'")))?;
+    let spec = find(tool_name).ok_or_else(|| {
+        ToolError::Diagnostic(format!("no validator registered for tool '{tool_name}'"))
+    })?;
     let validator = spec.validator();
     if validator.is_valid(raw) {
         return Ok(());
@@ -170,7 +171,7 @@ pub(crate) fn validate_tool_args(
         .collect::<Vec<_>>()
         .join("; ");
     tracing::warn!(tool = tool_name, errors = %formatted, "tool arg validation failed");
-    Err(ToolError(format!(
+    Err(ToolError::Input(format!(
         "Tool args invalid for {tool_name}: {formatted}"
     )))
 }
@@ -181,7 +182,7 @@ pub(crate) fn decode<T: DeserializeOwned>(
 ) -> Result<T, ToolError> {
     validate_tool_args(tool_name, &raw)?;
     serde_json::from_value(raw).map_err(|error| {
-        ToolError(format!(
+        ToolError::Diagnostic(format!(
             "deserialization failed after validation (bug): {error}"
         ))
     })

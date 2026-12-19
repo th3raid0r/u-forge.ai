@@ -3,6 +3,7 @@
 #[cfg(all(test, target_os = "linux"))]
 mod route_contract;
 
+use crate::config::factory;
 use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow};
@@ -122,9 +123,9 @@ pub fn initial_setup_components() -> Vec<SetupComponent> {
     vec![
         SetupComponent {
             role: SetupRole::StandardEmbedding,
-            model_id: "ggml-org/embeddinggemma-300M-GGUF",
-            catalog_aliases: &["user.ggml-org/embeddinggemma-300M-GGUF"],
-            pull_registration_id: Some("user.ggml-org/embeddinggemma-300M-GGUF"),
+            model_id: factory::GEMMA_GGUF,
+            catalog_aliases: &[factory::GEMMA_CUSTOM],
+            pull_registration_id: Some(factory::GEMMA_CUSTOM),
             checkpoint: Some("ggml-org/embeddinggemma-300M-GGUF:Q8_0"),
             recipe: Some("llamacpp"),
             required: true,
@@ -133,7 +134,7 @@ pub fn initial_setup_components() -> Vec<SetupComponent> {
         },
         SetupComponent {
             role: SetupRole::NpuEmbedding,
-            model_id: "embed-gemma-300m-FLM",
+            model_id: factory::GEMMA_FLM,
             catalog_aliases: &["user.embed-gemma-300m-FLM"],
             pull_registration_id: None,
             checkpoint: Some("embed-gemma:300m"),
@@ -144,7 +145,7 @@ pub fn initial_setup_components() -> Vec<SetupComponent> {
         },
         SetupComponent {
             role: SetupRole::Reranking,
-            model_id: "bge-reranker-v2-m3-GGUF",
+            model_id: factory::RERANKER,
             catalog_aliases: &[],
             pull_registration_id: None,
             checkpoint: None,

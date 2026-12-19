@@ -16,38 +16,62 @@ use u_forge_core::{MutationReceipt, MutationRequest};
 use super::{ToolError, validation};
 
 fn no_write(error: impl std::fmt::Display) -> ToolError {
-    ToolError(format!("No write: {error:#}"))
+    ToolError::Diagnostic(format!("No write: {error:#}"))
+}
+
+fn rejected(error: ToolError) -> ToolError {
+    match error {
+        ToolError::Input(message) => ToolError::Input(format!("No write: {message}")),
+        ToolError::Diagnostic(_) => no_write(error),
+    }
 }
 
 fn issue(
-    graph: &KnowledgeGraph,
     tools: Option<&AgentTools>,
-    context: &ToolContext,
+    standalone: Option<&MutationDelivery>,
     tool: &str,
     args: impl Serialize,
 ) -> Result<MutationRequest, ToolError> {
-    let delivery = if let Some(tools) = tools {
-        tools.issue()
-    } else if let Some(delivery) = context.get::<MutationDelivery>() {
-        delivery.clone()
-    } else {
-        MutationDelivery {
-            run: graph.begin_mutation_run(None, true).map_err(no_write)?,
-            slot: 0,
-        }
-    };
+    let delivery = tools
+        .map(AgentTools::issue)
+        .or_else(|| standalone.cloned())
+        .ok_or_else(|| no_write("Graph writes require a bound turn"))?;
     delivery
         .run
         .request(delivery.slot, tool, args)
         .map_err(no_write)
 }
 
+/// Only committed identities cross the native host boundary, never the
+/// selection digest, publication work, or ordinary Rig response.
+#[derive(Debug, Serialize)]
+pub(crate) struct MutationOutcome {
+    pub(crate) operation_id: String,
+    pub(crate) node_id: ObjectId,
+    pub(crate) edges: Vec<u_forge_core::EdgeKey>,
+    pub(crate) replayed: bool,
+    #[serde(skip)]
+    message: String,
+}
+
+impl MutationOutcome {
+    fn new(receipt: MutationReceipt, replayed: bool, message: String) -> Self {
+        Self {
+            operation_id: receipt.operation_id.to_string(),
+            node_id: receipt.node,
+            edges: receipt.edges,
+            replayed,
+            message,
+        }
+    }
+}
+
 fn replay(
     graph: &KnowledgeGraph,
     queue: &InferenceQueue,
-    receipt: &MutationReceipt,
+    receipt: MutationReceipt,
     fields: &str,
-) -> String {
+) -> MutationOutcome {
     let keyword = if matches!(graph.search_pending(), Ok(false)) {
         "Keyword search current."
     } else {
@@ -71,7 +95,11 @@ fn replay(
             edge.from, edge.edge_type, edge.to
         ));
     }
-    format!("{summary} Do not repeat the write. {keyword} {semantic}")
+    MutationOutcome::new(
+        receipt,
+        true,
+        format!("{summary} Do not repeat the write. {keyword} {semantic}"),
+    )
 }
 
 /// Arguments for [`UpsertNodeTool`].
@@ -101,7 +129,8 @@ pub struct UpsertNodeTool {
     queue: Arc<InferenceQueue>,
     hq_queue: Option<Arc<InferenceQueue>>,
     cancellation: CancellationToken,
-    deferred: Option<crate::stream::AgentTools>,
+    deferred: Option<AgentTools>,
+    standalone: Option<MutationDelivery>,
 }
 
 impl UpsertNodeTool {
@@ -116,19 +145,19 @@ impl UpsertNodeTool {
             hq_queue,
             cancellation: CancellationToken::new(),
             deferred: None,
+            standalone: None,
         }
     }
 
-    fn advance_selection(
-        &self,
-        context: &mut ToolContext,
-        request: &MutationRequest,
-        receipt: &MutationReceipt,
-    ) {
+    /// Bind one explicit standalone delivery. Repeated calls replay that slot.
+    pub fn with_delivery(mut self, delivery: MutationDelivery) -> Self {
+        self.standalone = Some(delivery);
+        self
+    }
+
+    fn advance_selection(&self, request: &MutationRequest, receipt: &MutationReceipt) {
         if let Some(tools) = &self.deferred {
             tools.advance_selection(request, receipt);
-        } else if let Some(delivery) = context.get_mut::<MutationDelivery>() {
-            request.advance_selection(&mut delivery.run, receipt);
         }
     }
 
@@ -146,7 +175,7 @@ pub(crate) fn preflight_node_properties(
     let ontology = graph.ontology();
     if ontology.object(&metadata.object_type, None).is_none() {
         let valid = ontology.object_names().collect::<Vec<_>>().join(", ");
-        return Err(ToolError(format!(
+        return Err(ToolError::Input(format!(
             "Unknown object_type \"{}\". Valid types: {valid}",
             metadata.object_type
         )));
@@ -155,7 +184,7 @@ pub(crate) fn preflight_node_properties(
     let properties = metadata
         .properties
         .as_object_mut()
-        .ok_or_else(|| ToolError("Object properties must be a JSON object".into()))?;
+        .ok_or_else(|| ToolError::Input("Object properties must be a JSON object".into()))?;
     let property_issues = ontology.preflight_properties(
         &metadata.object_type,
         metadata.schema_name.as_deref(),
@@ -170,7 +199,7 @@ pub(crate) fn preflight_node_properties(
         .map(ToString::to_string)
         .collect::<Vec<_>>()
         .join("; ");
-    Err(ToolError(format!(
+    Err(ToolError::Input(format!(
         "Node properties do not satisfy the loaded schema: {details}"
     )))
 }
@@ -181,6 +210,10 @@ impl Tool for UpsertNodeTool {
     type Error = ToolError;
     type Args = serde_json::Value;
     type Output = String;
+
+    fn map_error(&self, error: Self::Error) -> rig::tool::ToolExecutionError {
+        error.into_rig()
+    }
 
     fn description(&self) -> String {
         validation::find(Self::NAME)
@@ -197,14 +230,37 @@ impl Tool for UpsertNodeTool {
 
     async fn call(
         &self,
-        context: &mut ToolContext,
+        _: &mut ToolContext,
         raw: Self::Args,
     ) -> Result<Self::Output, Self::Error> {
-        let args: UpsertNodeArgs = validation::decode(Self::NAME, raw).map_err(no_write)?;
+        let write = NodeWrite::try_from(raw)?;
+        let outcome = self.upsert(write).await?;
+        Ok(outcome.message)
+    }
+}
+
+/// Only catalog-validated input can consume a delivery slot.
+pub(crate) struct NodeWrite(UpsertNodeArgs);
+
+impl TryFrom<serde_json::Value> for NodeWrite {
+    type Error = ToolError;
+
+    fn try_from(raw: serde_json::Value) -> Result<Self, ToolError> {
+        validation::decode(UpsertNodeTool::NAME, raw)
+            .map(Self)
+            .map_err(rejected)
+    }
+}
+
+impl UpsertNodeTool {
+    /// Native host entry point. No caller-supplied delivery or fallback grant.
+    pub(crate) async fn upsert(
+        &self,
+        NodeWrite(args): NodeWrite,
+    ) -> Result<MutationOutcome, ToolError> {
         let request = issue(
-            &self.graph,
             self.deferred.as_ref(),
-            context,
+            self.standalone.as_ref(),
             Self::NAME,
             &args,
         )?;
@@ -216,12 +272,12 @@ impl Tool for UpsertNodeTool {
             }
         }
         if let Some(saved) = self.graph.lookup_mutation(&request).map_err(no_write)? {
-            self.advance_selection(context, &request, &saved);
-            return Ok(replay(&self.graph, &self.queue, &saved, &fields));
+            self.advance_selection(&request, &saved);
+            return Ok(replay(&self.graph, &self.queue, saved, &fields));
         }
         let mut edit = if let Some(id) = &args.node_id {
             let id = ObjectId::parse_str(id)
-                .map_err(|e| ToolError(format!("No write: Invalid node_id UUID: {e}")))?;
+                .map_err(|e| ToolError::Input(format!("No write: Invalid node_id UUID: {e}")))?;
             self.graph.begin_patch(id).map_err(no_write)?
         } else {
             self.graph.begin_create(ObjectMetadata::new(
@@ -256,35 +312,36 @@ impl Tool for UpsertNodeTool {
 
         // Validate and normalize before persistence so the tool can return
         // actionable nested/rule diagnostics without relying on the final guard.
-        preflight_node_properties(&self.graph, meta).map_err(no_write)?;
-        let receipt = self
+        preflight_node_properties(&self.graph, meta).map_err(rejected)?;
+        let mut receipt = self
             .graph
             .commit_mutation(&request, &edit, &self.cancellation)
             .map_err(no_write)?;
-        self.advance_selection(context, &request, &receipt);
-        let Some(receipt) = receipt.publication else {
-            return Ok(replay(&self.graph, &self.queue, &receipt, &fields));
+        self.advance_selection(&request, &receipt);
+        let Some(publication) = receipt.publication.take() else {
+            return Ok(replay(&self.graph, &self.queue, receipt, &fields));
         };
         let action = if edit.original().is_some() {
             "Updated"
         } else {
             "Created"
         };
-        let node = receipt.committed.node();
+        let node = publication.committed.node();
         let summary = format!(
             "{action} node \"{}\" ({}). node_id: {}. {fields}",
             node.name, node.object_type, node.id
         );
-        Ok(after_commit(
+        let message = after_commit(
             summary,
-            receipt,
+            publication,
             &self.graph,
             &self.queue,
             self.hq_queue.as_deref(),
             &self.cancellation,
             self.deferred.as_ref(),
         )
-        .await)
+        .await;
+        Ok(MutationOutcome::new(receipt, false, message))
     }
 }
 
@@ -314,7 +371,8 @@ pub struct UpsertEdgeTool {
     queue: Arc<InferenceQueue>,
     hq_queue: Option<Arc<InferenceQueue>>,
     cancellation: CancellationToken,
-    deferred: Option<crate::stream::AgentTools>,
+    deferred: Option<AgentTools>,
+    standalone: Option<MutationDelivery>,
 }
 
 impl UpsertEdgeTool {
@@ -329,7 +387,14 @@ impl UpsertEdgeTool {
             hq_queue,
             cancellation: CancellationToken::new(),
             deferred: None,
+            standalone: None,
         }
+    }
+
+    /// Bind one explicit standalone delivery. Repeated calls replay that slot.
+    pub fn with_delivery(mut self, delivery: MutationDelivery) -> Self {
+        self.standalone = Some(delivery);
+        self
     }
 
     pub(crate) fn with_cancellation(mut self, cancellation: CancellationToken) -> Self {
@@ -354,9 +419,9 @@ pub(crate) fn resolve_node(graph: &KnowledgeGraph, input: &str) -> Result<Object
     // Fall back to name lookup.
     let matches = graph
         .find_by_name_only(input)
-        .map_err(|e| ToolError(format!("Name lookup failed: {e:#}")))?;
+        .map_err(|e| ToolError::Diagnostic(format!("Name lookup failed: {e:#}")))?;
     match matches.len() {
-        0 => Err(ToolError(format!(
+        0 => Err(ToolError::Input(format!(
             "No node found matching \"{input}\". Check the name or provide a UUID."
         ))),
         1 => Ok(matches[0].id),
@@ -379,7 +444,7 @@ pub(crate) fn resolve_node(graph: &KnowledgeGraph, input: &str) -> Result<Object
                         .map(|candidate| format!("    • {} [{}]", candidate.name, candidate.id)),
                 );
             }
-            Err(ToolError(format!(
+            Err(ToolError::Input(format!(
                 "\"{input}\" matched {n} nodes, grouped by object type:\n{}\nProvide one complete UUID in the source or target field to disambiguate.",
                 lines.join("\n")
             )))
@@ -401,25 +466,25 @@ pub(crate) fn preflight_edge_contract(
         } else {
             valid.join(", ")
         };
-        return Err(ToolError(format!(
+        return Err(ToolError::Input(format!(
             "Unknown edge_type \"{edge_type}\". Valid edge types: {choices}"
         )));
     }
 
     let source = graph
         .get_object(source_id)
-        .map_err(|error| ToolError(format!("Failed to load source node: {error:#}")))?
-        .ok_or_else(|| ToolError(format!("Source node {source_id} no longer exists")))?;
+        .map_err(|error| ToolError::Diagnostic(format!("Failed to load source node: {error:#}")))?
+        .ok_or_else(|| ToolError::Input(format!("Source node {source_id} no longer exists")))?;
     let target = graph
         .get_object(target_id)
-        .map_err(|error| ToolError(format!("Failed to load target node: {error:#}")))?
-        .ok_or_else(|| ToolError(format!("Target node {target_id} no longer exists")))?;
+        .map_err(|error| ToolError::Diagnostic(format!("Failed to load target node: {error:#}")))?
+        .ok_or_else(|| ToolError::Input(format!("Target node {target_id} no longer exists")))?;
     let candidate =
         u_forge_core::Edge::new(source_id, target_id, u_forge_core::EdgeType::new(edge_type));
     schema_manager
         .validate_edge_cached_strict(&candidate, &source, &target)
         .map_err(|error| {
-            ToolError(format!(
+            ToolError::Input(format!(
                 "Edge type \"{edge_type}\" does not permit endpoint pair {} -> {}: {error:#}",
                 source.object_type, target.object_type
             ))
@@ -434,6 +499,10 @@ impl Tool for UpsertEdgeTool {
     type Error = ToolError;
     type Args = serde_json::Value;
     type Output = String;
+
+    fn map_error(&self, error: Self::Error) -> rig::tool::ToolExecutionError {
+        error.into_rig()
+    }
 
     fn description(&self) -> String {
         validation::find(Self::NAME)
@@ -450,22 +519,45 @@ impl Tool for UpsertEdgeTool {
 
     async fn call(
         &self,
-        context: &mut ToolContext,
+        _: &mut ToolContext,
         raw: Self::Args,
     ) -> Result<Self::Output, Self::Error> {
-        let args: UpsertEdgeArgs = validation::decode(Self::NAME, raw).map_err(no_write)?;
+        let write = EdgeWrite::try_from(raw)?;
+        let outcome = self.upsert(write).await?;
+        Ok(outcome.message)
+    }
+}
+
+/// Only catalog-validated input can consume a delivery slot.
+pub(crate) struct EdgeWrite(UpsertEdgeArgs);
+
+impl TryFrom<serde_json::Value> for EdgeWrite {
+    type Error = ToolError;
+
+    fn try_from(raw: serde_json::Value) -> Result<Self, ToolError> {
+        validation::decode(UpsertEdgeTool::NAME, raw)
+            .map(Self)
+            .map_err(rejected)
+    }
+}
+
+impl UpsertEdgeTool {
+    /// Native host entry point. No caller-supplied delivery or fallback grant.
+    pub(crate) async fn upsert(
+        &self,
+        EdgeWrite(args): EdgeWrite,
+    ) -> Result<MutationOutcome, ToolError> {
         let mut request = issue(
-            &self.graph,
             self.deferred.as_ref(),
-            context,
+            self.standalone.as_ref(),
             Self::NAME,
             &args,
         )?;
         if let Some(saved) = self.graph.lookup_mutation(&request).map_err(no_write)? {
-            return Ok(replay(&self.graph, &self.queue, &saved, ""));
+            return Ok(replay(&self.graph, &self.queue, saved, ""));
         }
-        let source_id = resolve_node(&self.graph, &args.source).map_err(no_write)?;
-        let target_id = resolve_node(&self.graph, &args.target).map_err(no_write)?;
+        let source_id = resolve_node(&self.graph, &args.source).map_err(rejected)?;
+        let target_id = resolve_node(&self.graph, &args.target).map_err(rejected)?;
         for (input, id) in [(&args.source, source_id), (&args.target, target_id)] {
             if ObjectId::parse_str(input).is_err() {
                 request.expect_name(input, id);
@@ -477,7 +569,7 @@ impl Tool for UpsertEdgeTool {
         }
         let (source, target) =
             preflight_edge_contract(&self.graph, source_id, target_id, &args.edge_type)
-                .map_err(no_write)?;
+                .map_err(rejected)?;
 
         let weight = args.weight.unwrap_or(1.0);
         let mut edge =
@@ -489,27 +581,28 @@ impl Tool for UpsertEdgeTool {
             edge.metadata.clone_from(&old.metadata);
         }
         edit.edges.push(EdgeEdit::Put(edge));
-        let receipt = self
+        let mut receipt = self
             .graph
             .commit_mutation(&request, &edit, &self.cancellation)
             .map_err(no_write)?;
-        let Some(receipt) = receipt.publication else {
-            return Ok(replay(&self.graph, &self.queue, &receipt, ""));
+        let Some(publication) = receipt.publication.take() else {
+            return Ok(replay(&self.graph, &self.queue, receipt, ""));
         };
         let summary = format!(
             "Edge upserted: {} -[{}]-> {} (weight: {weight:.2}). source: {source_id}, target: {target_id}.",
             source.name, args.edge_type, target.name,
         );
-        Ok(after_commit(
+        let message = after_commit(
             summary,
-            receipt,
+            publication,
             &self.graph,
             &self.queue,
             self.hq_queue.as_deref(),
             &self.cancellation,
             self.deferred.as_ref(),
         )
-        .await)
+        .await;
+        Ok(MutationOutcome::new(receipt, false, message))
     }
 }
 
