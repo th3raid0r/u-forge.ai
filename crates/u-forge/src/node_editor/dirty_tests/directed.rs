@@ -416,13 +416,12 @@ fn incoming_disclosure_and_item_navigation_share_one_draft(cx: &mut TestAppConte
     relationships(cx);
     pick(cx, "Add relationship", "Incoming was told by actor secrets");
     pick(cx, "Choose owner", &mara.to_string());
-    cx.update(|w, _| {
-        assert!(
-            !snapshots(w)
-                .iter()
-                .any(|s| s.label() == Some("From secrets old"))
-        )
-    });
+    click_control(cx, "From secrets");
+    let options = candidates(cx);
+    assert_eq!(options.len(), 2);
+    assert!(options.iter().all(|s| !s.contains("Forgotten")));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
     pick(cx, "From secrets", "#entrance");
     assert!(contains(cx, "third floorboard"));
     click_control(cx, "Stage");
@@ -457,7 +456,7 @@ fn incoming_disclosure_and_item_navigation_share_one_draft(cx: &mut TestAppConte
             .into_iter()
             .find_map(|s| {
                 s.label()
-                    .filter(|l| l.starts_with("Open ") && l.contains("entrance"))
+                    .filter(|l| l.starts_with("Open ") && l.contains("third floorboard"))
                     .map(str::to_owned)
             })
             .unwrap()
@@ -596,13 +595,15 @@ fn shipped_actor_picker_keeps_duplicate_names_and_facts_distinct_at_scale(cx: &m
     let titles = candidates(cx);
     assert_eq!(titles.len(), 2);
     assert_ne!(titles[0], titles[1]);
+    inside(cx, &[&titles[0], &titles[1]]);
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
     pick(cx, "Choose owner", &mara.to_string());
     click_control(cx, "From secrets");
     cx.run_until_parked();
     assert_eq!(candidates(cx), ["#1 · Hidden gate", "#2 · Hidden gate"]);
-    cx.simulate_keystrokes("down enter");
+    // With an empty query Select starts without a cursor.
+    cx.simulate_keystrokes("down down enter");
     cx.run_until_parked();
     inside(
         cx,
@@ -964,7 +965,9 @@ fn two_pickers_use_saved_peer_facts_and_enum_and_follow_keys_through_remote_reor
             .into_iter()
             .find_map(|s| {
                 s.label()
-                    .filter(|l| l.starts_with("Open rumors [same]") && l.contains("compares"))
+                    .filter(|l| {
+                        l.starts_with("Open ") && l.contains("rumors:") && l.contains("compares")
+                    })
                     .map(str::to_owned)
             })
             .unwrap()

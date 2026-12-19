@@ -16,6 +16,18 @@ impl<T: Clone + PartialEq> SelectItem for Choice<T> {
     fn title(&self) -> SharedString {
         self.title.clone().into()
     }
+    fn render(&self, _: &mut Window, _: &mut gpui::App) -> impl IntoElement {
+        let title = self.title();
+        gpui::div()
+            .id("choice-title")
+            .tooltip(move |window, cx| {
+                gpui::component::tooltip::Tooltip::new(title.clone()).build(window, cx)
+            })
+            .w_full()
+            .min_w_0()
+            .truncate()
+            .child(self.title())
+    }
     fn value(&self) -> &T {
         &self.value
     }
@@ -90,6 +102,7 @@ impl<T: Clone + PartialEq + 'static> Picker<T> {
         }
         Select::new(&picker.state)
             .small()
+            .menu_width((window.viewport_size().width - gpui::px(20.)).min(gpui::px(480.)))
             .accessibility_label(label.to_owned())
             .placeholder(label.to_owned())
             .w_full()

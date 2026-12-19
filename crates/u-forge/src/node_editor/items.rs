@@ -110,13 +110,10 @@ impl EditorTab {
                     let mut ordered = links.to_vec();
                     ordered.sort_by_cached_key(|key| occasion(key, &snapshot));
                     for key in ordered {
-                        card = card.child(
-                            Label::new(self.edge_summary(key, &snapshot, &names))
-                                .w_full()
-                                .whitespace_normal(),
-                        );
+                        let caption = self.edge_summary(key, &snapshot, &names);
+                        card = card.child(Label::new(caption.clone()).w_full().whitespace_normal());
                         if let Some(link) = self.item_link(&incident[key], &item, &snapshot, cx) {
-                            card = card.child(link);
+                            card = card.child(link.accessibility_label(format!("Open {caption}")));
                         }
                     }
                 }

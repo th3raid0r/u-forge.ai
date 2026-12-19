@@ -63,10 +63,14 @@ impl Render for NodeEditorPanel {
             .track_focus(&self.focus)
             .overflow_hidden()
             .bg(rgb(0x1e1e2e))
-            .border_b_1()
-            .border_color(rgb(0x313244))
-            .when(panel_focused, |panel| {
-                panel.border_1().border_color(rgba(0xb4befeff))
+            // Reserve the focus border even while unfocused. At narrow widths
+            // two pixels can rewrap a label and move the trigger between
+            // mouse-down (focus) and mouse-up (open).
+            .border_1()
+            .border_color(if panel_focused {
+                rgba(0xb4befeff)
+            } else {
+                rgb(0x313244)
             });
 
         if self.tabs.is_empty() {

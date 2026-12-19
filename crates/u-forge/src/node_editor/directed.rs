@@ -72,7 +72,7 @@ impl EditorTab {
                 }
             }
         }
-        choices.sort_by_cached_key(|r| (r.incoming, r.caption(self)));
+        choices.sort_by_cached_key(|r| (r.incoming, r.caption(self), r.peer_type.clone()));
         choices
     }
 
@@ -140,13 +140,22 @@ impl Route {
         };
         Choice {
             value: self.clone(),
-            title: format!("{direction} {}", self.caption(tab)),
-            search: self.label.clone(),
+            title: format!(
+                "{} {} · {}",
+                if self.incoming { "←" } else { "→" },
+                self.peer_type,
+                self.caption(tab)
+            ),
+            search: format!(
+                "{direction} {} {}",
+                self.label,
+                self.label.replace('_', " ")
+            ),
         }
     }
 
     fn caption(&self, tab: &EditorTab) -> String {
-        let mut caption = format!("{} · {}", self.display_label(tab), self.peer_type);
+        let mut caption = self.display_label(tab);
         if let Some(name) = &self.local {
             caption.push_str(&format!(" · here: {name}"))
         }
