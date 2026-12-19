@@ -14,6 +14,57 @@ fn load(source: &str) -> (tempfile::TempDir, PathBuf, AppConfig) {
 }
 
 #[test]
+fn packaged_models_keep_factory_preferences_and_shared_contexts() {
+    let (_, _, app) = load(include_str!("../../../../defaults/config/u-forge.toml"));
+    let pair = app.backend_profiles();
+    let defaults = ModelConfig::default();
+
+    // The flat template supplies batch settings and an extra Nomic entry,
+    // not the custom/legacy Gemma registrations. Compare explicit contexts
+    // rather than ctx_size_for, whose fallback could mask a missing key.
+    for id in [
+        factory::GEMMA_FLM,
+        factory::GEMMA_GGUF,
+        factory::RERANKER,
+        QwenProfile::DEFAULT.model,
+        QwenProfile::LEGACY.model,
+    ] {
+        let context = defaults.load_params[id].ctx_size.unwrap();
+        assert_eq!(app.models.load_params[id].ctx_size, Some(context), "{id}");
+    }
+
+    for mode in [Performance, PowerSaver] {
+        let models = &pair.get(mode).models;
+        assert_eq!(
+            models.embedding_model_preferences,
+            defaults.embedding_model_preferences
+        );
+        assert_eq!(
+            models.high_quality_embedding_models,
+            defaults.high_quality_embedding_models
+        );
+        assert_eq!(
+            models.reranker_model_preferences,
+            defaults.reranker_model_preferences
+        );
+        assert_eq!(models.stt_model_preferences, defaults.stt_model_preferences);
+        assert_eq!(models.llm_model_preferences, defaults.llm_model_preferences);
+        assert_eq!(models.tts_model_preferences, defaults.tts_model_preferences);
+        let picker = pair.picker(mode);
+        assert_eq!(picker, ChatPicker::factory(mode));
+        assert_eq!(picker.lineup.len(), 6);
+        if mode == PowerSaver {
+            assert_eq!(picker.backends.len(), 6);
+            for id in &picker.lineup {
+                assert_eq!(picker.backends[id], ChatBackend::Flm);
+            }
+        } else {
+            assert!(picker.backends.is_empty());
+        }
+    }
+}
+
+#[test]
 fn only_new_profiles_get_automatic_retrieval_placement() {
     use LlamaCppDevice::{Auto, Cpu, Disabled, Gpu};
     let factory = include_str!("../../../../defaults/config/u-forge.toml");
