@@ -45,20 +45,10 @@ const NAMES: [&str; 8] = [
 ];
 
 pub(super) const DESCRIPTION: &str = "Async JavaScript function body in code; no imports or IO. Await calls sequentially. \
-For GM search use await tools.search_fts({query,limit?}), tools.search_semantic({query,limit?}) or tools.search_hybrid({query,limit?,alpha?,rerank?}); these return plain text. \
-Await graph functions directly (objects, NOT JSON text). For viewpoint evidence use ONLY graph.viewpoint({viewpoint_id,subject_id?,offset?,limit?}) → {records,next_offset}, never GM search or raw reads. \
-graph.resolve(name,offset=0) → {outcome:'missing'|'unique'|'ambiguous',id? (unique),candidates:{items:[{id,object_type}],next_offset}}. \
-ref = unique match, candidate, node or UUID. graph.node(ref) → {id,name,object_type,properties,version,...} or null. \
-graph.items(ref,collection) → [{id,anchor:{collection,key},value}] for a keyed collection. \
-graph.related(ref,offset=0) → {items:[{from,to,edge_type,from_anchor?,to_anchor?,weight,metadata,version,direction:'in'|'out'|'self',other:UUID}],next_offset} or null. Pass next_offset until null. \
-graph.read({op:'object_schema',name,schema?}) or graph.read({op:'edge_schema',name}) → definition or null. \
-Only when asked to write: graph.upsert_node({name,object_type,properties?,node_id?}) and graph.upsert_edge({source,target,edge_type,weight?}) return {operation_id,node_id,edges,replayed}. \
-Await in order; use node_id for links. upsert_edge is plain only. \
-For precise edits use graph.edit, same receipt. Copy version from node or edge read. \
-{op:'patch',id,version,path,value} replaces an existing JSON Pointer relative to properties; {op:'replace',id,version,properties} replaces all properties. \
-Relationship edge={from,to,edge_type}, each endpoint {id,anchor:null or {collection,key}}. \
-{op:'link',edge,weight?,metadata?} creates only; {op:'update',edge,version,weight?,metadata?}; {op:'unlink',edge,version}; {op:'move',edge,version,to,metadata?} changes target endpoint. \
-Metadata is a complete string map; omitted preserves it, required to move disclosures. No schema edits. Refusals throw and are reported by call number even if caught. Commits survive failure; never retry writes. \
+Discover inside run_js: return help() to list, help('relationship') to search, help('graph.related') for a signature and runnable example. \
+Await graph.* for JS values (exact names, node facts, edges, active object_schema and edge_schema via graph.read); tools.* returns text. \
+For personal knowledge use only graph.viewpoint for evidence, never GM reads or search. \
+Only when asked to write: inspect graph.upsert_node, graph.upsert_edge or graph.edit first. No schema edits. Refusals throw and are reported by call number even if caught. Commits survive failure; never retry writes. \
 Return relevant facts with source IDs; aim for at most 32K tokens (200K maximum). Logs discarded. 5 seconds, 32 calls, 8 writes.";
 
 #[derive(Deserialize, JsonSchema)]

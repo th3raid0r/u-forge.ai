@@ -550,7 +550,9 @@ impl ContextHook {
             );
         }
         self.preamble.push_str(
-            "\nFor named records, resolve names AND fetch facts in ONE run_js script. \
+            "\nTo discover operations, run return help() inside run_js. Search by task with help('relationship'), \
+             then return help('graph.related') and use its example in the next script. \
+             Help describes the API, not world facts. For named records, resolve names AND fetch facts in ONE run_js script. \
              Never type out UUIDs yourself or pass a name as id. Pass unique matches directly to graph functions. \
              Adapt this example to the question:\n\
              const hit = await graph.resolve('Mara');\n\

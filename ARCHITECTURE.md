@@ -223,6 +223,21 @@ still return text for compatibility. In particular, `tools.search_fts`,
 `tools.search_semantic` and `tools.search_hybrid` return plain search text,
 not JSON.
 
+### Discover script operations
+
+Inside `run_js`, start with `return help();`. It lists graph helpers and
+declared host tools by task, without reading the world. Search with
+`return help('relationship');`, then inspect a full name with
+`return help('graph.related');`. Run the returned `example` as the next
+script body. In Eel Gate it follows the anchored targets edge and returns
+only the owner ID, objective key, aim and target ID. An unknown query
+returns alternative names. Examples use sample data, not facts about the
+open world; edit examples perform real writes.
+
+For the active world's rules, inspect `help('graph.read')` and request the
+relevant definition separately, e.g.
+`return await graph.read({op:'edge_schema', name:'targets'});`.
+
 ### Script graph API
 
 - `graph.resolve(name, offset = 0)` matches an exact name across types.
