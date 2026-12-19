@@ -332,26 +332,29 @@ impl Render for NodeEditorPanel {
                     .whitespace_normal(),
             )
         });
-        let incident = self.incident(active_idx);
-        let specs = tab.field_specs();
         let active_subtab = tab.active_subtab;
 
-        // ── Sub-tab bar (Properties / Edges) ─────────────────────────────────
+        // Keep local appearance separate from paginated graph edits.
+        let saved = tab.baseline.original().is_some();
         let subtab_bar = div().flex_none().min_h(theme.metrics.control_height).child(
             TabBar::new("subtab-bar")
-                .selected_index(usize::from(active_subtab == SubTab::Edges))
+                .selected_index(active_subtab as usize)
+                .menu(saved)
                 .children(
                     ["Properties", "Relationships"]
                         .map(|name| Tab::new().label(name).aria_label(name)),
                 )
+                .when(saved, |bar| {
+                    bar.child(Tab::new().label("Avatar").aria_label("Avatar"))
+                })
                 .on_click(cx.listener(|this, index: &usize, _, cx| {
                     if let Some(i) = this.active_tab
                         && let Some(tab) = this.tabs.get_mut(i)
                     {
-                        tab.active_subtab = if *index == 0 {
-                            SubTab::Properties
-                        } else {
-                            SubTab::Edges
+                        tab.active_subtab = match *index {
+                            1 => SubTab::Edges,
+                            2 => SubTab::Avatar,
+                            _ => SubTab::Properties,
                         };
                     }
                     this.object_fields.clear();
@@ -360,6 +363,24 @@ impl Render for NodeEditorPanel {
                 })),
         );
 
+        if active_subtab == SubTab::Avatar && saved {
+            return outer
+                .child(subtab_bar)
+                .child(
+                    div()
+                        .id("avatar-area")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .child(self.avatar_row(tab.node_id, &tab.object_type, cx)),
+                )
+                .when_some(self.tab_context_menu.as_ref(), |root, menu| {
+                    root.child(menu.layer(window))
+                });
+        }
+
+        let incident = self.incident(active_idx);
+        let specs = tab.field_specs();
         // Compute column/page layout using measured panel dimensions.
         let panel_w = f32::from(self.panel_size.width);
         let panel_h = f32::from(self.panel_size.height);
@@ -696,9 +717,6 @@ impl Render for NodeEditorPanel {
             form_area.style().flex_basis = Some(relative(0.).into());
 
             form_area = form_area
-                .when(tab.baseline.original().is_some(), |form| {
-                    form.child(self.avatar_row(tab.node_id, &tab.object_type, cx))
-                })
                 .children(tab.inactive_visibility_controls(cx))
                 .children(self.relationship_fields(active_idx, window, cx))
                 .child(columns_div);
@@ -890,7 +908,7 @@ impl NodeEditorPanel {
         let image = store.images.get(&id);
         let busy = store.busy;
         let error = store.error.filter(|(owner, _)| *owner == id);
-        let side = theme.metrics.control_height * 1.5;
+        let side = theme.metrics.control_height * 2.;
         let preview = if let Some(image) = image {
             gpui::img(image.clone())
                 .size(side)
@@ -910,7 +928,7 @@ impl NodeEditorPanel {
         };
         let choose = Button::new("avatar-choose")
             .label("Choose avatar…")
-            .tooltip("PNG, JPEG or GIF (first frame)")
+            .tooltip("Local canvas only · PNG, JPEG or GIF (first frame)")
             .disabled(busy)
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.avatar_browse.choose(
@@ -968,12 +986,18 @@ impl NodeEditorPanel {
                                         .update(cx, |store, cx| store.change(id, None, cx));
                                 })),
                         )
-                    })
-                    .child(
-                        Label::new("Local canvas only · Applies immediately")
-                            .whitespace_normal()
-                            .text_color(theme.colors.text_muted),
-                    ),
+                    }),
+            )
+            .child(
+                Label::new("Updates the local canvas now without saving property edits.")
+                    .w_full()
+                    .whitespace_normal(),
+            )
+            .child(
+                Label::new("PNG, JPEG or GIF (first frame) · Up to 16 MiB and 4096 × 4096")
+                    .w_full()
+                    .whitespace_normal()
+                    .text_color(theme.colors.text_muted),
             )
             .when_some(error, |row, (_, message)| {
                 row.child(

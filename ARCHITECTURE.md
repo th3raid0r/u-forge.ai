@@ -910,6 +910,17 @@ Selection opens a preview Details tab; editing pins it, and new objects remain
 in-memory drafts until explicit save. Details owns pinned tabs, dirty state,
 relationship validation, reorder/close behavior, and Save Changes/Save All.
 
+For a saved object, **Details → Avatar → Choose avatar** applies a local
+World Canvas preference immediately, without saving or discarding edits.
+Choose a PNG, JPEG or GIF (static first frame), up to 16 MiB and 4096 pixels
+per side. Reset restores the schema icon. The desktop center-crops a 128×128
+PNG into `<db_path>/workspace-avatars/<ObjectId>.png` and forgets the source.
+Background tasks load and replace thumbnails; Details and the full-detail
+canvas share decoded images independently of graph snapshots. Missing or
+unreadable thumbnails fall back to the schema. Neither the schema nor the
+legend changes. Artwork is absent from graph facts, search, prompts, JSONL
+and logical world exports.
+
 Details uses Component Select for enum values and searchable relationship
 targets on both subtabs. The visible controls belong to the active tab;
 switching tabs drops their subscriptions, not the draft. A relationship

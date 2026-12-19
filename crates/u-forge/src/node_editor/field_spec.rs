@@ -25,6 +25,7 @@ pub(crate) enum SubTab {
     #[default]
     Properties,
     Edges,
+    Avatar,
 }
 
 // ── Field types ───────────────────────────────────────────────────────────────
