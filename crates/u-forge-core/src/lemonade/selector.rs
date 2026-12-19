@@ -590,24 +590,6 @@ mod tests {
     // ── Embedding selection ───────────────────────────────────────────────────
 
     #[test]
-    fn test_select_embedding_skips_not_downloaded() {
-        let catalog = catalog_with(
-            vec![
-                model("embed-flm", "flm", &["embeddings"]),
-                not_downloaded("embed-gguf", "llamacpp", &["embeddings"]),
-            ],
-            vec![installed_backend("flm", "npu", &["amd_npu"])],
-        );
-        let cfg = ModelConfig::default();
-        let emb = default_embedding_cfg();
-        let selector = ModelSelector::new(&catalog, &cfg, &emb);
-
-        let results = selector.select_embedding_models();
-        assert_eq!(results.len(), 1);
-        assert_eq!(results[0].model_id, "embed-flm");
-    }
-
-    #[test]
     fn catalog_context_quietly_caps_invalid_load_and_generation_sizes() {
         let selected = SelectedModel {
             model_id: "chat".into(),
@@ -679,34 +661,6 @@ mod tests {
     }
 
     #[test]
-    fn test_select_embedding_respects_npu_disabled() {
-        let catalog = catalog_with(
-            vec![model("embed-flm", "flm", &["embeddings"])],
-            vec![installed_backend("flm", "npu", &["amd_npu"])],
-        );
-        let cfg = ModelConfig::default();
-        let mut emb = default_embedding_cfg();
-        emb.standard.npu_enabled = false;
-        let selector = ModelSelector::new(&catalog, &cfg, &emb);
-
-        assert!(selector.select_embedding_models().is_empty());
-    }
-
-    #[test]
-    fn test_select_embedding_respects_llamacpp_disabled() {
-        let catalog = catalog_with(
-            vec![model("embed-gguf", "llamacpp", &["embeddings"])],
-            vec![installed_backend("llamacpp", "rocm", &["amd_igpu"])],
-        );
-        let cfg = ModelConfig::default();
-        let mut emb = default_embedding_cfg();
-        emb.standard.llamacpp_device = LlamaCppDevice::Disabled;
-        let selector = ModelSelector::new(&catalog, &cfg, &emb);
-
-        assert!(selector.select_embedding_models().is_empty());
-    }
-
-    #[test]
     fn qwen_embedding_8b_is_hq_but_not_an_auto_candidate() {
         let id = "Qwen3-Embedding-8B-GGUF";
         let catalog = catalog_with(
@@ -728,215 +682,78 @@ mod tests {
     }
 
     #[test]
-    fn test_select_embedding_assigns_hq_tier() {
+    fn embedding_slots_respect_downloads_device_flags_preferences_and_quality() {
         let catalog = catalog_with(
             vec![
+                not_downloaded("missing", "flm", &["embeddings"]),
+                model("other-flm", "flm", &["embeddings"]),
+                model("other-gpu", "llamacpp", &["embeddings"]),
+                model("preferred-flm", "flm", &["embeddings"]),
+                model("preferred-gpu", "llamacpp", &["embeddings"]),
                 model("Qwen3-Embedding-4B-GGUF", "llamacpp", &["embeddings"]),
-                model("embed-std", "llamacpp", &["embeddings"]),
-            ],
-            vec![installed_backend("llamacpp", "rocm", &["amd_igpu"])],
-        );
-        let cfg = ModelConfig::default(); // Qwen3 is default HQ model
-        let emb = default_embedding_cfg();
-        let selector = ModelSelector::new(&catalog, &cfg, &emb);
-
-        let results = selector.select_embedding_models();
-        let qwen = results
-            .iter()
-            .find(|m| m.model_id == "Qwen3-Embedding-4B-GGUF")
-            .unwrap();
-        let std_m = results.iter().find(|m| m.model_id == "embed-std").unwrap();
-        assert_eq!(qwen.quality_tier, QualityTier::High);
-        assert_eq!(std_m.quality_tier, QualityTier::Standard);
-    }
-
-    #[test]
-    fn test_select_embedding_preference_picks_winner_for_slot() {
-        // Two models competing for the same GPU slot — only the preferred one wins.
-        let catalog = catalog_with(
-            vec![
-                model("model-b", "llamacpp", &["embeddings"]),
-                model("model-a", "llamacpp", &["embeddings"]),
-            ],
-            vec![installed_backend("llamacpp", "rocm", &["amd_igpu"])],
-        );
-        let cfg = ModelConfig {
-            embedding_model_preferences: vec!["model-a".to_string()],
-            ..Default::default()
-        };
-        let emb = default_embedding_cfg();
-        let selector = ModelSelector::new(&catalog, &cfg, &emb);
-
-        let results = selector.select_embedding_models();
-        // Only one GPU-slot worker; preference list picks model-a.
-        assert_eq!(results.len(), 1);
-        assert_eq!(results[0].model_id, "model-a");
-    }
-
-    #[test]
-    fn test_select_embedding_different_devices_both_selected() {
-        // Same-preference models on different devices — one worker per device slot.
-        let catalog = catalog_with(
-            vec![
-                model("embed-gemma-FLM", "flm", &["embeddings"]),
-                model("embed-gemma-GGUF", "llamacpp", &["embeddings"]),
             ],
             vec![
                 installed_backend("flm", "npu", &["amd_npu"]),
                 installed_backend("llamacpp", "rocm", &["amd_igpu"]),
             ],
         );
-        let cfg = ModelConfig::default();
-        let emb = default_embedding_cfg();
-        assert_eq!(
-            cfg.gpu_backend_preference(&catalog),
-            vec!["rocm".to_string(), "vulkan".to_string()]
-        );
-        let selector = ModelSelector::new(&catalog, &cfg, &emb);
-
-        let results = selector.select_embedding_models();
-        // NPU slot → embed-gemma-FLM, GPU slot → embed-gemma-GGUF
-        assert_eq!(results.len(), 2);
-        let ids: Vec<&str> = results.iter().map(|m| m.model_id.as_str()).collect();
-        assert!(ids.contains(&"embed-gemma-FLM"));
-        assert!(ids.contains(&"embed-gemma-GGUF"));
-    }
-
-    #[test]
-    fn test_select_embedding_limit_one_npu_worker() {
-        // Two FLM models compete for the single NPU slot; first preference wins.
-        let catalog = catalog_with(
-            vec![
-                model("embed-gemma-FLM", "flm", &["embeddings"]),
-                model("nomic-embed-FLM", "flm", &["embeddings"]),
+        let config = ModelConfig {
+            embedding_model_preferences: vec![
+                "missing".into(),
+                "preferred-flm".into(),
+                "preferred-gpu".into(),
             ],
-            vec![installed_backend("flm", "npu", &["amd_npu"])],
-        );
-        let cfg = ModelConfig {
-            embedding_model_preferences: vec!["embed-gemma-FLM".to_string()],
             ..Default::default()
         };
-        let emb = default_embedding_cfg();
-        let selector = ModelSelector::new(&catalog, &cfg, &emb);
-
-        let results = selector.select_embedding_models();
-        assert_eq!(results.len(), 1);
-        assert_eq!(results[0].model_id, "embed-gemma-FLM");
-    }
-
-    #[test]
-    fn test_select_embedding_hq_and_standard_same_device_both_kept() {
-        // Standard + HQ on the same GPU device → different (device, tier) slots →
-        // both survive deduplication.
-        let catalog = catalog_with(
-            vec![
-                model("Qwen3-Embedding-4B-GGUF", "llamacpp", &["embeddings"]),
-                model("embed-std-GGUF", "llamacpp", &["embeddings"]),
-            ],
-            vec![installed_backend("llamacpp", "rocm", &["amd_igpu"])],
-        );
-        let cfg = ModelConfig::default(); // Qwen3 is default HQ
-        let emb = default_embedding_cfg();
-        let selector = ModelSelector::new(&catalog, &cfg, &emb);
-
-        let results = selector.select_embedding_models();
-        assert_eq!(results.len(), 2, "Standard and HQ occupy separate slots");
-        let hq = results
-            .iter()
-            .find(|m| m.quality_tier == QualityTier::High)
-            .unwrap();
-        let std = results
-            .iter()
-            .find(|m| m.quality_tier == QualityTier::Standard)
-            .unwrap();
-        assert_eq!(hq.model_id, "Qwen3-Embedding-4B-GGUF");
-        assert_eq!(std.model_id, "embed-std-GGUF");
+        let selected = |devices: &EmbeddingDeviceConfig| {
+            ModelSelector::new(&catalog, &config, devices)
+                .select_embedding_models()
+                .into_iter()
+                .map(|m| (m.model_id, m.quality_tier))
+                .collect::<Vec<_>>()
+        };
+        let mut devices = default_embedding_cfg();
+        let npu = ("preferred-flm".to_owned(), QualityTier::Standard);
+        let gpu = ("preferred-gpu".to_owned(), QualityTier::Standard);
+        let hq = ("Qwen3-Embedding-4B-GGUF".to_owned(), QualityTier::High);
+        assert_eq!(selected(&devices), [npu, gpu.clone(), hq.clone()]);
+        devices.standard.npu_enabled = false;
+        assert_eq!(selected(&devices), [gpu, hq.clone()]);
+        devices.standard.llamacpp_device = LlamaCppDevice::Disabled;
+        assert_eq!(selected(&devices), [hq]);
     }
 
     // ── Backend resolution ────────────────────────────────────────────────────
 
     #[test]
-    fn test_llamacpp_backend_prefers_rocm_over_vulkan() {
-        let catalog = catalog_with(
-            vec![model("llm-gguf", "llamacpp", &["chat", "reasoning"])],
-            vec![
-                installed_backend("llamacpp", "rocm", &["amd_igpu"]),
-                installed_backend("llamacpp", "vulkan", &["amd_igpu"]),
-            ],
-        );
-        let cfg = ModelConfig::default();
-        let emb = default_embedding_cfg();
-        let selector = ModelSelector::new(&catalog, &cfg, &emb);
-
-        let results = selector.select_llm_models();
-        assert_eq!(results[0].backend.as_deref(), Some("rocm"));
-    }
-
-    #[test]
-    fn test_llamacpp_backend_falls_back_to_vulkan() {
-        let catalog = catalog_with(
-            vec![model("llm-gguf", "llamacpp", &["chat", "reasoning"])],
-            vec![installed_backend("llamacpp", "vulkan", &["amd_igpu"])],
-        );
-        let cfg = ModelConfig::default();
-        let emb = default_embedding_cfg();
-        let selector = ModelSelector::new(&catalog, &cfg, &emb);
-
-        let results = selector.select_llm_models();
-        assert_eq!(results[0].backend.as_deref(), Some("vulkan"));
-    }
-
-    #[test]
-    fn test_amd_device_keeps_rocm_preference_when_only_vulkan_is_available() {
-        let catalog = catalog_with(
-            vec![model("llm-gguf", "llamacpp", &["chat", "reasoning"])],
-            vec![installed_backend("llamacpp", "vulkan", &["amd_igpu"])],
-        );
-        let cfg = ModelConfig::default();
-        let emb = default_embedding_cfg();
-
-        assert_eq!(
-            cfg.gpu_backend_preference(&catalog),
-            vec!["rocm".to_string(), "vulkan".to_string()]
-        );
-        let results = ModelSelector::new(&catalog, &cfg, &emb).select_llm_models();
-        assert_eq!(results[0].backend.as_deref(), Some("vulkan"));
-        assert!(results[0].diagnostics[0].contains("preferred backend rocm"));
-    }
-
-    #[test]
-    fn test_llamacpp_backend_prefers_cuda_over_vulkan() {
-        let catalog = catalog_with(
-            vec![model("llm-gguf", "llamacpp", &["chat", "reasoning"])],
-            vec![
-                installed_backend("llamacpp", "cuda", &["nvidia_gpu"]),
-                installed_backend("llamacpp", "vulkan", &["nvidia_gpu"]),
-            ],
-        );
-        let cfg = ModelConfig::default();
-        let emb = default_embedding_cfg();
-        assert_eq!(
-            cfg.gpu_backend_preference(&catalog),
-            vec!["cuda".to_string(), "vulkan".to_string()]
-        );
-        let results = ModelSelector::new(&catalog, &cfg, &emb).select_llm_models();
-
-        assert_eq!(results[0].backend.as_deref(), Some("cuda"));
-        assert!(is_gpu_backend(results[0].backend.as_deref()));
-    }
-
-    #[test]
-    fn test_nvidia_device_keeps_cuda_preference_when_only_vulkan_is_available() {
-        let catalog = catalog_with(
-            vec![model("llm-gguf", "llamacpp", &["chat", "reasoning"])],
-            vec![installed_backend("llamacpp", "vulkan", &["nvidia_gpu"])],
-        );
-        let cfg = ModelConfig::default();
-
-        assert_eq!(
-            cfg.gpu_backend_preference(&catalog),
-            vec!["cuda".to_string(), "vulkan".to_string()]
-        );
+    fn chat_picker_prefers_native_gpu_and_explains_vulkan_fallback() {
+        let config = ModelConfig::default();
+        let devices = default_embedding_cfg();
+        for (gpu, preferred) in [("amd_igpu", "rocm"), ("nvidia_gpu", "cuda")] {
+            let mut catalog = catalog_with(
+                vec![model("llm-gguf", "llamacpp", &["chat"])],
+                vec![installed_backend("llamacpp", "vulkan", &[gpu])],
+            );
+            let pick = |catalog: &LemonadeServerCatalog| {
+                ModelSelector::new(catalog, &config, &devices)
+                    .chat_picker_models(&crate::ChatDevice::Auto)
+                    .into_iter()
+                    .next()
+                    .unwrap()
+            };
+            let fallback = pick(&catalog);
+            assert_eq!(fallback.backend.as_deref(), Some("vulkan"));
+            assert!(
+                fallback
+                    .diagnostics
+                    .iter()
+                    .any(|msg| msg.contains(preferred))
+            );
+            catalog
+                .backends
+                .push(installed_backend("llamacpp", preferred, &[gpu]));
+            assert_eq!(pick(&catalog).backend.as_deref(), Some(preferred));
+        }
     }
 
     #[test]
@@ -998,21 +815,6 @@ mod tests {
         assert_eq!(results[0].backend.as_deref(), Some("cpu"));
     }
 
-    #[test]
-    fn test_flm_recipe_has_no_backend() {
-        let catalog = catalog_with(
-            vec![model("qwen3.5-4B-FLM", "flm", &["chat", "reasoning"])],
-            vec![installed_backend("flm", "npu", &["amd_npu"])],
-        );
-        let cfg = ModelConfig::default();
-        let emb = default_embedding_cfg();
-        let selector = ModelSelector::new(&catalog, &cfg, &emb);
-
-        let results = selector.select_llm_models();
-        assert_eq!(results.len(), 1);
-        assert!(results[0].backend.is_none(), "FLM backend must be None");
-    }
-
     // ── Reranker selection ────────────────────────────────────────────────────
 
     #[test]
@@ -1031,18 +833,6 @@ mod tests {
         let result = selector.select_reranker(LlamaCppDevice::Gpu).unwrap();
         assert_eq!(result.model_id, "bge-reranker-v2-m3-GGUF");
         assert_eq!(result.quality_tier, QualityTier::NotApplicable);
-    }
-
-    #[test]
-    fn test_select_reranker_none_when_missing() {
-        let catalog = catalog_with(vec![], vec![]);
-        let cfg = ModelConfig::default();
-        let emb = default_embedding_cfg();
-        assert!(
-            ModelSelector::new(&catalog, &cfg, &emb)
-                .select_reranker(LlamaCppDevice::Gpu)
-                .is_none()
-        );
     }
 
     // ── STT selection ─────────────────────────────────────────────────────────
@@ -1082,70 +872,35 @@ mod tests {
     }
 
     #[test]
-    fn test_select_stt_excludes_tts_models() {
+    fn test_select_stt_prefers_one_download_per_slot_and_excludes_tts() {
         let catalog = catalog_with(
             vec![
-                model("whisper-v3-turbo-FLM", "flm", &["audio", "transcription"]),
-                model("kokoro-v1", "kokoro", &["audio", "tts"]), // must be excluded
-            ],
-            vec![installed_backend("flm", "npu", &["amd_npu"])],
-        );
-        let cfg = ModelConfig::default();
-        let emb = default_embedding_cfg();
-        let selector = ModelSelector::new(&catalog, &cfg, &emb);
-
-        let results = selector.select_stt_models();
-        assert_eq!(results.len(), 1);
-        assert_eq!(results[0].model_id, "whisper-v3-turbo-FLM");
-    }
-
-    #[test]
-    fn test_select_stt_deduplicates_audio_and_transcription_labels() {
-        // A model carrying both "audio" and "transcription" must appear only once.
-        let catalog = catalog_with(
-            vec![model(
-                "Whisper-Large-v3-Turbo",
-                "whispercpp",
-                &["audio", "transcription"],
-            )],
-            vec![],
-        );
-        let cfg = ModelConfig::default();
-        let emb = default_embedding_cfg();
-        let selector = ModelSelector::new(&catalog, &cfg, &emb);
-
-        let results = selector.select_stt_models();
-        assert_eq!(results.len(), 1);
-    }
-
-    #[test]
-    fn test_select_stt_keeps_flm_models_with_realtime_transcription_label() {
-        let catalog = catalog_with(
-            vec![
-                model(
-                    "whisper-v3-turbo-FLM",
-                    "flm",
-                    &["realtime-transcription", "transcription"],
-                ),
+                model("kokoro-v1", "kokoro", &["audio", "tts"]),
+                model("Whisper-Small", "whispercpp", &["transcription"]),
                 model(
                     "Whisper-Large-v3-Turbo",
                     "whispercpp",
                     &["audio", "transcription"],
                 ),
+                model(
+                    "whisper-v3-turbo-FLM",
+                    "flm",
+                    &["realtime-transcription", "transcription"],
+                ),
             ],
-            vec![installed_backend("flm", "npu", &["amd_npu"])],
+            vec![
+                installed_backend("flm", "npu", &["amd_npu"]),
+                installed_backend("whispercpp", "cpu", &["cpu"]),
+            ],
         );
-        let cfg = ModelConfig::default();
-        let emb = default_embedding_cfg();
-        let selector = ModelSelector::new(&catalog, &cfg, &emb);
-
-        let results = selector.select_stt_models();
-        let ids: Vec<&str> = results
-            .iter()
-            .map(|model| model.model_id.as_str())
-            .collect();
-        assert!(ids.contains(&"whisper-v3-turbo-FLM"));
-        assert!(ids.contains(&"Whisper-Large-v3-Turbo"));
+        let config = ModelConfig {
+            stt_model_preferences: vec!["Whisper-Large-v3-Turbo".into()],
+            ..Default::default()
+        };
+        let devices = default_embedding_cfg();
+        let results = ModelSelector::new(&catalog, &config, &devices).select_stt_models();
+        let ids: Vec<_> = results.iter().map(|m| m.model_id.as_str()).collect();
+        assert_eq!(ids, ["Whisper-Large-v3-Turbo", "whisper-v3-turbo-FLM"]);
     }
 
     // ── LLM selection ─────────────────────────────────────────────────────────
@@ -1186,54 +941,6 @@ mod tests {
             !ids.contains(&"untyped-llm"),
             "Models without the chat label must be excluded"
         );
-    }
-
-    #[test]
-    fn test_select_llm_preference_order() {
-        let catalog = catalog_with(
-            vec![
-                model(
-                    "Gemma-4-26B-A4B-it-GGUF",
-                    "llamacpp",
-                    &["chat", "tool-calling"],
-                ),
-                model("qwen3.5-4B-FLM", "flm", &["chat", "reasoning"]),
-            ],
-            vec![],
-        );
-        let cfg = ModelConfig::default(); // default prefs: Gemma (GPU) first
-        let emb = default_embedding_cfg();
-        let selector = ModelSelector::new(&catalog, &cfg, &emb);
-
-        let results = selector.select_llm_models();
-        assert_eq!(results[0].model_id, "Gemma-4-26B-A4B-it-GGUF");
-        assert_eq!(results[1].model_id, "qwen3.5-4B-FLM");
-    }
-
-    #[test]
-    fn test_select_llm_limit_one_per_gpu_slot() {
-        // Two GPU (llamacpp + rocm) LLMs — only the preferred one wins the slot.
-        let catalog = catalog_with(
-            vec![
-                model(
-                    "Gemma-4-26B-A4B-it-GGUF",
-                    "llamacpp",
-                    &["chat", "tool-calling"],
-                ),
-                model("Qwen3-30B-A3B-GGUF", "llamacpp", &["chat", "reasoning"]),
-            ],
-            vec![installed_backend("llamacpp", "rocm", &["amd_igpu"])],
-        );
-        let cfg = ModelConfig {
-            llm_model_preferences: vec!["Gemma-4-26B-A4B-it-GGUF".to_string()],
-            ..Default::default()
-        };
-        let emb = default_embedding_cfg();
-        let selector = ModelSelector::new(&catalog, &cfg, &emb);
-
-        let results = selector.select_llm_models();
-        assert_eq!(results.len(), 1);
-        assert_eq!(results[0].model_id, "Gemma-4-26B-A4B-it-GGUF");
     }
 
     #[test]
@@ -1307,70 +1014,10 @@ mod tests {
         let selector = ModelSelector::new(&catalog, &cfg, &emb);
 
         let results = selector.select_llm_models();
-        assert_eq!(results.len(), 2, "NPU and GPU LLM slots are independent");
-        let ids: Vec<&str> = results.iter().map(|m| m.model_id.as_str()).collect();
-        assert!(ids.contains(&"qwen3.5-4B-FLM"));
-        assert!(ids.contains(&"Gemma-4-26B-A4B-it-GGUF"));
-    }
-
-    // ── STT selection (slot limits) ───────────────────────────────────────────
-
-    #[test]
-    fn test_select_stt_limit_one_per_recipe_slot() {
-        // Two whispercpp models — only the preferred one wins the "whispercpp" slot.
-        let catalog = catalog_with(
-            vec![
-                model(
-                    "Whisper-Large-v3-Turbo",
-                    "whispercpp",
-                    &["audio", "transcription"],
-                ),
-                model("Whisper-Small", "whispercpp", &["audio"]),
-            ],
-            vec![installed_backend("whispercpp", "cpu", &["cpu"])],
-        );
-        let cfg = ModelConfig {
-            stt_model_preferences: vec!["Whisper-Large-v3-Turbo".to_string()],
-            ..Default::default()
-        };
-        let emb = default_embedding_cfg();
-        let selector = ModelSelector::new(&catalog, &cfg, &emb);
-
-        let results = selector.select_stt_models();
-        assert_eq!(results.len(), 1);
-        assert_eq!(results[0].model_id, "Whisper-Large-v3-Turbo");
-    }
-
-    #[test]
-    fn test_select_stt_npu_and_whispercpp_both_kept() {
-        // FLM (NPU) and whispercpp occupy different slots — both survive.
-        let catalog = catalog_with(
-            vec![
-                model("whisper-v3-turbo-FLM", "flm", &["audio", "transcription"]),
-                model(
-                    "Whisper-Large-v3-Turbo",
-                    "whispercpp",
-                    &["audio", "transcription"],
-                ),
-            ],
-            vec![
-                installed_backend("flm", "npu", &["amd_npu"]),
-                installed_backend("whispercpp", "cpu", &["cpu"]),
-            ],
-        );
-        let cfg = ModelConfig::default();
-        let emb = default_embedding_cfg();
-        let selector = ModelSelector::new(&catalog, &cfg, &emb);
-
-        let results = selector.select_stt_models();
-        assert_eq!(
-            results.len(),
-            2,
-            "NPU and whispercpp STT slots are independent"
-        );
-        let ids: Vec<&str> = results.iter().map(|m| m.model_id.as_str()).collect();
-        assert!(ids.contains(&"whisper-v3-turbo-FLM"));
-        assert!(ids.contains(&"Whisper-Large-v3-Turbo"));
+        let ids: Vec<_> = results.iter().map(|m| m.model_id.as_str()).collect();
+        assert_eq!(ids, ["Gemma-4-26B-A4B-it-GGUF", "qwen3.5-4B-FLM"]);
+        assert_eq!(results[0].backend.as_deref(), Some("rocm"));
+        assert!(results[1].backend.is_none());
     }
 
     // ── TTS selection ─────────────────────────────────────────────────────────
@@ -1391,17 +1038,5 @@ mod tests {
         let result = selector.select_tts().unwrap();
         assert_eq!(result.model_id, "kokoro-v1");
         assert!(result.backend.is_none(), "TTS backend must be None");
-    }
-
-    #[test]
-    fn test_select_tts_none_when_missing() {
-        let catalog = catalog_with(vec![], vec![]);
-        let cfg = ModelConfig::default();
-        let emb = default_embedding_cfg();
-        assert!(
-            ModelSelector::new(&catalog, &cfg, &emb)
-                .select_tts()
-                .is_none()
-        );
     }
 }

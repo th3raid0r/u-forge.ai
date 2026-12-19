@@ -24,7 +24,6 @@ const DIMS: usize = 8;
 
 struct TimedProvider {
     delay: Duration,
-    activation_delay: Duration,
     failures_remaining: AtomicUsize,
 }
 
@@ -32,7 +31,6 @@ impl TimedProvider {
     fn stable(delay_ms: u64) -> Self {
         Self {
             delay: Duration::from_millis(delay_ms),
-            activation_delay: Duration::ZERO,
             failures_remaining: AtomicUsize::new(0),
         }
     }
@@ -40,16 +38,7 @@ impl TimedProvider {
     fn retrying(failures: usize) -> Self {
         Self {
             delay: Duration::from_millis(1),
-            activation_delay: Duration::ZERO,
             failures_remaining: AtomicUsize::new(failures),
-        }
-    }
-
-    fn capacity_one_churn() -> Self {
-        Self {
-            delay: Duration::from_millis(1),
-            activation_delay: Duration::from_millis(2),
-            failures_remaining: AtomicUsize::new(0),
         }
     }
 }
@@ -57,7 +46,6 @@ impl TimedProvider {
 #[async_trait]
 impl EmbeddingProvider for TimedProvider {
     async fn embed(&self, text: &str) -> Result<Vec<f32>> {
-        tokio::time::sleep(self.activation_delay).await;
         if self
             .failures_remaining
             .try_update(Ordering::SeqCst, Ordering::SeqCst, |remaining| {
@@ -162,18 +150,6 @@ fn inference_lifecycle(c: &mut Criterion) {
     group.bench_function("warm_heterogeneous_fifo", |b| {
         b.to_async(&runtime).iter(|| batch(&steady, 16));
     });
-    group.bench_function("steady_state_routing", |b| {
-        b.to_async(&runtime).iter(|| batch(&steady, 32));
-    });
-
-    let churn = {
-        let _guard = runtime.enter();
-        queue([("capacity-one", TimedProvider::capacity_one_churn())])
-    };
-    group.bench_function("capacity_one_load_churn", |b| {
-        b.to_async(&runtime).iter(|| batch(&churn, 8));
-    });
-
     group.bench_function("retry_recovery", |b| {
         b.to_async(&runtime).iter_batched(
             || queue([("flaky", TimedProvider::retrying(2))]),
@@ -196,22 +172,6 @@ fn inference_lifecycle(c: &mut Criterion) {
             |queue| async move {
                 batch(&queue, 2).await;
                 black_box(queue.stats().counters.retries);
-            },
-            BatchSize::SmallInput,
-        );
-    });
-
-    group.bench_function("shared_fifo_uneven_service", |b| {
-        b.to_async(&runtime).iter_batched(
-            || {
-                queue([
-                    ("fast", TimedProvider::stable(1)),
-                    ("slow", TimedProvider::stable(8)),
-                ])
-            },
-            |queue| async move {
-                batch(&queue, 32).await;
-                black_box(queue.stats().counters.succeeded);
             },
             BatchSize::SmallInput,
         );

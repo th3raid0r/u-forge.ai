@@ -313,41 +313,25 @@ mod tests {
             ("llamacpp", Some("cpu"), "cpu"),
             ("flm", None, "npu"),
         ] {
-            let chat = ProviderFactory::prepare_llm(&connection, &sel("m", recipe, backend));
+            let mut selected = sel("m", recipe, backend);
+            selected.load_opts = ModelLoadOptions {
+                ctx_size: Some(8192),
+                batch_size: Some(512),
+                ubatch_size: Some(256),
+                llamacpp_args: Some("--threads 2".into()),
+                ..Default::default()
+            };
+            let chat = ProviderFactory::prepare_llm(&connection, &selected);
+            assert_eq!(
+                chat.profile.load_options,
+                ModelLoadOptions {
+                    llamacpp_backend: backend.map(str::to_owned),
+                    ..selected.load_opts
+                }
+            );
             assert_eq!(chat.profile.device.as_deref(), Some(device));
             assert_eq!(chat.profile.backend.as_deref(), backend);
         }
-    }
-
-    // ── merge_backend ─────────────────────────────────────────────────────────
-
-    #[test]
-    fn test_merge_backend_none_leaves_unset() {
-        let opts = ModelLoadOptions {
-            ctx_size: Some(2048),
-            ..Default::default()
-        };
-        let merged = ProviderFactory::merge_backend(&opts, None);
-        assert_eq!(merged.ctx_size, Some(2048));
-        assert!(merged.llamacpp_backend.is_none());
-    }
-
-    #[test]
-    fn test_merge_backend_preserves_all_fields() {
-        let opts = ModelLoadOptions {
-            ctx_size: Some(8192),
-            batch_size: Some(512),
-            ubatch_size: Some(256),
-            llamacpp_device: None,
-            llamacpp_args: Some("--some-flag".to_string()),
-            llamacpp_backend: None,
-        };
-        let merged = ProviderFactory::merge_backend(&opts, Some("vulkan"));
-        assert_eq!(merged.ctx_size, Some(8192));
-        assert_eq!(merged.batch_size, Some(512));
-        assert_eq!(merged.ubatch_size, Some(256));
-        assert_eq!(merged.llamacpp_args.as_deref(), Some("--some-flag"));
-        assert_eq!(merged.llamacpp_backend.as_deref(), Some("vulkan"));
     }
 
     #[tokio::test]
