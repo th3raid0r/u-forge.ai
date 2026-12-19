@@ -50,6 +50,10 @@ also change facts. Review [model settings and data sharing](docs/manual-routing-
 before using an external service or enabling remote chat. Even a local server
 can forward history and tool results to a remote provider.
 
+The Assistant can make up to 24 model calls per message by default, including
+the final answer. Existing settings are preserved. To raise an older limit of
+5, open **File → Backend Settings → Assistant → Tool turns** and save.
+
 Reopen saved replies offline. **Copy** takes selected text, or the original
 Markdown if nothing in that reply is selected. Links are inactive; remote
 images aren't fetched.

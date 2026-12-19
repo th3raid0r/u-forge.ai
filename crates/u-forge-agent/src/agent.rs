@@ -62,7 +62,7 @@ pub struct AgentParams {
     pub seed: Option<u64>,
     /// Stop sequences.
     pub stop: Option<Vec<String>>,
-    /// Maximum tool-call round-trips per user message.
+    /// Maximum model calls per user message, including the final answer.
     pub max_tool_turns: usize,
     /// Active-model-safe context, cumulative, output, and repeat limits.
     pub budget: EffectiveAgentBudget,
@@ -81,7 +81,7 @@ impl Default for AgentParams {
             repetition_penalty: None,
             seed: None,
             stop: None,
-            max_tool_turns: 5,
+            max_tool_turns: u_forge_core::ChatConfig::default_max_tool_turns(),
             budget: EffectiveAgentBudget::default(),
         }
     }

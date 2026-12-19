@@ -940,11 +940,7 @@ pub struct ChatConfig {
     #[serde(default = "ChatConfig::default_hq_semantic_boost")]
     pub hq_semantic_boost: f32,
 
-    /// Maximum tool-call round-trips the agent may make per user message.
-    ///
-    /// Each "turn" is one LLM call that may invoke tools; the agent loop
-    /// stops after this many turns even if the model wants to call more.
-    /// Defaults to 5.
+    /// Maximum model calls per Assistant message, including the final answer.
     #[serde(default = "ChatConfig::default_max_tool_turns")]
     pub max_tool_turns: usize,
 }
@@ -1015,8 +1011,8 @@ impl ChatConfig {
         3.0
     }
 
-    fn default_max_tool_turns() -> usize {
-        5
+    pub const fn default_max_tool_turns() -> usize {
+        24
     }
 }
 
@@ -1837,6 +1833,29 @@ mod tests {
     use super::*;
     use std::io::Write;
     use tempfile::NamedTempFile;
+
+    #[test]
+    fn tool_turns_default_matches_template_and_preserves_saved_five() -> Result<()> {
+        let template: toml::Value =
+            toml::from_str(include_str!("../../../defaults/config/u-forge.toml"))?;
+        let turns = ChatConfig::default().max_tool_turns;
+        assert_eq!(turns, 24);
+        assert_eq!(
+            template["chat"]["max_tool_turns"].as_integer(),
+            Some(turns as i64)
+        );
+
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("custom.toml");
+        std::fs::write(&path, "[chat]\n")?;
+        let config = AppConfig::load(&path)?;
+        assert_eq!(config.chat.max_tool_turns, turns);
+        let mut draft = config.clone();
+        draft.chat.max_tool_turns = 5;
+        config.persist_settings(&draft)?;
+        assert_eq!(AppConfig::load(&path)?.chat.max_tool_turns, 5);
+        Ok(())
+    }
 
     #[test]
     fn packaged_template_uses_conservative_consumer_defaults() {
