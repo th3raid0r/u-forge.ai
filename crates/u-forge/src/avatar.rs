@@ -128,7 +128,7 @@ fn decode(path: &Path, thumbnail: bool) -> Result<RgbaImage> {
 
 fn render(mut pixels: RgbaImage) -> Arc<RenderImage> {
     // GPUI's atlas expects BGRA; the local PNG stays RGBA.
-    for pixel in pixels.chunks_exact_mut(4) {
+    for pixel in pixels.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
     }
     Arc::new(RenderImage::new([Frame::new(pixels)]))
