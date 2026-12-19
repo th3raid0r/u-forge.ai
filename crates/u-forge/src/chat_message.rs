@@ -328,7 +328,17 @@ impl ChatMessageView {
 
     fn render_tool_call(&self, cx: &mut Context<Self>) -> gpui::Div {
         let collapsed = self.collapsed;
-        let has_result = self.tool_result.is_some();
+        let script = self.text() == "run_js";
+        let envelope = self
+            .tool_result
+            .as_deref()
+            .filter(|_| script)
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok());
+        let warning = script
+            && !envelope.as_ref().is_some_and(|result| {
+                result["value"].is_string()
+                    && result["refused"].as_array().is_some_and(Vec::is_empty)
+            });
         let chevron = if collapsed {
             IconName::ChevronRight
         } else {
@@ -357,13 +367,27 @@ impl ChatMessageView {
                     })
                     .label(self.text.clone())
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_collapsed(cx)))
-                    .when(has_result, |button| {
-                        button.child(gpui::component::Icon::new(IconName::Check).small())
+                    .when(self.tool_result.is_some(), |button| {
+                        let icon = if warning {
+                            IconName::Info
+                        } else {
+                            IconName::Check
+                        };
+                        button.child(gpui::component::Icon::new(icon).small())
                     }),
             );
 
         if !collapsed {
-            let tool_args: SharedString = self.tool_args.clone().unwrap_or_default().into();
+            // Present the program and returned text, not the JSON transport
+            // escapes. Copy and history still use the original wire values.
+            let args = self.tool_args.as_deref().unwrap_or_default();
+            let program = script
+                .then(|| serde_json::from_str::<serde_json::Value>(args).ok())
+                .flatten();
+            let tool_args = program
+                .as_ref()
+                .and_then(|p| p["code"].as_str())
+                .unwrap_or(args);
             el = el.child(
                 div()
                     .mt_1()
@@ -375,17 +399,29 @@ impl ChatMessageView {
                         div()
                             .text_base()
                             .text_color(rgba(0x6c7086ff))
-                            .child("Args:"),
+                            .child(if script { "JavaScript:" } else { "Args:" }),
                     )
                     .child(
                         div()
                             .text_base()
                             .text_color(rgba(0xcdd6f4cc))
-                            .child(tool_args),
+                            .child(tool_args.to_owned()),
                     ),
             );
-            if let Some(result) = self.tool_result.clone() {
-                let result: SharedString = result.into();
+            if let Some(raw) = &self.tool_result {
+                let mut host = None;
+                let mut result = raw.clone();
+                if let Some(serde_json::Value::Object(mut envelope)) = envelope
+                    && let Some(serde_json::Value::String(value)) = envelope.remove("value")
+                {
+                    result = value;
+                    host = Some(format!("Host: {}", serde_json::Value::Object(envelope)));
+                }
+                let color = if warning {
+                    rgba(0xf9e2afff)
+                } else {
+                    rgba(0xa6e3a1cc)
+                };
                 el = el.child(
                     div()
                         .mt_1()
@@ -399,7 +435,16 @@ impl ChatMessageView {
                                 .text_color(rgba(0x6c7086ff))
                                 .child("Result:"),
                         )
-                        .child(div().text_base().text_color(rgba(0xa6e3a1cc)).child(result)),
+                        .child(div().text_base().text_color(color).child(result))
+                        .when_some(host, |el, host| {
+                            el.child(
+                                div()
+                                    .mt_1()
+                                    .text_sm()
+                                    .text_color(rgba(0xcdd6f4cc))
+                                    .child(host),
+                            )
+                        }),
                 );
             }
         }

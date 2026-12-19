@@ -2,6 +2,9 @@
 
 use std::{path::Path, time::Duration};
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub use wire::FRAME;
+
 #[derive(Debug, thiserror::Error, PartialEq, Eq, Clone, Copy)]
 pub enum Failure {
     #[error("native JavaScript isolation unavailable")]

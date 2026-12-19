@@ -175,6 +175,7 @@ pub(crate) struct ChatPanel {
     /// Rig agent with graph search tools (None until Lemonade + graph are wired up).
     /// When present, messages are routed through the agent loop instead of direct streaming.
     agent: Option<Arc<GraphAgent>>,
+    pub(crate) force_code_mode: bool,
     workspace: Option<(Arc<KnowledgeGraph>, Entity<SelectionModel>)>,
     /// Metadata makes the chrome usable immediately, but sends wait here until
     /// retrieval and reranking finish activating so tool-capable models do not
@@ -263,8 +264,9 @@ impl AvailableModel {
         self
     }
 
-    pub(crate) fn agent_params(&self) -> AgentParams {
+    pub(crate) fn agent_params(&self, force_code_mode: bool) -> AgentParams {
         AgentParams {
+            force_code_mode,
             temperature: self.sampling.temperature.map(f64::from),
             max_tokens: self
                 .effective_limits
@@ -435,6 +437,7 @@ impl ChatPanel {
             demand_target: None,
             composer_notice: None,
             agent: None,
+            force_code_mode: false,
             workspace: None,
             capabilities_loading: false,
             queued_send: None,
@@ -556,7 +559,11 @@ impl ChatPanel {
         };
         let mut notes = Vec::new();
         if !model.tool_capable {
-            notes.push("Selected model does not advertise tool calling; using direct chat.".into());
+            notes.push(if self.force_code_mode {
+                "Force Code Mode requires a model with tool calling.".into()
+            } else {
+                "Selected model does not advertise tool calling; using direct chat.".into()
+            });
         }
         if let Some(limits) = &model.effective_limits {
             if let Some(provider) = &mut self.chat_provider {
@@ -876,8 +883,23 @@ impl ChatPanel {
         }));
     }
 
+    fn code_mode_unavailable(&self) -> bool {
+        self.force_code_mode
+            && (self.cpu_only
+                || self.agent.is_none()
+                || !self
+                    .available_models
+                    .get(self.selected_model_idx)
+                    .is_some_and(|m| m.tool_capable))
+    }
+
     fn can_retry(&self) -> bool {
-        !self.controls_locked() && !self.connecting && self.has_provider()
+        // Retrying replaces saved rows. Don't truncate them for a route
+        // that cannot run a required script.
+        !self.controls_locked()
+            && !self.connecting
+            && self.has_provider()
+            && !self.code_mode_unavailable()
     }
 
     /// Re-run the user turn at or before `msg_entity_id`.
@@ -1089,6 +1111,15 @@ impl ChatPanel {
         binding: Option<MutationRun>,
         cx: &mut Context<Self>,
     ) {
+        if self.code_mode_unavailable() {
+            self.apply_run_event(
+                ChatRunEvent::Terminal(ChatRunTerminal::AgentFailure(
+                    "Force Code Mode requires a tool-capable Assistant. Select a model with tool calling or turn off Force Code Mode and restart.".into(),
+                )),
+                cx,
+            );
+            return;
+        }
         if self.cpu_only {
             let terminal = match &self.cpu_chat {
                 Some(chat) => {
@@ -1131,7 +1162,7 @@ impl ChatPanel {
                     } else {
                         ReasoningPolicy::Disabled
                     },
-                    params: model.agent_params(),
+                    params: model.agent_params(self.force_code_mode),
                     context,
                 },
                 self.chat_provider.clone(),
@@ -1741,6 +1772,31 @@ mod tests {
     }
 
     #[gpui::test]
+    fn force_code_mode_never_starts_direct_chat(cx: &mut TestAppContext) {
+        cx.update(UiTheme::init);
+        let dir = tempfile::tempdir().unwrap();
+        let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
+        let panel = cx.new(|cx| ChatPanel::new("system".into(), dir.path(), rt, false, cx));
+        panel.update(cx, |panel, cx| {
+            panel.force_code_mode = true;
+            for cpu_only in [false, true] {
+                panel.cpu_only = cpu_only;
+                panel.send_with_text("Find Siv".into(), cx);
+                assert!(!panel.has_active_run());
+                assert!(
+                    panel
+                        .messages
+                        .last()
+                        .unwrap()
+                        .read(cx)
+                        .text()
+                        .contains("Force Code Mode")
+                );
+            }
+        });
+    }
+
+    #[gpui::test]
     fn unbound_retry_preserves_saved_turns_before_and_during_activation(cx: &mut TestAppContext) {
         use crate::chat_history::{StoredChatMessage, StoredRole};
         cx.update(UiTheme::init);
@@ -1787,6 +1843,15 @@ mod tests {
                     panel.available_models = vec![picker_test_model("Rig")];
                 }
                 assert!(panel.can_retry());
+                if !delayed {
+                    panel.force_code_mode = true;
+                    panel.available_models[0].tool_capable = false;
+                    assert!(!panel.can_retry());
+                    panel.retry_message(panel.messages[0].entity_id(), cx);
+                    assert_eq!(panel.messages.len(), saved.len());
+                    panel.available_models[0].tool_capable = true;
+                    assert!(panel.can_retry());
+                }
                 panel.retry_message(panel.messages[usize::from(delayed)].entity_id(), cx);
                 if delayed {
                     panel.available_models = vec![picker_test_model("Rig")];
@@ -2348,7 +2413,7 @@ mod tests {
                 .reconcile(4096)
                 .unwrap(),
         };
-        let params = model.agent_params();
+        let params = model.agent_params(false);
         assert_eq!(params.max_tokens, Some(300));
         assert_eq!(params.temperature, Some(0.25));
         assert!((params.top_p.unwrap() - 0.8).abs() < 1e-6);

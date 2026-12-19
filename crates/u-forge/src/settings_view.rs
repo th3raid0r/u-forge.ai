@@ -56,6 +56,7 @@ pub(crate) fn copy_application(to: &mut AppConfig, from: &AppConfig) {
     to.storage = from.storage.clone();
     to.chat.system_prompt.clone_from(&from.chat.system_prompt);
     to.chat.max_tool_turns = from.chat.max_tool_turns;
+    to.chat.force_code_mode = from.chat.force_code_mode;
     to.chat.agent.repeated_call_limit = from.chat.agent.repeated_call_limit;
 }
 
@@ -888,6 +889,18 @@ impl Render for SettingsView {
             }),
         ));
         let assistant = assistant
+            .child(toggle(
+                "Force Code Mode",
+                "settings-force-code-mode",
+                if self.draft.chat.force_code_mode {
+                    "Required"
+                } else {
+                    "Optional"
+                }
+                .into(),
+                self.draft.chat.force_code_mode,
+                Box::new(|v| v.draft.chat.force_code_mode = !v.draft.chat.force_code_mode),
+            ))
             .child(stepper(
                 "Tool turns",
                 "settings-tool-turns",

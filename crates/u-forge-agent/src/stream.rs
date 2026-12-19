@@ -168,6 +168,15 @@ impl GraphAgent {
                 }
                 tools
             };
+            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+            let ready = tools.worker.is_some();
+            #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+            let ready = false;
+            if request.params.force_code_mode && !ready {
+                return Err(ChatRunError::Agent(
+                    "Force Code Mode requires a ready u-forge-js-worker beside the desktop on Linux x86-64. The helper is missing, busy or failed to start.".into(),
+                ));
+            }
             let chat = sink
                 .agent_chat(self.connection.clone(), &request.model_id)
                 .await
@@ -270,6 +279,7 @@ pub(crate) async fn drive_turns(
     sink: &ChatEventSink,
     budget: &ContextHook,
 ) -> ChatRunOutcome {
+    let mut awaiting_script = budget.force_code_mode;
     loop {
         // A ready stream may yield multiple items in one executor poll. Do not
         // poll Rig into a write tool after the consumer has gone away.
@@ -283,7 +293,7 @@ pub(crate) async fn drive_turns(
             MultiTurnStreamItem::StreamAssistantItem(Item::Event(StreamEvent::Text {
                 text,
                 ..
-            })) => sink.send(ChatEvent::TextDelta(text)).await?,
+            })) if !awaiting_script => sink.send(ChatEvent::TextDelta(text)).await?,
             MultiTurnStreamItem::StreamAssistantItem(Item::Event(StreamEvent::Reasoning {
                 text,
                 ..
@@ -298,14 +308,26 @@ pub(crate) async fn drive_turns(
                 .await?;
             }
             MultiTurnStreamItem::ToolResult { tool_result } => {
+                let content = tool_result
+                    .content
+                    .iter()
+                    .map(|p| p.to_text("[image]"))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                // A provider may ignore tool_choice or request an unknown tool.
+                // Only the host's successful run_js envelope permits an answer.
+                // Let Rig deliver failures too: the model can correct a bad
+                // lookup in another script without switching to typed tools.
+                if awaiting_script
+                    && !tool_result.is_error
+                    && serde_json::from_str::<serde_json::Value>(&content)
+                        .is_ok_and(|result| result["value"].is_string())
+                {
+                    awaiting_script = false;
+                }
                 sink.send(ChatEvent::ToolResult {
                     internal_id: tool_result.call.to_string(),
-                    content: tool_result
-                        .content
-                        .iter()
-                        .map(|p| p.to_text("[image]"))
-                        .collect::<Vec<_>>()
-                        .join("\n"),
+                    content,
                 })
                 .await?;
             }
@@ -326,6 +348,11 @@ pub(crate) async fn drive_turns(
                     }))
                     .await?;
                 }
+            }
+            MultiTurnStreamItem::FinalResponse(_) if awaiting_script => {
+                return Err(ChatRunError::Agent(
+                    "Force Code Mode requires a successful run_js call. Check any tool results for errors and committed edits.".into(),
+                ));
             }
             MultiTurnStreamItem::FinalResponse(response) => {
                 sink.send(ChatEvent::AgentDiagnostics(budget.diagnostics()))

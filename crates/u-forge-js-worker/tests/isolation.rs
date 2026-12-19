@@ -117,7 +117,7 @@ fn engine_failure_is_bounded_and_visible() {
         "function recurse() { return recurse() + 1; } return recurse();",
         "throw new Error('private payload');",
         "return (",
-        "return 'x'.repeat(65537);",
+        "return String.fromCharCode(1).repeat(1500000);",
     ] {
         let (mut worker, _) = spawn(MAX);
         exec(&mut worker, code);
@@ -138,7 +138,10 @@ fn transport_and_diagnostics_fail_closed() {
         Err(Failure::Unavailable)
     ));
     let (mut worker, _) = spawn(MAX);
-    assert_eq!(worker.post("x".repeat(131073)), Err(Failure::Limit));
+    assert_eq!(
+        worker.post("x".repeat(u_forge_js_worker::FRAME + 1)),
+        Err(Failure::Limit)
+    );
     let (mut worker, _) = spawn(MAX);
     exec(&mut worker, &" ".repeat(65537));
     assert_eq!(recv(&mut worker), Err(Failure::Limit));
@@ -178,12 +181,8 @@ fn oversized_reply_never_resumes_js() {
     let (mut worker, _) = spawn(MAX);
     exec(&mut worker, "return await tools.lookup({});");
     assert_eq!(recv(&mut worker).unwrap()["id"], 1);
-    worker
-        .post(
-            json!({"type":"tool_reply","id":1,"result":{"status":"ok","text":"x".repeat(65537)}})
-                .to_string(),
-        )
-        .unwrap();
+    let reply = json!({"type":"tool_reply","id":1,"result":{"status":"ok","text":"x".repeat(u_forge_js_worker::FRAME)}});
+    assert_eq!(worker.post(reply.to_string()), Err(Failure::Limit));
     assert_eq!(recv(&mut worker), Err(Failure::Limit));
 }
 

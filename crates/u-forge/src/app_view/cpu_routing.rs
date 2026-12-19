@@ -90,6 +90,7 @@ impl AppView {
             max_tokens: Some(96),
             temperature: Some(0.0),
             max_tool_turns,
+            force_code_mode: self.state.app_config.chat.force_code_mode,
             budget: self
                 .state
                 .app_config

@@ -538,7 +538,7 @@ async fn assert_agent_wire(model: AvailableModel) {
         prompt: "Find lore".into(),
         history: vec![],
         reasoning: ReasoningPolicy::Default,
-        params: model.agent_params(),
+        params: model.agent_params(false),
         context: ChatRunContext {
             profile: None,
             cancellation: Default::default(),

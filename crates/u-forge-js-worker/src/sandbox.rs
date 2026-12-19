@@ -118,10 +118,13 @@ pub fn run() -> Result<()> {
         .as_str()
         .ok_or_else(|| anyhow::anyhow!("missing source"))?;
     let outcome = match evaluate(&context, code) {
-        Ok(text) if text.len() <= 64 * 1024 => {
-            json!({"type":"done","ok":true,"value":text,"error":null})
+        Ok(text) => {
+            let frame = json!({"type":"done","ok":true,"value":text,"error":null}).to_string();
+            if frame.len() <= wire::FRAME {
+                return Ok(wire::write(stdout(), &frame)?);
+            }
+            json!({"type":"done","ok":false,"value":null,"error":"output limit exceeded"})
         }
-        Ok(_) => json!({"type":"done","ok":false,"value":null,"error":"output limit exceeded"}),
         Err(_) => {
             json!({"type":"done","ok":false,"value":null,"error":"JavaScript execution failed"})
         }

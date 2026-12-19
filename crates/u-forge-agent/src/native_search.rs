@@ -50,6 +50,10 @@ impl GraphAgent {
             "native agent does not support thinking"
         );
         let mut params = request.params;
+        ensure!(
+            !params.force_code_mode,
+            "Native search does not support Force Code Mode"
+        );
         params.budget.context_tokens = params.budget.context_tokens.min(route.context_tokens());
         let spec = validation::find(validation::HYBRID_NAME).expect("registered hybrid search");
         let definitions = [json!({"type":"function", "function":spec.definition()}).to_string()];

@@ -62,6 +62,8 @@ pub struct AgentParams {
     pub stop: Option<Vec<String>>,
     /// Maximum model calls per user message, including the final answer.
     pub max_tool_turns: usize,
+    /// Offer only run_js and require it before the final answer.
+    pub force_code_mode: bool,
     /// Reconciled model context and independent repeat policy.
     pub budget: EffectiveAgentBudget,
 }
@@ -80,6 +82,7 @@ impl Default for AgentParams {
             seed: None,
             stop: None,
             max_tool_turns: u_forge_core::ChatConfig::default_max_tool_turns(),
+            force_code_mode: false,
             budget: EffectiveAgentBudget::default(),
         }
     }
@@ -266,28 +269,29 @@ impl GraphAgent {
             self.hq_queue.clone(),
         )
         .during_generation(tools.clone());
+        let hybrid = HybridSearchTool::new(self.graph.clone(), self.queue.clone())
+            .with_hq_queue(self.hq_queue.clone());
+        let semantic = SemanticSearchTool::new(self.graph.clone(), self.queue.clone())
+            .with_hq_queue(self.hq_queue.clone());
         #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
         if let Some(path) = &tools.worker {
             builder = builder.tool(crate::tools::code_mode::CodeMode {
                 path: path.clone(),
                 graph: self.graph.clone(),
                 tools: tools.clone(),
+                hybrid: hybrid.clone(),
+                semantic: semantic.clone(),
                 nodes: nodes.clone(),
                 edges: edges.clone(),
             });
         }
+        if params.force_code_mode {
+            return builder.build();
+        }
         builder
-            .tool(
-                HybridSearchTool::new(self.graph.clone(), self.queue.clone())
-                    .with_hq_queue(self.hq_queue.clone())
-                    .during_generation(tools.cancellation.clone()),
-            )
+            .tool(hybrid.during_generation(tools.cancellation.clone()))
             .tool(FtsSearchTool::new(self.graph.clone()))
-            .tool(
-                SemanticSearchTool::new(self.graph.clone(), self.queue.clone())
-                    .with_hq_queue(self.hq_queue.clone())
-                    .during_generation(tools.cancellation.clone()),
-            )
+            .tool(semantic.during_generation(tools.cancellation.clone()))
             .tool(nodes)
             .tool(edges)
             .tool(ViewpointTool::new(

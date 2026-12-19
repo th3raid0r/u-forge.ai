@@ -11,8 +11,8 @@ The [Rig worker protocol](https://docs.rs/rig-js-codemode/0.48.0-rc.2/rig_js_cod
 is driven directly by Rig's Bridge in the agent, not by a second ECS
 application. Keep the spawning thread alive through termination and reap:
 Linux parent-death notification is bound to that thread. A start failure
-or EOF before ready means isolation is unavailable. Use ordinary typed
-tools if unavailable; **never replay a partially executed script** as fallback.
+or EOF before ready means isolation is unavailable. Offer ordinary typed
+tools only in optional mode; **never replay a partially executed script** as fallback.
 
 Wait for `ready`, send one `exec`, and pass every worker message through
 Rig's Bridge. A call's ID starts at 1 and increments by one. Reply with the
@@ -40,12 +40,10 @@ function body with `tools` and `console`. Unlike the browser:
 | Wall time including setup and host waits | smaller of requested timeout and 5 s |
 | Kernel hard CPU, address space, stack | 2 CPU seconds, 96 MiB, 2 MiB |
 | QuickJS memory, JS stack setting | 8 MiB, 512 KiB |
-| Each JSON frame on either pipe | 128 KiB UTF-8 plus 4-byte big-endian length |
+| Each JSON frame on either pipe | 8 MiB UTF-8 plus 4-byte big-endian length |
 | Source, declared names | 64 KiB, 64 names of at most 128 bytes each |
 | Nested calls | 32 attempts, one pending, 128-byte name, object arguments |
-| Reply text or refusal | 64 KiB |
 | Console | 16 messages, 4 KiB of text total |
-| Final value or error plus log text | 64 KiB |
 | Queues | 1 host command, 18 worker events |
 
 Frame limits include JSON escaping. Smaller Rig limits still apply. The

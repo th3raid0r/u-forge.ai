@@ -1,6 +1,7 @@
 use std::io::{self, Read, Write};
 
-pub const FRAME: usize = 128 * 1024;
+/// Serialized pipe capacity, sized for the worker heap, not the model context.
+pub const FRAME: usize = 8 << 20;
 
 pub fn read(mut pipe: impl Read) -> io::Result<String> {
     let mut header = [0; 4];
