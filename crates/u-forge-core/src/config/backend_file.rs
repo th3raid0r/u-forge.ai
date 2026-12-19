@@ -71,19 +71,14 @@ impl AppConfig {
     /// Save only the pair, returning its projection over the latest shared
     /// application settings. The receiver is the original saved baseline.
     pub fn persist_backend_profiles(&self, profiles: &BackendProfiles) -> Result<Self> {
-        let path = self
-            .source_path
-            .clone()
-            .or_else(Self::per_user_config_path)
-            .context("cannot determine a configuration path")?;
-        let _lock = lock_profile(&path)?;
-        let mut document = read_profile_or_empty(&path)?.parse::<DocumentMut>()?;
-        self.check_inference_baseline(&path, &document)?;
-        self.patch_profiles(&mut document, profiles)?;
-        let text = document.to_string();
-        let mut saved = Self::parse_profile(&text)?;
-        saved.source_path = Some(path.clone());
-        atomic_write(&path, text.as_bytes())?;
+        let (path, mut saved) = self.edit_profile_with_projection(
+            |path, document| {
+                self.check_inference_baseline(path, document)?;
+                self.patch_profiles(document, profiles)
+            },
+            Self::parse_profile,
+        )?;
+        saved.source_path = Some(path);
         Ok(saved)
     }
 

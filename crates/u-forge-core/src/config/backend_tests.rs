@@ -95,6 +95,19 @@ fn shared_models_round_trip_offline_without_becoming_device_pins() {
 }
 
 #[test]
+fn failed_projection_does_not_publish_backend_cutover() {
+    let (_dir, path, app) = load("");
+    // The inference baseline still matches, but the shared UI cannot be decoded.
+    let changed = "[ui]\nfont_size = 'large'\n";
+    fs::write(&path, changed).unwrap();
+    let error = app
+        .persist_backend_profiles(&app.backend_profiles())
+        .unwrap_err();
+    assert!(error.to_string().contains("font_size"));
+    assert_eq!(fs::read_to_string(path).unwrap(), changed);
+}
+
+#[test]
 fn shared_choices_participate_in_every_inference_writer_baseline() {
     let (_dir, path, app) = load(SAVER);
     let mut draft = app.backend_profiles();
