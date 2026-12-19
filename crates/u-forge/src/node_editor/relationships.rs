@@ -315,13 +315,11 @@ impl NodeEditorPanel {
                 )
                 .children(tab.visibility_control(&field.field, cx))
                 .child(review);
-            if let Some(archive) = field
-                .evidence
-                .as_ref()
-                .and_then(|key| props.get(key))
-                .and_then(|v| v.as_str())
-            {
-                let evidence = field.evidence.as_deref().unwrap();
+            if let Some(evidence) = field.evidence.as_deref() {
+                let archive = props
+                    .get(evidence)
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("Not archived yet");
                 let visibility = tab.visibility(evidence);
                 row = row
                     .child(

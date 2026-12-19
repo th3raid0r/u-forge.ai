@@ -79,6 +79,129 @@ fn save(panel: &Entity<NodeEditorPanel>, cx: &mut VisualTestContext) {
     cx.run_until_parked();
 }
 
+fn show_properties(panel: &Entity<NodeEditorPanel>, cx: &mut VisualTestContext, height: f32) {
+    cx.simulate_resize(size(px(550.), px(height)));
+    cx.run_until_parked();
+    panel.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn page_navigation_does_not_cover_visibility(cx: &mut TestAppContext) {
+    let (_temp, graph) = proposal();
+    let id = add(&graph, "actor", "Mara", json!({}));
+    let (panel, cx) = open_panel(graph, id, cx);
+    show_properties(&panel, cx, 220.);
+    click_control(cx, "Next");
+    let label = "Visibility for background: Private";
+    cx.update(|window, _| {
+        let nodes = snapshots(window);
+        let bounds = |label: &str| {
+            nodes
+                .iter()
+                .find(|el| el.label() == Some(label))
+                .unwrap()
+                .bounds()
+        };
+        let visibility = bounds(label);
+        let previous = bounds("Previous");
+        assert!(
+            visibility.bottom() <= previous.top(),
+            "{visibility:?} {previous:?}"
+        );
+        assert!(previous.bottom() <= px(220.));
+    });
+    click_control(cx, label);
+    click_control(cx, "Public");
+    panel.read_with(cx, |p, _| {
+        assert_eq!(p.tabs[0].current_page, 1);
+        assert_eq!(p.tabs[0].visibility("background"), "Public");
+    });
+}
+
+#[gpui::test]
+fn unkeyed_stats_are_visible_before_whole_list_publication(cx: &mut TestAppContext) {
+    use u_forge_core::graph::viewpoint::ContextRecord;
+    let (_temp, graph) = proposal();
+    let stats = json!([{"name":"Agility","value":7},{"name":"Hidden mana","value":42}]);
+    let id = add(&graph, "actor", "Mara", json!({"stats":stats}));
+    let observer = add(&graph, "actor", "Rae", json!({}));
+    let (panel, cx) = open_panel(graph.clone(), id, cx);
+    show_properties(&panel, cx, 3600.);
+    for entry in stats.as_array().unwrap() {
+        assert!(cx.update(|window, _| {
+            texts(window)
+                .iter()
+                .any(|t| t.visible() && t.text() == entry.to_string())
+        }));
+    }
+    let visible = || {
+        graph
+            .viewpoint(Some(observer), Some(id), 0, 100)
+            .unwrap()
+            .records
+            .iter()
+            .any(|row| {
+                matches!(row, ContextRecord::Property { field, value, .. }
+                    if field == "stats" && value == &stats)
+            })
+    };
+    click_control(cx, "Entire list for stats: Private");
+    click_control(cx, "Public · entire list");
+    assert!(!visible());
+    save(&panel, cx);
+    assert!(visible());
+    assert_eq!(
+        graph.get_object(id).unwrap().unwrap().properties,
+        json!({"stats":stats})
+    );
+}
+
+#[gpui::test]
+fn reverted_absent_number_does_not_block_visibility_only_save(cx: &mut TestAppContext) {
+    use u_forge_core::graph::viewpoint::ContextRecord;
+    let (_temp, graph) = proposal();
+    let props = json!({"role":"miller","traits":["watchful"]});
+    let id = add(&graph, "actor", "Mara", props.clone());
+    let observer = add(&graph, "actor", "Rae", json!({}));
+    let (panel, cx) = open_panel(graph.clone(), id, cx);
+    show_properties(&panel, cx, 3600.);
+    cx.update(|window, cx| {
+        panel.read(cx).tabs[0].field_entities["level"]
+            .read(cx)
+            .focus_handle(cx)
+            .focus(window, cx)
+    });
+    cx.simulate_input("2");
+    panel.read_with(cx, |p, _| assert!(p.has_dirty_tabs()));
+    cx.simulate_keystrokes("ctrl-a backspace");
+    panel.read_with(cx, |p, _| assert!(!p.has_dirty_tabs()));
+    let visible = |key: &str| {
+        graph
+            .viewpoint(Some(observer), Some(id), 0, 100)
+            .unwrap()
+            .records
+            .iter()
+            .any(|row| {
+                matches!(row, ContextRecord::Property { field, value, .. }
+                    if field == key && value == &props[key])
+            })
+    };
+    assert!(visible("role") && !visible("traits"));
+    click_control(cx, "Entire list for traits: Private");
+    click_control(cx, "Public · entire list");
+    click_control(cx, "Visibility for role: Public");
+    click_control(cx, "Private");
+    save(&panel, cx);
+    assert!(!visible("role") && visible("traits"));
+    assert_eq!(graph.get_object(id).unwrap().unwrap().properties, props);
+    click_control(cx, "Visibility for role: Private");
+    click_control(cx, "Use schema default");
+    save(&panel, cx);
+    assert!(visible("role") && visible("traits"));
+    assert_eq!(graph.get_object(id).unwrap().unwrap().properties, props);
+}
+
 #[gpui::test]
 fn whole_list_visibility_stays_in_the_draft_until_save(cx: &mut TestAppContext) {
     let (_temp, graph) = proposal();
@@ -95,10 +218,7 @@ fn whole_list_visibility_stays_in_the_draft_until_save(cx: &mut TestAppContext) 
         });
         cx.run_until_parked();
     };
-    cx.simulate_resize(size(px(550.), px(3600.)));
-    cx.run_until_parked();
-    panel.update(cx, |_, cx| cx.notify());
-    cx.run_until_parked();
+    show_properties(&panel, cx, 3600.);
     click_control(cx, "Entire list for traits: Private");
     assert!(cx.update(|window, _| {
         snapshots(window).iter().any(|item| {
@@ -185,10 +305,7 @@ fn whole_list_visibility_includes_later_secrets_but_disclosure_stays_keyed(
     }
 
     let (panel, cx) = open_panel(graph.clone(), owner, cx);
-    cx.simulate_resize(size(px(550.), px(3600.)));
-    cx.run_until_parked();
-    panel.update(cx, |_, cx| cx.notify());
-    cx.run_until_parked();
+    show_properties(&panel, cx, 3600.);
     click_control(cx, "Entire list for secrets: Private");
     click_control(cx, "Public · entire list");
     assert_eq!(page(observer), background);
@@ -208,7 +325,60 @@ fn whole_list_visibility_includes_later_secrets_but_disclosure_stays_keyed(
     assert_eq!(page(recipient), heard);
     assert_eq!(page(observer), background);
     assert_eq!(graph.get_relationships(owner).unwrap(), [disclosure]);
-    assert_eq!(graph.get_object(owner).unwrap().unwrap().properties, saved);
+    let stored = graph.get_object(owner).unwrap().unwrap();
+    assert_eq!(stored.properties, saved);
+    assert_eq!(
+        stored.visibility_overrides["secrets"],
+        u_forge_core::schema::Visibility::Private
+    );
+}
+
+#[gpui::test]
+fn explicit_private_survives_a_change_to_the_schema_default(cx: &mut TestAppContext) {
+    use u_forge_core::graph::viewpoint::ContextRecord;
+    let (_temp, graph) = proposal();
+    let props = json!({"traits":["watchful"]});
+    let owner = add(&graph, "actor", "Mara", props.clone());
+    let peer = add(&graph, "actor", "Peer", props);
+    let observer = add(&graph, "actor", "Rae", json!({}));
+    let (panel, cx) = open_panel(graph.clone(), owner, cx);
+    show_properties(&panel, cx, 3600.);
+    click_control(cx, "Entire list for traits: Private");
+    click_control(cx, "Private · entire list");
+    save(&panel, cx);
+    panel.update(cx, |p, cx| p.close_tab(0, cx));
+    let mut schema = graph
+        .ontology()
+        .object("actor", None)
+        .unwrap()
+        .schema
+        .clone();
+    schema
+        .object_types
+        .get_mut("actor")
+        .unwrap()
+        .properties
+        .get_mut("traits")
+        .unwrap()
+        .visibility = Some(u_forge_core::schema::Visibility::Public);
+    let preview = graph.preview_imported_schemas(schema).unwrap();
+    graph
+        .activate_schemas(&preview, &CancellationToken::new())
+        .unwrap();
+    panel.update(cx, |p, cx| {
+        p.open_or_focus_tab(owner, cx);
+        assert_eq!(p.tabs[0].visibility("traits"), "Private");
+    });
+    let visible = |id| {
+        graph
+            .viewpoint(Some(observer), Some(id), 0, 100)
+            .unwrap()
+            .records
+            .iter()
+            .any(|r| matches!(r, ContextRecord::Property {field, ..} if field == "traits"))
+    };
+    assert!(!visible(owner));
+    assert!(visible(peer));
 }
 
 #[gpui::test]

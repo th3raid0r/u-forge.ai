@@ -509,7 +509,7 @@ impl Render for NodeEditorPanel {
                     PropertyType::Array(_) if tab.anchor(&spec.key).is_some() => tab
                         .render_items(&spec.key, &incident, &self.snapshot, window, cx)
                         .into_any_element(),
-                    PropertyType::Array(_) => {
+                    PropertyType::Array(kind) => {
                         let key = spec.key.clone();
                         let mut array_div = div()
                             .id(SharedString::from(format!("arr-{}", spec.key)))
@@ -518,8 +518,20 @@ impl Render for NodeEditorPanel {
                             .min_w_0()
                             .gap(px(4.0));
 
-                        for (index, item) in tab.array_fields[&key].iter().enumerate() {
-                            let Some(item) = item else { continue };
+                        let values = value.and_then(|v| v.as_array()).into_iter().flatten();
+                        for (index, (entry, item)) in
+                            values.zip(&tab.array_fields[&key]).enumerate()
+                        {
+                            let Some(item) = item else {
+                                // Non-text entries still participate in whole-list visibility.
+                                // Show the exact stored value without offering a string editor.
+                                array_div = array_div.child(
+                                    gpui::component::label::Label::new(entry.to_string())
+                                        .w_full()
+                                        .whitespace_normal(),
+                                );
+                                continue;
+                            };
                             let key_rm = key.clone();
                             // Give Base the remaining width, never the intrinsic
                             // width of the value. The remove target doesn't shrink.
@@ -555,7 +567,12 @@ impl Render for NodeEditorPanel {
                             .as_ref()
                             .is_some_and(|(k, _, _)| k == &key);
 
-                        if is_adding {
+                        if matches!(
+                            kind.as_ref(),
+                            PropertyType::Object(_) | PropertyType::Array(_)
+                        ) {
+                            array_div = array_div.child("Read-only list");
+                        } else if is_adding {
                             let (_, add_entity, _) = self.array_add_field.as_ref().unwrap();
                             array_div = array_div.child(
                                 div()
@@ -675,46 +692,40 @@ impl Render for NodeEditorPanel {
             form_area.style().flex_basis = Some(relative(0.).into());
 
             form_area = form_area
+                .children(tab.inactive_visibility_controls(cx))
                 .children(self.relationship_fields(active_idx, window, cx))
                 .child(columns_div);
 
+            // Keep navigation outside the scrollable fields and their hit targets.
+            let mut navigation = div().flex_none().flex().justify_end().gap_2().px_2();
             if has_prev {
-                form_area = form_area.child(
-                    Button::new("page-prev")
-                        .label("Previous")
-                        .absolute()
-                        .top(px(4.))
-                        .right(px(8.))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(tab_idx) = this.active_tab
-                                && let Some(t) = this.tabs.get_mut(tab_idx)
-                            {
-                                t.current_page = t.current_page.saturating_sub(1);
-                            }
-                            cx.notify();
-                        })),
-                );
+                navigation = navigation.child(Button::new("page-prev").label("Previous").on_click(
+                    cx.listener(move |this, _, _, cx| {
+                        if let Some(tab_idx) = this.active_tab
+                            && let Some(t) = this.tabs.get_mut(tab_idx)
+                        {
+                            t.current_page = t.current_page.saturating_sub(1);
+                        }
+                        cx.notify();
+                    }),
+                ));
             }
 
             if has_next {
-                form_area = form_area.child(
-                    Button::new("page-next")
-                        .label("Next")
-                        .absolute()
-                        .bottom(px(4.))
-                        .right(px(8.))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(tab_idx) = this.active_tab
-                                && let Some(t) = this.tabs.get_mut(tab_idx)
-                            {
-                                t.current_page += 1;
-                            }
-                            cx.notify();
-                        })),
-                );
+                navigation = navigation.child(Button::new("page-next").label("Next").on_click(
+                    cx.listener(move |this, _, _, cx| {
+                        if let Some(tab_idx) = this.active_tab
+                            && let Some(t) = this.tabs.get_mut(tab_idx)
+                        {
+                            t.current_page += 1;
+                        }
+                        cx.notify();
+                    }),
+                ));
             }
 
             base.child(form_area)
+                .when(has_prev || has_next, |base| base.child(navigation))
         } else {
             // ── Edges sub-tab: edge editor fills remaining height ─────────────
             let edges_section = self.render_edges_section(active_idx, incident, window, cx);
@@ -728,6 +739,58 @@ impl Render for NodeEditorPanel {
 }
 
 impl super::EditorTab {
+    /// A cleared schema leaves choices dormant, even for absent values. Use
+    /// the saved keys so a pending reset can be undone without discarding edits.
+    fn inactive_visibility_controls(
+        &self,
+        cx: &mut Context<NodeEditorPanel>,
+    ) -> Vec<gpui::AnyElement> {
+        let Some(saved) = self.baseline.original() else {
+            return Vec::new();
+        };
+        let node = saved.node();
+        let schema = self
+            .baseline
+            .ontology()
+            .object(&node.object_type, node.schema_name.as_deref());
+        let mut rows = Vec::new();
+        for (key, &choice) in &node.visibility_overrides {
+            if schema
+                .as_ref()
+                .is_some_and(|s| s.definition.properties.contains_key(key))
+            {
+                continue;
+            }
+            let owner = node.id;
+            let key = key.clone();
+            let reset = self.baseline.node.visibility_overrides.contains_key(&key);
+            let action = if reset { "Reset" } else { "Undo reset" };
+            rows.push(
+                div()
+                    .flex_none()
+                    .px_3()
+                    .child(
+                        gpui::component::label::Label::new(format!(
+                            "{key} · {choice:?} (no active definition)"
+                        ))
+                        .w_full()
+                        .whitespace_normal(),
+                    )
+                    .child(
+                        Button::new(format!("inactive-visibility-{key}"))
+                            .xsmall()
+                            .label(action)
+                            .accessibility_label(format!("{action} visibility for {key}"))
+                            .on_click(cx.listener(move |panel, _, _, cx| {
+                                panel.set_visibility(owner, &key, (!reset).then_some(choice), cx);
+                            })),
+                    )
+                    .into_any_element(),
+            );
+        }
+        rows
+    }
+
     pub(super) fn visibility_control(
         &self,
         field: &str,
@@ -784,24 +847,7 @@ impl super::EditorTab {
                         PopupMenuItem::new(title)
                             .checked(choice == current)
                             .on_click(cx.listener(move |panel, _, _, cx| {
-                                let Some(tab) = panel
-                                    .active_tab
-                                    .and_then(|i| panel.tabs.get_mut(i))
-                                    .filter(|tab| {
-                                        tab.node_id == owner
-                                            && tab.active_subtab == SubTab::Properties
-                                    })
-                                else {
-                                    return;
-                                };
-                                let overrides = &mut tab.baseline.node.visibility_overrides;
-                                if let Some(choice) = choice {
-                                    overrides.insert(key.clone(), choice);
-                                } else {
-                                    overrides.remove(&key);
-                                }
-                                tab.recompute_dirty();
-                                cx.notify();
+                                panel.set_visibility(owner, &key, choice, cx);
                             }))
                     });
                     panel.tab_context_menu = Some(Popup::open(
@@ -828,6 +874,30 @@ impl super::EditorTab {
 }
 
 impl NodeEditorPanel {
+    fn set_visibility(
+        &mut self,
+        owner: u_forge_core::ObjectId,
+        field: &str,
+        choice: Option<Visibility>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab) = self
+            .active_tab
+            .and_then(|i| self.tabs.get_mut(i))
+            .filter(|tab| tab.node_id == owner && tab.active_subtab == SubTab::Properties)
+        else {
+            return;
+        };
+        let overrides = &mut tab.baseline.node.visibility_overrides;
+        if let Some(choice) = choice {
+            overrides.insert(field.to_owned(), choice);
+        } else {
+            overrides.remove(field);
+        }
+        tab.recompute_dirty();
+        cx.notify();
+    }
+
     fn open_tab_menu(
         &mut self,
         index: usize,

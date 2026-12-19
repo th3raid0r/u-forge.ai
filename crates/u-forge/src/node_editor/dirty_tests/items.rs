@@ -242,6 +242,8 @@ fn world_with_retirement(required: bool) -> (TempDir, Arc<KnowledgeGraph>, Objec
     let fixture = json!({
         "name": "actor",
         "properties": {
+            "name": {"type":"string","visibility":"public"},
+            "Name": {"type":"array","items":{"type":"string"},"visibility":"private"},
             "secrets": {"type":"array","items":{"type":"object","properties":{
                 "token":{"type":"string","required":true},
                 "title":{"type":"string"},
@@ -285,6 +287,50 @@ fn world_with_retirement(required: bool) -> (TempDir, Arc<KnowledgeGraph>, Objec
     edit.edges.push(EdgeEdit::Put(edge.clone()));
     graph.commit_edit(&edit, &CancellationToken::new()).unwrap();
     (temp, graph, owner, edge)
+}
+
+#[gpui::test]
+fn inspect_nested_and_case_distinct_values_before_publishing(cx: &mut TestAppContext) {
+    use gpui::base::test_support::texts;
+    use u_forge_core::graph::viewpoint::ContextRecord;
+    let (_temp, graph, id, edge) = world();
+    let mut actor = graph.get_object(id).unwrap().unwrap();
+    actor.properties["Name"] = json!(["hidden alias"]);
+    graph.update_object(actor.clone()).unwrap();
+    let (panel, cx) = open_panel(graph.clone(), id, cx);
+    cx.simulate_resize(gpui::size(gpui::px(550.), gpui::px(1800.)));
+    cx.run_until_parked();
+    panel.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    click_control(cx, "Inspect secrets a");
+    assert!(cx.update(|window, _| {
+        texts(window)
+            .iter()
+            .any(|t| t.visible() && t.text().contains(r#"details: {"note":"Keep"}"#))
+    }));
+    panel.read_with(cx, |p, cx| {
+        let item = p.tabs[0].array_fields["Name"][0].as_ref().unwrap();
+        assert_eq!(item.field.read(cx).value(cx), "hidden alias");
+    });
+    for label in [
+        "Entire list for Name: Private",
+        "Entire list for secrets: Unmarked",
+    ] {
+        click_control(cx, label);
+        click_control(cx, "Public · entire list");
+    }
+    panel.update(cx, |p, cx| {
+        assert_eq!(p.save_active_tab(cx).saved_ids, [id])
+    });
+    let page = graph.viewpoint(Some(edge.to), Some(id), 0, 100).unwrap();
+    for key in ["Name", "secrets"] {
+        assert!(
+            page.records
+                .iter()
+                .any(|r| matches!(r, ContextRecord::Property {field, value, ..}
+            if field == key && value == &actor.properties[key]))
+        );
+    }
 }
 
 #[gpui::test]

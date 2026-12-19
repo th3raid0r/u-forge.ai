@@ -209,8 +209,11 @@ declared field. Choose **Public**, **Private**, or **Use schema default**
 (including Unmarked). Save the tab to commit, or discard to cancel. An
 explicit choice, even one matching today's default, stays with this field
 through edits, clearing and refilling until reset. Reset before removing or
-renaming the field in the schema. [World handoff](world-handoff.md) preserves
-the choices; desktop data-only JSONL is not a world handoff.
+renaming the field in the schema. **Clear Schema** keeps choices inactive
+until a matching definition returns. To drop one, use **Reset** beside the
+inactive choice in Details and save, even if the property has no value.
+[World handoff](world-handoff.md) preserves the choices; desktop data-only
+JSONL is not a world handoff.
 
 The scope is the **entire top-level value**. For unkeyed traits there is no
 per-index setting. Making a keyed secrets list Public deliberately publishes

@@ -77,8 +77,8 @@ pub(crate) fn values_equal(a: &serde_json::Value, b: &serde_json::Value) -> bool
 }
 
 // Missing properties can acquire blank text inputs or the empty tags array
-// seeded by from_metadata. Neither represents an edit; false and zero do.
-fn is_empty_control(key: &str, value: &serde_json::Value) -> bool {
+// seeded by from_edit. Neither represents an edit; false and zero do.
+pub(super) fn is_empty_control(key: &str, value: &serde_json::Value) -> bool {
     value.is_null()
         || value.as_str().is_some_and(str::is_empty)
         || (key == "tags" && value.as_array().is_some_and(Vec::is_empty))
@@ -203,7 +203,7 @@ impl EditorTab {
             HashMap::from([("name".into(), serde_json::Value::String(meta.name.clone()))]);
         if let Some(properties) = meta.properties.as_object() {
             for (key, value) in properties {
-                if !key.eq_ignore_ascii_case("name") {
+                if key != "name" {
                     edited_values.insert(key.clone(), value.clone());
                 }
             }
