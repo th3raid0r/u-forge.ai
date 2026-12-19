@@ -39,6 +39,20 @@ async fn irreducible_context_is_not_a_provider_failure() {
 }
 
 #[tokio::test]
+async fn generation_reserve_is_checked_before_the_first_provider_request() {
+    let mut params = AgentParams {
+        max_tokens: Some(32_768),
+        ..Default::default()
+    };
+    params.budget.context_tokens = 32_768;
+    let result = run_request("http://127.0.0.1:1/v1", params).await;
+    assert!(
+        matches!(result, Err(ChatRunError::ContextOverflow { diagnostics, reason })
+        if diagnostics.model_calls == 0 && reason.contains("32768 response tokens"))
+    );
+}
+
+#[tokio::test]
 async fn unchanged_tool_call_ends_with_repeat_not_rig_failure() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

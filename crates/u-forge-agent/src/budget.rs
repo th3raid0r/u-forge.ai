@@ -1416,6 +1416,25 @@ mod tests {
     }
 
     #[test]
+    fn a_notice_must_not_force_overflow_when_retaining_history_is_cheaper() {
+        let history = [
+            Message::user("ok"),
+            Message::user("Decision: retain the tower"),
+        ];
+        let prompt = Message::user("now");
+        let minimum = compose_preamble("system", "guidance", &omission_notice(3, 1));
+        let context = request_tokens(&minimum, &prompt, &history, 10).tokens;
+        let budget = controller(Some(schema()), context);
+        let CompletionCallAction::Patch(patch) =
+            budget.completion_call(request_event(&prompt, &history))
+        else {
+            panic!("the original history and explicit schema omission fit");
+        };
+        assert!(patch.history.is_none());
+        assert_eq!(patch.preamble.as_deref(), Some(minimum.as_str()));
+    }
+
+    #[test]
     fn fitting_256_messages_tokenizes_history_once() {
         let history = (0..128)
             .flat_map(|i| {
@@ -1531,6 +1550,63 @@ mod tests {
         assert!(!visible.contains("detail detail"));
         assert_eq!(history[2], Message::tool_result("read", &raw));
         assert!(budget.fit(&history[2], &history[..2], 400).estimate.tokens > 400);
+    }
+
+    #[test]
+    fn native_fallback_preserves_each_receipt_in_a_mixed_batch() {
+        let raw = format!(
+            "FTS search results for \"x\" (1 nodes):\n[1] Tower (Place) [id: 821]\n  Matched content: {}",
+            "lore ".repeat(600)
+        );
+        let results = Message::User {
+            content: OneOrMany::many(
+                [
+                    ("read", raw.as_str()),
+                    ("write", "committed 821"),
+                    ("bad", "invalid query"),
+                ]
+                .map(|(id, text)| {
+                    UserContent::tool_result(
+                        id,
+                        OneOrMany::one(rig::completion::message::ToolResultContent::text(text)),
+                    )
+                }),
+            )
+            .unwrap(),
+        };
+        let history = [
+            Message::user("Find and update"),
+            calls(&[
+                ("read", "search_fts"),
+                ("write", "upsert_node"),
+                ("bad", "search_fts"),
+            ]),
+            results,
+            calls(&[("retry", "search_fts")]),
+        ];
+        let prompt = Message::tool_result("retry", "verified");
+        let budget = controller(None, 500);
+        budget.lock().results.observe("search_fts", true, raw);
+        let fit = budget.fit(&prompt, &history, 500);
+        assert!(fit.estimate.tokens <= 500);
+        let kept = fit.history.unwrap();
+        assert_eq!(kept[1], history[1]);
+        assert_eq!(kept[3], history[3]);
+        let Message::User { content } = &kept[2] else {
+            panic!("missing results")
+        };
+        assert_eq!(content.len(), 3);
+        let visible = serialize_message(&kept[2]);
+        for field in [
+            "omitted",
+            "committed 821",
+            "invalid query",
+            "read",
+            "write",
+            "bad",
+        ] {
+            assert!(visible.contains(field));
+        }
     }
 
     #[test]

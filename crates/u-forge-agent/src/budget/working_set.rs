@@ -4,7 +4,7 @@
 use super::*;
 use rig::completion::message::ToolResultContent;
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 // ceil(90% of context), without multiplication overflow for automatic contexts.
 fn pressure(context: usize) -> usize {
@@ -21,7 +21,7 @@ fn message_cost(message: &Message) -> TokenEstimate {
 /// searches have a smaller representation. Unknown shapes stay verbatim.
 #[derive(Default)]
 pub(super) struct NativeResults {
-    searches: HashSet<String>,
+    searches: HashMap<String, HashSet<String>>,
 }
 
 impl NativeResults {
@@ -32,7 +32,7 @@ impl NativeResults {
                 validation::FTS_NAME | validation::SEMANTIC_NAME | validation::HYBRID_NAME
             )
         {
-            self.searches.insert(raw);
+            self.searches.entry(name.into()).or_default().insert(raw);
         }
     }
 
@@ -43,39 +43,44 @@ impl NativeResults {
         let Message::User { content } = results else {
             return None;
         };
-        let mut ids = calls
-            .iter()
-            .filter_map(|item| match item {
-                AssistantContent::ToolCall(call)
-                    if !validation::is_mutation(&call.function.name) =>
-                {
-                    Some(&call.id)
-                }
-                _ => None,
-            })
-            .collect::<HashSet<_>>();
+        // Only project a complete, unambiguous batch. A split result or
+        // unknown ID must not turn into a guessed match.
+        let mut ids = HashMap::new();
+        for item in calls.iter() {
+            if let AssistantContent::ToolCall(call) = item
+                && ids.insert(&call.id, call.function.name.as_str()).is_some()
+            {
+                return None;
+            }
+        }
         if ids.len() != content.len() {
             return None;
         }
         let mut projected = content.clone();
+        let mut changed = false;
         for item in projected.iter_mut() {
             let UserContent::ToolResult(result) = item else {
                 return None;
             };
-            if !ids.remove(&result.id) || result.content.len() != 1 {
-                return None;
-            }
-            let raw = result.content.first_ref().as_text()?;
-            if !self.searches.contains(raw) {
-                return None;
+            let name = ids.remove(&result.id)?;
+            // In a mixed batch, retain failed calls and writes verbatim.
+            let Some(raw) = result.content.first_ref().as_text() else {
+                continue;
+            };
+            if result.content.len() != 1
+                || !self
+                    .searches
+                    .get(name)
+                    .is_some_and(|values| values.contains(raw))
+            {
+                continue;
             }
             // Preserve whole node headers, bindings, chunk IDs and stage warnings.
             // Never parse arbitrary JSON or turn untrusted evidence into instructions.
             let mut lines = raw.lines();
-            let header = lines.next()?;
-            if !header.contains(" search results for ") {
-                return None;
-            }
+            let Some(header) = lines.next().filter(|s| s.contains(" search results for ")) else {
+                continue;
+            };
             let mut visible = vec![
                 header,
                 "[Earlier search: evidence and descriptions omitted for context. Search again for detail.]",
@@ -89,12 +94,13 @@ impl NativeResults {
                     visible.push(line);
                 }
             }
-            if !visible.iter().any(|line| line.contains("[id: ")) {
-                return None;
+            if !visible.iter().skip(2).any(|line| line.contains("[id: ")) {
+                continue;
             }
+            changed = true;
             result.content = rig::OneOrMany::one(ToolResultContent::text(visible.join("\n")));
         }
-        Some(Message::User { content: projected })
+        changed.then_some(Message::User { content: projected })
     }
 }
 
@@ -217,7 +223,7 @@ impl ContextHook {
         // serialized suffix. Rig 0.41 has no pairing helper; safe_start on newer
         // Rig can discard the current result. We never delete a tool message.
         let mut omitted = false;
-        let mut changed = false;
+        let mut projected_read = false;
         let mut starts = history
             .iter()
             .enumerate()
@@ -254,7 +260,6 @@ impl ContextHook {
                 }
                 input.tokens = input.tokens.saturating_sub(savings);
                 messages[start..end].fill(None);
-                changed = true;
             } else {
                 for index in start + 1..end {
                     if input.plus(overhead).tokens <= target {
@@ -271,7 +276,7 @@ impl ContextHook {
                     if cost.tokens < costs[index].tokens {
                         input.tokens -= costs[index].tokens - cost.tokens;
                         messages[index] = Some(Cow::Owned(projected));
-                        changed = true;
+                        projected_read = true;
                     }
                 }
             }
@@ -298,6 +303,30 @@ impl ContextHook {
                 }
             }
         }
+        // On a short archive the notice may cost more than the original
+        // messages. Compare the final joined preambles, including any schema
+        // omissions, before treating the compacted form as irreducible.
+        if omitted {
+            let removed = messages
+                .iter()
+                .zip(&costs)
+                .filter_map(|(message, cost)| message.is_none().then_some(cost.tokens))
+                .sum::<usize>();
+            let without_notice = text
+                .strip_suffix(HISTORY_OMISSION_NOTICE)
+                .and_then(|s| s.strip_suffix("\n\n"))
+                .expect("omission notice is last");
+            let restored = estimate_tokens(without_notice);
+            if restored.tokens.saturating_add(removed) <= overhead.tokens {
+                text = without_notice.to_owned();
+                overhead = restored;
+                input.tokens = input.tokens.saturating_add(removed);
+                omitted = false;
+                for (message, original) in messages.iter_mut().zip(history) {
+                    message.get_or_insert(Cow::Borrowed(original));
+                }
+            }
+        }
         let estimate = input.plus(overhead);
         if estimate.tokens >= original.tokens {
             return Fit {
@@ -306,9 +335,17 @@ impl ContextHook {
                 estimate: original,
             };
         }
+        tracing::debug!(
+            before = original.tokens.saturating_add(reserve),
+            after = estimate.tokens.saturating_add(reserve),
+            context,
+            omitted,
+            projected_read,
+            "compacted agent request"
+        );
         Fit {
             preamble: text,
-            history: changed.then(|| {
+            history: (omitted || projected_read).then(|| {
                 messages
                     .into_iter()
                     .flatten()
