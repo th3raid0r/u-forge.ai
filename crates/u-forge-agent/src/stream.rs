@@ -204,7 +204,15 @@ fn agent_error(
     stop: Option<BudgetTermination>,
     diagnostics: u_forge_core::lemonade::AgentBudgetDiagnostics,
 ) -> ChatRunError {
-    // Only a deliberate hook stop can turn a Rig error into a policy outcome.
+    // Rig counts all model calls, including the final answer. Discard the
+    // prompt and history carried by this error at the provider boundary.
+    if let StreamingError::Prompt(e) = &error
+        && let PromptError::MaxTurnsError { max_turns, .. } = **e
+    {
+        return ChatRunError::TurnLimit { max_turns };
+    }
+
+    // Only a deliberate hook stop can turn cancellation into a policy outcome.
     // A transport/tool failure must not inherit a pending repeat observation.
     if matches!(&error, StreamingError::Prompt(e) if matches!(**e, PromptError::PromptCancelled { .. }))
     {

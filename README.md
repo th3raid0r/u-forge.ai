@@ -52,7 +52,8 @@ can forward history and tool results to a remote provider.
 
 The Assistant can make up to 24 model calls per message by default, including
 the final answer. Existing settings are preserved. To raise an older limit of
-5, open **File → Backend Settings → Assistant → Tool turns** and save.
+5, change **File → Backend Settings → Assistant → Tool turns**, save, and
+restart the app.
 
 Reopen saved replies offline. **Copy** takes selected text, or the original
 Markdown if nothing in that reply is selected. Links are inactive; remote
