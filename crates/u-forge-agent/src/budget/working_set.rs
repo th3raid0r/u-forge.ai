@@ -37,34 +37,20 @@ impl NativeResults {
     }
 
     fn project(&self, calls: &Message, results: &Message) -> Option<Message> {
-        let Message::Assistant { content: calls, .. } = calls else {
-            return None;
-        };
         let Message::User { content } = results else {
             return None;
         };
-        // Only project a complete, unambiguous batch. A split result or
-        // unknown ID must not turn into a guessed match.
-        let mut ids = HashMap::new();
-        for item in calls.iter() {
-            if let AssistantContent::ToolCall(call) = item
-                && ids.insert(&call.id, call.function.name.as_str()).is_some()
-            {
-                return None;
-            }
-        }
-        if ids.len() != content.len() {
-            return None;
-        }
+        // Never repair or synthesize receipts. Project only a complete batch.
+        rig::conversation::pairing::validate(&[calls, results]).ok()?;
         let mut projected = content.clone();
         let mut changed = false;
         for item in projected.iter_mut() {
             let UserContent::ToolResult(result) = item else {
                 return None;
             };
-            let name = ids.remove(&result.id)?;
+            let name = result.name.as_str();
             // In a mixed batch, retain failed calls and writes verbatim.
-            let Some(raw) = result.content.first_ref().as_text() else {
+            let Some(raw) = result.content.first()?.as_text() else {
                 continue;
             };
             if result.content.len() != 1
@@ -98,7 +84,7 @@ impl NativeResults {
                 continue;
             }
             changed = true;
-            result.content = rig::OneOrMany::one(ToolResultContent::text(visible.join("\n")));
+            result.content = vec![ToolResultContent::text(visible.join("\n"))];
         }
         changed.then_some(Message::User { content: projected })
     }
@@ -139,7 +125,8 @@ fn archived_text(message: &Message) -> bool {
         Message::User { content } => content
             .iter()
             .all(|part| matches!(part, UserContent::Text(t) if disposable(&t.text))),
-        Message::Assistant { content, .. } => content
+        Message::Assistant(turn) => turn
+            .content
             .iter()
             .all(|part| matches!(part, AssistantContent::Text(t) if disposable(&t.text))),
         _ => false,

@@ -6,9 +6,8 @@ use std::hash::{Hash, Hasher};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use rig::agent::{
-    AgentHook, CompletionCallAction, CompletionCallEvent, HookContext, ObservationAction,
-    RequestPatch, StepEventKind, StreamResponseFinish, ToolCall, ToolCallAction, ToolResultAction,
-    ToolResultEvent,
+    AgentHook, CompletionCallAction, CompletionCallEvent, DispatchAction, DispatchEvent,
+    HookContext, OutcomeAction, OutcomeEvent, RequestPatch, StepEventKind,
 };
 use rig::completion::message::{AssistantContent, Message, UserContent};
 use tiktoken_rs::CoreBPE;
@@ -693,7 +692,12 @@ fn record_fingerprint_result(
 }
 
 impl ContextHook {
-    fn completion_call(&self, event: CompletionCallEvent<'_>) -> CompletionCallAction {
+    fn completion_call(
+        &self,
+        prompt: &Message,
+        history: &[Message],
+        turn: usize,
+    ) -> CompletionCallAction {
         let context_tokens = {
             let state = self.lock();
             if let Some(termination) = &state.termination {
@@ -705,13 +709,13 @@ impl ContextHook {
             }
             state.limits.context_tokens
         };
-        let fitted = self.fit(event.prompt, event.history, context_tokens);
+        let fitted = self.fit(prompt, history, context_tokens);
         let mut state = self.lock();
         state.diagnostics.estimation_fallback |= fitted.estimate.used_fallback;
         if let Err(reason) = admit_completion(
             &mut state,
             fitted.estimate.tokens,
-            event.turn,
+            turn,
             self.response_reserve,
         ) {
             Self::set_termination(&mut state, BudgetTermination::Budget(reason.clone()));
@@ -731,11 +735,19 @@ impl AgentHook for ContextHook {
         _context: &HookContext,
         event: CompletionCallEvent<'_>,
     ) -> CompletionCallAction {
-        self.completion_call(event)
+        let history = event
+            .history
+            .iter()
+            .map(|m| (**m).clone())
+            .collect::<Vec<_>>();
+        self.completion_call(event.prompt, &history, event.turn)
     }
 
-    async fn on_tool_call(&self, _context: &HookContext, event: ToolCall<'_>) -> ToolCallAction {
-        let estimate = estimate_tokens(event.args);
+    async fn on_dispatch(&self, _: &HookContext, event: DispatchEvent<'_>) -> DispatchAction {
+        let (Some(name), Some(args)) = (event.tool_name(), event.tool_args()) else {
+            return DispatchAction::proceed();
+        };
+        let estimate = estimate_tokens(args);
         let mut state = self.lock();
         state.diagnostics.tool_argument_tokens = state
             .diagnostics
@@ -743,8 +755,8 @@ impl AgentHook for ContextHook {
             .saturating_add(estimate.tokens);
         state.diagnostics.estimation_fallback |= estimate.used_fallback;
 
-        let Some(call_fingerprint) = fingerprint(event.tool_name, event.args) else {
-            return ToolCallAction::run();
+        let Some(call_fingerprint) = fingerprint(name, args) else {
+            return DispatchAction::proceed();
         };
         let repeated_call_limit = state.limits.repeated_call_limit;
         if !admit_fingerprint(
@@ -755,24 +767,34 @@ impl AgentHook for ContextHook {
             let reason = format!(
                 "Agent stopped unchanged `{}` calls after {} allowed repeat(s). \
                  Change the arguments or continue with a different approach.",
-                event.tool_name, state.limits.repeated_call_limit
+                name, state.limits.repeated_call_limit
             );
             Self::set_termination(&mut state, BudgetTermination::Repeat(reason.clone()));
-            return ToolCallAction::stop(reason);
+            return DispatchAction::stop(reason);
         }
-        ToolCallAction::run()
+        DispatchAction::proceed()
     }
 
-    async fn on_tool_result(
-        &self,
-        _context: &HookContext,
-        event: ToolResultEvent<'_>,
-    ) -> ToolResultAction {
-        let raw_text = event.raw_result.output().render();
+    async fn on_outcome(&self, _: &HookContext, event: OutcomeEvent<'_>) -> OutcomeAction {
+        if let Some(response) = event.completion() {
+            let estimate =
+                estimate_tokens(&serde_json::to_string(&response.choice).unwrap_or_default());
+            let mut state = self.lock();
+            state.diagnostics.assistant_output_tokens = state
+                .diagnostics
+                .assistant_output_tokens
+                .saturating_add(estimate.tokens);
+            state.diagnostics.estimation_fallback |= estimate.used_fallback;
+        }
+        let (Some(name), Some(args), Some(result)) =
+            (event.tool_name(), event.tool_args(), event.tool_result())
+        else {
+            return OutcomeAction::proceed();
+        };
+        let raw_text = result.output().render();
         let raw_hash = stable_hash(&raw_text);
-        let call_fingerprint = fingerprint(event.tool_name, event.args);
-        let mutation_progress =
-            validation::is_mutation(event.tool_name) && event.raw_result.is_success();
+        let call_fingerprint = fingerprint(name, args);
+        let mutation_progress = validation::is_mutation(name) && result.is_success();
 
         let mut state = self.lock();
         let repeated_call_limit = state.limits.repeated_call_limit;
@@ -790,7 +812,7 @@ impl AgentHook for ContextHook {
             let reason = format!(
                 "Agent stopped after `{}` returned the same result for {} allowed repeat(s). \
                  Change the arguments or continue with a different approach.",
-                event.tool_name, state.limits.repeated_call_limit
+                name, state.limits.repeated_call_limit
             );
             Self::set_termination(&mut state, BudgetTermination::Repeat(reason));
         }
@@ -801,36 +823,13 @@ impl AgentHook for ContextHook {
             .tool_output_tokens
             .saturating_add(estimate.tokens);
         state.diagnostics.estimation_fallback |= estimate.used_fallback;
-        state
-            .results
-            .observe(event.tool_name, event.raw_result.is_success(), raw_text);
-        ToolResultAction::keep()
+        state.results.observe(name, result.is_success(), raw_text);
+        OutcomeAction::proceed()
     }
-
-    async fn on_stream_response_finish(
-        &self,
-        _context: &HookContext,
-        event: StreamResponseFinish<'_>,
-    ) -> ObservationAction {
-        let rendered =
-            serde_json::to_string(event.content).unwrap_or_else(|_| format!("{:?}", event.content));
-        let estimate = estimate_tokens(&rendered);
-        let mut state = self.lock();
-        state.diagnostics.assistant_output_tokens = state
-            .diagnostics
-            .assistant_output_tokens
-            .saturating_add(estimate.tokens);
-        state.diagnostics.estimation_fallback |= estimate.used_fallback;
-        ObservationAction::continue_run()
-    }
-
     fn observes(&self, kind: StepEventKind) -> bool {
         matches!(
             kind,
-            StepEventKind::CompletionCall
-                | StepEventKind::ToolCall
-                | StepEventKind::ToolResult
-                | StepEventKind::StreamResponseFinish
+            StepEventKind::CompletionDispatch | StepEventKind::ToolDispatch
         )
     }
 }
@@ -838,7 +837,7 @@ impl AgentHook for ContextHook {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rig::OneOrMany;
+    use rig::completion::message::{AssistantMessage, CallId, ToolName};
     use rig::completion::message::{ToolCall as MessageToolCall, ToolFunction};
     use serde_json::json;
     use u_forge_core::{EdgeTypeSchema, PropertySchema, SchemaDefinition};
@@ -884,14 +883,6 @@ mod tests {
                 used_fallback: false,
             },
         )
-    }
-
-    fn request_event<'a>(prompt: &'a Message, history: &'a [Message]) -> CompletionCallEvent<'a> {
-        CompletionCallEvent {
-            prompt,
-            history,
-            turn: 1,
-        }
     }
 
     #[tokio::test]
@@ -947,9 +938,7 @@ mod tests {
         let run = || agent.prepare_budget("Service", &AgentParams::default());
         let render = |budget: &ContextHook| {
             let prompt = Message::user("Service");
-            let CompletionCallAction::Patch(patch) =
-                budget.completion_call(request_event(&prompt, &[]))
-            else {
+            let CompletionCallAction::Patch(patch) = budget.completion_call(&prompt, &[], 1) else {
                 panic!("expected a fitted request");
             };
             patch.preamble.unwrap()
@@ -1018,7 +1007,7 @@ mod tests {
         let preamble_with_notice = format!("{preamble}\n\n{HISTORY_OMISSION_NOTICE}");
         let context = request_tokens(&preamble_with_notice, &prompt, &[], 10).tokens;
         let budget = controller(None, context);
-        let action = budget.completion_call(request_event(&prompt, &history));
+        let action = budget.completion_call(&prompt, &history, 1);
         let CompletionCallAction::Patch(patch) = action else {
             panic!("expected a fitted request")
         };
@@ -1040,12 +1029,18 @@ mod tests {
         let prompt = Message::user("now");
         for (context, expected_start) in [(4096, 0), (300, 1)] {
             let budget = controller(Some(schema()), context);
-            let action = budget.completion_call(request_event(&prompt, &history));
+            let action = budget.completion_call(&prompt, &history, 1);
             let CompletionCallAction::Patch(patch) = action else {
                 panic!("expected a fitted request")
             };
             let retained = (expected_start != 0).then_some(&history[expected_start..]);
-            assert_eq!(patch.history.as_deref(), retained);
+            assert_eq!(
+                patch
+                    .history
+                    .map(|h| h.iter().map(|m| (**m).clone()).collect::<Vec<_>>())
+                    .as_deref(),
+                retained
+            );
             let preamble = patch.preamble.unwrap();
             assert!(preamble.contains(SCHEMA_HEADER));
             assert_eq!(
@@ -1290,15 +1285,19 @@ mod tests {
 
     #[test]
     fn tool_result_prompt_keeps_its_matching_assistant_call() {
-        let matching_call = Message::Assistant {
-            id: None,
-            content: OneOrMany::one(AssistantContent::ToolCall(MessageToolCall::new(
-                "search-call-1".into(),
-                ToolFunction::new("search_semantic".into(), json!({"query": "Z-Rho"})),
-            ))),
-        };
+        let matching_call =
+            Message::Assistant(AssistantMessage::new(vec![AssistantContent::ToolCall(
+                MessageToolCall::new(
+                    CallId::from_wire("search-call-1"),
+                    ToolFunction::new(
+                        ToolName::new("search_semantic").unwrap(),
+                        json!({"query": "Z-Rho"}),
+                    ),
+                ),
+            )]));
         let prompt = Message::tool_result(
-            "search-call-1",
+            CallId::from_wire("search-call-1"),
+            ToolName::new("search_semantic").unwrap(),
             format!("Semantic search results:\n\n{}", "Z-Rho lore ".repeat(180)),
         );
         let history = vec![
@@ -1311,18 +1310,22 @@ mod tests {
         let required_preamble = format!("{preamble}\n\n{HISTORY_OMISSION_NOTICE}");
         let context = request_tokens(&required_preamble, &prompt, &history[2..], 10).tokens;
         let budget = controller(None, context);
-        let CompletionCallAction::Patch(patch) =
-            budget.completion_call(request_event(&prompt, &history))
+        let CompletionCallAction::Patch(patch) = budget.completion_call(&prompt, &history, 1)
         else {
             panic!("expected a fitted tool transaction");
         };
         assert_eq!(patch.preamble.as_deref(), Some(required_preamble.as_str()));
-        assert_eq!(patch.history.as_deref(), Some(&history[2..]));
+        assert_eq!(
+            patch
+                .history
+                .map(|h| h.iter().map(|m| (**m).clone()).collect::<Vec<_>>())
+                .as_deref(),
+            Some(&history[2..])
+        );
         assert_eq!(budget.diagnostics().request_tokens, context);
 
         let budget = controller(None, context - 1);
-        let CompletionCallAction::Stop(reason) =
-            budget.completion_call(request_event(&prompt, &history))
+        let CompletionCallAction::Stop(reason) = budget.completion_call(&prompt, &history, 1)
         else {
             panic!("expected context overflow rather than an orphaned tool result");
         };
@@ -1351,7 +1354,7 @@ mod tests {
             budget.response_reserve = occupancy - full.estimate.tokens;
             for _ in 0..3 {
                 let CompletionCallAction::Patch(patch) =
-                    budget.completion_call(request_event(&prompt, &history))
+                    budget.completion_call(&prompt, &history, 1)
                 else {
                     panic!("valid even on repeated model calls");
                 };
@@ -1360,7 +1363,13 @@ mod tests {
                     assert!(patch.history.is_none());
                     assert_eq!(preamble, full.preamble);
                 } else {
-                    assert_eq!(patch.history.as_deref(), Some(&history[2..]));
+                    assert_eq!(
+                        patch
+                            .history
+                            .map(|h| h.iter().map(|m| (**m).clone()).collect::<Vec<_>>())
+                            .as_deref(),
+                        Some(&history[2..])
+                    );
                     assert!(preamble.contains(HISTORY_OMISSION_NOTICE));
                     let cost = request_tokens(&preamble, &prompt, &history[2..], 10);
                     assert!(cost.tokens + budget.response_reserve < 900);
@@ -1384,7 +1393,7 @@ mod tests {
         );
         let prompt = Message::user(text);
         assert!(matches!(
-            budget.completion_call(request_event(&prompt, &[])),
+            budget.completion_call(&prompt, &[], 1),
             CompletionCallAction::Patch(_)
         ));
         assert!(budget.diagnostics().estimation_fallback);
@@ -1398,15 +1407,13 @@ mod tests {
         let minimum = compose_preamble("system", "guidance", &omission_notice(3, 1));
         let floor = request_tokens(&minimum, &prompt, &[], 10).tokens;
         budget.response_reserve = 4096 - floor;
-        let CompletionCallAction::Patch(patch) =
-            budget.completion_call(request_event(&prompt, &[]))
-        else {
+        let CompletionCallAction::Patch(patch) = budget.completion_call(&prompt, &[], 1) else {
             panic!("notice fits exactly")
         };
         assert_eq!(patch.preamble.as_deref(), Some(minimum.as_str()));
         budget.response_reserve += 1;
         assert!(matches!(
-            budget.completion_call(request_event(&prompt, &[])),
+            budget.completion_call(&prompt, &[], 1),
             CompletionCallAction::Stop(_)
         ));
         assert!(matches!(
@@ -1425,8 +1432,7 @@ mod tests {
         let minimum = compose_preamble("system", "guidance", &omission_notice(3, 1));
         let context = request_tokens(&minimum, &prompt, &history, 10).tokens;
         let budget = controller(Some(schema()), context);
-        let CompletionCallAction::Patch(patch) =
-            budget.completion_call(request_event(&prompt, &history))
+        let CompletionCallAction::Patch(patch) = budget.completion_call(&prompt, &history, 1)
         else {
             panic!("the original history and explicit schema omission fit");
         };
@@ -1464,16 +1470,17 @@ mod tests {
     }
 
     fn calls(specs: &[(&str, &str)]) -> Message {
-        Message::Assistant {
-            id: None,
-            content: OneOrMany::many(specs.iter().map(|(id, name)| {
-                AssistantContent::ToolCall(MessageToolCall::new(
-                    (*id).into(),
-                    ToolFunction::new((*name).into(), json!({})),
-                ))
-            }))
-            .unwrap(),
-        }
+        Message::Assistant(AssistantMessage::new(
+            specs
+                .iter()
+                .map(|(id, name)| {
+                    AssistantContent::ToolCall(MessageToolCall::new(
+                        CallId::from_wire(*id),
+                        ToolFunction::new(ToolName::new(*name).unwrap(), json!({})),
+                    ))
+                })
+                .collect(),
+        ))
     }
 
     #[test]
@@ -1485,26 +1492,47 @@ mod tests {
             Message::assistant("Understood"),
             Message::user("Save the tower and verify"),
             calls(&[("write", "upsert_node"), ("failure", "search_fts")]),
-            Message::tool_result("write", "committed node 821"),
-            Message::tool_result("failure", "validation failed"),
+            Message::tool_result(
+                CallId::from_wire("write"),
+                ToolName::new("upsert_node").unwrap(),
+                "committed node 821",
+            ),
+            Message::tool_result(
+                CallId::from_wire("failure"),
+                ToolName::new("search_fts").unwrap(),
+                "validation failed",
+            ),
             calls(&[("one", "search_fts"), ("two", "search_semantic")]),
-            Message::tool_result("one", "first result"),
+            Message::tool_result(
+                CallId::from_wire("one"),
+                ToolName::new("search_fts").unwrap(),
+                "first result",
+            ),
         ];
-        let prompt = Message::tool_result("two", "current result");
+        let prompt = Message::tool_result(
+            CallId::from_wire("two"),
+            ToolName::new("search_semantic").unwrap(),
+            "current result",
+        );
         let preamble = format!("system\n\nguidance\n\n{HISTORY_OMISSION_NOTICE}");
         let floor = request_tokens(&preamble, &prompt, &history[2..], 10).tokens;
         let budget = controller(None, floor);
         for _ in 0..2 {
-            let CompletionCallAction::Patch(patch) =
-                budget.completion_call(request_event(&prompt, &history))
+            let CompletionCallAction::Patch(patch) = budget.completion_call(&prompt, &history, 1)
             else {
                 panic!("protected set fits")
             };
-            assert_eq!(patch.history.as_deref(), Some(&history[2..]));
+            assert_eq!(
+                patch
+                    .history
+                    .map(|h| h.iter().map(|m| (**m).clone()).collect::<Vec<_>>())
+                    .as_deref(),
+                Some(&history[2..])
+            );
         }
         let budget = controller(None, floor - 1);
         assert!(matches!(
-            budget.completion_call(request_event(&prompt, &history)),
+            budget.completion_call(&prompt, &history, 1),
             CompletionCallAction::Stop(_)
         ));
     }
@@ -1518,10 +1546,18 @@ mod tests {
         let history = [
             Message::user("find x"),
             calls(&[("read", "search_fts")]),
-            Message::tool_result("read", &raw),
+            Message::tool_result(
+                CallId::from_wire("read"),
+                ToolName::new("search_fts").unwrap(),
+                &raw,
+            ),
             calls(&[("retry", "search_fts")]),
         ];
-        let prompt = Message::tool_result("retry", "current result");
+        let prompt = Message::tool_result(
+            CallId::from_wire("retry"),
+            ToolName::new("search_fts").unwrap(),
+            "current result",
+        );
         let budget = controller(None, 400);
         budget
             .lock()
@@ -1548,7 +1584,14 @@ mod tests {
             assert!(visible.contains(field), "{visible}");
         }
         assert!(!visible.contains("detail detail"));
-        assert_eq!(history[2], Message::tool_result("read", &raw));
+        assert_eq!(
+            history[2],
+            Message::tool_result(
+                CallId::from_wire("read"),
+                ToolName::new("search_fts").unwrap(),
+                &raw
+            )
+        );
         assert!(budget.fit(&history[2], &history[..2], 400).estimate.tokens > 400);
     }
 
@@ -1559,20 +1602,24 @@ mod tests {
             "lore ".repeat(600)
         );
         let results = Message::User {
-            content: OneOrMany::many(
-                [
-                    ("read", raw.as_str()),
-                    ("write", "committed 821"),
-                    ("bad", "invalid query"),
-                ]
-                .map(|(id, text)| {
-                    UserContent::tool_result(
-                        id,
-                        OneOrMany::one(rig::completion::message::ToolResultContent::text(text)),
-                    )
-                }),
-            )
-            .unwrap(),
+            content: [
+                ("read", raw.as_str()),
+                ("write", "committed 821"),
+                ("bad", "invalid query"),
+            ]
+            .map(|(id, text)| {
+                UserContent::tool_result(
+                    CallId::from_wire(id),
+                    ToolName::new(if id == "write" {
+                        "upsert_node"
+                    } else {
+                        "search_fts"
+                    })
+                    .unwrap(),
+                    vec![rig::completion::message::ToolResultContent::text(text)],
+                )
+            })
+            .to_vec(),
         };
         let history = [
             Message::user("Find and update"),
@@ -1584,7 +1631,11 @@ mod tests {
             results,
             calls(&[("retry", "search_fts")]),
         ];
-        let prompt = Message::tool_result("retry", "verified");
+        let prompt = Message::tool_result(
+            CallId::from_wire("retry"),
+            ToolName::new("search_fts").unwrap(),
+            "verified",
+        );
         let budget = controller(None, 500);
         budget.lock().results.observe("search_fts", true, raw);
         let fit = budget.fit(&prompt, &history, 500);

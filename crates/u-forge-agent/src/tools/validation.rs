@@ -43,11 +43,11 @@ impl ToolSpec {
     }
 
     pub(crate) fn definition(&self) -> ToolDefinition {
-        ToolDefinition {
-            name: self.name.to_string(),
-            description: self.description.to_string(),
-            parameters: self.parameters(),
-        }
+        ToolDefinition::new(
+            rig::completion::message::ToolName::new(self.name).expect("registered tool name"),
+            self.description,
+            self.parameters(),
+        )
     }
 }
 

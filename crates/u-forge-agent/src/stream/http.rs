@@ -1,75 +1,36 @@
-//! Rig still builds the OpenAI request and interprets every tool/usage delta.
-//! Its HTTP seam is the last point before dispatch, not a logical run hook.
-use bytes::Bytes;
 use futures::TryStreamExt;
-use rig::http_client::{
-    self, HttpClientExt, LazyBody, MultipartForm, Request, Response, StreamingResponse,
-};
+use rig::http_client as http;
 use u_forge_core::lemonade::chat::AgentChat;
 
-// Rig requires Default even for custom clients. An unbound client must
-// never fall through to an ordinary reqwest send.
-#[derive(Clone, Default)]
-pub(crate) struct AgentHttp(pub(crate) Option<AgentChat>);
-
-impl std::fmt::Debug for AgentHttp {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("AgentHttp")
-            .field("bound", &self.0.is_some())
-            .finish()
+// Neither the URI nor provider headers are forwarded. Core owns admission,
+// credentials, cancellation and settlement on every continuation.
+pub(crate) fn chat_body(req: http::Request<http::RequestBody>) -> http::Result<serde_json::Value> {
+    if req.method() != http::Method::POST || req.uri().path() != "/v1/chat/completions" {
+        return Err(http::Error::Permanent("not chat".into()));
     }
+    let http::RequestBody::Bytes(bytes) = req.into_body() else {
+        return Err(http::Error::Permanent("not JSON".into()));
+    };
+
+    serde_json::from_slice(&bytes).map_err(|e| http::Error::Permanent(e.into()))
 }
-
-impl HttpClientExt for AgentHttp {
-    fn send<T, U>(
+pub(crate) struct AgentHttp(pub(crate) AgentChat);
+impl http::HttpClientExt for AgentHttp {
+    fn send(
         &self,
-        _: Request<T>,
-    ) -> impl Future<Output = http_client::Result<Response<LazyBody<U>>>> + Send + 'static
-    where
-        T: Into<Bytes> + Send,
-        U: From<Bytes> + Send + 'static,
+        req: http::Request<http::RequestBody>,
+    ) -> impl Future<Output = http::Result<http::Response<http::BoxedStream>>> + Send + 'static
     {
-        std::future::ready(Err(http_client::Error::Instance(
-            "expected a streaming chat request".into(),
-        )))
-    }
-
-    fn send_multipart<U>(
-        &self,
-        _: Request<MultipartForm>,
-    ) -> impl Future<Output = http_client::Result<Response<LazyBody<U>>>> + Send + 'static
-    where
-        U: From<Bytes> + Send + 'static,
-    {
-        std::future::ready(Err(http_client::Error::Instance(
-            "multipart chat is not supported".into(),
-        )))
-    }
-
-    async fn send_streaming<T: Into<Bytes> + Send>(
-        &self,
-        req: Request<T>,
-    ) -> http_client::Result<StreamingResponse> {
-        if req.method() != http_client::Method::POST
-            || !req.uri().path().ends_with("/chat/completions")
-        {
-            return Err(http_client::Error::Instance(
-                "unexpected agent endpoint".into(),
-            ));
+        let chat = self.0.clone();
+        async move {
+            let body = chat_body(req)?;
+            let stream = chat
+                .stream(body)
+                .map_ok(http::Bytes::from)
+                .map_err(|e| http::Error::Permanent(e.into()));
+            Ok(http::Response::builder()
+                .header("content-type", "text/event-stream")
+                .body(Box::pin(stream) as http::BoxedStream)?)
         }
-        // Core binds the endpoint and credentials, validates the service
-        // terminal, and propagates failures through this bounded SSE body.
-        let body = serde_json::from_slice(&req.into_body().into())
-            .map_err(|error| http_client::Error::Instance(error.into()))?;
-        let events = self
-            .0
-            .as_ref()
-            .ok_or_else(|| http_client::Error::Instance("missing chat reservation".into()))?
-            .stream(body)
-            .map_ok(Bytes::from)
-            .map_err(|error| http_client::Error::Instance(error.into()));
-        Ok(Response::builder()
-            .header("content-type", "text/event-stream")
-            .body(Box::pin(events) as rig::http_client::sse::BoxedStream)?)
     }
 }

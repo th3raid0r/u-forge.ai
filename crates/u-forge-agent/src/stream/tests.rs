@@ -1,15 +1,14 @@
 use super::*;
 use futures::stream;
 use rig::{
-    OneOrMany,
-    completion::{
-        AssistantContent,
-        message::{ToolCall, ToolFunction, ToolResult},
+    completion::message::{
+        CallId, ToolCall, ToolFunction, ToolName, ToolResult, ToolResultContent,
     },
+    streaming::Part,
 };
 use u_forge_core::queue::{CancellationToken, InferenceError};
 
-type Item = MultiTurnStreamItem<()>;
+type Item = MultiTurnStreamItem;
 
 async fn run_request(url: &str, params: AgentParams) -> ChatRunOutcome {
     let temp = tempfile::tempdir().unwrap();
@@ -93,9 +92,11 @@ async fn unchanged_tool_call_ends_with_repeat_not_rig_failure() {
 
 #[test]
 fn pending_repeat_observation_does_not_mask_completion_error() {
-    let error = rig::completion::CompletionError::ResponseError("upstream unavailable".into());
+    let error = PromptError::Provider(rig::error::ProviderError::from_transport_error(
+        rig::http_client::Error::Permanent("upstream unavailable".into()),
+    ));
     let result = agent_error(
-        error.into(),
+        error,
         Some(BudgetTermination::Repeat("repeat".into())),
         Default::default(),
     );
@@ -111,7 +112,7 @@ fn context() -> ChatRunContext {
     }
 }
 
-fn run(stream: StreamingResult<()>) -> ChatRunHandle {
+fn run(stream: StreamingResult) -> ChatRunHandle {
     context().start(move |sink| async move {
         let budget = ContextHook::new(
             &Default::default(),
@@ -125,42 +126,44 @@ fn run(stream: StreamingResult<()>) -> ChatRunHandle {
 }
 
 fn call(id: &str) -> Item {
-    Item::StreamAssistantItem(StreamedAssistantContent::ToolCall {
-        tool_call: ToolCall::new(
-            id.into(),
-            ToolFunction::new("upsert_node".into(), serde_json::json!({})),
+    Item::ToolCall {
+        tool_call: ToolCall::from_wire(
+            id,
+            ToolFunction::new(ToolName::new("upsert_node").unwrap(), serde_json::json!({})),
         ),
-        internal_call_id: id.into(),
-    })
+    }
 }
 
 fn result(id: &str) -> Item {
-    Item::StreamUserItem(StreamedUserContent::tool_result(
-        ToolResult {
-            id: id.into(),
-            call_id: None,
-            content: OneOrMany::one(ToolResultContent::text("ok")),
+    Item::ToolResult {
+        tool_result: ToolResult {
+            call: CallId::from_wire(id),
+            name: ToolName::new("upsert_node").unwrap(),
+            content: vec![ToolResultContent::text("ok")],
+            is_error: false,
         },
-        id.into(),
-    ))
+    }
 }
 
 #[tokio::test]
 async fn batch_preserves_correlation_and_chronology() {
     let items = [
-        Item::StreamAssistantItem(StreamedAssistantContent::ReasoningDelta {
-            id: None,
-            reasoning: "plan".into(),
-        }),
-        Item::StreamAssistantItem(StreamedAssistantContent::text("before")),
+        Item::StreamAssistantItem(rig::streaming::Item::Event(StreamEvent::Reasoning {
+            part: Part::new(0),
+            text: "plan".into(),
+        })),
+        Item::StreamAssistantItem(rig::streaming::Item::Event(StreamEvent::Text {
+            part: Part::new(1),
+            text: "before".into(),
+        })),
         call("1"),
         call("2"),
         result("1"),
         result("2"),
-        Item::final_response(
-            OneOrMany::one(AssistantContent::text("fallback")),
+        Item::FinalResponse(rig::agent::PromptResponse::new(
+            "fallback",
             Default::default(),
-        ),
+        )),
     ];
     let stream = stream::iter(items.into_iter().map(Ok));
     let mut handle = run(Box::pin(stream));

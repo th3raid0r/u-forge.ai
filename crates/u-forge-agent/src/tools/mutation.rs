@@ -20,27 +20,15 @@ fn no_write(error: impl std::fmt::Display) -> ToolError {
 }
 
 fn issue(
-    graph: &KnowledgeGraph,
     tools: Option<&AgentTools>,
-    context: Option<&ToolContext>,
+    standalone: Option<&MutationDelivery>,
     tool: &str,
     args: impl Serialize,
 ) -> Result<MutationRequest, ToolError> {
-    let delivery = if let Some(tools) = tools {
-        tools.issue()
-    } else if let Some(context) = context {
-        if let Some(delivery) = context.get::<MutationDelivery>() {
-            delivery.clone()
-        } else {
-            // Only standalone Rig calls retain the legacy one-shot grant.
-            MutationDelivery {
-                run: graph.begin_mutation_run(None, true).map_err(no_write)?,
-                slot: 0,
-            }
-        }
-    } else {
-        return Err(no_write("Graph writes require a bound turn"));
-    };
+    let delivery = tools
+        .map(AgentTools::issue)
+        .or_else(|| standalone.cloned())
+        .ok_or_else(|| no_write("Graph writes require a bound turn"))?;
     delivery
         .run
         .request(delivery.slot, tool, args)
@@ -134,7 +122,8 @@ pub struct UpsertNodeTool {
     queue: Arc<InferenceQueue>,
     hq_queue: Option<Arc<InferenceQueue>>,
     cancellation: CancellationToken,
-    deferred: Option<crate::stream::AgentTools>,
+    deferred: Option<AgentTools>,
+    standalone: Option<MutationDelivery>,
 }
 
 impl UpsertNodeTool {
@@ -149,19 +138,19 @@ impl UpsertNodeTool {
             hq_queue,
             cancellation: CancellationToken::new(),
             deferred: None,
+            standalone: None,
         }
     }
 
-    fn advance_selection(
-        &self,
-        context: Option<&mut ToolContext>,
-        request: &MutationRequest,
-        receipt: &MutationReceipt,
-    ) {
+    /// Bind one explicit standalone delivery. Repeated calls replay that slot.
+    pub fn with_delivery(mut self, delivery: MutationDelivery) -> Self {
+        self.standalone = Some(delivery);
+        self
+    }
+
+    fn advance_selection(&self, request: &MutationRequest, receipt: &MutationReceipt) {
         if let Some(tools) = &self.deferred {
             tools.advance_selection(request, receipt);
-        } else if let Some(delivery) = context.and_then(|ctx| ctx.get_mut::<MutationDelivery>()) {
-            request.advance_selection(&mut delivery.run, receipt);
         }
     }
 
@@ -230,15 +219,11 @@ impl Tool for UpsertNodeTool {
 
     async fn call(
         &self,
-        context: &mut ToolContext,
+        _: &mut ToolContext,
         raw: Self::Args,
     ) -> Result<Self::Output, Self::Error> {
         let write = NodeWrite::try_from(raw)?;
-        let outcome = if self.deferred.is_some() {
-            self.upsert(write).await?
-        } else {
-            self.execute(Some(context), write).await?
-        };
+        let outcome = self.upsert(write).await?;
         Ok(outcome.message)
     }
 }
@@ -258,19 +243,13 @@ impl TryFrom<serde_json::Value> for NodeWrite {
 
 impl UpsertNodeTool {
     /// Native host entry point. No caller-supplied delivery or fallback grant.
-    pub(crate) async fn upsert(&self, write: NodeWrite) -> Result<MutationOutcome, ToolError> {
-        self.execute(None, write).await
-    }
-
-    async fn execute(
+    pub(crate) async fn upsert(
         &self,
-        context: Option<&mut ToolContext>,
         NodeWrite(args): NodeWrite,
     ) -> Result<MutationOutcome, ToolError> {
         let request = issue(
-            &self.graph,
             self.deferred.as_ref(),
-            context.as_deref(),
+            self.standalone.as_ref(),
             Self::NAME,
             &args,
         )?;
@@ -282,7 +261,7 @@ impl UpsertNodeTool {
             }
         }
         if let Some(saved) = self.graph.lookup_mutation(&request).map_err(no_write)? {
-            self.advance_selection(context, &request, &saved);
+            self.advance_selection(&request, &saved);
             return Ok(replay(&self.graph, &self.queue, saved, &fields));
         }
         let mut edit = if let Some(id) = &args.node_id {
@@ -327,7 +306,7 @@ impl UpsertNodeTool {
             .graph
             .commit_mutation(&request, &edit, &self.cancellation)
             .map_err(no_write)?;
-        self.advance_selection(context, &request, &receipt);
+        self.advance_selection(&request, &receipt);
         let Some(publication) = receipt.publication.take() else {
             return Ok(replay(&self.graph, &self.queue, receipt, &fields));
         };
@@ -381,7 +360,8 @@ pub struct UpsertEdgeTool {
     queue: Arc<InferenceQueue>,
     hq_queue: Option<Arc<InferenceQueue>>,
     cancellation: CancellationToken,
-    deferred: Option<crate::stream::AgentTools>,
+    deferred: Option<AgentTools>,
+    standalone: Option<MutationDelivery>,
 }
 
 impl UpsertEdgeTool {
@@ -396,7 +376,14 @@ impl UpsertEdgeTool {
             hq_queue,
             cancellation: CancellationToken::new(),
             deferred: None,
+            standalone: None,
         }
+    }
+
+    /// Bind one explicit standalone delivery. Repeated calls replay that slot.
+    pub fn with_delivery(mut self, delivery: MutationDelivery) -> Self {
+        self.standalone = Some(delivery);
+        self
     }
 
     pub(crate) fn with_cancellation(mut self, cancellation: CancellationToken) -> Self {
@@ -517,15 +504,11 @@ impl Tool for UpsertEdgeTool {
 
     async fn call(
         &self,
-        context: &mut ToolContext,
+        _: &mut ToolContext,
         raw: Self::Args,
     ) -> Result<Self::Output, Self::Error> {
         let write = EdgeWrite::try_from(raw)?;
-        let outcome = if self.deferred.is_some() {
-            self.upsert(write).await?
-        } else {
-            self.execute(Some(context), write).await?
-        };
+        let outcome = self.upsert(write).await?;
         Ok(outcome.message)
     }
 }
@@ -545,19 +528,13 @@ impl TryFrom<serde_json::Value> for EdgeWrite {
 
 impl UpsertEdgeTool {
     /// Native host entry point. No caller-supplied delivery or fallback grant.
-    pub(crate) async fn upsert(&self, write: EdgeWrite) -> Result<MutationOutcome, ToolError> {
-        self.execute(None, write).await
-    }
-
-    async fn execute(
+    pub(crate) async fn upsert(
         &self,
-        context: Option<&mut ToolContext>,
         EdgeWrite(args): EdgeWrite,
     ) -> Result<MutationOutcome, ToolError> {
         let mut request = issue(
-            &self.graph,
             self.deferred.as_ref(),
-            context.as_deref(),
+            self.standalone.as_ref(),
             Self::NAME,
             &args,
         )?;

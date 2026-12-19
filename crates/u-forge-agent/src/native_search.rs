@@ -9,23 +9,17 @@ use std::sync::{Arc, Mutex};
 use anyhow::ensure;
 use rig::{
     AgentBuilder,
-    agent::{AgentHook, HookContext, StepEventKind, ToolCall, ToolCallAction},
-    completion::{
-        CompletionError, CompletionModel, CompletionRequest, CompletionResponse, GetTokenUsage,
-        Usage, message::Message,
-    },
-    providers::openai,
-    streaming::{
-        RawStreamingChoice, RawStreamingToolCall, StreamingCompletionResponse, StreamingPrompt,
-    },
+    agent::{AgentHook, DispatchAction, DispatchEvent, HookContext, StepEventKind},
+    http_client as http,
+    providers::openai::OpenAIConfig,
     tool::{Tool, ToolContext, ToolOutput},
 };
-use serde::{Deserialize, Serialize};
+
 use serde_json::{Value, json};
 use u_forge_core::{
     KnowledgeGraph,
     lemonade::{
-        ChatRunError, ChatRunHandle, ChatUsage, NativeAnswer, NativeCall, NativeSearchOptions,
+        ChatRunError, ChatRunHandle, NativeAnswer, NativeCall, NativeSearchOptions,
         NativeSearchPolicy, NativeSearchRun, StagedNativeSearch,
     },
     search::SearchResponse,
@@ -72,13 +66,8 @@ impl GraphAgent {
             estimate_tool_definitions(&definitions),
         );
         let history = rig_history(&request.history);
-        let original = normalize_messages(
-            None,
-            history
-                .iter()
-                .cloned()
-                .chain([Message::user(&request.prompt)]),
-        )?;
+        let mut original:Vec<_>=request.history.iter().map(|m|json!({"role":match m.role.as_str(){"assistant"=>"assistant","system"=>"system",_=>"user"},"content":m.content})).collect();
+        original.push(json!({"role":"user","content":request.prompt}));
         Ok(route.start(
             graph,
             NativeSearchPolicy { validate, present },
@@ -89,12 +78,16 @@ impl GraphAgent {
                     run,
                     flow: flow.clone(),
                 };
-                let mut builder = AgentBuilder::new(stage.clone())
-                    .preamble(budget.base_preamble())
-                    .add_hook(budget.clone())
-                    .add_hook(stage)
-                    .tool(NativeTool(flow.clone()))
-                    .max_tokens(generation);
+                let mut builder = AgentBuilder::new(
+                    OpenAIConfig::new("unused")
+                        .connect(stage.clone())
+                        .chat(request.model_id),
+                )
+                .preamble(budget.base_preamble())
+                .add_hook(budget.clone())
+                .add_hook(stage)
+                .tool(NativeTool(flow.clone()))
+                .max_tokens(generation);
                 if let Some(temp) = params.temperature {
                     builder = builder.temperature(temp);
                 }
@@ -103,10 +96,10 @@ impl GraphAgent {
                 }
                 let agent = builder.build();
                 let stream = agent
-                    .stream_prompt(&request.prompt)
+                    .prompt(request.prompt)
                     .history(history)
                     .max_turns(params.max_tool_turns.min(2))
-                    .await;
+                    .stream();
                 // This staged route has a fixed ceiling, not the interactive
                 // Tool turns setting. Don't direct users to change it.
                 let outcome = match drive_turns(stream, &sink, &budget).await {
@@ -161,22 +154,28 @@ struct Stage {
 
 impl AgentHook for Stage {
     fn observes(&self, event: StepEventKind) -> bool {
-        event == StepEventKind::ToolCall
+        event == StepEventKind::ToolDispatch
     }
 
-    async fn on_tool_call(&self, _: &HookContext, event: ToolCall<'_>) -> ToolCallAction {
+    async fn on_dispatch(&self, _: &HookContext, event: DispatchEvent<'_>) -> DispatchAction {
+        let Some(name) = event.tool_name() else {
+            return DispatchAction::proceed();
+        };
         let mut phase = self.flow.lock().expect("native search state");
         let Phase::Offered(call) = std::mem::replace(&mut *phase, Phase::Waiting) else {
-            return ToolCallAction::stop("native Rig search is single-use");
+            return DispatchAction::stop("native Rig search is single-use");
         };
-        if event.tool_name != validation::HYBRID_NAME
-            || event.tool_call_id != Some(call.id())
-            || serde_json::from_str::<Value>(event.args).ok().as_ref() != Some(call.arguments())
+        if name != validation::HYBRID_NAME
+            || event.call_id.map(|id| id.wire()).as_deref() != Some(call.id())
+            || serde_json::from_str::<Value>(event.tool_args().unwrap_or_default())
+                .ok()
+                .as_ref()
+                != Some(call.arguments())
         {
-            return ToolCallAction::stop("uncorrelated native Rig tool call");
+            return DispatchAction::stop("uncorrelated native Rig tool call");
         }
         *phase = Phase::Armed(call);
-        ToolCallAction::run()
+        DispatchAction::proceed()
     }
 }
 
@@ -221,151 +220,60 @@ impl Tool for NativeTool {
     }
 }
 
-#[derive(Clone, Copy, Serialize, Deserialize)]
-struct NativeUsage(Usage);
-
-impl GetTokenUsage for NativeUsage {
-    fn token_usage(&self) -> Usage {
-        self.0
-    }
-}
-
-impl From<ChatUsage> for NativeUsage {
-    fn from(usage: ChatUsage) -> Self {
-        Self(Usage {
-            input_tokens: usage.prompt_tokens.into(),
-            output_tokens: usage.completion_tokens.into(),
-            total_tokens: usage.total_tokens.into(),
-            ..Usage::new()
-        })
-    }
-}
-
-impl CompletionModel for Stage {
-    type Response = ();
-    type StreamingResponse = NativeUsage;
-    type Client = Self;
-
-    fn make(client: &Self::Client, _model: impl Into<String>) -> Self {
-        client.clone()
-    }
-
-    async fn completion(
+// The native owner returns only settled, validated turns, not raw provider
+// bytes. Feed them back through the same Rig chat codec without a second
+// network client or a second implementation of completion and tool pairing.
+impl http::HttpClientExt for Stage {
+    fn send(
         &self,
-        _: CompletionRequest,
-    ) -> Result<CompletionResponse<Self::Response>, CompletionError> {
-        Err(CompletionError::ProviderError(
-            "native Rig adapter only supports the owned streaming route".into(),
-        ))
-    }
-
-    async fn stream(
-        &self,
-        request: CompletionRequest,
-    ) -> Result<StreamingCompletionResponse<Self::StreamingResponse>, CompletionError> {
-        let body = request_body(request)?;
-        let phase = std::mem::replace(
-            &mut *self.flow.lock().expect("native search state"),
-            Phase::Waiting,
-        );
-        let turn = match phase {
-            Phase::First(history) => self.run.first(body, history).await,
-            Phase::Answer(answer) => answer.complete(&self.run, body).await,
-            _ => {
-                return Err(CompletionError::ProviderError(
-                    "unexpected native Rig completion turn".into(),
-                ));
+        req: http::Request<http::RequestBody>,
+    ) -> impl Future<Output = http::Result<http::Response<http::BoxedStream>>> + Send + 'static
+    {
+        let stage = self.clone();
+        async move {
+            let mut body = crate::stream::http::chat_body(req)?;
+            for message in body["messages"]
+                .as_array_mut()
+                .ok_or_else(|| http::Error::Permanent("missing messages".into()))?
+            {
+                // llama.cpp's pinned template requires plain text.
+                if let Some(parts) = message["content"].as_array() {
+                    let text = parts
+                        .iter()
+                        .map(|part| part["text"].as_str())
+                        .collect::<Option<String>>()
+                        .ok_or_else(|| {
+                            http::Error::Permanent("native search requires plain text".into())
+                        })?;
+                    message["content"] = json!(text);
+                }
             }
-        }
-        .map_err(|error| CompletionError::ProviderError(error.to_string()))?;
-        let mut chunks = Vec::new();
-        if !turn.text.is_empty() {
-            chunks.push(RawStreamingChoice::Message(turn.text));
-        }
-        if let Some(call) = turn.call {
-            // Rig 0.41's pre-tool hook reads `call_id`, not `id` (its
-            // `RawStreamingToolCall::new` leaves the former unset).
-            chunks.push(RawStreamingChoice::ToolCall(
-                RawStreamingToolCall::new(
-                    call.id().to_owned(),
-                    validation::HYBRID_NAME.into(),
-                    call.arguments().clone(),
-                )
-                .with_call_id(call.id().to_owned()),
-            ));
-            *self.flow.lock().expect("native search state") = Phase::Offered(call);
-        } else {
-            *self.flow.lock().expect("native search state") = Phase::Finished;
-        }
-        chunks.push(RawStreamingChoice::FinalResponse(
-            turn.usage
-                .map(NativeUsage::from)
-                .unwrap_or(NativeUsage(Usage::new())),
-        ));
-        Ok(StreamingCompletionResponse::stream(Box::pin(
-            futures::stream::iter(chunks.into_iter().map(Ok)),
-        )))
-    }
-}
-
-fn request_body(request: CompletionRequest) -> Result<Value, CompletionError> {
-    if !request.documents.is_empty() || request.output_schema.is_some() || request.model.is_some() {
-        return Err(CompletionError::ProviderError(
-            "unsupported native Rig completion options".into(),
-        ));
-    }
-    let messages = normalize_messages(request.preamble.as_deref(), request.chat_history)?;
-    let tools: Vec<_> = request
-        .tools
-        .into_iter()
-        .map(|function| json!({"type":"function", "function":function}))
-        .collect();
-    let mut body = request
-        .additional_params
-        .and_then(|params| params.as_object().cloned())
-        .unwrap_or_default();
-    body.insert("messages".into(), json!(messages));
-    body.insert("tools".into(), json!(tools));
-    if let Some(temperature) = request.temperature {
-        body.insert("temperature".into(), json!(temperature));
-    }
-    if let Some(max_tokens) = request.max_tokens {
-        body.insert("max_completion_tokens".into(), json!(max_tokens));
-    }
-    Ok(Value::Object(body))
-}
-
-fn normalize_messages(
-    preamble: Option<&str>,
-    history: impl IntoIterator<Item = Message>,
-) -> Result<Vec<Value>, CompletionError> {
-    let mut messages: Vec<_> = preamble.map(openai::Message::system).into_iter().collect();
-    for message in history {
-        messages.extend(
-            Vec::<openai::Message>::try_from(message)
-                .map_err(|error| CompletionError::ResponseError(error.to_string()))?,
-        );
-    }
-    // The pinned llama.cpp chat template expects plain text. Preserve the
-    // exact single tool-result string and the provider's assistant call ID.
-    messages
-        .into_iter()
-        .map(|message| {
-            let mut message = serde_json::to_value(message)?;
-            if let Some(parts) = message["content"].as_array() {
-                let text = parts
-                    .iter()
-                    .map(|part| part["text"].as_str())
-                    .collect::<Option<Vec<_>>>()
-                    .ok_or_else(|| {
-                        CompletionError::ResponseError(
-                            "native Rig messages must be plain text".into(),
-                        )
-                    })?
-                    .join("");
-                message["content"] = json!(text);
+            let model = body["model"].clone();
+            let phase = std::mem::replace(
+                &mut *stage.flow.lock().expect("native search state"),
+                Phase::Waiting,
+            );
+            let turn = match phase {
+                Phase::First(history) => stage.run.first(body, history).await,
+                Phase::Answer(answer) => answer.complete(&stage.run, body).await,
+                _ => return Err(http::Error::Permanent("unexpected native turn".into())),
             }
-            Ok(message)
-        })
-        .collect()
+            .map_err(|e| http::Error::Permanent(e.into()))?;
+            let mut delta = json!({"role":"assistant","content":turn.text});
+            let finish = if let Some(call) = turn.call {
+                delta["tool_calls"] = json!([{"index":0,"id":call.id(),"type":"function","function":{"name":validation::HYBRID_NAME,"arguments":call.arguments().to_string()}}]);
+                *stage.flow.lock().expect("native search state") = Phase::Offered(call);
+                "tool_calls"
+            } else {
+                *stage.flow.lock().expect("native search state") = Phase::Finished;
+                "stop"
+            };
+            let usage=turn.usage.map(|u|json!({"prompt_tokens":u.prompt_tokens,"completion_tokens":u.completion_tokens,"total_tokens":u.total_tokens}));
+            let chunk = json!({"id":"native","object":"chat.completion.chunk","created":0,"model":model,"choices":[{"index":0,"delta":delta,"finish_reason":finish}],"usage":usage});
+            let bytes = http::Bytes::from(format!("data: {chunk}\n\ndata: [DONE]\n\n"));
+            Ok(http::Response::builder()
+                .header("content-type", "text/event-stream")
+                .body(Box::pin(futures::stream::once(async { Ok(bytes) })) as http::BoxedStream)?)
+        }
+    }
 }

@@ -96,6 +96,8 @@ async fn offline_assistant_cites_oath_and_rejects_stale_bell_link() -> anyhow::R
         (oath, second, false),
     ] {
         let result = tool
+            .clone()
+            .with_delivery(delivery(&graph))
             .call(
                 &mut ctx,
                 json!({"source":from.to_string(),"target":to.to_string(),"edge_type":"binds"}),
@@ -104,6 +106,7 @@ async fn offline_assistant_cites_oath_and_rejects_stale_bell_link() -> anyhow::R
         assert_eq!(result.is_ok(), ok, "{result:?}");
     }
     super::UpsertNodeTool::new(graph.clone(), queue, None)
+        .with_delivery(delivery(&graph))
         .call(
             &mut ctx,
             json!({"node_id":bell.to_string(),"name":"Nightfall","object_type":"Bell"}),
@@ -229,21 +232,20 @@ async fn tool_catalog_matches_validation_budget_and_rig_registration() {
             .agent_chat(graph_agent.connection.clone(), "test-model")
             .await
             .unwrap();
-        let rig_agent = graph_agent
-            .build_agent_with_params(
-                "test-model",
-                u_forge_core::ReasoningPolicy::Default,
-                &params,
-                &super::stream::AgentTools::new(
-                    graph_agent.graph.begin_mutation_run(None, true).unwrap(),
-                    budget.ontology.clone(),
-                    CancellationToken::new(),
-                ),
-                budget,
-                chat,
-            )
-            .unwrap();
-        assert_eq!(rig_agent.tool_definitions(None).await.unwrap(), definitions);
+        let rig_agent = graph_agent.build_agent_with_params(
+            "test-model",
+            u_forge_core::ReasoningPolicy::Default,
+            &params,
+            &super::stream::AgentTools::new(
+                graph_agent.graph.begin_mutation_run(None, true).unwrap(),
+                budget.ontology.clone(),
+                CancellationToken::new(),
+            ),
+            budget,
+            chat,
+        );
+        let registered = rig_agent.tool_definitions(None).await.unwrap();
+        assert!(registered.iter().map(Arc::as_ref).eq(&definitions));
         Ok(None)
     });
     run.completion.await.unwrap();
@@ -850,7 +852,8 @@ async fn offline_create_and_link_are_searchable_in_the_same_run() {
 async fn failed_embedding_retains_create_receipt_and_only_indexing_needs_retry() {
     let (graph, _temp, _, _, _) = graph_with_edge_contract();
     let (queue, calls) = embedding_queue(EmbeddingBehavior::Fail);
-    let create = super::UpsertNodeTool::new(graph.clone(), queue, None);
+    let create =
+        super::UpsertNodeTool::new(graph.clone(), queue, None).with_delivery(delivery(&graph));
     let mut ctx = ToolContext::new();
     let saved = create
         .call(
@@ -889,8 +892,9 @@ async fn cancelled_embedding_retains_link_receipt_and_both_search_hits() {
     let (graph, _temp, guardian, sanctum, _) = graph_with_edge_contract();
     let token = CancellationToken::new();
     let (queue, _) = embedding_queue(EmbeddingBehavior::Cancel(token.clone()));
-    let link =
-        super::UpsertEdgeTool::new(graph.clone(), queue, None).with_cancellation(token.clone());
+    let link = super::UpsertEdgeTool::new(graph.clone(), queue, None)
+        .with_delivery(delivery(&graph))
+        .with_cancellation(token.clone());
     let mut ctx = ToolContext::new();
     let saved = link
         .call(
@@ -922,7 +926,8 @@ async fn cancelled_embedding_retains_link_receipt_and_both_search_hits() {
 async fn direct_create_waits_for_slow_embedding_before_same_run_search() {
     let (graph, _temp, _, _, _) = graph_with_edge_contract();
     let (queue, calls) = embedding_queue(EmbeddingBehavior::Slow);
-    let create = super::UpsertNodeTool::new(graph.clone(), queue, None);
+    let create =
+        super::UpsertNodeTool::new(graph.clone(), queue, None).with_delivery(delivery(&graph));
     let search = super::tools::FtsSearchTool::new(graph.clone());
     let mut ctx = ToolContext::new();
     let start = std::time::Instant::now();
@@ -1036,7 +1041,8 @@ async fn offline_tool_rename_refreshes_destination_and_relationship_before_retur
     graph.refresh_search(&CancellationToken::new()).unwrap();
     assert_eq!(graph.search_chunks_fts("Sanctum", 5).unwrap().len(), 2);
     let queue = Arc::new(InferenceQueueBuilder::new().build());
-    let tool = super::UpsertNodeTool::new(graph.clone(), queue, None);
+    let tool =
+        super::UpsertNodeTool::new(graph.clone(), queue, None).with_delivery(delivery(&graph));
     let output = tool
         .call(
             &mut ToolContext::new(),
@@ -1065,7 +1071,8 @@ async fn offline_tool_rename_refreshes_destination_and_relationship_before_retur
 async fn upsert_edge_persists_and_reembeds_both_endpoints() {
     let (graph, _temp, guardian, sanctum, _intruder) = graph_with_edge_contract();
     let (queue, calls) = counting_embedding_queue();
-    let tool = super::UpsertEdgeTool::new(graph.clone(), queue, None);
+    let tool =
+        super::UpsertEdgeTool::new(graph.clone(), queue, None).with_delivery(delivery(&graph));
     let mut context = ToolContext::new();
 
     let output = tool
@@ -1092,7 +1099,8 @@ async fn upsert_edge_persists_and_reembeds_both_endpoints() {
 async fn upsert_self_edge_reembeds_endpoint_once() {
     let (graph, _temp, guardian, _sanctum, _intruder) = graph_with_edge_contract();
     let (queue, calls) = counting_embedding_queue();
-    let tool = super::UpsertEdgeTool::new(graph.clone(), queue, None);
+    let tool =
+        super::UpsertEdgeTool::new(graph.clone(), queue, None).with_delivery(delivery(&graph));
     let mut context = ToolContext::new();
 
     tool.call(
@@ -1116,8 +1124,9 @@ async fn upsert_edge_cancellation_before_persistence_prevents_write() {
     let queue = Arc::new(InferenceQueueBuilder::new().build());
     let cancellation = CancellationToken::new();
     cancellation.cancel();
-    let tool =
-        super::UpsertEdgeTool::new(graph.clone(), queue, None).with_cancellation(cancellation);
+    let tool = super::UpsertEdgeTool::new(graph.clone(), queue, None)
+        .with_delivery(delivery(&graph))
+        .with_cancellation(cancellation);
     let mut context = ToolContext::new();
 
     let error = tool
@@ -1167,5 +1176,12 @@ fn ambiguous_node_diagnostic_groups_every_candidate_by_type() {
             "diagnostic omitted {}: {message}",
             candidate.id
         );
+    }
+}
+
+fn delivery(graph: &KnowledgeGraph) -> crate::MutationDelivery {
+    crate::MutationDelivery {
+        run: graph.begin_mutation_run(None, true).unwrap(),
+        slot: 0,
     }
 }
