@@ -542,6 +542,27 @@ async fn keyword_tool_returns_the_best_node_and_its_best_chunk_first() {
 }
 
 #[test]
+fn tool_catalog_validates_closed_draft_2020_12_objects() {
+    for spec in validation::catalog() {
+        assert_eq!(
+            spec.parameters()["$schema"],
+            "https://json-schema.org/draft/2020-12/schema"
+        );
+        let mut args = match spec.name {
+            "search_fts" | "search_hybrid" | "search_semantic" => json!({"query":"gate"}),
+            "upsert_node" => json!({"name":"Gate","object_type":"place"}),
+            "upsert_edge" => json!({"source":"A","target":"B","edge_type":"near"}),
+            "viewpoint" => json!({"viewpoint_id":"00000000-0000-4000-8000-000000000001"}),
+            name => panic!("missing validation fixture for {name}"),
+        };
+        validate_tool_args(spec.name, &args).unwrap();
+        args["$ref"] = json!("https://example.invalid/schema");
+        let error = validate_tool_args(spec.name, &args).unwrap_err();
+        assert!(error.to_string().contains("$ref"), "{error}");
+    }
+}
+
+#[test]
 fn search_requires_a_query_and_rejects_unknown_or_mistyped_options() {
     validate_tool_args("search_fts", &json!({"query":"test"})).unwrap();
     for (args, field) in [
