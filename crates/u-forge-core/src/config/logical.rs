@@ -63,9 +63,10 @@ impl ChatPicker {
     // positions; neither lineup is inferred from exact registration preferences.
     const QWEN_0_8B: &'static str = "Qwen3.5-0.8B";
     const QWEN_4B: &'static str = "Qwen3.5-4B";
+    const QWEN_35B: &'static str = "Qwen4-35B-A3B";
     const GEMMA_12B: &'static str = "gemma-4-12B-it";
     const PERFORMANCE: [&'static str; 6] = [
-        "Qwen4-35B-A3B",
+        Self::QWEN_35B,
         "gemma-4-26B-A4B-it",
         Self::GEMMA_12B,
         "gemma-4-E4B-it",
@@ -78,7 +79,7 @@ impl ChatPicker {
         Self::QWEN_4B,
         "Qwen3.5-9B",
         Self::GEMMA_12B,
-        "Qwen3.6-35B-A3B",
+        Self::QWEN_35B,
     ];
 
     pub fn factory(mode: Mode) -> Self {
