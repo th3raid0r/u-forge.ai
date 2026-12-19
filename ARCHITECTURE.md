@@ -195,6 +195,49 @@ and report omitted counts. Context overflow and unchanged-call repetition are
 separate typed stops. Repeat checks use canonical arguments and raw outcomes,
 not compacted text; changed results and successful writes are progress.
 
+## Assistant scripts
+
+On Linux x86-64 the ordinary GM Assistant can combine reads and edits in
+one `run_js` call. Ask, for example, “Find the Guardian, create Port with
+description Harbor, and link the Guardian to Port with protects. Cite IDs.”
+This assumes those types and the relationship are declared. The tool
+accepts an async function body; each nested call returns JSON **text**:
+
+```js
+const found = JSON.parse(await tools.read({op: "exact", name: "Guardian"}));
+if (found.outcome !== "unique") return found;
+const source = found.candidates.items[0].id;
+const existing = JSON.parse(await tools.read({op: "exact", name: "Port"}));
+if (existing.outcome !== "missing") return existing;
+const port = JSON.parse(await tools.upsert_node({
+  object_type: "location", name: "Port", properties: {description: "Harbor"}
+}));
+await tools.upsert_edge({source, target: port.node_id, edge_type: "protects"});
+return {source, target: port.node_id};
+```
+
+Use `read` with `node` or `edges` and a UUID `id`; follow `next_offset`
+with `offset` on edges and exact names. These are unprojected GM facts,
+**not** evidence for a viewpoint. Use `viewpoint` separately. Inspect active
+definitions by name with `object_schema` or `edge_schema`. No schema writes.
+Update nodes by passing `node_id` and changed properties to `upsert_node`.
+Read both endpoint selectors but write only plain relationships.
+
+The [host](crates/u-forge-agent/src/tools/code_mode.rs) uses Rig's Bridge
+directly and a [fresh isolated worker](crates/u-forge-js-worker/README.md).
+If the sibling fails its readiness probe or both worker slots are occupied,
+the six ordinary tools remain. No automatic retry. Each program has 5 seconds,
+16 KiB source, 32 sequential calls, 8 committed upserts, 32 KiB per nested
+reply and 4096 bytes of final text. Console and intermediate replies stay
+out of history. The host separately reports committed IDs on success or
+failure, plus refused call numbers even when caught. These host fields are
+authoritative; script text is not. Cancellation can
+interrupt result delivery, not an existing commit. Redeliver the same
+bound turn to recover receipts, not a new message. Synchronous SQLite
+work may outlast cancellation; the child publication gate fences commits
+and the worker slot stays held until cleanup. Read pages bound results,
+not SQLite's materialization of all matching rows or a shared snapshot.
+
 ## Desktop and inference
 
 Build canvas rows in one read transaction. Release it before layout or spatial

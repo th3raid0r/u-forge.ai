@@ -24,7 +24,9 @@ use crate::budget::{BudgetTermination, ContextHook};
 #[derive(Clone)]
 pub(crate) struct AgentTools {
     next_mutation: Arc<std::sync::Mutex<MutationDelivery>>,
-    ontology: Arc<u_forge_core::EffectiveOntology>,
+    pub(crate) ontology: Arc<u_forge_core::EffectiveOntology>,
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    pub(crate) worker: Option<std::path::PathBuf>,
     pub(crate) cancellation: u_forge_core::queue::CancellationToken,
     pending: Arc<std::sync::Mutex<DeferredEmbeddings>>,
 }
@@ -62,6 +64,8 @@ impl AgentTools {
         Self {
             next_mutation: Arc::new(std::sync::Mutex::new(MutationDelivery { run, slot: 0 })),
             ontology,
+            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+            worker: None,
             cancellation,
             pending: Default::default(),
         }
@@ -153,6 +157,17 @@ impl GraphAgent {
         }
         let tools = AgentTools::new(run, budget.ontology.clone(), parent);
         request.context.start(move |mut sink| async move {
+            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+            let tools = {
+                let mut tools = tools;
+                if let Some(path) = &self.worker
+                    && crate::tools::code_mode::available(path.clone()).await
+                {
+                    tools.worker = Some(path.clone());
+                    budget.include_code_mode();
+                }
+                tools
+            };
             let chat = sink
                 .agent_chat(self.connection.clone(), &request.model_id)
                 .await

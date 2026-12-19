@@ -101,6 +101,8 @@ pub struct GraphAgent {
     base_prompt: String,
     tool_guidance: String,
     tool_definition_tokens: TokenEstimate,
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    pub(crate) worker: Option<std::path::PathBuf>,
 }
 
 impl GraphAgent {
@@ -153,6 +155,10 @@ impl GraphAgent {
             hq_queue,
             base_prompt,
             tool_guidance,
+            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+            worker: std::env::current_exe()
+                .ok()
+                .map(|exe| exe.with_file_name("u-forge-js-worker")),
             tool_definition_tokens: budget::estimate_tool_definitions(&tool_definitions),
         })
     }
@@ -248,6 +254,28 @@ impl GraphAgent {
             builder = builder.additional_params(additional);
         }
 
+        let nodes = UpsertNodeTool::new(
+            self.graph.clone(),
+            self.queue.clone(),
+            self.hq_queue.clone(),
+        )
+        .during_generation(tools.clone());
+        let edges = UpsertEdgeTool::new(
+            self.graph.clone(),
+            self.queue.clone(),
+            self.hq_queue.clone(),
+        )
+        .during_generation(tools.clone());
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        if let Some(path) = &tools.worker {
+            builder = builder.tool(crate::tools::code_mode::CodeMode {
+                path: path.clone(),
+                graph: self.graph.clone(),
+                tools: tools.clone(),
+                nodes: nodes.clone(),
+                edges: edges.clone(),
+            });
+        }
         builder
             .tool(
                 HybridSearchTool::new(self.graph.clone(), self.queue.clone())
@@ -260,22 +288,8 @@ impl GraphAgent {
                     .with_hq_queue(self.hq_queue.clone())
                     .during_generation(tools.cancellation.clone()),
             )
-            .tool(
-                UpsertNodeTool::new(
-                    self.graph.clone(),
-                    self.queue.clone(),
-                    self.hq_queue.clone(),
-                )
-                .during_generation(tools.clone()),
-            )
-            .tool(
-                UpsertEdgeTool::new(
-                    self.graph.clone(),
-                    self.queue.clone(),
-                    self.hq_queue.clone(),
-                )
-                .during_generation(tools.clone()),
-            )
+            .tool(nodes)
+            .tool(edges)
             .tool(ViewpointTool::new(
                 self.graph.clone(),
                 tools.cancellation.clone(),

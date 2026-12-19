@@ -53,10 +53,16 @@ in Cargo's profile directory (normally `target/debug/`) or the AppImage's
 `usr/bin/`. Keep both binaries and their loader in a trusted installation.
 The host must use only `std::env::current_exe()?.with_file_name("u-forge-js-worker")`
 as an absolute path. No working-directory or `PATH` search, configuration
-override, shell or substitute interpreter. Packaging does not enable model use.
+override, shell or substitute interpreter. The ordinary Assistant probes isolation before advertising `run_js`.
 If the worker is absent, fails startup or can't isolate (requires seccomp
 filters and Linux 5.11+ `close_range(CLOEXEC)`), use ordinary typed tools.
-Never replay a partially executed script as fallback.
+Never replay a partially executed script as fallback. See
+[Assistant scripts](ARCHITECTURE.md#assistant-scripts) for usage.
+
+`make test-rig-code-mode` builds the real helper and uses Cargo's artifact path
+(via `jq`) only in offline tests. `make test-native-rig-search` includes that
+target. The Linux agent now builds Rig's Code Mode bridge, including its
+transitive Bevy ECS dependencies, even when the helper isn't installed.
 
 `make test-appdir` needs cached Cargo dependencies and an executable temporary
 filesystem. It stages a disposable AppDir with desktop and runtime stand-ins,

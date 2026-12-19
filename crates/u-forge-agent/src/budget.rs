@@ -529,6 +529,17 @@ fn admit_completion(
 }
 
 impl ContextHook {
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    pub(crate) fn include_code_mode(&mut self) {
+        let definition = validation::CODE_MODE.definition();
+        let serialized = serde_json::json!({"type":"function","function":definition}).to_string();
+        add_estimate(
+            &mut self.definitions.tokens,
+            &mut self.definitions.used_fallback,
+            &serialized,
+        );
+    }
+
     pub(crate) fn new(
         params: &crate::AgentParams,
         ontology: Arc<EffectiveOntology>,

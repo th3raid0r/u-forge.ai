@@ -19,6 +19,10 @@ thiserror = "2.0.19"
 tracing = "0.1.44"
 jsonschema.workspace = true
 
+[target.'cfg(all(target_os = "linux", target_arch = "x86_64"))'.dependencies]
+rig-js-codemode = "=0.48.0-rc.2"
+u-forge-js-worker = { path = "../u-forge-js-worker" }
+
 [dev-dependencies]
 rig-cassette = { version = "=0.48.0-rc.2", default-features = false, features = ["http"] }
 tempfile = "3.27.0"

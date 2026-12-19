@@ -163,7 +163,7 @@ impl CancellationToken {
     /// Sibling failure must not cancel the parent operation. In the other
     /// direction propagate cancellation immediately (even if the producer
     /// is not being polled), ordered with the same physical dispatch gate.
-    pub(super) fn bulk_pair(&self) -> Self {
+    pub fn child_token(&self) -> Self {
         Self {
             state: Arc::new(CancellationState {
                 token: self.state.token.child_token(),
@@ -1189,10 +1189,10 @@ mod tests {
     #[test]
     fn bulk_pair_shares_dispatch_gate_and_inherits_only_parent_cancellation() {
         let parent = CancellationToken::new();
-        let failed = parent.bulk_pair();
+        let failed = parent.child_token();
         failed.cancel();
         assert!(!parent.is_cancelled());
-        let pair = parent.bulk_pair();
+        let pair = parent.child_token();
         let arm = pair.dispatch_permit().unwrap();
         assert!(parent.publication_locked());
         drop(arm);
