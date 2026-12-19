@@ -95,7 +95,7 @@ impl AppView {
                 .app_config
                 .chat
                 .agent
-                .reconcile(stage.context_tokens(), max_tool_turns)?,
+                .reconcile(stage.context_tokens())?,
             ..AgentParams::default()
         };
         let model_id = stage.model().to_owned();

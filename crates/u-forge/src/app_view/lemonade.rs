@@ -266,7 +266,7 @@ fn prepare_lemonade_chat(
     let selection_diagnostic = format!("{}: {diagnostic}", mode.label());
     let models = selected
         .iter()
-        .map(|selected| {
+        .filter_map(|selected| {
             let device_config = if remote.is_some() {
                 Default::default()
             } else {
@@ -279,36 +279,15 @@ fn prepare_lemonade_chat(
             let mut effective_limits = selected
                 .reconcile_chat_limits(configured_generation, configured_generation)
                 .map_err(|error| tracing::warn!(%error, "chat context is unusable"))
-                .ok();
-            let context = effective_limits
-                .as_ref()
-                .map_or(usize::MAX, |limits| limits.context);
-            let (agent_budget, invalid_agent_budget) = match app_config
+                .ok()?;
+            let agent_budget = app_config
                 .chat
                 .agent
-                .reconcile(context, app_config.chat.max_tool_turns)
-            {
-                Ok(budget) => (budget, None),
-                Err(error) => {
-                    tracing::warn!(%error, "agent budget configuration is unusable");
-                    let fallback = u_forge_core::AgentBudgetConfig::default()
-                        .reconcile(context, app_config.chat.max_tool_turns)
-                        .expect("safe fallback agent budget reconciles");
-                    (
-                        fallback,
-                        Some(format!(
-                            "invalid agent budget configuration ({error}); safe defaults applied"
-                        )),
-                    )
-                }
-            };
-            if let Some(limits) = &mut effective_limits {
-                limits.diagnostics.extend(agent_budget.diagnostics.clone());
-                limits.diagnostics.extend(invalid_agent_budget);
-            }
-            if let Some(limits) = &mut effective_limits {
-                limits.diagnostics.push(selection_diagnostic.clone());
-            }
+                .reconcile(effective_limits.context)
+                .ok()?;
+            effective_limits
+                .diagnostics
+                .push(selection_diagnostic.clone());
             let mut model = AvailableModel::from(selected);
             model.base_name = profile
                 .as_ref()
@@ -319,15 +298,17 @@ fn prepare_lemonade_chat(
                     )
                 })
                 .map(|choice| choice.display_name.to_owned());
-            model.with_chat_profile(
+            Some(model.with_chat_profile(
                 device_config,
-                effective_limits,
+                Some(effective_limits),
                 app_config.chat.max_tool_turns,
                 agent_budget,
-            )
+            ))
         })
         .collect::<Vec<_>>();
-    let provider = if app_config.chat.remote_chat.is_some() {
+    let provider = if models.is_empty() {
+        None
+    } else if app_config.chat.remote_chat.is_some() {
         LemonadeChatProvider::remote(connection.clone(), catalog, &app_config.chat)
     } else {
         picker_provider(&connection, selected.as_ref())

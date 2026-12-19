@@ -89,6 +89,7 @@ help:
 	@printf '%s\n' '  make test       Test in parallel with one pinned embedded Lemonade server'
 	@printf '%s\n' '  make test TEST_FILTER=substring  Focus owned tests and speech preparation'
 	@printf '%s\n' '  make test-flm-preparation        Check speech fixtures offline'
+	@printf '%s\n' '  make test-benches  Smoke-test layout and inference lifecycle without a model'
 	@printf '%s\n' '  make test-canvas  Test graph view and desktop canvas offline'
 	@printf '%s\n' '  make test-ci    Test in parallel without provisioning or Lemonade tests'
 	@printf '%s\n' '  make test-model-policy  Run offline catalog, routing and recorded chat fixtures'
@@ -167,6 +168,11 @@ check:
 	$(call run_silent,u-forge-core benchmark check,$(CARGO) check -p u-forge-core --benches --example inference_fabric)
 	$(call run_silent,u-forge-graph-view benchmark check,$(CARGO) check -p u-forge-graph-view --benches)
 	$(call run_silent,workspace clippy check,$(CARGO) clippy $(CARGO_CLIPPY_FLAGS))
+
+.PHONY: test-benches
+test-benches: export UFORGE_SKIP_EMBEDDED_LEMONADE := 1
+test-benches:
+	$(call run_silent,benchmark smoke tests,$(CARGO) test --locked -p u-forge-core -p u-forge-graph-view --bench inference_lifecycle --bench layout)
 
 test: override export UFORGE_SPEECH_TEST_FILTER := $(if $(filter command line,$(origin TEST_FILTER)),$(value TEST_FILTER))
 test:

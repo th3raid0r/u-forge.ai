@@ -7,10 +7,11 @@ use crate::AgentRunRequest;
 use serde_json::Value;
 use std::time::Duration;
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::AsyncWriteExt,
     net::{TcpListener, TcpStream},
     time::timeout,
 };
+use u_forge_core::lemonade::model_fixture::read_request;
 use u_forge_core::{
     ReasoningPolicy,
     lemonade::{
@@ -46,28 +47,6 @@ async fn receive(listener: &TcpListener, path: &str) -> (TcpStream, Value) {
     })
     .await;
     read_request(socket, path).await
-}
-
-async fn read_request(mut socket: TcpStream, path: &str) -> (TcpStream, Value) {
-    let mut bytes = Vec::new();
-    loop {
-        assert_ne!(socket.read_buf(&mut bytes).await.unwrap(), 0);
-        if let Some(end) = bytes.windows(4).position(|line| line == b"\r\n\r\n") {
-            let headers = String::from_utf8_lossy(&bytes[..end]).to_lowercase();
-            assert_eq!(headers.split_whitespace().nth(1).unwrap(), path);
-            let length = headers
-                .lines()
-                .find_map(|line| line.strip_prefix("content-length: "))
-                .map(|size| size.parse::<usize>().unwrap())
-                .unwrap_or_default();
-            if length == 0 {
-                return (socket, Value::Null);
-            }
-            if bytes.len() >= end + 4 + length {
-                return (socket, serde_json::from_slice(&bytes[end + 4..]).unwrap());
-            }
-        }
-    }
 }
 
 async fn reply(socket: &mut TcpStream, kind: &str, body: &str, remaining: usize) {
@@ -167,10 +146,35 @@ async fn tool_turns_count_model_calls_including_the_final_answer() {
             if let Some(limit) = limit {
                 params.max_tool_turns = limit;
             }
+            // Exercise the real request patch, not just a standalone estimate.
+            let history = if limit == Some(7) {
+                params.budget.context_tokens = 16_384;
+                params.max_tokens = Some(512);
+                vec![
+                    crate::HistoryMessage {
+                        role: "user".into(),
+                        content: "obsolete ".repeat(20_000),
+                    },
+                    crate::HistoryMessage {
+                        role: "assistant".into(),
+                        content: "Noted".into(),
+                    },
+                    crate::HistoryMessage {
+                        role: "user".into(),
+                        content: "Decision: use Guardian".into(),
+                    },
+                    crate::HistoryMessage {
+                        role: "assistant".into(),
+                        content: "Understood".into(),
+                    },
+                ]
+            } else {
+                vec![]
+            };
             let mut run = Arc::new(agent).start_run(AgentRunRequest {
                 model_id: "model".into(),
                 prompt: "Find the stones".into(),
-                history: vec![],
+                history,
                 reasoning: ReasoningPolicy::Default,
                 params,
                 context: ChatRunContext {
@@ -184,7 +188,18 @@ async fn tool_turns_count_model_calls_including_the_final_answer() {
                 .take(limit.unwrap_or(queries.len()))
                 .enumerate()
             {
-                let (mut socket, _) = receive(&listener, "/v1/chat/completions").await;
+                let (mut socket, request) = receive(&listener, "/v1/chat/completions").await;
+                if limit == Some(7) {
+                    let messages = request["messages"].to_string();
+                    assert!(!messages.contains("obsolete"));
+                    assert!(messages.contains("earlier messages were omitted"));
+                    assert!(messages.contains("Decision: use Guardian"));
+                    if round > 0 {
+                        let last = request["messages"].as_array().unwrap().last().unwrap();
+                        assert_eq!(last["tool_call_id"], format!("search-{}", round - 1));
+                        assert!(last["content"].to_string().contains(queries[round - 1]));
+                    }
+                }
                 let mut tool = call(0, "search_fts", json!({"query":query}));
                 tool["id"] = json!(format!("search-{round}"));
                 let body = delta(json!({"role":"assistant","tool_calls":[tool]}), Value::Null)
@@ -308,6 +323,103 @@ async fn lost_rig_delivery_replays_after_restart_with_new_provider_correlation()
 }
 
 #[tokio::test]
+async fn interrupted_answer_after_partial_write_replays_only_the_committed_slot() {
+    timeout(WAIT, async {
+        let (graph, dir, guardian, _, _) = graph_with_edge_contract();
+        let binding =
+            serde_json::to_string(&graph.begin_mutation_run(None, true).unwrap()).unwrap();
+        drop(graph);
+        let mut committed = None;
+        for attempt in 0..2 {
+            let graph = Arc::new(KnowledgeGraph::new(dir.path()).unwrap());
+            let mut changes = graph.subscribe_changes();
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}/v1", listener.local_addr().unwrap());
+            let mut run = start_bound(
+                LemonadeConnection::external(&url).unwrap(),
+                graph.clone(),
+                Arc::new(InferenceQueueBuilder::new().build()),
+                serde_json::from_str(&binding).unwrap(),
+            );
+            health(&listener, WARM).await;
+            let (mut socket, _) = receive(&listener, "/v1/chat/completions").await;
+            let mut create = call(
+                0,
+                "upsert_node",
+                json!({"object_type":"location","name":"Moonhaven"}),
+            );
+            create["id"] = json!(format!("create-{attempt}"));
+            let invalid = call(
+                1,
+                "upsert_edge",
+                json!({"source":"Moonhaven","target":guardian,"edge_type":"protects"}),
+            );
+            let body = delta(
+                json!({"role":"assistant","tool_calls":[create,invalid]}),
+                Value::Null,
+            ) + &delta(json!({}), json!("tool_calls"))
+                + "data: [DONE]\n\n";
+            reply(&mut socket, "text/event-stream", &body, 0).await;
+            health(&listener, WARM).await;
+            let (mut answer, request) = receive(&listener, "/v1/chat/completions").await;
+            let results: Vec<_> = request["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|m| m["role"] == "tool")
+                .collect();
+            assert_eq!(results.len(), 2);
+            assert_eq!(results[0]["tool_call_id"], create["id"]);
+            let nodes = graph.find_by_name_only("Moonhaven").unwrap();
+            assert_eq!(nodes.len(), 1);
+            let id = nodes[0].id;
+            assert!(results[0]["content"].to_string().contains(&id.to_string()));
+            assert!(graph.get_all_edges().unwrap().is_empty());
+            let terminal = delta(json!({}), json!("stop")) + "data: [DONE]\n\n";
+            let text = delta(
+                json!({"role":"assistant","content":"Saved node only"}),
+                Value::Null,
+            );
+            reply(&mut answer, "text/event-stream", &text, terminal.len()).await;
+            while !matches!(run.events.recv().await.unwrap(), ChatEvent::TextDelta(_)) {}
+            if let Some(original) = committed {
+                assert_eq!(id, original);
+                assert!(results[0]["content"].to_string().contains("replay"));
+                assert!(changes.try_recv().is_err());
+                answer.write_all(terminal.as_bytes()).await.unwrap();
+                assert_eq!(
+                    run.completion.await.unwrap().as_deref(),
+                    Some("Saved node only")
+                );
+            } else {
+                committed = Some(id);
+                run.cancellation.cancel();
+                assert!(matches!(
+                    run.completion.await,
+                    Err(ChatRunError::Interrupted(InferenceError::Cancelled))
+                ));
+                let runtime = Arc::new(LemonadeRuntime::new(&url));
+                let next_profile = profile();
+                let activate = runtime.activate(&next_profile);
+                tokio::pin!(activate);
+                assert!(futures::poll!(&mut activate).is_pending());
+                assert!(futures::poll!(Box::pin(listener.accept())).is_pending());
+                answer.write_all(terminal.as_bytes()).await.unwrap();
+                let (result, ()) = tokio::join!(activate, health(&listener, WARM));
+                assert!(!result.unwrap());
+            }
+            assert!(
+                results[1]["content"].to_string().contains("endpoint pair"),
+                "{}",
+                results[1]
+            );
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 async fn rig_retains_the_slot_across_tools_and_revalidates_before_resuming() {
     timeout(WAIT, async {
         let (graph, _temp, guardian, sanctum, _) = graph_with_edge_contract();
@@ -385,10 +497,17 @@ async fn rig_retains_the_slot_across_tools_and_revalidates_before_resuming() {
         assert_eq!(calls.load(Ordering::SeqCst), 0);
         health(&listener, WARM).await;
         let (mut answer, _) = receive(&listener, "/v1/chat/completions").await;
+        let usage = json!({"id":"chat","object":"chat.completion.chunk","created":0,"model":"model",
+            "choices":[],"usage":{"prompt_tokens":11,"completion_tokens":5,"total_tokens":16}});
         let result = delta(json!({"role":"assistant","content":"ready"}), Value::Null)
-            + &delta(json!({}), json!("stop")) + "data: [DONE]\n\n";
+            + &delta(json!({}), json!("stop")) + &format!("data: {usage}\n\ndata: [DONE]\n\n");
         reply(&mut answer,"text/event-stream",&result,0).await;
         assert_eq!(run.events.recv().await, Some(ChatEvent::TextDelta("ready".into())));
+        assert_eq!(run.events.recv().await, Some(ChatEvent::Usage(u_forge_core::lemonade::ChatUsage {
+            prompt_tokens: 11, completion_tokens: 5, total_tokens: 16,
+        })));
+        assert!(matches!(run.events.recv().await, Some(ChatEvent::AgentDiagnostics(d))
+            if d.model_calls == 3 && d.assistant_output_tokens > 0 && d.tool_output_tokens > 0));
         assert_eq!(run.completion.await.unwrap().as_deref(), Some("ready"));
         assert_eq!(calls.load(Ordering::SeqCst), 2);
     }).await.unwrap();
@@ -415,7 +534,7 @@ async fn rig_rejects_replacement_after_tool_reconciliation_before_resending_hist
         let (mut metadata, _) = receive(&listener, "/v1/models/user.model").await;
         reply(&mut metadata, "application/json", r#"{"id":"model","downloaded":true,"recipe":"cloud","labels":["chat"],"checkpoint":"weights"}"#, 0).await;
         tokio::select! {
-            outcome = run.completion => assert!(outcome.is_err()),
+            outcome = run.completion => assert!(matches!(outcome,Err(ChatRunError::Provider(_))),"{outcome:?}"),
             _ = listener.accept() => panic!("dispatched after model replacement"),
         }
     }).await.unwrap();
