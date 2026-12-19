@@ -42,11 +42,7 @@ impl KnowledgeGraphStorage {
         Ok(())
     }
 
-    /// Return all chunks that do not yet have a standard embedding in `chunks_vec`.
-    ///
-    /// The LEFT JOIN on `chunks_vec` returns only rows where no matching vector
-    /// rowid exists — i.e. chunks that have never been embedded via
-    /// [`upsert_chunk_embedding`](super::fts::KnowledgeGraphStorage::upsert_chunk_embedding).
+    /// Return chunks currently missing a standard vector, including invalidated rows.
     pub fn get_unembedded_chunks(&self) -> Result<Vec<TextChunk>> {
         self.get_unembedded_chunks_for_lane(VectorLane::Standard)
     }

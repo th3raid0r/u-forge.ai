@@ -1,8 +1,4 @@
-//! Embedding trait definitions and provider types.
-//!
-//! The [`EmbeddingProvider`] trait and supporting types live here.
-//! The [`LemonadeProvider`] implementation lives in
-//! [`crate::lemonade::embedding`] and is re-exported below.
+//! Provider interface and evidence for comparing embedding spaces.
 
 use anyhow::Result;
 use async_trait::async_trait;
@@ -21,10 +17,6 @@ pub enum EmbeddingProviderType {
     /// Lemonade Server HTTP provider (AMD OpenAI-compatible API).
     Lemonade,
 }
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Model info (our own type — no fastembed dependency)
-// ─────────────────────────────────────────────────────────────────────────────
 
 /// Human-readable metadata about an embedding model.
 #[derive(Debug, Clone, Serialize, Deserialize)]

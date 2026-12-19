@@ -6,5 +6,5 @@ decisions.
 
 ## Project skills
 
-- `/skill:gpui-driver` — [Check a UI bug without opening a window](.agents/skills/gpui-driver/SKILL.md)
+- `/skill:gpui-driver` — [Check the desktop headlessly or capture Wayland chrome](.agents/skills/gpui-driver/SKILL.md)
 - `/skill:world-authoring` — [Set up the MCP server and author a test world](.agents/skills/world-authoring/SKILL.md)

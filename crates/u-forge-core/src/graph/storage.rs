@@ -1,17 +1,6 @@
-//! SQLite-backed knowledge graph storage for u-forge.ai.
-//!
-//! Each database lives at `<db_path>/knowledge.db`.  The schema uses:
-//! * WAL journal mode for write concurrency.
-//! * `PRAGMA foreign_keys=ON` with `ON DELETE CASCADE` on `edges` and `chunks`.
-//! * FTS5 content-table on `chunks` for full-text search.
-//! * Three DML triggers to keep the FTS5 index in sync with the `chunks` table.
-//! * `vec0` virtual table (`chunks_vec`) via sqlite-vec for ANN similarity search.
-//!
-//! # Thread safety
-//! `Connection` is wrapped in `Arc<parking_lot::Mutex<Connection>>` so
-//! `KnowledgeGraphStorage` is `Send + Sync` and can be placed behind an `Arc`
-//! in the facade layer.  `parking_lot::Mutex` has no poisoning semantics, so
-//! lock guards are obtained without `.unwrap()`.
+//! One SQLite connection per storage handle at `<db_path>/knowledge.db`.
+//! Foreign keys cascade node deletes. Chunk triggers maintain FTS5 and
+//! remove deleted rows from both vector lanes; indexing writes vectors.
 
 use crate::ingest::EmbeddingTarget;
 use crate::schema::SchemaDefinition;
@@ -34,24 +23,12 @@ mod migrations;
 /// [`KnowledgeGraph::with_storage_config`](crate::KnowledgeGraph::with_storage_config).
 pub const EMBEDDING_DIMENSIONS: usize = 768;
 
-/// Default context window size (in tokens) assumed for the active embedding model.
-///
-/// Used to derive [`MAX_CHUNK_TOKENS`].  The standard embedding model
-/// (`embed-gemma-300m-FLM` / `embeddinggemma-300M-GGUF`) supports a 2048-token
-/// context window.
+/// Reference context for the standard embedding model, not a live model limit.
 pub const DEFAULT_EMBEDDING_CONTEXT_TOKENS: usize = 2048;
 
-/// Maximum number of tokens per stored text chunk.
-///
-/// Chunks larger than this are split at word boundaries by
-/// [`KnowledgeGraph::add_text_chunk`] before being written to storage.
-///
-/// Set to half of [`DEFAULT_EMBEDDING_CONTEXT_TOKENS`] to give a safe margin
-/// against the `len/4` character heuristic — which tends to *under*count real
-/// tokens for dense prose by 30–50%.  At 2048 heuristic tokens, a 50%
-/// undercount would yield ~3072 real tokens, still well within the 4096 context
-/// window.  Nodes are now embedded as a single flattened document, so this
-/// budget needs to accommodate an entire node's metadata in one chunk.
+/// Token budget used by [`crate::KnowledgeGraph::add_text_chunk`] and projection.
+/// Leave headroom: the splitter counts ordinary o200k_harmony tokens, not
+/// necessarily the serving model's tokens.
 pub const MAX_CHUNK_TOKENS: usize = DEFAULT_EMBEDDING_CONTEXT_TOKENS / 2;
 
 /// Initial HQ width (native to `Qwen3-Embedding-4B-GGUF`).
@@ -83,8 +60,7 @@ fn register_sqlite_vec() {
 
 /// SQLite-backed storage engine for the knowledge graph.
 ///
-/// Wraps a single `rusqlite::Connection` in `Arc<parking_lot::Mutex<…>>` so
-/// the struct is cheaply cloneable and safe to share across threads.
+/// Share via `Arc`. Never hold the connection lock across an await.
 pub struct KnowledgeGraphStorage {
     pub(super) conn: Arc<Mutex<Connection>>,
     standard: VectorLaneDescriptor,
@@ -538,10 +514,7 @@ impl KnowledgeGraphStorage {
 
     // ── Statistics ────────────────────────────────────────────────────────────
 
-    /// Return aggregate graph statistics.
-    ///
-    /// All four queries use indexed `COUNT(*)` or `SUM(…)` — effectively O(1)
-    /// regardless of graph size.
+    /// Compute counts and sum stored token counts while holding the connection lock.
     pub fn get_stats(&self) -> Result<GraphStats> {
         let conn = self.conn.lock();
 

@@ -1,10 +1,6 @@
-//! Unified Lemonade Server catalog — replaces the registry + system_info +
-//! capabilities trio.
-//!
-//! [`LemonadeServerCatalog::discover`] requires `/models` and independently
-//! enriches the result with `/system-info` and `/health`. Capability predicates
-//! (`has_npu`, `has_gpu`, etc.) are computed on-the-fly from the cached data
-//! rather than stored as a 16-boolean struct.
+//! [`LemonadeServerCatalog::discover`] requires a model listing. System
+//! information and health enrich the snapshot independently. Inspect
+//! [`CatalogDiagnostics`] before treating missing evidence as absence.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -54,7 +50,7 @@ struct RawModelEntry {
 
 // ── Public catalog types ──────────────────────────────────────────────────────
 
-/// A model entry as returned by `GET /api/v1/models`.
+/// One model registration from the serving catalog.
 ///
 /// No role classification — just the raw server data.  Selection logic that
 /// interprets labels and recipes lives in `ModelSelector`.
@@ -153,7 +149,7 @@ impl RecipeMetadata {
     }
 }
 
-/// A recipe/backend combination reported by `GET /api/v1/system-info`.
+/// A recipe/backend combination reported by the serving host.
 #[derive(Debug, Clone, Default)]
 pub struct InstalledBackend {
     /// Recipe name, e.g. `"llamacpp"`, `"flm"`, `"whispercpp"`, `"kokoro"`.

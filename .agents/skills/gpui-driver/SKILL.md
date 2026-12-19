@@ -1,9 +1,9 @@
 ---
 name: gpui-driver
-description: Reproduce desktop UI bugs without opening a window. Check clicks, layout, and Assistant replies using screenshots.
+description: Check desktop clicks, layout and Assistant replies headlessly, or inspect native Wayland decorations.
 ---
 
-# Check the desktop without opening a window
+# Check the desktop with GPUI Kit
 
 > /skill:gpui-driver Is the Saved button cut off at 800 × 700?
 
@@ -14,6 +14,8 @@ a temporary profile and can access local files, so use made-up data only.
 | Question | Run | What you should see |
 | --- | --- | --- |
 | Does Saved fit? | `make test-ui-driver` | The disabled button is fully visible in both `settings.png` and `narrow.png`. |
+| Does the canvas explain a shared clue? | `make test-ui-viewpoint` | Only the recipient gets the highlighted tip. See [Viewpoint](../../../docs/ui-driver.md#viewpoint). |
+| Does a local portrait reset? | `make test-ui-avatar` | The gold diamond returns to a silhouette in Details and on the canvas. |
 | Does a saved reply wrap when I resize Assistant? | `make test-ui-saved-chat` | In `encounter-narrow.png` the owl paragraph wraps. In `encounter-wide.png` it uses fewer lines. Neither view cuts off text. |
 | Does new text move my selection or scroll position? | `make test-ui-streaming-chat` | Compare the `selection` and `reader` before/after pairs. The highlight and lines stay put. Use the driver assertions to confirm that new text arrived offscreen. |
 
@@ -38,5 +40,6 @@ Report the verdict, tested size, steps and observed behavior. For example,
 “At 800 × 700, Saved is fully visible and disabled.” For questions about
 native keyboard focus or compositor scaling, check those on a real desktop.
 
-Keep artifacts outside Git. Retain screenshots requested for review and
-share their paths. Clean up temporary captures once review is complete.
+Keep raw runs outside Git. Share paths for review and clean up unused frames.
+For requested documentation, commit only selected synthetic screenshots that
+illustrate a specific step. Check for personal data and link each image.

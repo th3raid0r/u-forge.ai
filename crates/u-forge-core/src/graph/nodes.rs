@@ -133,10 +133,7 @@ impl KnowledgeGraphStorage {
         Ok(out)
     }
 
-    /// Find nodes whose `name` matches exactly, regardless of `object_type`.
-    ///
-    /// Backed by `idx_nodes_name_only`.  Intended as a cross-type lookup
-    /// fallback (e.g. BUG-7 cross-session edge resolution).
+    /// Find every exact name match, regardless of object type.
     pub fn find_nodes_by_name_only(&self, name: &str) -> Result<Vec<ObjectMetadata>> {
         let conn = self.conn.lock();
         let mut stmt = conn.prepare(
@@ -176,9 +173,8 @@ impl KnowledgeGraphStorage {
 
     /// Atomically set a single property on a node using SQLite's `json_set`.
     ///
-    /// `value` must be a valid JSON-encoded value (e.g. `"\"foo\""` for a
-    /// string, `"42"` for a number, `"[\"a\",\"b\"]"` for an array).
-    /// The node's `updated_at` timestamp is bumped on every call.
+    /// Pass a JSON value, not serialized text. SQLite interprets `key` as the
+    /// path suffix after `$.`. Only a matching row gets a new timestamp.
     pub fn set_node_property(
         &self,
         id: ObjectId,

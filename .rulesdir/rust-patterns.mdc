@@ -2,261 +2,75 @@
 globs: crates/**/*.rs,crates/**/examples/*.rs
 ---
 
-# Rust Code Patterns for u-forge.ai
+# Rust implementation rules
 
-Implementation contracts for storage, inference, and the in-app agent. See
-[Integration boundaries](project-structure.mdc) for provider wiring and
-[Testing and debugging](testing-debugging.mdc) for fixtures.
+Use `anyhow::Result` with `.context()` internally. Use `thiserror` at boundaries
+where callers distinguish failures. Don't hand-write its generated traits.
 
----
+## Graph and storage
 
-## Error Handling
+- Prefer `ObjectBuilder`, including `custom(type, name)`, over handwritten
+  metadata. Keep `EdgeType` a transparent string, not an enum. Use descriptive
+  labels. Require declared labels and endpoint pairs under a loaded ontology;
+  revalidate at the [graph boundary](../ARCHITECTURE.md#editing-facts).
+- Keep `EdgeKey` complete, including both [selectors](schema-system.mdc#anchors).
+  Triple deletes address plain rows only.
+- Use bundled SQLite, `params![]` for values, hyphenated UUID and RFC 3339
+  text, and `serde_json` for structured data. No RocksDB or bincode. Storage's
+  `set_node_property` uses `json_set` for atomic updates; it isn't a substitute
+  for validated edits.
+- Use `ON CONFLICT DO UPDATE`, **not** `INSERT OR REPLACE`. Deleting a node
+  cascades to edges and chunks. Replacing a chunk can change its integer rowid,
+  the key used by FTS5 and both cosine vector indexes.
+- Never write `chunks_fts` directly. [Triggers](../crates/u-forge-core/src/graph/storage/migrations/002.sql)
+  mirror chunk changes and delete vectors. Use `upsert_chunk` for authored text;
+  only [projection](../crates/u-forge-core/src/graph/projection.rs) assigns
+  generated slots. Don't infer ownership from kind or content.
+- Use `fts5_sanitize` for free-text queries, not embedding or rerank input.
+  Distinguish this from raw FTS5 expressions (phrase, prefix, Boolean, column).
+- Explicitly index vectors. Check persisted widths and verified space in the
+  same snapshot as publication or ANN reads. Width changes require atomic
+  replacement. No HQ row without Standard. See [index repair](../docs/embedding-attestation.md).
 
-- **`anyhow::Result`** for internal fallible operations throughout the codebase.
-  `.context()` wraps lower-level errors; `anyhow!(...)` constructs formatted
-  errors.
-- **`thiserror::Error`** for typed errors at boundaries where consumers
-  discriminate variants, such as `InferenceError` and embedding-space guards.
-  `thiserror` generates `Display`/`From`/`std::error::Error` — do not hand-write
-  them.
+## Providers and async work
 
-Rule of thumb: if a caller will pattern-match on the error, use `thiserror`;
-otherwise `anyhow` with `.context()`.
+Follow [capability wiring](project-structure.mdc). Implement `EmbeddingProvider`
+with `EmbeddingModelInfo`; no direct HTTP in consumers, speculative provider
+variants or implicit local fallback. Use `TranscriptionProvider` directly or
+through the factory. `LemonadeSttProvider` tries once; preserve `FabricBusy`.
+`LemonadeTranscriptionProvider` waits. Keep HTTP async with `reqwest`.
+Never hold a synchronous mutex (including storage's `parking_lot` guard)
+across `.await`. Use `spawn_blocking` for unavoidable blocking work.
 
----
+Use `submit_*` to own one job. For a larger operation pass one parent
+`queue::CancellationToken` through every `*_with_cancellation` child. Retain
+handles and observe completion even on stop. Receiver loss is a fallback,
+not cancellation policy. Check pending work, backoff, activation, reads,
+fan-out and graph/vector publication. A late result must not commit stale
+work. [Transport settlement](../docs/fabric-admission.md) can outlive a caller.
+Preserve all [InferenceError variants](../crates/u-forge-core/src/queue/lifecycle.rs),
+including busy versus uncertain. Don't count cancellation as success. Change
+retry delays only with queue tests and [lifecycle scenarios](../crates/u-forge-core/benches/inference_lifecycle.rs).
 
-## `EmbeddingProvider` trait
+Use structured `tracing` fields, `#[instrument(skip_all, fields(...))]` and
+`Span::record` for deferred values. Attach spans to spawned tasks with
+`.instrument(...)`. Detach only deliberately independent work. Keep queue
+counters content-free and saturating.
 
-Central abstraction for all AI embedding work. Lives in
-`crates/u-forge-core/src/ai/embeddings.rs`. **All new embedding providers must
-implement this trait. Do not call HTTP clients or model APIs directly from
-business logic.**
+## Assistant tools
 
-Why: the queue, search, and ingest pipelines consume the trait object. Bypassing
-it means each call site re-invents batching, error handling, and dimension
-checks. `LemonadeProvider` (`lemonade/embedding.rs`) is the only current impl;
-FastEmbed and ONNX were removed.
+Use [tools::validation::decode](../crates/u-forge-agent/src/tools/validation.rs)
+for raw arguments: JSON Schema validation **before** typed deserialization.
+Follow the [write and context contract](../ARCHITECTURE.md#assistant-writes-and-retries).
 
-`model_info()` returns our own `EmbeddingModelInfo` — **not** fastembed's
-`ModelInfo`. The two were easy to confuse when fastembed was still in-tree.
-
-`EmbeddingProviderType` has a single variant: `Lemonade`. The speculative
-`Ollama` and `Cloud` variants were removed — do not re-add them without a
-concrete provider landing alongside them.
-
----
-
-## `TranscriptionProvider` trait
-
-Same shape as `EmbeddingProvider`. Two concrete impls with a deliberate design
-split:
-
-- `LemonadeTranscriptionProvider` waits for service admission (e.g. FLM).
-- `LemonadeSttProvider` tries service admission once at provider entry
-  (whispercpp). Preserve typed `FabricBusy` through queue reporting.
-
-Construct directly — there is no `TranscriptionManager`. To wire into the queue,
-go through `ProviderFactory::build_with_connection` with
-`Capability::Transcription`.
-
----
-
-## ObjectBuilder
-
-Fluent API for node construction in `src/builder.rs`. Convenience constructors:
-`character`, `location`, `faction`, `item`, `event`, `session`,
-`custom(type, name)`. Prefer these over constructing `ObjectMetadata` by hand.
-
----
-
-## Edge types are strings
-
-Always descriptive string literals (`"located_in"`, `"controls"`, `"offers"`).
-`EdgeType` is a transparent newtype `struct EdgeType(pub String)` — not an enum.
-
-The Rust representation is open-ended, but mutations are not freeform once an
-authoritative schema is loaded. Agent/editor/import callers must select a
-loaded edge type and satisfy its allowed source/target object-type pair; the
-graph facade revalidates both immediately before persistence.
-
-Backward compatibility is provided by the string newtype and its serde
-representation; no deprecated enum variants remain. Do not reintroduce a fixed
-relationship enum: TTRPG worldbuilding needs open-ended relationship labels.
-
----
-
-## SQLite storage (`src/graph/storage.rs`)
-
-Backed by `rusqlite` with the `bundled` feature. Thread safety:
-`Arc<Mutex<Connection>>` (`parking_lot`, not `std` — never held across `.await`).
-Always use `params![]` for parameterised inserts.
-
-### Non-obvious design decisions
-
-- **`ON CONFLICT(id) DO UPDATE` on `nodes`** — required because
-  `INSERT OR REPLACE` deletes the conflicting node before inserting its
-  replacement. That delete activates the foreign-key cascades on chunks and
-  edges even though they reference the node by UUID (`TEXT`), not by rowid.
-- **`ON CONFLICT DO UPDATE` on `chunks`** — required, not stylistic. The
-  explicit SQLite `rowid` is what `chunks_fts` and `chunks_vec` reference. Using
-  `INSERT OR REPLACE` here would change the rowid and silently break FTS and
-  vector index lookups.
-- **`schema_metadata` dimension guard** — use persisted widths in each SQLite
-  snapshot. Check the verified space, not just vector length, on every write
-  and ANN read. Only a staged, atomic rebuild may change the width. Graph and
-  lexical access remain available while indexing is deferred.
-- **`ON DELETE CASCADE` on `edges` and `chunks`** — node deletion becomes a
-  single statement; the DB removes dependents. O(log N), not O(N).
-- **Edge uniqueness:** use `EdgeKey`, including both optional
-  [embedded selectors](../docs/edge-anchor-design.md). Legacy triple deletes
-  target only unanchored rows. Never deduplicate by owner IDs and type alone.
-- **Complex fields as JSON text**: tags, properties, metadata. UUIDs as
-  hyphenated TEXT (not BLOB). Datetimes as RFC 3339 TEXT. Easy to inspect with
-  `sqlite3 .dump`; no binary format lock-in.
-- **Atomic single-property updates** use SQLite's `json_set()` via
-  `set_node_property()` — avoids read-modify-write on the full blob.
-
-### Removed, do not reintroduce
-
-- RocksDB (`ColumnFamily`, `WriteBatch`, and related persistence paths)
-- `bincode` — use `serde_json` for all serialisation
-
----
-
-## FTS5 invariants
-
-`chunks_fts` is a virtual table mirroring `chunks(content)`. Kept in sync by
-three DML triggers defined in `graph/storage/migrations/002.sql`.
-
-**Never manually `INSERT` into `chunks_fts`.** Use `upsert_chunk` for authored
-text. Only `graph/projection.rs` assigns generated slots. Never infer ownership
-from chunk kind or content.
-The triggers handle insert/update/delete — bypassing them leaves the FTS index
-out of sync with the chunks table, producing phantom or missing search hits.
-
-Query syntax supported by the `search_chunks_fts` wrapper: phrase (`"hari
-seldon"`), prefix (`found*`), boolean (`empire AND foundation`), column filters.
-Illegal characters must be stripped first — see `src/search/sanitize.rs`
-(`fts5_sanitize`). The original query is still passed verbatim to `embed()` and
-`rerank()`, where punctuation is meaningful.
-
----
-
-## ANN vector search (sqlite-vec)
-
-Both `chunks_vec` (standard, default width 768) and `chunks_vec_hq`
-(high quality, default width 2560) use cosine distance. The verified provider supplies the
-native width. Replace the affected table atomically for a width change. Do not mix incompatible
-embedding spaces in a lane.
-
-Unlike FTS, vectors are not populated by chunk insert/update triggers:
-embedding writes go through the storage embedding APIs. The chunk-deletion
-triggers remove vectors when chunks are deleted, including cascaded deletes.
-
-A chunk must be explicitly indexed before it becomes searchable via ANN.
-`EmbeddingPlan::embed_all()` backfills matching spaces or replaces stale indexes;
-`EmbeddingPlan::rechunk(ids)` refreshes only proven-owned slots. Both standard
-and available HQ lanes are filled. Vector writes bind or check an evidenced
-space under the same transaction as publication; ANN rechecks before reading
-vectors. HQ is additive: never create an HQ vector for a chunk that lacks its
-standard vector. Never infer compatibility from matching dimensions, model
-names, or an old list of providers.
-
----
-
-## Inference lifetime and result semantics
-
-`InferenceQueue` exposes await-only conveniences and explicit submission APIs.
-Use `submit_*` when the caller owns one job; use `*_with_cancellation` when
-several jobs belong to one search, import, embedding, chat, or sandbox
-operation.
-
-- Create one `queue::CancellationToken` at the parent boundary and clone it
-  into every child job.
-- Keep the GPUI/async owner alive until completion is observed. Dropping a
-  result receiver is a safety fallback, not the primary contract.
-- Check cancellation before graph or vector writes. Provider completion after
-  cancellation must not commit stale work.
-- Preserve `InferenceError::{Cancelled, Superseded, TimedOut,
-  ProviderFailed, WorkerDropped, CapabilityUnavailable}` instead of flattening
-  them into an `anyhow` string too early.
-- Cancellation does not count as successful service. Queue counters are content-free and saturating.
-
-Workers check the token while pending, during embedding retry backoff, model
-activation, provider futures, first-token/stream reads, and bounded batch
-fan-out. Retry delays are evidence-retained constants; change
-them only with the deterministic scenarios in
-`crates/u-forge-core/benches/inference_lifecycle.rs` and queue tests.
-
----
-
-## Async anti-patterns
-
-### Never hold a `std::sync::Mutex` across `.await`
-
-Waiting on a contended `std::sync::Mutex` inside an async fn blocks the Tokio
-executor thread, not just the current task.
-
-- For HTTP providers: keep them fully async via `reqwest` (no mutex needed).
-- For unavoidable CPU-bound or blocking sync work: use
-  `tokio::task::spawn_blocking`.
-- `parking_lot::Mutex` inside storage is fine **because the lock is never held
-  across `.await`** — the pattern is `let _guard = m.lock(); do_sync_work(); drop(guard); …await…`.
-
----
-
-## Performance instrumentation
-
-Use structured `tracing` fields (`key = value`), not format strings. Logs are
-machine-parseable and grep-friendly by field.
-
-```rust
-tracing::debug!(
-    operation = "fts_search",
-    query = %query,
-    results = result.len(),
-    duration_ms = start.elapsed().as_millis(),
-    "Search completed"
-);
-```
-
-`%` calls `Display`, `?` calls `Debug`.
-
-For async entry points, prefer `#[instrument(skip_all, fields(...))]` over bare
-`#[instrument]` — it avoids auto-capturing large structs and lets you record
-fields manually via `Span::current().record(...)` after the fact (e.g. recording
-`pending_jobs` after calling `stats()`). See `dispatch.rs::embed` for the pattern.
-
-For spawned tasks that outlive the calling frame, attach a span with
-`.instrument(tracing::info_span!("task_name"))`. Long-running user operations
-also retain a task handle and parent cancellation token; detachment is reserved
-for work whose lifetime is intentionally independent. See
-`app_view/mod.rs::run_embedding_plan` and `do_init_lemonade`.
-
----
-
-## Agent tool validation and budgets
-
-Tool args in `u-forge-agent` are validated against JSON Schema before deserialization. Do not call `serde_json::from_value` directly on a raw tool arg payload — call `tool_validation::validate_tool_args(tool_name, &raw)?` first. The validated value is then safe to deserialize into the typed Args struct.
-
-The graph agent applies one model-reconciled `EffectiveAgentBudget` per request.
-It accounts for system/tool definitions, whole-record schema selection,
-retained history, each model turn, tool arguments, and model-visible tool output
-through the shared cached token estimator. Lemonade's model-specific catalog
-`max_context_window` quietly caps an invalid configured `ctx_size`; it is a
-capability ceiling, not a separate application-wide budget. When neither value
-is known, Lemonade owns automatic context sizing and u-forge imposes no finite
-ceiling. Requests are fitted independently for every provider call; do not
-reintroduce a cumulative or per-element token ceiling.
-
-- Never concatenate `schema_prompt_summary_all()` into a request. Use
-  `bounded_schema_summary`; schema records and JSON are never byte-sliced.
-- Fit the newest structurally valid history suffix before every model dispatch,
-  and explicitly tell the model when earlier conversation history was omitted.
-- Preserve complete tool results. Reclaim context from older conversation
-  history instead of imposing an independent tool-output budget.
-- Fingerprint the validated tool name + canonical JSON arguments. Identical
-  unchanged reads consume the repeat allowance; corrected arguments, changed
-  results, and committed graph mutations count as progress.
-- Budget and repeat stops are deliberate `ChatEvent` outcomes, not transport
-  failures. Diagnostics expose aggregate counts only, never prompt content.
+- Reconcile one `EffectiveAgentBudget` with the model. Catalog context caps
+  an oversized configured context. With neither limit known, leave automatic
+  sizing to Lemonade. Don't add cumulative or per-element token ceilings.
+- Use the shared cached estimator for instructions, definitions, history,
+  turns, arguments and model-visible output. Use `bounded_schema_summary`,
+  never concatenate all records or slice JSON. Refit the newest valid history
+  suffix before **each** dispatch; disclose omissions and keep tool results whole.
+- Fingerprint validated names and canonical arguments. Corrected arguments,
+  changed results and committed mutations count as progress. Report budget
+  and repeat stops as `ChatEvent` outcomes, not transport errors. Diagnostics
+  for these stops expose aggregate counts only, never prompt content.

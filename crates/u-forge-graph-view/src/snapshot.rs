@@ -162,7 +162,7 @@ impl GraphSnapshot {
     /// Return the index of the closest node whose AABB (centered on the node,
     /// half-extent `half_size` in each axis) contains `world_pos`.
     ///
-    /// Prefer this over [`node_at_position`] for hit-testing squircle nodes —
+    /// Prefer this over [`Self::node_at_position`] for hit-testing squircle nodes —
     /// the rectangular test matches the visual footprint of a rounded square.
     pub fn node_at_point_aabb(&self, world_pos: Vec2, half_size: f32) -> Option<usize> {
         self.nodes_in_viewport(
@@ -492,21 +492,13 @@ mod tests {
     }
 
     #[test]
-    fn draft_line_details_survive_but_new_silhouettes_fill() -> Result<()> {
-        let dir =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/drafts/sine-nomine");
-        let draft = u_forge_core::SchemaIngestion::load_import_directory(&dir.join("package"))?;
-        for label in ["asset", "rule", "homebrew"] {
-            let icon = NodeIcon::new(draft.object_types[label].canvas_icon().unwrap());
-            assert!(!icon.filled, "{label}");
-        }
-        let release = u_forge_core::schema::package::load_chain(
-            &dir.join("proposal/package"),
-            "sine-nomine",
-            1,
-        )?;
-        let schema =
-            u_forge_core::SchemaIngestion::load_import_directory(&dir.join("proposal/package"))?;
+    fn retraced_details_stroke_and_starter_silhouettes_fill() -> Result<()> {
+        let outline = NodeIcon::new(vec![[0, 0], [20, 0], [10, 10], [20, 0], [20, 20]]);
+        assert!(!outline.filled);
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../defaults/example_data/eel-gate/ontology");
+        let release = u_forge_core::schema::package::load_chain(&dir, "sine-nomine", 1)?;
+        let schema = u_forge_core::SchemaIngestion::load_import_directory(&dir)?;
         for (label, object) in schema.object_types {
             let icon = NodeIcon::new(object.canvas_icon().unwrap());
             assert_eq!(icon.points, release[0].resolve_icon(&label).points);

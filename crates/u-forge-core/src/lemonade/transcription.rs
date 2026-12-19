@@ -1,12 +1,4 @@
-//! Lemonade transcription with waiting service admission.
-//!
-//! This module contains the [`LemonadeTranscriptionProvider`] implementation of
-//! [`TranscriptionProvider`].  The trait definitions live in
-//! [`crate::ai::transcription`] and are dependency-free; this module handles
-//! all Lemonade-specific HTTP logic.
-//!
-//! For fail-fast transcription, see
-//! [`LemonadeSttProvider`](super::stt::LemonadeSttProvider).
+//! Multipart transcription with waiting service admission.
 
 use std::sync::Arc;
 
@@ -18,15 +10,6 @@ use crate::ai::transcription::{TranscriptionProvider, mime_for_filename};
 
 // ── LemonadeTranscriptionProvider ─────────────────────────────────────────────
 
-/// Transcription provider backed by
-/// [Lemonade Server](https://github.com/lemonade-sdk/lemonade).
-///
-/// Uses the OpenAI-compatible `POST /api/v1/audio/transcriptions` endpoint with
-/// a `multipart/form-data` body.  The server must be running and the whisper
-/// model must be pulled before use.
-///
-/// This provider is fully async — no Tokio threads are ever blocked.
-///
 /// Unlike [`LemonadeSttProvider`](crate::lemonade::LemonadeSttProvider), this
 /// provider waits for service admission instead of returning busy.
 pub struct LemonadeTranscriptionProvider {

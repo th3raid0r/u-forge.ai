@@ -1,13 +1,6 @@
-//! Model selection — replaces device_factory + role-based lookups.
-//!
-//! [`ModelSelector`] consumes a [`LemonadeServerCatalog`] and the application
-//! config to produce ordered lists of [`SelectedModel`] values, ready for
-//! `ProviderFactory::build_with_connection`.
-//!
-//! Preference lists come from `ModelConfig`; chat hardware recommendations
-//! live in `chat_selection`. Selection methods filter to **downloaded**
-//! models only; models that exist on the server but are not yet downloaded are
-//! ignored.
+//! Resolve model preferences against a [`LemonadeServerCatalog`] snapshot.
+//! A [`SelectedModel`] specifies a registration, backend and load options,
+//! not proof of residency or permission to dispatch.
 
 use std::collections::HashSet;
 
@@ -22,15 +15,12 @@ use crate::lemonade::load::ModelLoadOptions;
 
 // ── Public types ──────────────────────────────────────────────────────────────
 
-/// Embedding quality tier.
-///
-/// High-quality models produce larger embedding vectors (e.g. 2560-dim) and
-/// use a separate queue and index.  All other models are Standard.
+/// Logical embedding lane, independent of vector width.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum QualityTier {
-    /// Standard 768-dim embedding workers.
+    /// Primary embedding index.
     Standard,
-    /// High-quality large-dim embedding workers (separate index).
+    /// Optional high-quality index.
     High,
     /// Not applicable — used for non-embedding capabilities.
     NotApplicable,
@@ -310,11 +300,8 @@ impl<'a> ModelSelector<'a> {
         result
     }
 
-    /// Returns **all** downloaded models advertising Lemonade's explicit `"chat"`
-    /// capability, without the one-per-device-slot deduplication applied by
-    /// [`select_llm_models`]. Preference ordering is still
-    /// applied. Intended for the chat UI model picker where the user should see
-    /// every available model.
+    /// Keep chat candidates in preference order without the per-slot
+    /// deduplication of [`Self::select_llm_models`].
     pub fn select_all_llm_models(&self) -> Vec<SelectedModel> {
         self.materialize_llm_candidates()
     }

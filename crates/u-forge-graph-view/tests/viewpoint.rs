@@ -72,13 +72,9 @@ fn compare(graph: &KnowledgeGraph, view: &Viewpoint) -> Result<()> {
 fn same_name_siblings_and_unlink_match_subject_reads() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let graph = KnowledgeGraph::new(dir.path())?;
-    let schema = SchemaIngestion::load_schemas_from_directory(
-        Path::new(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../docs/drafts/sine-nomine/proposal/schemas"
-        )),
-        "imported_schemas",
-        "1",
+    let schema = SchemaIngestion::load_import_directory(
+        &Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../defaults/example_data/eel-gate/ontology"),
     )?;
     let token = CancellationToken::new();
     graph.activate_schemas(&graph.preview_imported_schemas(schema)?, &token)?;

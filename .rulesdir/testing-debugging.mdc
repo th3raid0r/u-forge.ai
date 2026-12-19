@@ -1,139 +1,65 @@
 ---
-description: Testing and debugging patterns
+description: Test selection, isolation and live provider guards
 ---
 
-# Testing and Debugging
+# Tests and fixtures
 
 ## Canonical suites
 
-See [BUILD.md](../BUILD.md#verification) for the local verification targets.
-Use the repository-owned embedded fixture as shipped; do not substitute a
-container or a previously running server.
+[BUILD.md](../BUILD.md#verification) defines `make test` (owned runtime) and
+`make test-ci` (graph-only). Don't replace the owned fixture with a container,
+external URL, local executable override or provisioning skip. The full suite
+prebuilds tests, exports the private connection in `require` mode and shuts
+down its process group. Linux CI still checks [owned shutdown](../crates/u-forge-core/tests/owned_shutdown.rs)
+with disposable children.
 
-- `make test` prebuilds the workspace tests,
-  starts one checksum-pinned embedded runtime, exports its private URL and
-  credentials in `require` mode, and requests owned shutdown (which unloads
-  models) with bounded process-group cleanup at exit. A developer's
-  `LEMONADE_URL`, `UFORGE_LEMOND_PATH`, or provisioning skip flag must not
-  replace this fixture. Tests share the app's XDG model/backend cache;
-  on ready backends the runner must prepare selected speech fixtures even
-  on a cold cache. Other optional tests may skip uncached models.
-- `make test-ci` disables provisioning, excludes the Lemonade test namespace
-  and specific cross-module live tests, forces `UFORGE_INTEGRATION_TESTS=skip`,
-  and removes external URLs and credentials from the workspace test process.
-  On Linux, `u-forge-core/tests/owned_shutdown.rs` still exercises the public
-  lifecycle with disposable child processes, not an installed runtime.
+The [Cargo runner](../scripts/test-lanes.sh) partitions exact libtest names
+**after** filtering. Cargo orders binaries. Within each, live tests and shared
+serving/tracing/port fixtures run in separate serial processes. Independent
+offline tests use `TEST_THREADS` (default `nproc`). Both offline lanes strip
+credentials. `TEST_THREADS=1` keeps the unsplit path. Direct Cargo bypasses
+the runner; serialize live tests with `--test-threads=1`.
 
-[The Cargo target runner](../scripts/test-lanes.sh) partitions libtest's
-filtered list by exact name. Cargo runs binaries in order. Within a binary,
-one serial process uses the owned connection, a second serial process isolates
-shared serving, tracing and port fixtures, and independent offline tests use
-`TEST_THREADS` workers (default: `nproc`). Both offline processes strip owned
-connection details. Use `TEST_THREADS=1` for the original unsplit serial path.
-Direct Cargo runs do not use this runner; use `--test-threads=1` for live
-tests. For example, to debug storage without contacting a live server:
+Use graph callers to suggest focused checks, not to exclude coverage. Verify
+Cargo targets and actual selected tests. Macros, shared fixtures, SQL,
+features, subprocesses and environment gates can hide consumers. Broaden on
+uncertainty. Keep merge gates intact. On pin or hardware-policy changes run
+relevant [private proofs](../BUILD.md#private-cpu-proofs); small fixtures don't
+establish throughput, signal quality or backend parity.
 
-```bash
-UFORGE_INTEGRATION_TESTS=skip UFORGE_SKIP_EMBEDDED_LEMONADE=1 \
-  cargo test -p u-forge-core graph::storage -- --nocapture
-```
+## Live test rules
 
-## Storage fixtures
+Use [`require_integration_url!`](../crates/u-forge-core/src/test_helpers.rs).
+Add each live case to the runner's `live` group and exclude it with
+`CI_LEMONADE_TEST_FILTERS` in [Makefile](../Makefile). A live call from a
+split offline lane must fail. For direct Cargo, `UFORGE_INTEGRATION_TESTS`:
 
-Give each storage test a fresh `KnowledgeGraph` in its own `TempDir`.
-`KnowledgeGraph::new(temp_dir.path())` creates `knowledge.db` in that directory.
-Bind the directory to a named variable (e.g. `_tmp`, not `_`) that outlives
-the graph, since the directory is deleted when the guard drops.
+- unset/empty: [resolve an external URL](environment-config.mdc#lemonade-connection-selection)
+  or skip with a diagnostic;
+- `require`: fail if resolution yields no URL;
+- `skip`: skip even with an available server;
+- explicit API base: health-check it or fail.
 
----
+Discovery and `require` **don't grant pull permission**. Pin shared live LLM
+tests to `Gemma-4-E4B-it-GGUF` for GPU/CPU or `gemma4-it-e4b-FLM` for NPU.
+Skip uncached weights instead of using production preferences. Keep [owned
+speech](../BUILD.md#owned-speech-tests) preparation filters synchronized with
+test names. Factory tests require the exact prepared model. Count only actual
+successful requests, not skips or empty-input rejection.
 
-## Mock providers
+## Offline fixtures
 
-Use deterministic in-memory providers to exercise the consumer. For example,
-`EchoFilename` lets the queue test match each concurrent response to its
-caller. Assert on dispatch, persistence or search results, not the mock's
-own implementation.
+- Keep a named `TempDir` alive longer than each `KnowledgeGraph`. Verify node
+  upsert preserves edges and chunks, delete cascades, inserted text is found
+  by keyword, and subgraphs respect BFS depth and deduplicate directed keys.
+- Use small deterministic providers shaped to the consumer. Assert dispatch,
+  persistence or results, not the mock. `EchoFilename` in [dispatch tests](../crates/u-forge-core/src/queue/dispatch.rs)
+  checks concurrent response correlation. Don't introduce a cyclic test crate.
+- Use [`make_silence_wav`](../crates/u-forge-core/src/ai/transcription.rs) to
+  test a successful transcription path, not transcript content: Whisper can
+  hallucinate on silence. For accuracy checks use real speech.
 
-Examples in `u-forge-core`:
-- [search/mod.rs](../crates/u-forge-core/src/search/mod.rs): embedding
-- [queue/dispatch.rs](../crates/u-forge-core/src/queue/dispatch.rs): embedding and transcription
-- [ingest/embedding.rs](../crates/u-forge-core/src/ingest/embedding.rs): embedding
-
-Each test module defines its own mock rather than sharing one — small on-purpose
-duplication, because different tests need slightly different vector shapes, and
-a shared mock in a test utility crate would drag `u-forge-core` into a cyclical
-test-only dependency.
-
-> **There is no FastEmbed / local fallback.** FastEmbed and ONNX Runtime have
-> been removed. Do not reference `FastEmbedProvider`, `try_new_local_default`,
-> or `FASTEMBED_CACHE_PATH` — they no longer exist.
-
----
-
-## Audio test helper: `make_silence_wav`
-
-Lives in `src/ai/transcription.rs` inside the `tests` module (`pub(crate)`).
-Builds a valid mono 16-bit 16 kHz PCM WAV entirely in memory — no binary
-fixtures. Copy the pattern when a test needs real audio bytes.
-
-Silence input produces hallucinated transcripts by design — whisper-family
-models hallucinate on silence. For tests that assert on content, use real
-speech audio. For smoke tests of the transcribe path, only check `result.is_ok()`.
-
----
-
-## Lemonade integration tests — skip guard
-
-Use `require_integration_url!()` from
-[u-forge-core's test helpers](../crates/u-forge-core/src/test_helpers.rs).
-Classify new live tests in the runner's `live` group and ensure the Makefile's
-`CI_LEMONADE_TEST_FILTERS` skips them. A live call from
-either split offline process fails instead of silently skipping coverage.
-For direct `cargo test`, `UFORGE_INTEGRATION_TESTS` controls the guard:
-
-- Unset or empty: [resolve an external URL](environment-config.mdc#lemonade-connection-selection),
-  or skip with a diagnostic if none is found.
-- `require`: the same resolution, but fail if it yields no URL. The
-  canonical suite sets this mode with its own `LEMONADE_URL`; hosted CI
-  does not use it.
-- `skip`: skip even when a server is available.
-- Explicit API base URL: health-check that URL or fail.
-
-If adding a live GPU/CPU LLM test to the shared suite, pin it to
-`Gemma-4-E4B-it-GGUF` and skip when it is not downloaded. Do not fall back to
-the production preference order: that can load a much larger model.
-Use `gemma4-it-e4b-FLM` for any live NPU LLM test. For speech, use the [owned fixtures](../BUILD.md#owned-speech-tests).
-Keep the runner's test-name filter in sync when adding or renaming live
-speech tests. Never use URL discovery or require mode as permission to pull.
-Factory tests use exact IDs; a disappeared prepared model fails.
-Only count successful requests, not unsupported skips or local empty-input
-rejection. Run `make test-flm-preparation` for deterministic coverage.
-
----
-
-## What each storage layer test must cover
-
-- `upsert_node` — updating must not wipe edges/chunks (`ON CONFLICT DO UPDATE`)
-- `delete_node` — verify `ON DELETE CASCADE` removes edges and chunks
-- `search_chunks_fts` — insert a chunk, then query by keyword
-- `query_subgraph` — verify BFS hop depth and edge deduplication
-
-FTS5 query syntax supported: phrase (`"foo bar"`), prefix (`foo*`), boolean
-(`foo AND bar`, `foo OR bar`, `foo NOT bar`), column filters.
-
----
-
-## Debugging
-
-See [environment and configuration](environment-config.mdc#module-specific-logging)
-for storage and runtime logging filters.
-
-| Symptom | Likely cause | Fix |
-|---|---|---|
-| `Lemonade Server not available` | The selected runtime or server is unavailable | See [connection selection](environment-config.mdc#lemonade-connection-selection) |
-| Transcription returns immediate error | Model not pulled or server can't open audio | Use `lemonade pull <transcription-model>`; verify audio bytes are non-empty |
-| Transcription test passes but text is noise | Silence input hallucinations are normal | Use real speech for content assertions; only check `result.is_ok()` for silence |
-| FTS5 search returns nothing | Chunk not yet added for the object | Call `add_text_chunk` before `search_chunks_fts` |
-| `database is locked` | Two processes sharing the same `knowledge.db` | Ensure only one writer at a time |
-| Import creates 0 edges | References are unresolved, ambiguous, or schema-invalid | Inspect the `.u-forge-import-diagnostics` sidecar; use a UUID or `object_type:name` to disambiguate |
-| Schema validation fails on known type | Schema not loaded before validation | Call `SchemaIngestion::load_schemas_from_directory` and `save_schema` first |
+For missing links inspect [import diagnostics](json-data-formats.mdc). For
+locking, check for concurrent writers. For missing hits check chunk publication
+before inference. See [log filters](environment-config.mdc#module-specific-logging)
+and [UI checks](../docs/ui-driver.md).

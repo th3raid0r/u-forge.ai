@@ -1,21 +1,5 @@
-//! Data ingestion module for u-forge.ai
-//!
-//! Imports the canonical JSONL export format produced by `convert_memorymesh`:
-//!
-//! ```json
-//! {"entitytype":"node","id":"<uuid>","nodetype":"faction",
-//!  "properties":{"name":"Galactic Empire","goals":["..."],...}}
-//! {"entitytype":"edge","from":"Mayor Salvor Hardin","to":"Terminus","edgeType":"located_in"}
-//! ```
-//!
-//! Field mapping:
-//! - `entitytype`   — discriminant tag ("node" | "edge")
-//! - `id`           — source UUID; may qualify edges in the same import
-//! - `nodetype`     — schema type name (e.g. "npc", "faction", "location")
-//! - `properties`   — typed JSON object; arrays stay arrays, strings stay strings
-//!
-//! Dedup: nodes are matched by `(nodetype, name)`. Each source UUID is mapped to
-//! the created or reused graph ID for the relationship phase.
+//! Desktop JSONL exchange. Match nodes by type and name; a source UUID is
+//! an alias for resolving edges in this import, not a persisted identity.
 
 use crate::KnowledgeGraph;
 use crate::queue::CancellationToken;

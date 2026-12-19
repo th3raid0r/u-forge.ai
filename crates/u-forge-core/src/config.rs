@@ -1,40 +1,8 @@
-//! Application configuration — devices, model limits, and other tunables.
+//! Desktop configuration and migration of per-user TOML profiles.
 //!
-//! The desktop application creates and loads one canonical per-user file at
-//! `$XDG_CONFIG_HOME/u-forge/u-forge.toml` (falling back to
-//! `$HOME/.config/u-forge/u-forge.toml`). Durable application data follows
-//! `XDG_DATA_HOME`; regenerable Lemonade state follows `XDG_CACHE_HOME`.
-//!
-//! # Example file
-//!
-//! ```toml
-//! [lemonade]
-//! max_loaded_models = 2
-//!
-//! [embedding]
-//! npu_weight = 100
-//! gpu_weight = 50
-//! cpu_weight = 10
-//!
-//! [embedding.standard]
-//! npu_enabled = true
-//! llamacpp_device = "cpu"
-//!
-//! [embedding.high_quality]
-//! llamacpp_device = "gpu"
-//!
-//! [models.load_params]
-//! "embed-gemma-300m-FLM" = { ctx_size = 2048 }
-//! "some-new-model-FLM"   = { ctx_size = 4096 }
-//! ```
-//!
-//! # Typical use-cases for disabling a device
-//!
-//! Lemonade Server cannot run the same llama.cpp embedding model on both GPU
-//! and CPU simultaneously. Each lane therefore selects one llama.cpp device.
-//!
-//! NPU embedding uses a separate FLM model (not llamacpp), so the NPU worker
-//! never conflicts with GPU/CPU llamacpp workers and can always remain enabled.
+//! [`AppConfig`] projects the active settings, not both backend profiles.
+//! Model and device permissions constrain selection; distinct devices can
+//! still compete for memory and require serialized execution.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -398,7 +366,7 @@ fn default_hq_lane() -> EmbeddingLaneConfig {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct EmbeddingDeviceConfig {
-    /// Whether to use the NPU embedding worker (FLM model, highest quality).
+    /// Legacy NPU flag inherited by Standard when neither lane is specified.
     #[serde(default = "default_true", skip_serializing)]
     pub npu_enabled: bool,
 
@@ -423,11 +391,7 @@ pub struct EmbeddingDeviceConfig {
     #[serde(default = "default_hq_lane")]
     pub high_quality: EmbeddingLaneConfig,
 
-    /// Enable the high-quality embedding lane.
-    ///
-    /// When `true`, downloaded configured HQ models are eligible and embeddings
-    /// are stored in the `chunks_vec_hq` index alongside the standard
-    /// 768-dim `chunks_vec` index.
+    /// Allow a separate high-quality index alongside Standard.
     #[serde(default)]
     pub high_quality_embedding: bool,
 
@@ -739,11 +703,7 @@ pub enum ReasoningControl {
     Reload,
 }
 
-/// Per-device LLM model and generation overrides.
-///
-/// Corresponds to `[chat.gpu]`, `[chat.npu]`, and `[chat.cpu]` in
-/// `u-forge.toml`.  All fields are optional; `None` falls back to the
-/// provider default baked into [`LemonadeChatProvider`].
+/// Optional model and generation overrides for a GPU, NPU or CPU chat slot.
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct ChatDeviceConfig {
@@ -976,9 +936,7 @@ pub struct ChatConfig {
     #[serde(default = "default_true")]
     pub rerank: bool,
 
-    /// RRF score multiplier for the high-quality 2560-dim semantic path.
-    ///
-    /// See [`HybridSearchConfig::hq_semantic_boost`] for full semantics.
+    /// Relative HQ rank weight. See [`crate::search::HybridSearchConfig::hq_semantic_boost`].
     #[serde(default = "ChatConfig::default_hq_semantic_boost")]
     pub hq_semantic_boost: f32,
 
@@ -1220,8 +1178,7 @@ pub struct UiConfig {
     /// chrome, spacing, and icons scale from this value while content text
     /// continues to use `font_size`.
     ///
-    /// Defaults to `22.0`, matching the comfortable Zed-scale workspace used
-    /// for the parity pass.
+    /// Omitted keys default to `22.0`; the packaged template selects `20.0`.
     #[serde(default = "UiConfig::default_interface_size")]
     pub interface_size: f32,
 

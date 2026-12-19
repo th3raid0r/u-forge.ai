@@ -1,6 +1,6 @@
-# Ordinary standard retrieval versus owned embedding attestation
+# Embedding identity and index repair
 
-For ordinary standard retrieval (#208), the interoperability boundary is
+For ordinary standard retrieval, the interoperability boundary is
 Lemonade's model contract, not a claim about the executing binary. Accept
 `embed-gemma:300m` via FLM and `ggml-org/embeddinggemma-300M-GGUF:Q8_0`
 via llama.cpp for the same literal input, 768-component cosine space. Keep
@@ -17,9 +17,27 @@ of checkpoint at the same width and the old owned CPU v2 profile whose input
 limits cannot be recovered. Never relabel existing vectors. HQ and the staged
 native pilot do not inherit the ordinary EmbedGemma equivalence rule.
 
-The [#208 live check](https://github.com/th3raid0r/u-forge.ai/issues/208)
-compares FLM, Vulkan and CPU on a disposable 24-pair corpus. This is evidence
-for the approved pair, not bitwise equivalence or a general transfer rule.
+## Publication boundary
+
+The first committed vector write binds a lane, never a query or probe.
+Every eligible persisted worker must have the same verified space: checkpoint
+and revision, preprocessing, pooling, normalization, effective execution
+profile and width. Drop unknown workers; don't elect a winner among conflicting
+known spaces. Unknown identities can still serve ad-hoc inference.
+
+Recheck width, space and generation inside the read or write transaction.
+Replacement rotates generation even when the model is unchanged. HQ also
+depends on standard generation. A sweep needs complete standard coverage;
+a per-node HQ write needs standard rows for its chunks. Filter HQ hits by
+standard coverage before limiting results; retry with a rowid prefilter if
+ineligible rows crowd out valid hits.
+
+Stage inference outside SQLite. Before swapping a lane recheck inputs,
+generation, dependencies and cancellation under the writer reservation.
+A rechunk replaces derived chunks, FTS and vectors together; check both
+lanes **before** delete triggers run. Don't discard protected HQ rows if
+the job cannot replace them. Ordinary graph edits still invalidate stale
+vectors. See [storage checks](../crates/u-forge-core/src/graph/vector_space.rs).
 
 ## High-quality Qwen embeddings
 
@@ -69,34 +87,10 @@ The persisted vector lane verifies two different things:
   and single GGUF. These prove the tokenizer, checkpoint and execution profile.
   Hashes of child binaries are not evidence for router preprocessing.
 
-## Approved router artifacts
-
-Both are from the upstream Ubuntu x64 embeddable tarball and implement
-`lemond:openai-embedding-forward:v1`.
-
-| Release (upstream source) | Archive SHA-256 | SHA-256 of extracted `lemond` |
-| --- | --- | --- |
-| [2026.50.5](https://github.com/lemonade-sdk/lemonade/tree/f8298d989b6b1141e9a23f766cccb8d3af29d90c) | `eea91c704f1aa83e88f1497a95f3cb4c394d480e1f67fa6dec436a3f3a499a7b` | `f54905410ea09ecb778fe4e10ddfd390a2cedc225fd53e771966722b9950dada` |
-| [2026.50.10](https://github.com/lemonade-sdk/lemonade/tree/25e9884683b17591bf9c3c55cecde5b3dab16adc) | `56deab304c058da23d435bb090baa3ea5af731d76d72b9e68b3798479e357909` | `beffef2e73acffdf08afc3cf502da0fa07bb4e2890e6953260226954af28c03e` |
-
-In both revisions, `src/cpp/server/routes/openai/text/embeddings.cpp`
-validates the OpenAI fields, hands the JSON body to `Router::embeddings`,
-and serializes the returned response. `src/cpp/server/router.cpp` selects
-the backend and passes the same request to its embedding adapter.
-`src/cpp/server/backends/llamacpp/llamacpp_server.cpp` forwards it to
-`/v1/embeddings` using `WrappedServer::forward_request`
-(`src/cpp/server/wrapped_server.cpp`). The router does not tokenize, change
-string-array entries, pool or normalize successful float vectors; JSON
-serialization need not preserve the wire bytes. Changing between approved
-routers does not by itself alter the space. A changed child binary/argument
-profile still needs its own compatibility evidence. Runtime or lane metadata
-that predates router attestation is not proof of this contract.
-
-When changing the pin, verify the archive and extracted executable hashes,
-review the exact source's routing and output paths, and run the owned
-`lemonade::embedding_identity::tests` with only the private EmbeddingGemma
-model and CPU backend fixture. The live test indexes a provider batch,
-reopens the graph and checks retrieval after a backend restart, then
-rejects a changed profile. The override fixture changes a real executable's bytes
-without changing its reported version and requires attestation to fail.
-Never add a version-only fallback.
+[Approved router hashes](../crates/u-forge-core/src/lemonade/embedding_identity.rs)
+bind `lemond:openai-embedding-forward:v1`: literal inputs pass through without
+retokenization, pooling or normalization by the router. JSON bytes needn't be
+identical. Changing approved routers alone doesn't change this space. On a
+[pin change](../BUILD.md#lemonade-pin-review), verify archive and extracted
+executable digests, review request and result forwarding and rerun the owned
+embedding proof. Never accept a version-only fallback.

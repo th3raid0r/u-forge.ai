@@ -11,113 +11,42 @@ local and Kit asset source. Linux enables both Wayland
 and X11 and renders through `gpui_renderer_wgpu`. Opening a window returns a
 task; dropping it before completion cancels the request.
 
----
+## Frame and panel ownership
 
-## Render phases — the critical invariant
+Size in `request_layout`, prepare in `prepaint`, draw in `paint`. Never
+notify or request redraw in paint, including canvas closures. Passive timing
+and bounds updates are fine. Correcting guessed heights from paint forces
+another pass.
 
-GPUI processes each frame in three sequential phases: `request_layout` → `prepaint` → `paint`.
+Follow [the docks](../crates/u-forge/src/app_view/render.rs): keep heavy
+panels mounted with `.cached(StyleRefinement::default().size_full())` on
+the entity or `AnyView`. Give the absolute inner view stable bounds. Clip
+the relative outer container to zero when closed and mark it `.invisible()`
+also when obscured by zoom. Clipping alone leaves tab stops; `.hidden()` or
+conditional mounting loses layout or cache state. Bounds, mask, text style,
+opacity, dirtiness and `window.refresh()` can invalidate reuse. Notify the
+changed entity, not unrelated panels. Reserve refresh for full redraw.
 
-**Do not call `cx.notify()` or trigger a redraw from `paint`**, including a
-`canvas` paint closure. That invalidates the frame you just finished.
-Size-affecting work belongs in `request_layout`. Passive bookkeeping such as
-recording frame timings or the last painted bounds is fine if it does not
-invalidate the view.
+For scrolling, clip the body, set `min_h_0()` on shrinking flex children and
+keep the fixed shell separate from the growing `overflow_y_scroll()` child.
+When `cx.listener()` isn't available, capture a weak entity before building
+drag or click callbacks and update through its handle.
 
-This was the root cause of the reverted paint-time shape-cache: moving text shaping into `paint` with a cross-frame `WrappedLine` cache caused measured height to differ from the pre-paint guess, triggering `cx.notify()` and a double-pass on every frame. A paint-phase cache cannot beat a layout-phase non-cache unless it avoids the notify cascade.
+## Async operations
 
----
+For search, chat, imports and indexing keep the task **and** parent token.
+Supersede replaced work; cancel on Stop or close. Follow [child cancellation
+and typed errors](rust-patterns.mdc#providers-and-async-work). Check epochs
+to reject late presentation, not to infer released hardware. Keep non-inference
+prompt handles too; drop replaced tasks so stale portal results can't win.
 
-## `AnyView::cached()` — view-level caching
+## Canvas coordinates
 
-Wrap heavy sub-views that re-lay-out on every root-view notify with:
-
-```rust
-AnyView::from(entity).cached(StyleRefinement::default().size_full())
-```
-
-GPUI 0.3.0 checks bounds, content mask, text style and opacity during prepaint. With a matching cache key, a clean view and no window refresh, GPUI can reuse prepaint and paint without rendering or laying out the subtree again.
-
-`cx.notify()` **only marks the calling entity** — children are not transitively dirtied. So dragging a sidebar handle notifies `AppView` only; `ChatPanel` is not in `dirty_views` and its `.cached()` hits. Streaming a token notifies one `ChatMessageView`; other panels stay clean.
-
-`window.refresh()` bypasses `.cached()` entirely and forces everything to re-render. Do not call it unless you mean it.
-
-**Required invariant:** the cache-key (bounds) must be stable for the frames you want to be free. If the outer container changes width (e.g. `w(0.)` ↔ `w(400.)` on toggle), bounds change and the cache misses — paying full cold-mount cost on every toggle.
-
-`.cached()` is available on both `Entity<V>` and `AnyView`.
-
----
-
-## Always-mounted panel pattern
-
-The companion to `.cached()`. Do NOT use `if panel_open { body.child(panel) }` — removing an element from the tree for a frame GC's its element_state including the `.cached()` key, so the next mount is cold.
-
-Keep the panel in the tree. Clip the **outer** container and set it
-`.invisible()` when closed or obscured by zoom. A zero-sized clip alone
-still paints tab stops. Do not use `.hidden()` (display: none).
-
-```rust
-// Outer: variable width, overflow_hidden, relative (anchor for absolute child).
-div()
-    .relative().flex_none()
-    .w(px(if open { width } else { 0.0 }))
-    .when(!open, |dock| dock.invisible())
-    .h_full()
-    .overflow_hidden()
-    .child(
-        // Inner: fixed width always, absolute-positioned so it escapes the
-        // outer's layout constraint. Clipped to 0px by overflow_hidden when closed.
-        div()
-            .absolute().top_0().left_0()
-            .w(px(width)).h_full().overflow_hidden()
-            .child(
-                AnyView::from(panel.clone())
-                    .cached(StyleRefinement::default().size_full()),
-            ),
-    )
-```
-
-The inner absolute-positioned div gives the cached view stable bounds; the outer width controls visibility via clipping. Toggle is a cache-hit. Resize still invalidates (correct — user sees the resize).
-
-The dock panels use this pattern in `app_view/render.rs`; keep the same boundary
-for every heavy-to-layout dock view.
-
----
-
-## Async ownership and inference cancellation
-
-GPUI `Task<()>` ownership prevents stale UI writes, but task drop alone is not
-enough for queued or active inference. Search, chat, imports, and embedding
-plans retain both the GPUI task and one parent
-`u_forge_core::queue::CancellationToken`.
-
-- Replacing an operation calls `supersede()` on the old token.
-- User Stop/close calls `cancel()`.
-- Every child queue/search/ingest call receives the same token.
-- Completion remains observed after cancellation so runtime and GPU leases are
-  known to be released; epoch/generation checks only reject late presentation.
-- `Cancelled`, `Superseded`, timeout classes, provider failure, and worker loss
-  remain distinct at the UI boundary.
-
-Path-picker browse and other non-inference prompts still store their GPUI task
-handle. Replacing a prompt drops the old task so a stale portal response cannot
-overwrite newer modal state.
-
----
-
-## Canvas coordinate system
-
-`window.paint_*` calls take _window_ coordinates. `graph_canvas::scene::prepare_scene()` produces _canvas-local_ coordinates (origin at the canvas element's top-left).
-
-When the canvas doesn't fill the full window (it sits below a menu bar and editor pane), all paint positions must be offset by `bounds.origin`. `GraphCanvas` stores `canvas_bounds: Rc<Cell<Bounds<Pixels>>>` — written once per paint closure via `.set(bounds)`, read in mouse handlers via `.get()`. No lock; `Rc` is safe because GPUI runs on a single thread. Mouse handlers subtract `bounds.origin` before `screen_to_world`.
-
-`overflow_hidden()` on `div#graph-root` installs a GPUI `content_mask` that clips all descendant paint ops to the pane's layout bounds. Without it, nodes near the viewport edge paint into adjacent panes.
-
-```
-World-to-screen (canvas-local): screen = (world_pos - pan) * zoom + canvas_size * 0.5
-Window-space: window_pos = screen + bounds.origin
-```
-
----
+`prepare_scene` returns canvas-local positions:
+`(world - pan) * zoom + canvas_size * 0.5`. Record the last painted bounds in
+`canvas_bounds`. Add `bounds.origin` for window paint, subtract it before
+`screen_to_world`. Keep `overflow_hidden()` on the graph root so the content
+mask clips nodes to the pane.
 
 ## Component controls
 
@@ -224,94 +153,21 @@ paint. The list owns scrolling. Keep this separate until a read-only
 replacement preserves streaming selection, message-local copy, wrapping
 and idle behavior without a blinking caret.
 
----
+## Profiling and message actions
 
-## GPUI layout constraints
+Use Ctrl+Shift+P before optimizing. Read `frame:<ms>` and its 60-frame average.
+Keep the post-layout timing canvas gated by `perf_enabled` and passive. Render
+spans show frequency, not shaping cost. Profile [cold rows](#cold-chat-scroll-check)
+and returns separately with `samply`. Collapse Thinking and paginate large
+text; avoid multi-kilobyte div strings on transient rows. Stream to the target
+message, not every visible sibling.
 
-Required for scroll areas to work correctly inside a flex layout:
+Build actions in the [parent list item](../crates/u-forge/src/chat_panel/render.rs),
+not the message view. Update through a weak panel handle; don't create
+per-message subscriptions. Capture the message entity, **not** its copy text.
+Selection can change without notifying the parent. Read it at click time.
 
-- **`overflow_hidden()` on the body container** — without this, flex children that render more content than their computed size grow the parent rather than clip.
-- **`min_h_0()` on flex children with scrollable content** — flex items default to `min-height: auto`, preventing them from shrinking below content height. `min_h_0()` overrides this so the item can shrink to its flex-allocated size and let the inner `overflow_y_scroll()` div take over.
-- **Separate shell div from scroll area div** — outer div (`flex_col`, `flex_none` width, `min_h_0()`) provides the fixed size; inner div (`overflow_y_scroll()`, `flex_grow(1.)`) holds scrollable content. Combining them on one div causes layout issues.
-- **`WeakEntity<T>` for drag callbacks** — `on_drag_move` and `on_click` closures receive `&mut App` (no `Context<V>`). Capture `cx.weak_entity()` before building the element tree, then call `handle.update(cx, |view, cx| { … })` inside the closure. Use this pattern when `cx.listener()` isn't available.
-
----
-
-## Frame-cost profiling
-
-Enable the `AppView` perf overlay (`Ctrl+Shift+P`) before changing a suspected
-hot path. Use `frame:<ms>` and its 60-frame average, not the frequency of
-`render()` calls. The 1×1 timing canvas near the end of
-[app_view/render.rs](../crates/u-forge/src/app_view/render.rs) samples after
-layout, so it includes tree construction and layout work that a `render()`
-span misses. Keep timing gated on `perf_enabled`; sampling must not schedule
-another frame.
-
----
-
-## Text rendering performance — the ShapePlan root cause
-
-**Background — what `tracing` spans reveal and don't reveal:**
-
-`ChatMessageView::render` is instrumented with a `trace_span!("chat_message::render", role, text_len, collapsed)` and `chat_panel::list_item` wraps the list render closure. These spans measure element-tree *construction* only — a few microseconds. GPUI's actual text-shaping cost happens later in `prepaint`, which runs after `render()` returns. The 500 ms scroll hitch will not appear inside these spans; it appears as *wall-clock silence* between successive span events. Enable with `RUST_LOG=u_forge=trace`.
-
-**How the hitch was diagnosed:**
-
-1. `tracing` spans confirmed `render()` is fast (~10 µs); the 550 ms gap between consecutive `list_item` close events pointed squarely at GPUI's post-render pipeline.
-2. `samply record cargo run -p u-forge` + `RUST_LOG=off` during a scroll-in of a large message produced a flamegraph: **89 % of samples in `gpui::text_system::shape_text`**, **77 % in `rustybuzz::hb::ot_map::hb_ot_map_builder_t::compile` → `find_language_feature`**.
-3. Root cause: `cosmic-text 0.14.2` calls `rustybuzz::ShapePlan::new(...)` for every word on every cold-cache text shape. Creating a `ShapePlan` parses the font's OpenType layout tables — several ms per call. GPUI CE evicted off-screen layouts, so all lines re-shaped simultaneously on scroll-back.
-
-The [upstream caches](../ARCHITECTURE.md#linux-text-shaping) now cover this
-case. Measure [first reveal and scroll-back](#cold-chat-scroll-check)
-separately: the latter may reuse layouts held for hit testing.
-
-**Rules that follow from this:**
-
-- `render()` spans are useful for measuring re-render *frequency* (catching unnecessary `cx.notify()` calls), not shaping cost. Use `samply` for the latter.
-- **Never hand a multi-kilobyte `SharedString` to a div child unless the message is likely to stay in view.** The collapse-by-default on `Thinking` blocks exists partly for this reason — a collapsed block renders only a header line, so only that line shapes on scroll-in instead of hundreds.
-- Text-heavy views (log viewers, diffs, long node descriptions) default to
-  collapsed or paginated presentation so cold-shape cost per scroll-in stays
-  bounded. The ShapePlan cache amortises per-word plan cost but not first-time
-  per-line layout.
-- **Do not mix large text rendering with `cx.notify()` hot paths.** Streaming tokens call `notify()` on the target `ChatMessageView` only; all sibling messages are not dirtied. If you restructure the streaming path so that a parent entity notifies, all visible chat messages will re-shape every token — catastrophic at 50 tok/s.
-
----
-
-## Render-site action bar pattern (no per-message subscriptions)
-
-When a list container needs action buttons (retry, delete, copy) on its child entities, render those buttons **in the list item builder of the parent**, not inside the child entity's `render` method.
-
-- Child emits events + parent subscribes per child → N subscriptions, `Vec<gpui::Subscription>` lifetime management, stale callbacks on truncation/delete.
-- Parent reads child state at render time and calls child methods directly via entity update → zero subscriptions, always consistent with current list state.
-
-Applied to `ChatPanel`: the action bar (⟳ retry, × delete, ⎘ copy) is built in the list item closure in `chat_panel/render.rs`, not inside `ChatMessageView::render`. The closure captures a `WeakEntity<ChatPanel>` and calls `retry_message`, `delete_message_at`, etc. via `handle.update(cx, ...)`.
-
-**Rule:** Per-message actions follow this render-site pattern. Do not
-reintroduce a `msg_subscriptions: Vec<gpui::Subscription>` vector.
-
----
-
-## Stale-capture bug in click handlers
-
-If a click handler captures a **computed value** at render time from a nested entity (e.g. `msg.read(cx).copy_text_for_context(cx)`), and that value depends on state inside the nested entity that does NOT notify the parent — the captured value will be stale by click time.
-
-**Symptom:** Right-click copy returns old text even though the selection changed.
-
-**Fix:** Capture the `Entity<T>` itself (clone it into the closure), then call the accessor **at click time** inside the handler:
-
-```rust
-let msg = msg.clone();
-on_click(move |_, window, cx| {
-    let text = msg.read(cx).copy_text_for_context(cx);
-    window.write_to_clipboard(ClipboardItem::new_string(text));
-})
-```
-
-This applies to any closure that reads from a child entity whose notifications do not propagate to the parent. In the chat panel, `MessageBody` selection changes notify only `MessageBody` — not `ChatPanel` — so any render-time capture of selection-dependent state from `ChatMessageView` will be stale.
-
----
-
-## Modal overlay — centered blocking dialog
+## Blocking dialogs
 
 For confirmations use Component Root and `WindowExt::open_dialog`. Root owns
 the backdrop, scrolling, Tab trap and Escape. `ConfirmationModal` bridges
@@ -389,8 +245,7 @@ supports the capability, placement and focus contract covered by its tests:
 - left/right control placement comes from persisted `[ui]` configuration and
   uses interface-scale geometry.
 
-GNOME Wayland and a server-decorated Linux session are the validated Linux
-configurations. GNOME X11 is outside the supported configuration set.
+See [platform support](../COMPAT.md) and [native capture](../docs/ui-driver.md#check-wayland-window-decorations).
 
 ---
 

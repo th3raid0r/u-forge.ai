@@ -7,15 +7,15 @@ use u_forge_core::{
     SchemaIngestion, queue::CancellationToken,
 };
 
-pub fn proposal() -> Result<u_forge_core::SchemaDefinition> {
+pub fn starter_schema() -> Result<u_forge_core::SchemaDefinition> {
     SchemaIngestion::load_import_directory(Path::new(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../docs/drafts/sine-nomine/proposal/package"
+        "/../../defaults/example_data/eel-gate/ontology"
     )))
 }
 
 pub fn seed(graph: &KnowledgeGraph) -> Result<[ObjectId; 5]> {
-    let schema = proposal()?;
+    let schema = starter_schema()?;
     graph.activate_schemas(
         &graph.preview_imported_schemas(schema)?,
         &CancellationToken::new(),

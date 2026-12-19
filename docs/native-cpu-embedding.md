@@ -1,8 +1,55 @@
-# Native CPU standard embedding pilot
+# Isolated CPU pilot
 
-The existing [native CPU chat opt-in](manual-routing-policy.md) is chat-only
-unless the profile also requests the exact standard model. Add to the existing
-XDG `u-forge.toml` tables (do not duplicate a table):
+On x86-64 Linux, this opt-in replaces [ordinary routing](manual-routing-policy.md)
+**before discovery**. It exposes direct chat and optionally one standard
+embedding lane. No model switching, thinking, ordinary Rig, HQ, reranking,
+speech, management or fallback to another server. Graph and keyword search
+remain available. The [cached tests](../BUILD.md#private-cpu-proofs) don't
+enable this path.
+
+Close the app. In the [XDG profile](../.rulesdir/environment-config.mdc), add
+the first key **before** any table. Edit existing sections, don't duplicate
+them. This fragment shows flat settings; in a paired profile edit the active
+backend's corresponding sections.
+
+```toml
+manual_routing_preference = "performance" # or "power_saver"
+
+[chat]
+preferred_device = "cpu"
+reasoning_control = "request"
+
+[chat.cpu]
+model = "Gemma-4-E4B-it-GGUF"
+```
+
+Unset `LEMONADE_URL`. Both modes require this exact pin and device: context
+2048, ubatch 128, `--threads 4 --parallel 1`, no custom batch size. Conflicting
+options or missing evidence leave the pilot unavailable. To return to ordinary
+routing, remove the top-level key with the app stopped and restart.
+
+Supply read-only inputs under
+`${XDG_CACHE_HOME:-$HOME/.cache}/u-forge/cpu-routing-inputs/`:
+
+- `lemond`, `resources/defaults.json` and `resources/backend_versions.json`
+  from the unmodified Lemonade 2026.50.10 Ubuntu x64 embeddable release.
+- Extracted llama.cpp b12973 Ubuntu x64 CPU release under `cpu/`.
+- `gemma-4-E4B-it-Q4_K_M.gguf` from `unsloth/gemma-4-E4B-it-GGUF`,
+  revision `bfc15c382204943c3a8fff0c750b94ae2364d7a3`.
+
+The launcher verifies private copies, constructs its own offline registry
+and checks listener ownership before credentialed traffic. The [router and
+child proofs](embedding-attestation.md#owned-lemonade-embedding-attestation)
+are distinct. Never treat a PID, port, health reply or mutable cache alone
+as authority. Don't expose the connection or a general queue.
+
+## Optional standard lane
+
+In the active profile's `models.load_params` entry for
+`ggml-org/embeddinggemma-300M-GGUF`, **remove the shipped `batch_size = 2048`**.
+The [pilot](../crates/u-forge-core/src/lemonade/cpu_chat/standard.rs) rejects
+any explicit batch size or `llamacpp_args`. Keep `ctx_size` and `ubatch_size`
+at 2048 or omit them. Then edit the corresponding embedding sections:
 
 ```toml
 [embedding]
@@ -36,7 +83,7 @@ residency setting.
 
 A populated lane without recognizable provenance or with a different known
 model/checkpoint is rejected before embedding activation. After admission,
-attest the executing backend, compare the full #110 space before probing, and
+attest the executing backend, compare the full embedding space before probing, and
 validate the dimension probe before exposing the lane. An empty lane binds at
 its first successful publication, not at startup. Recheck the space at query
 and publication time; a distinct model, checkpoint, effective profile or
@@ -57,22 +104,26 @@ profile. Under same-session contention, it skips semantic work rather than
 waiting behind bulk or interrupting chat; Best Match can still use FTS even
 with a saved semantic-only weight. Rig is not allowed to borrow the slot.
 
-The #146 transport's server-exclusive claim is the physical boundary. The
-#152 first-send policy slot is also shared: it admits a fixed, attested
-companion without turning chat preference into an embedding model selector.
-Mode requests revoke prepared sends and stop new batches; an active bounded
-sequence (including fallback) retains its physical claim to trusted terminal
-or fence. A mode cannot persist between batches of an atomic sweep or during
-its publication. If a request interrupts that sweep before its tail starts,
-the partial results are discarded. Logical cancellation can end the wait
-before wire drain, but cannot write stale vectors, release the physical claim
-or advance the mode. Retirement detaches the joint gate, joins active native
-transport lifetime, and releases only the fenced attempt whose exact owned
-tree was proven gone. The private snapshot is removed after that proof and
-the last artifact reader, even if an old queue or its executor remains alive.
-If retirement cannot be confirmed, keep the snapshot as evidence. There is
-no retry to an unmanaged queue or server.
+## Mode changes and recovery
 
-The [combined cached proof](../BUILD.md#desktop-cpu-embedding-pilot-proof) is
-functional evidence for this cohort only, not a claim of calibrated overlap,
-throughput, energy, or readiness for broader cutover.
+Settings shows requested and effective modes after activation. A new request
+revokes unsent work and stops new batches. Coalesce changes to the latest
+request. Wait for trusted drain and atomic publication or abandonment of the
+entire sweep before persisting. Revalidate the router before rename. If
+evidence is lost after rename, report the mode as saved for restart, not
+effective now.
+
+Retire only the fenced attempt whose exact owned serving tree is proven gone.
+Join transport lifetime and keep the private snapshot until the last artifact
+reader exits. Preserve it if retirement is uncertain. Neither logical
+cancellation nor an old queue's lifetime proves physical settlement.
+
+## Test-only tool path
+
+The staged desktop entry isn't a UI action. It exercises one read-only
+`search_hybrid` call and a framed answer on the same owner. Rig runs the
+logical loop; the native driver requires an ordered tool-call terminal,
+`[DONE]` and complete HTTP framing before lending the retained reservation.
+Validate tool identity, arguments and correlation before dispatch. Recheck
+the chat profile before resuming. The live proof qualifies keyword retrieval
+only. Don't infer semantic borrowing, broader desktop support or safe overlap.

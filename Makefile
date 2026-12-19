@@ -95,7 +95,7 @@ help:
 	@printf '%s\n' '  make test-backend-settings  Run offline GPUI, startup and provisioning fixtures'
 	@printf '%s\n' '  make check-lemonade-routes       Check the owned runtime pin (see BUILD.md)'
 	@printf '%s\n' '  make test-route-contract         Test pin comparison offline'
-	@printf '%s\n' '  make graph-checkpoint            ACTION=backup|restore|restore-original SOURCE_DIR=... DEST_DIR=... (see BUILD.md)'
+	@printf '%s\n' '  make graph-checkpoint            ACTION=backup|restore|restore-original SOURCE_DIR=... DEST_DIR=... (see docs/graph-checkpoint.md)'
 	@printf '%s\n' '  make test-handoff                Verify offline world handoff and MCP'
 	@printf '%s\n' '  make test-graph-checkpoint       Drill offline recovery in disposable directories'
 	@printf '%s\n' '  make fmt        Format the workspace'
@@ -104,7 +104,7 @@ help:
 	@printf '%s\n' '  Add V=1 to show full command output'
 	@printf '%s\n' '  make startup-profile-fresh       Profile isolated first launch'
 	@printf '%s\n' '  make startup-profile-configured  Profile configured metadata readiness'
-	@printf '%s\n' '  make inference-fabric            Run live inference baseline (see BUILD.md)'
+	@printf '%s\n' '  make inference-fabric            Run live inference baseline (see docs/inference-fabric.md)'
 	@printf '%s\n' '  make inference-fabric-test       Test baseline measurement logic offline'
 	@printf '%s\n' '  make test-owned-embedding        Run private cached CPU embedding proof (see BUILD.md)'
 	@printf '%s\n' '  make test-desktop-cpu-search     Run the private staged desktop Rig search proof'
@@ -165,7 +165,6 @@ clean:
 check:
 	$(call run_silent,u-forge-core check,$(CARGO) check -p u-forge-core)
 	$(call run_silent,u-forge-core benchmark check,$(CARGO) check -p u-forge-core --benches --example inference_fabric)
-	$(call run_silent,convert_memorymesh example check,$(CARGO) check -p u-forge-core --example convert_memorymesh)
 	$(call run_silent,u-forge-graph-view benchmark check,$(CARGO) check -p u-forge-graph-view --benches)
 	$(call run_silent,workspace clippy check,$(CARGO) clippy $(CARGO_CLIPPY_FLAGS))
 
@@ -249,7 +248,7 @@ clippy:
 
 # Keep JSONL on stdout and build/runtime diagnostics on stderr.
 inference-fabric:
-	@test -n "$$UFORGE_LEMOND_PATH" -a -n "$$XDG_CACHE_HOME" -a -n "$$XDG_DATA_HOME" || { printf '%s\n' 'Set UFORGE_LEMOND_PATH and isolated XDG_CACHE_HOME/XDG_DATA_HOME (see BUILD.md)' >&2; exit 2; }
+	@test -n "$$UFORGE_LEMOND_PATH" -a -n "$$XDG_CACHE_HOME" -a -n "$$XDG_DATA_HOME" || { printf '%s\n' 'Set UFORGE_LEMOND_PATH and isolated XDG_CACHE_HOME/XDG_DATA_HOME (see docs/inference-fabric.md)' >&2; exit 2; }
 	@$(CARGO) run --locked --quiet --release -p u-forge-core --example inference_fabric -- "$(FABRIC_CONFIG)"
 
 inference-fabric-test:

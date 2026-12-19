@@ -1,70 +1,15 @@
-//! Node-centric hybrid search pipeline combining FTS5 keyword search,
-//! sqlite-vec ANN semantic search, and optional cross-encoder reranking.
+//! Rank nodes from FTS5, standard semantic and optional HQ chunk matches.
 //!
-//! # Overview
+//! [`search_hybrid_response`] reports each stage separately. Only FTS5 sees
+//! the sanitized query. A missing or failed stage doesn't change the weights
+//! or enable a disabled path: pure semantic search can return no results.
 //!
-//! [`search_hybrid`] is the main entry point. It uses chunk-level search
-//! signals to identify the most relevant knowledge graph **nodes**, then
-//! returns each winning node with full UI context plus a compact set of matched
-//! chunks for LLM retrieval context.
-//!
-//! This design provides complete node context for downstream consumers:
-//!
-//! - **LLM context assembly** — a querying LLM receives whole nodes rather
-//!   than isolated snippets, enabling richer reasoning across all information
-//!   stored about an entity.
-//! - **UI search** — results map directly to knowledge graph nodes, supporting
-//!   "find the node" workflows rather than "find the snippet" workflows.
-//!
-//! # Search Primitives
-//!
-//! Chunk-level candidate retrieval uses three primitives:
-//!
-//! - **FTS5** — SQLite full-text search (`search_chunks_fts`). Fast,
-//!   keyword/phrase matching. Returns results ordered by implicit relevance rank.
-//! - **Semantic ANN** — sqlite-vec cosine nearest-neighbour search
-//!   (`search_chunks_semantic`). Finds conceptually similar chunks even when
-//!   keywords don't overlap. Requires an embedding worker in the queue.
-//! - **Reranking** — cross-encoder rescoring (`InferenceQueue::rerank`).
-//!   Expensive but highly precise. Applied at the node level using
-//!   concatenated chunk content.
-//!
-//! # Algorithm
-//!
-//! 1. Retrieve chunk-level candidates via FTS5 and/or semantic ANN.
-//! 2. Score each chunk using Reciprocal Rank Fusion (RRF).
-//! 3. Aggregate chunk scores per parent node — nodes with more matching
-//!    chunks, or chunks found by both search paths, naturally rank higher.
-//! 4. Select the top-N nodes (default 3).
-//! 5. For each winning node, load metadata, all text chunks for UI display, all
-//!    edges, connected node summaries, and the matched chunks that contributed
-//!    retrieval evidence.
-//! 6. Optionally rerank the winning nodes using metadata, edge summaries, and
-//!    matched chunks rather than every chunk attached to the node.
-//!
-//! # Merge Strategy: Reciprocal Rank Fusion (RRF)
-//!
-//! RRF merges the two ranked chunk lists before node aggregation.
-//! Unlike raw score normalisation, RRF works with rank positions only, which
-//! matters here because FTS5 does not expose numeric relevance scores.
-//!
-//! ```text
-//! chunk_score(doc) = (1 - alpha) / (k + fts_rank)     -- FTS5 contribution
-//!                  +      alpha  / (k + semantic_rank)  -- semantic contribution
-//! node_score(node) = SUM(chunk_score) for all chunks belonging to node
-//! ```
-//!
-//! where `k = 60` is the standard RRF constant (Cormack & Clarke, SIGIR 2009)
-//! and `alpha ∈ [0, 1]` controls the FTS / semantic balance.
-//!
-//! # Graceful Degradation
-//!
-//! - No embedding worker registered → FTS-only mode (alpha effectively `0.0`).
-//! - Embedding fails at runtime → falls back to FTS-only with a warning.
-//! - No reranking worker registered (or `config.rerank = false`) → return
-//!   RRF-scored results directly.
-//! - Reranker fails at runtime → falls back to RRF-scored results with a warning.
-//! - Neither search path returns results → returns an empty `Vec` (not an error).
+//! Reciprocal rank fusion (Cormack, Clarke & Buettcher, SIGIR 2009) adds
+//! `weight / (60 + zero_based_rank)` per matching lane to each chunk. Weights
+//! are `1 - alpha` for FTS5, `alpha` for Standard and `alpha * hq_semantic_boost`
+//! for HQ. Sum the chunk scores per node and hydrate the top nodes. An optional
+//! reranker scores those nodes using metadata, edge evidence and matched text.
+//! Keep fused scores if reranking is unavailable or returns invalid results.
 
 mod pipeline;
 #[cfg(target_os = "linux")]
@@ -93,7 +38,7 @@ pub struct HybridSearchConfig {
     ///
     /// - `0.0` → pure FTS (semantic stage skipped entirely)
     /// - `1.0` → pure semantic (FTS stage skipped entirely)
-    /// - `0.5` → equal blend (recommended starting point)
+    /// - `0.5` → equal FTS and Standard weights before any HQ contribution
     ///
     /// Values outside `[0.0, 1.0]` are clamped at call time.
     pub alpha: f32,
@@ -107,31 +52,14 @@ pub struct HybridSearchConfig {
     /// Number of ANN semantic chunk candidates to retrieve before merging.
     pub semantic_limit: usize,
 
-    /// Whether to apply cross-encoder reranking to the top nodes.
-    ///
-    /// When enabled, the concatenated chunk content of each winning node is
-    /// scored against the query by the cross-encoder.  Silently ignored
-    /// (treated as `false`) when the [`InferenceQueue`] has no
-    /// reranking-capable worker registered.
+    /// Request cross-encoder reranking after node aggregation.
     pub rerank: bool,
 
-    /// Maximum number of **nodes** to return.
-    ///
-    /// Applied after node-level aggregation and again after reranking.
-    /// Default is 3 — enough to provide rich context to an LLM without
-    /// overwhelming the context window.
+    /// Maximum nodes to hydrate before reranking (default 3).
     pub limit: usize,
 
-    /// Multiplier applied to HQ (2560-dim) semantic RRF contributions.
-    ///
-    /// The HQ embedding model captures substantially more semantic nuance
-    /// than the standard 768-dim path.  Boosting its RRF weight prevents
-    /// the lower-precision standard semantic results from diluting the
-    /// high-quality signal.
-    ///
-    /// Default is `3.0` — HQ contributions count three times as much as
-    /// standard semantic contributions at the same rank position.
-    /// Set to `1.0` to treat both paths equally.
+    /// HQ weight relative to Standard at the same rank. Defaults to 3.0;
+    /// set to 1.0 for equal contributions.
     pub hq_semantic_boost: f32,
 }
 
@@ -171,9 +99,7 @@ pub struct NodeSearchResult {
     /// All edges incident on this node (both incoming and outgoing).
     pub edges: Vec<Edge>,
 
-    /// Lightweight summaries of the nodes at the other end of each edge,
-    /// keyed by their [`ObjectId`].  Allows callers to display edge endpoints
-    /// (e.g. "mentors → Frodo [character]") without additional lookups.
+    /// Endpoint summaries keyed by [`ObjectId`] for rendering relationships.
     pub connected_node_names: HashMap<ObjectId, ConnectedNode>,
 
     /// Aggregated relevance score (higher = more relevant).
@@ -247,13 +173,11 @@ pub struct SearchSources {
     /// if any chunk was found by the FTS path.
     pub fts_rank: Option<usize>,
 
-    /// Best (lowest) cosine distance among the node's chunks, if any chunk
-    /// was found by the 768-dim semantic ANN path (0.0 = identical, 2.0 = maximally
-    /// dissimilar).
+    /// Lowest Standard cosine distance for the node (0 = identical direction).
     pub semantic_distance: Option<f32>,
 
     /// Best (lowest) cosine distance among the node's chunks from the
-    /// high-quality 2560-dim semantic ANN path, if available.
+    /// HQ lane, if available.
     pub hq_semantic_distance: Option<f32>,
 
     /// Cross-encoder relevance score assigned by the reranker, if reranking
@@ -352,45 +276,9 @@ impl SearchSources {
 
 // ── Main entry point ──────────────────────────────────────────────────────────
 
-/// Node-centric hybrid search combining FTS5 keyword search, semantic ANN
-/// search, and optional cross-encoder reranking.
-///
-/// Uses chunk-level retrieval as signal to identify the most relevant
-/// knowledge graph **nodes**, then returns each winning node with its full
-/// content (metadata, all text chunks, all edges, connected node summaries).
-///
-/// # Arguments
-///
-/// * `graph`  — Knowledge graph to search.
-/// * `queue`  — Inference queue providing `embed()` and (optionally) `rerank()`.
-/// * `query`  — Natural-language or keyword query string.
-/// * `config` — Search configuration.
-///
-/// # Algorithm
-///
-/// 1. **FTS5** — `graph.search_chunks_fts(query, config.fts_limit)`.
-///    Skipped when `alpha == 1.0`.
-/// 2. **Embed** — `queue.embed(query)` to obtain the query vector.
-///    Skipped when `alpha == 0.0` or no embedding worker is registered.
-/// 3. **Semantic ANN** — `graph.search_chunks_semantic(&vec, config.semantic_limit)`.
-///    Skipped when step 2 was skipped or failed.
-/// 4. **RRF merge** — deduplicate chunks by `chunk_id`, sum RRF scores from
-///    both paths.
-/// 5. **Node aggregation** — group chunk scores by parent `object_id`.
-///    A node's score is the sum of its chunks' RRF scores.  Nodes with more
-///    matching chunks or chunks found by both paths rank higher.  Take the
-///    top `config.limit` nodes.
-/// 6. **Node hydration** — for each winning node, load full metadata, all
-///    text chunks, all edges, and connected node summaries from the graph.
-/// 7. **Rerank** (optional) — `queue.rerank(query, docs, top_n)` where each
-///    document is the concatenated chunk content of one node.  Reorders the
-///    results by cross-encoder score.
-///
-/// # Returns
-///
-/// Up to `config.limit` node results ordered by descending relevance score.
-/// Never returns an error due to a missing AI capability — always degrades
-/// gracefully to the next available path.
+/// Return ranked nodes and stage outcomes. Inspect the outcomes to distinguish
+/// no matches from disabled, deferred or unavailable retrieval. Use
+/// [`search_hybrid_response_with_cancellation`] to share a parent token.
 #[instrument(
     skip_all,
     fields(query_bytes = query.len(), alpha = config.alpha, limit = config.limit)

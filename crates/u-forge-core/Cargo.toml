@@ -91,10 +91,6 @@ name = "inference_lifecycle"
 harness = false
 
 [[example]]
-name = "convert_memorymesh"
-path = "examples/convert_memorymesh.rs"
-
-[[example]]
 name = "with_embedded_lemonade"
 path = "examples/with_embedded_lemonade.rs"
 test = true

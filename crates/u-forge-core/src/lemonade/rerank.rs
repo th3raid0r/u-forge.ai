@@ -27,7 +27,7 @@ pub struct RerankDocument {
 /// Provider abstraction for document reranking.
 ///
 /// The production implementation calls Lemonade Server, while tests can inject
-/// deterministic in-memory providers through the normal [`InferenceQueue`]
+/// deterministic in-memory providers through the normal [`crate::queue::InferenceQueue`]
 /// worker path.
 #[async_trait]
 pub trait RerankProvider: Send + Sync {
@@ -66,7 +66,7 @@ impl RerankTrace {
     }
 }
 
-/// Reranker via `POST /api/v1/rerank` on Lemonade Server.
+/// Rerank documents on the selected Lemonade server.
 ///
 /// Factory profiles are activated on first use, under the same reservation
 /// as the request. Construction does not warm an optional search stage.
@@ -110,7 +110,7 @@ impl LemonadeRerankProvider {
         self
     }
 
-    /// Explicitly load this model via `POST /api/v1/load` with the given options.
+    /// Explicitly load this model with the given options.
     ///
     /// Call this before the first [`rerank`](Self::rerank) to override server
     /// defaults — in particular `ctx_size` and batch sizes.  Without an

@@ -20,12 +20,9 @@ impl World {
     fn new() -> anyhow::Result<Self> {
         let dir = TempDir::new()?;
         let graph = Arc::new(KnowledgeGraph::new(dir.path())?);
-        let schema = SchemaIngestion::load_schemas_from_directory(
-            Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../docs/drafts/sine-nomine/proposal/schemas")
-                .as_path(),
-            "imported_schemas",
-            "1",
+        let schema = SchemaIngestion::load_import_directory(
+            &Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../defaults/example_data/eel-gate/ontology"),
         )?;
         let preview = graph.preview_imported_schemas(schema)?;
         graph.activate_schemas(&preview, &CancellationToken::new())?;

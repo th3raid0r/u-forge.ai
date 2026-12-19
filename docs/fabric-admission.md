@@ -1,601 +1,154 @@
-# Fabric admission: shared execution and transport drain
-
-Ordinary [generation and speech](ordinary-generation-admission.md) and
-[retrieval](ordinary-retrieval-admission.md) share the process-wide
-[serving owner](../crates/u-forge-core/src/lemonade/serving_admission.rs).
-The staged native adapters below add route-specific proofs. They are not
-prerequisites for ordinary chat, indexing or search.
-
-The [topology adapter](lemonade-topology.md) defaults to a server-exclusive
-claim. Only exact, warm workers with complete deployment placement evidence
-can narrow it; different endpoint URLs are not evidence of disjoint hosts. Keep one admission owner above the serving queue generations and do not
-use a target, a provider, or a queue handle as an independent admission domain.
-Routing admission is separate from model residency and the chat profile lock.
-
-## Bulk producer demand (#112)
-
-`InferenceQueue::embed_many`, standard and HQ sweeps, and edit/rechunk all
-use `embed_bulk_with_cancellation`. Persistent lanes first check the verified
-embedding space (#110); a matching dimension, worker name or recipe is not proof.
-All bulk producers share one process-local window across lanes, endpoints and
-queue rebuilds. A window admits **one batch** unless the ordinary queue has
-two [verified disjoint bindings](lemonade-topology.md#binding-an-operator-deployment-277)
-for the same space and another batch to send. No worker count, recipe name
-or slot count grants concurrency. Stock connections have no placement probe.
-
-A pair shares demand through both local retirements, including retry backoff.
-The producer joins in input order and rechecks residency before the next
-window. Failure cancels the sibling without cancelling an enclosing operation.
-Parent cancellation propagates through the dispatch gate even when the
-producer isn't polling. Drain lets admitted jobs finish but fences the next
-window and SQLite commit. The serving owner retains any outstanding wire
-claim independently of job completion.
-Interactive single embeddings and other capabilities keep their existing paths.
-
-A producer takes demand before constructing the next request from its text
-snapshot. The default Throughput profile sends 32 ordered inputs per batch
-(32 provider requests for 1,024 inputs). Balanced uses 16 and Responsive
-uses 8. No profile pads the tail. Even a one-input `embed_many` is a bulk
-batch. Queue counters and service times count one job per batch, not per
-text or fallback request. Timings are diagnostic only.
-
-Persistent lanes stage the snapshot and completed vectors for atomic
-publication rather than writing each batch. Standard completes before HQ in
-a sweep; a rechunk publishes the replacement text, FTS and eligible vectors
-together. A malformed Lemonade batch index/count can fall back to sequential
-single requests in the same bulk job. Per-job retry limits are unchanged.
-Dropping or cancelling a producer doesn't free its outstanding demand slot.
-The ordinary service route retires the job on its executor. For generic
-workers, the last worker to exit closes the dispatcher and retires pending
-jobs, even if old queue handles are retained.
-
-**This is an enqueue bound, not a fabric lease.** A cancelled job can retire
-while its transport still holds the claim. A new submission cannot use that
-claim until the previous exchange settles.
-
-### Handoff to transport and activation
-
-- Select one compatible standard route, then consider HQ only after standard
-  is verified. Check occupancy under admission before a cold HQ load. A
-  residency limit is not a count of independent execution slots.
-- The [ordinary provider](../crates/u-forge-core/src/lemonade/embedding.rs)
-  acquires execution for profile validation, any required load, and the
-  dependent request. Each fallback singleton re-enters as bulk. This lets
-  generation run between safe requests without splitting the logical job.
-- [Queue execution](../crates/u-forge-core/src/queue/workers.rs) owns the
-  ordinary job retry loop. Backoff holds demand but no execution grant;
-  each retry re-enters the provider. Do not nest the staged retry helper
-  around it. Search stages get one attempt, not a fresh budget per candidate.
-- Engine threads and batch/ubatch options are load parameters, not queue
-  concurrency. Preserve explicit llama.cpp options; do not send them to FLM.
-
-## Implemented core behavior
-
-`queue::admission::FabricAdmission` is cloned across adapters; each clone uses
-one conflict table. A complete claim is granted or not granted under one short
-state lock. The lock is never held across I/O. FIFO applies among conflicting
-waiters except that pending generation may pass each older bulk waiter once
-at a released batch/attempt boundary. It cannot preempt an active attempt.
-A budgeted search can pass bulk already blocked by its stream, not other
-conflicting waiters. It neither consumes nor renews the generation bypass.
-Once that stream ends, ordinary ordering applies again.
-Grants that consume a bulk bypass wake waiters after unlocking: a different,
-now-ineligible generation may no longer be holding up disjoint bulk work.
-Verified disjoint claim sets can progress independently in fixtures; there is
-no production constructor for them. Different URLs, worker names and candidate
-placement sets cannot narrow a Lemonade claim.
-
-The owner, policy-selecting entry points, attempt outcomes, and chat
-reservation are crate-private to `u-forge-core`. Trusted adapters choose
-exclusive work, bulk embedding, or user-search stages; only the chat driver
-holds the reservation and reports turn boundaries from actual backend work.
-Future caller wiring must expose typed operations, not the owner, generic
-provider closures, or borrow/recovery handles. Queue submitters do not pass
-claims, priorities, estimates, or an agent exemption. Jobs served as bulk stay
-bulk even if split into singleton requests.
-
-The default 250 ms search limit is a **queue-wait** deadline, not a provider
-timeout or interruption estimate. An independent desktop search can instead
-request immediate admission; either policy can degrade to FTS/RRF. Ordinary
-Rig retains its reservation and reports keyword fallback for hybrid search
-when it cannot run inference. Only the staged protocol with a confirmed turn
-boundary can lend execution to a single awaited search stage while retaining
-its reservation. The child only ignores its own paused
-parent, never an unrelated blocker or uncertainty fence, and fails fast rather
-than waiting with a parent reservation. The driver must check residency under
-admission and revalidate its chat profile before reuse.
-
-Adapter outcomes distinguish confirmed quiescence, confirmed not sent, and
-uncertainty, independent of the client result. The generic admission helpers
-conservatively arm at the attempt factory; the staged transport below arms
-only at dispatch eligibility. If an armed attempt ends or is dropped without
-trusted evidence, the claim becomes a fence before conflicting work can enter.
-The adapter gets an opaque recovery handle at arming and must retain it with
-that attempt's transport identity when sending, including activation. The owner
-retains fences across rebuilds. Recovery must use that handle after correlated
-backend completion, validated idle, or proven teardown of the affected serving
-tree. There is no fence discovery or clear by scope. An old handle cannot clear
-a newer fence, even for a later turn on the same retained reservation. A call
-before fencing is a no-op: if evidence arrives while the attempt is still
-unwinding, retain it with the handle until local completion or drop. Ordinary
-health, disconnect, and elapsed time are not evidence.
-
-Clearing an awaited child's fence removes only that child. A still-valid,
-uncancelled parent remains reserved and may resume after profile revalidation.
-Clearing a fence on the parent's own turn instead removes the parent
-reservation. The driver must abandon that reservation and acquire anew before
-running another turn or lending to a child.
-
-The bulk helper retries only explicitly retryable quiescent failures, at most
-three total attempts (100/200 ms backoff). It releases before each backoff and
-re-admits for every attempt. This does not establish exactly-once execution.
-
-## Staged serving context and transport drain
-
-`LemonadeConnection::serving_admission()` derives an exclusive claim from the
-connection's normalized API base and returns a handle on the process-wide
-Lemonade conflict table. The API base describes the route; it never keys a
-separate pool. Replacing or dropping all connections, changing credentials or
-switching to an embedded port does not reset the owner. This deliberately
-serializes unverified hosts and aliases and also propagates an unresolved
-fence across them. It does not coordinate other clients or processes.
-
-The private owned transport driver now exercises that context for one
-exclusive exchange. Read-only preparation and any known local first-send wait
-hold the reservation without arming an attempt. Cancellation, receiver drop,
-panic or runtime task drop there releases the reservation; there is no exchange
-to drain or fence. Readiness yields a dispatch factory. A short permit orders
-the explicit possibly-sent transition with cancellation, and the driver checks
-that the result receiver is still open at handoff. Neither the admission lock
-nor the permit is held through transport calls or polls.
-
-From that handoff, opaque dispatch may have sent even in its synchronous
-factory. The adapter must establish trusted terminal evidence; neither a
-logical result nor first poll is proof. On cancellation or receiver drop the
-owned driver retains the execution claim, signals the adapter to stop publishing
-(including blocked sends), and continues polling the same exchange for up to
-five seconds for a cooperatively polled exchange. This is a cleanup bound,
-not a provider timeout. The logical caller does not join the drain. Cleanup
-never polls a known local first-send barrier, starts a replacement request or
-retry, publishes a result, or writes to the graph. An unconfirmed terminal,
-expired drain, panic or task drop
-after arming installs the exact-attempt fence before competing work can enter.
-
-Transport adapters must correlate completion with the exact on-wire exchange
-and retain its recovery handle at dispatch. A fully torn-down **owned**
-serving tree can be evidence for the attempts known to belong to that tree;
-it is not authority to reset the conflict table. Ordinary embedded shutdown
-remains best-effort and does not certify the tree. The staged native CPU chat
-route has an explicit teardown handoff, described below. Without proof,
-callers must fail closed/degrade, not use an external health or residency
-snapshot, a PID change, proxy EOF, disconnect, or elapsed time as a substitute.
-
-## Staged embedding HTTP and activation (#112)
-
-The crate-internal `AdmittedEmbedding` path takes one selected CPU profile at
-a time, not a set of warm-up candidates or an `already_loaded` hint. The same
-Lemonade owner spans dedicated load, live #110 attestation, and dimension
-probe. Its embedding-only queue registers no legacy workers. Standard, HQ,
-and replacement queues use the same owner. On use, validate the live backend
-against the lane's pinned space. Bulk may explicitly reload an evicted model
-under its claim and must prove the same space before sending input. Independent
-user search waits up to 250 ms at admission and needs a resident profile;
-there is no cold activation or overlap. It goes straight to the owner rather
-than waiting behind its own lane's bulk worker. One process-wide search slot
-bounds that path across staged queues; excess submissions degrade without
-predispatch fan-out. Unbound search (including the existing
-Rig tool entry) cannot borrow or wait behind a retained chat reservation and
-must degrade on the staged path. Desktop search uses a separate typed entry.
-`embed_many` takes the bulk path even for one input. A malformed tail keeps
-one bulk claim across its sequential singleton fallback; each POST separately
-wins send eligibility. A receiver can stop waiting while the HTTP body drains;
-no new exchange or graph publication follows logical cancellation.
-
-Eligibility and terminal rules are deliberately narrow:
-
-- **Authority:** require the exact Linux loopback connection from the live
-  launcher, not an endpoint/PID pair, and require its inference credential.
-  Before any credentialed metadata or POST bytes, connect a fresh HTTP/1
-  socket and verify the exact accepted TCP tuple belongs to the process that
-  executes pinned **2026.50.10** and holds the expected listener. Metadata
-  never borrows the general client's pool. Use the inference credential for
-  metadata and vectors, and the admin credential for a `/load` carrying
-  backend arguments. Missing required credentials fail before send. Recheck
-  the installed candidate, checkpoint and pinned CPU cache before explicit
-  load. Keep the existing `ModelLoadOptions` payload and argument precedence;
-  no new engine, batching or residency defaults. External, unattested and
-  FLM routes are not eligible (even `/embeddings` can implicitly load).
-- **Completion:** accept only a completely length-framed, correlated 200
-  success envelope on that same HTTP exchange, with no proxy, pool, redirects
-  or client retries. Recheck router process and listener at the terminal.
-  Reject proxy environment overrides in the router as well: the native
-  router-to-child HTTP client is a distinct hop. Bind the exact CPU child
-  to its owned process group, actual executable and backend listener; require
-  the listener and its port to match the child's executing command. Recheck
-  that evidence and the profile before dispatch and at the terminal. For a
-  dedicated non-collection load, the pinned
-  [load route](https://github.com/lemonade-sdk/lemonade/blob/25e9884683b17591bf9c3c55cecde5b3dab16adc/src/cpp/server/routes/lemonade/load/load.cpp#L293-L304)
-  emits the model/checkpoint/recipe acknowledgment after synchronous
-  `Router::load_model`. Also require the newly loaded child proof before
-  accepting that acknowledgment. For inference, the pinned router forwards a
-  [completed non-streaming backend success](https://github.com/lemonade-sdk/lemonade/blob/25e9884683b17591bf9c3c55cecde5b3dab16adc/src/cpp/server/wrapped_server.cpp#L718-L747).
-  The attested CPU llama.cpp **b12973**
-  [embedding handler](https://github.com/ggml-org/llama.cpp/blob/59b716523/tools/server/server-context.cpp#L6844-L6885)
-  waits for every request task's result before producing this success; the
-  [CPU embedding path](https://github.com/ggml-org/llama.cpp/blob/59b716523/tools/server/server-context.cpp#L4808-L4816)
-  publishes each vector after the [CPU embedding read synchronizes](https://github.com/ggml-org/llama.cpp/blob/59b716523f1ba73be12a9f0f51eb4c072b7fa523/src/llama-context.cpp#L4744-L4754).
-  The archive SHA-256 is
-  `ab43171d0d7abe93d89c5eb87f4e0979ed1f576a151e60ffda3562d6fd347b04`
-  from the router's pinned backend manifest. The native execution proof
-  shares #149's manifest and process-artifact checks; it does not change the
-  #110 vector-space fingerprint. Health reports residency and the claimed
-  child route, not provenance by itself. Width, finite values, model and
-  ordered indexes still gate logical results.
-- **Uncertainty/retry:** incomplete or uncorrelated responses, non-success
-  statuses, ambiguous terminals, timeout, panic and drain expiry fence the
-  exact armed exchange. There is no positively identified retryable HTTP
-  terminal for this route yet; the worker does not retry staged attempts.
-  Future verified retryable failures must release, back off, re-admit and
-  revalidate via admission; never nest the legacy worker retry loop. Wait,
-  load, probe and embedding service are logged separately without text or keys.
-- **Recovery handoff:** keep the opaque attempt handle with the local exchange
-  ID, normalized route, exact router listener/process witness and any
-  predispatch child binding across queue replacements. The local exchange ID is not a Lemonade request ID or
-  operator reset token. During the five-second drain a matching trusted body
-  can still settle the exchange. After fencing, wire/late-result recovery is
-  not implemented. The combined runtime owner must correlate any proposed
-  recovery with that exact attempt, for example via certified teardown of the
-  full owned serving tree, not just the router PID. External recovery remains
-  operator-owned. Never clear all fences by scope or use a ready health check.
-
-## Combined cutover gate (#112 / #113)
-
-The [native CPU desktop pilot](native-cpu-embedding.md) opts in one exact
-standard lane only inside its isolated serving cohort. It does not enable
-these adapters on the ordinary desktop connection.
-
-Do not point `ProviderFactory::build_embedding`, `build_hq_embed_queue_with_connection`,
-or desktop startup/picker/rebuild at this staged lane while direct chat, Rig,
-rerank, queued generation or another enabled capability/activation can still
-send without a claim. In the combined cutover, make the root choose only
-eligible installed profiles for a lane and defer HQ/alternatives on one-slot
-servers; install the proved space before allowing ANN or vector writes. Pass
-one launcher-owned connection with distinct inference/admin authority and the
-attested runtime provenance to each typed path. Rig needs its own proved
-paused-child handoff, not a call to the independent user-search entry. Stage
-uncertainty must degrade rather than falling through to legacy HTTP. Queue
-replacement, API credentials or endpoint changes cannot recover a fence.
-Current desktop construction, external-server behavior and defaults are
-unchanged. Embedding uses #145's owned transport driver with a typed admission
-selector, not a separate transport owner or `ProviderFactory`/runtime/chat
-path.
-
-## Staged direct-chat adapter (#113)
-
-`StagedDirectChat` and its routed controller are private, with no user/config opt-in. The root
-`ProviderFactory::prepare_llm` builds its profile without I/O; the candidate
-activation-only method (for startup, the picker and root warming) and direct
-stream use the same profile revalidation and load path. The profile lock is
-acquired before admission and moved into the owned driver. One exclusive claim
-covers health, any model-specific unload/load, verification, and generation;
-there is no re-admission gap after activation. Each possibly-sent exchange has
-its own dispatch permit and fence identity. Health is for residency only. A
-cancelled caller cannot start the next exchange after an acknowledged drain.
-Bounded event delivery keeps backpressure while the caller is present; the
-wire driver cannot keep the logical event channel alive while it drains.
-
-**Source-verified scope:** the pinned [Lemonade 2026.50.10 router at `25e9884`](https://github.com/lemonade-sdk/lemonade/tree/25e9884683b17591bf9c3c55cecde5b3dab16adc)
-and the [manifest's CPU llama.cpp `b12973`](https://github.com/lemonade-sdk/lemonade/blob/25e9884683b17591bf9c3c55cecde5b3dab16adc/src/cpp/resources/backend_versions.json#L494-L503),
-not an arbitrary OpenAI-compatible endpoint. The owned route below additionally
-checks the actual Linux launcher and executing artifacts; version and
-residency never substitute for that evidence.
-
-- [`/load`](https://github.com/lemonade-sdk/lemonade/blob/25e9884683b17591bf9c3c55cecde5b3dab16adc/src/cpp/server/routes/lemonade/load/load.cpp#L292-L308)
-  returns concrete model/recipe/checkpoint success JSON after a synchronous
-  router load; [model-specific `/unload`](https://github.com/lemonade-sdk/lemonade/blob/25e9884683b17591bf9c3c55cecde5b3dab16adc/src/cpp/server/routes/lemonade/load/unload.cpp#L63-L96)
-  returns its own model acknowledgement. Match those bodies, not merely 2xx.
-  Skip unloading a previous model absent from live residency. If eviction races
-  the unload, only the pinned route's exact `404` / `Model not loaded: <model>`
-  acknowledgement is a trusted no-op. Neither observation clears a fence.
-  Omitted context or engine arguments require a declarative load so a previous
-  request's transient options cannot masquerade as defaults. A load ack records
-  slot ownership even during drain; the profile key is published only after
-  health verifies the resident model, route and explicit options (including
-  synthesized args). Virtual collection acknowledgements do not count.
-- For normal, single-choice chat, llama.cpp [queues the final result when the
-  stop condition has ended generation and releases its slot](https://github.com/ggml-org/llama.cpp/blob/59b716523f1ba73be12a9f0f51eb4c072b7fa523/tools/server/server-context.cpp#L4882-L4891).
-  Its [final choice](https://github.com/ggml-org/llama.cpp/blob/59b716523f1ba73be12a9f0f51eb4c072b7fa523/tools/server/server-task.cpp#L454-L496)
-  carries `stop` or `length`, with usage optionally following. Its [SSE
-  writer](https://github.com/ggml-org/llama.cpp/blob/59b716523f1ba73be12a9f0f51eb4c072b7fa523/tools/server/server-context.cpp#L5496-L5545)
-  emits `[DONE]` after consuming the results. The [Lemonade proxy](https://github.com/lemonade-sdk/lemonade/blob/25e9884683b17591bf9c3c55cecde5b3dab16adc/src/cpp/server/streaming_proxy.cpp#L265-L452)
-  may forward `[DONE]` or append it after a clean upstream transfer. Its detection
-  is per upstream write callback, so a split marker can yield two consecutive
-  canonical markers. Allow exactly that duplicated suffix, but no other bytes
-  after `[DONE]`. The proxy may terminate HTTP framing on error or abort on
-  downstream disconnect, so still require the ordered final choice and clean
-  end of the HTTP/1.1 chunked response with no protocol/error event. This is
-  evidence of completed generation, not proof that router bookkeeping or
-  watchdog maintenance has stopped, and not a general SSE rule.
-- Missing/mismatched acks, SSE errors, unfinished framing and timeouts are
-  uncertain. Cleanup expiry fences instead of admitting the next operation.
-  There is no late backend acknowledgement endpoint. The owned teardown below
-  can clear a native chat stream's fence; an uncertain load or unload still has
-  no recovery handoff. Loopback barriers cover pre-send cancellation, held load
-  and stream drains, bounded-sink cancellation, HTTP truncation, the duplicate
-  marker, eviction races, and override removal.
-
-**Cutover still required:** current desktop construction distributes a single
-serving connection to callers that do not use the admission owner. See the
-[desktop caller inventory and exclusion requirements](manual-routing-policy.md#native-cpu-controller-and-desktop-cutover-blockers).
-The native CPU proof does not qualify another route or authorize mixing admitted
-and legacy callers. No application-wide exclusion or interactive overlap is claimed.
-
-### Owned runtime proof boundary
-
-The staged Linux adapter requires the exact connection created by an
-`EmbeddedLemonade` launch. `/live` is an unauthenticated hint on a separate,
-non-pooling client; the launcher verifies the exact IPv4 loopback listener
-belongs to its spawned process before returning the credentialed connection.
-The staged adapter checks the executing `lemond` against the checksum-pinned
-2026.50.10 package and keeps a process/artifact snapshot. Before sending
-credentials it rechecks the process and listener and connects fresh, with no
-shared pools, proxies, redirects, or HTTP retries. This checks the listener,
-not the connected socket's peer: it assumes the verified local bind stays
-exclusive and stable through connect, with no local socket handoff or traffic
-redirection.
-
-The preflight hashes executable/library members of a writable CPU cache
-against the archived b12973 build before a load. It is a snapshot, not an
-atomic restriction on what `/load` or a watchdog reload may execute. Only an
-exact, downloaded native catalog entry with a single local GGUF under the
-launcher cache is eligible. After activation, the router's live model record
-is corroborated against its native child in the same process group: argv,
-mapped checkpoint, actual socket owner, executable bytes from `/proc/<pid>/exe`,
-and mapped libraries. Library digests reopen mapped pathnames, not the open
-mapped file handles. This assumes stable local cache paths and artifacts with
-no concurrent replacement or tampering; host loader/system libraries remain
-part of the host trust base. Proxy environment overrides fail closed on both
-hops. The same live child must still be present before publishing the first
-output and when accepting the chat terminal. This borrows Linux artifact
-primitives from [#110](embedding-attestation.md), not its embedding forwarding
-equivalence.
-
-On dispatch the launcher retains that chat exchange's opaque recovery handle.
-Explicit recovery first waits for the transport's profile guard so the fence
-has settled. It then retires only that launch and requires both a reaped router
-and kernel-confirmed absence of its private process group before consuming the
-handle. A failed teardown, live descendants, ordinary shutdown, external idle,
-or a different launch are not recovery evidence. This group proof is scoped to
-the pinned *native* router/child path; it does not cover containerized or
-external backends. The pinned router can reload after a watchdog failure;
-artifact qualification does not prove that fallback path. The staged stream
-does not accept a terminal from a replaced child. Live watchdog fallback,
-malformed HTTP framing (covered by loopback tests), and GPU/Gufo behavior are
-not established by the native proof.
-
-`make test-owned-chat` exercises the real staged stream and two distinct
-cancellation cases. For clean drain, the test stops the warm CPU child before
-generation, observes the request queued at the child's TCP socket (so no
-terminal can have been generated), and checks that a conflicting admission
-request is still waiting after logical cancellation. Resuming the child lets
-the transport drain and admit the contender without teardown, and a new chat
-completes on the same child. The separate after-first-output case keeps the
-child stopped past cleanup expiry, checks quarantine and exact owned teardown,
-and completes chat on a fresh launch. A modified cache member fails
-preflight; a separate deliberate private load of the same-version modified
-binary tests rejection at executing-child binding, independently of that
-preflight. See [BUILD.md](../BUILD.md#private-owned-cpu-chat-proof) for the
-offline fixture.
-
-## Staged native CPU model tool-call bridge (#113)
-
-This is a **test-only native wire proof, not a Rig feature**. The proof uses
-`GraphAgent`'s existing tool name, `search_hybrid`, but advertises only the
-required `query` string; it does not use the Rig tool registry or accept other
-search options. The pinned CPU reader assembles one choice at index 0 and one
-function call at index 0. Following [b12973's call-delta formatter](https://github.com/ggml-org/llama.cpp/blob/59b716523/tools/server/server-task.cpp#L159-L228),
-it requires the first call delta to contain the complete ID, function type,
-and exact name. Argument bytes may begin with that identity or follow in
-argument-only deltas. Repeated IDs/names and arguments before identity are not
-accepted. The reader bounds the SSE body, retained argument bytes, and query.
-
-The validated call is not handed to search unless the stream provides the
-pinned `tool_calls` final choice (empty delta), optional trailing usage,
-`[DONE]`, and complete chunked HTTP framing. No application output is allowed
-after `[DONE]`; the same one duplicate canonical marker exception applies.
-The pinned CPU child can report its executing GGUF path as the streamed model
-tag, not the router's catalog ID; the proof matches that path and a stable
-SSE completion ID. The owned transport also reconfirms the exact executing
-child before acknowledging the turn. A clean, same-child terminal with a
-bad argument object or invalid query releases the fabric without lending or
-resuming. A framed `length` terminal is a truncation error on either turn,
-not a successful call or answer. An uncorrelated envelope, unsupported turn
-state, incomplete framing, or lost child proof still fences. Load
-acknowledgement, a Rig callback, a trusted error and a request known not sent
-cannot open this handoff.
-
-The proof driver holds the chat profile lock and the same fabric reservation
-across the tool-call turn, its awaited graph search, and the answer turn.
-The validated call lends once. The child borrows the parent in the owned
-transport task and takes only its execution opportunity (not a new queue job).
-Bulk and independent search cannot use the opening. The child fails fast on
-other blockers or an uncertainty fence. It can only use the isolated launch's
-fixed standard companion, on the exact same connection. The graph lane's
-verified space gates dispatch, both profiles must be resident, and the admitted
-embedding transport must separately attest the resident embedding child before
-POST. There is no load, retry, HQ, or rerank. If that standard model cannot
-co-reside, the same graph pipeline returns FTS and an explicit unavailable
-semantic stage. Query input is capped at 1024 bytes; absent compatible
-vectors or inference does not disable FTS.
-
-Both exchanges use the existing possibly-sent handoff and bounded owned drain.
-Logical cancellation/receiver closure cannot publish a tool result or resume
-chat, even if the child subsequently drains successfully. A child fence also
-blocks chat resume; a successful FTS result does not excuse uncertainty.
-The continuation preserves the original messages and the assistant tool call,
-and adds the graph result and explicit stage outcomes as a tool message with
-the matching ID. The answer turn does not accept another tool. Before that
-POST, check effective chat residency and the original executing child again
-while still holding the reservation. Fail rather than loading a replacement.
-Health is a residency check, never terminal or recovery evidence.
-
-`make test-native-cpu-turn-seam` uses real loopback HTTP, the owned transport,
-bulk submission, SQLite FTS/ANN and the admission owner; HTTP replies and
-process attestation are fixtures. Tests fragment SSE records and argument
-bytes independently, hold the final HTTP chunk after `tool_calls` and
-`[DONE]`, and verify the next request's call/result history. They distinguish
-clean rejected turns that release to bulk from ambiguous turns that must
-fence before any follow-up connection. They also cover one-slot FTS, a stale
-same-model profile, cancellation/drain in both tool turn and child search,
-and unrelated chat, user search and bulk work.
-
-`make test-owned-chat` also runs the actual pinned Gemma-4-E4B-it Q4_K_M
-checkpoint on the private CPU child. With one required search and thinking
-disabled, it observes a real `tool_calls` terminal, searches the test graph
-using FTS, and requires the answer on the same child to name a distinctive
-location known only from the graph result. This does
-not qualify arbitrary tool selection, other models or templates, a live
-co-resident semantic tool call, or native Rig.
-
-### Staged GraphAgent integration
-
-`GraphAgent::start_native_search` uses a real Rig 0.41.0 `AgentRunner`, a
-custom streaming `CompletionModel` and one registered `Tool`. It accepts
-only `StagedNativeSearch` from the qualified, private native CPU launch. The
-normal `start_run` and `RankedSearchContext` are not used, even on error.
-Ordinary desktop send, routing preferences, no-key Legacy, external, and Gufo
-never select it.
-
-Rig is the logical runner, not the wire owner. Its OpenAI SSE decoder consumes
-`[DONE]` internally; neither its `StreamResponseFinish` nor a tool event can
-establish quiescence. The staged model submits the fitted request to one
-retained native driver, buffers that entire response, and constructs the Rig
-stream only after the pinned reader and executing child have been checked.
-The GraphAgent's registered `search_hybrid` JSON Schema and decoder run before
-allowing a terminal to lend, and the native tool validates again at dispatch.
-The existing completion, tool and repeat budget hooks still run. The route
-allows at most one tool and one answer even if the logical budget permits more;
-an unexpected second tool on the answer (which uses `tool_choice: none`) is an
-unsupported wire state and fences, not an instruction to retry or lend again.
-Before allowing a loan, the native owner validates the query, caps results at
-eight, and fixes the FTS and resident ANN budgets at 20 chunk candidates each.
-The policy can decode the tool options but cannot set candidate counts. The
-owner also bounds the wire and rendered result, failing rather than silently
-truncating arguments or output. It honors `limit` and `alpha`; no HQ or rerank
-request can be sent.
-
-Rig 0.41.0's `RawStreamingToolCall::new` generates an internal ID but leaves
-`call_id` empty. The [pinned runner](https://github.com/0xplaygrounds/rig/blob/68b4eabb8c9cf749ca73c917b9306e97fb0eda24/crates/rig-agent/src/agent/runner.rs#L696-L704)
-passes `call_id` to pre-tool hooks, so the adapter explicitly attaches the
-provider ID while retaining Rig's correlation ID for tool events. The hook
-arms only the one canonical call from this run. Only actual tool execution
-can consume the move-only offer from the owner for that call; the offer cannot
-be synthesized from a provider ID or sent to a different run. The owner
-revalidates the incumbent and uses its own retained arguments. It returns a
-move-only, run-bound answer capability with the exact rendered result. The
-initial request channel is already closed, so even byte-identical history
-cannot prequeue an answer. Rig's tool carries the capability to the real next
-completion without serializing it into tool output. The owner checks the exact
-normalized assistant call and tool result from the
-[pinned OpenAI message conversion](https://github.com/0xplaygrounds/rig/blob/68b4eabb8c9cf749ca73c917b9306e97fb0eda24/crates/rig-core/src/providers/openai/completion/mod.rs#L601-L627),
-allowing only an unchanged conversation suffix and independently fitted system
-preamble. It revalidates residency and the executing child before dispatching
-under the original reservation. Dropping the answer capability releases an
-idle reservation; cancel or close the logical runner and the transport can
-still drain (or fence) without a result or continuation.
-The answer is published only after its trusted terminal and the retained
-reservation is released. No live backend pause is inferred from a Rig event.
-
-`make test-native-rig-search` exercises the actual GraphAgent on private
-loopback with the retained native driver, admitted bulk work and SQLite.
-It covers both turns' framing, cancellation and drain, clean registered-schema
-rejection, owner-side result limits, rejected prequeue/cross-run answers with
-matching bytes, stale capabilities after receiver drop, repeated-call fencing,
-stale residency/replaced child, the agent budget hooks and one-slot FTS without
-loading an embedding model. Process
-identity and HTTP replies are fixtures. `make test-owned-rig-search` uses the
-pinned CPU child and staged GraphAgent to retrieve a graph-only location via
-FTS and replay the real Rig tool result on the same serving tree. This slice's
-private launch has no embedding companion; the co-resident semantic path is
-exercised by fixtures, not qualified live in Rig. There is no claim about
-arbitrary tool choice, other models, route/picker cutover, or app-wide exclusion.
-
-### Desktop staging boundary (#113)
-
-`AppView::start_staged_cpu_search` is an explicit, unwired staging entry:
-one validated read-only search and one answer on the already active native CPU
-owner. No UI action calls it. It uses a fresh prompt (no chat history), fixed
-bounded sampling, and the usual agent budget. It neither constructs a legacy
-client or queue nor changes the desktop chat transcript or preference TOML.
-
-The handoff takes the existing routing preparation and verifies the resident
-profile without reloading it. A settings change can revoke a preparation before
-its first send; after handoff it waits for trusted drain across both turns.
-Dropping the event receiver or cancelling discards output and ends the logical
-run, not the transport's possibly-sent exchange. Retirement detaches the gate,
-cancels a staged run, and reaps only the exact isolated serving tree. Ambiguous
-transport fails closed; there is no retry or transfer to another provider.
-Restart qualifies the normal CPU owner again, not an automatic staged search.
-
-Keyword retrieval is the only qualified search lane here: a semantic-only
-tool call is unsupported. No HQ or rerank I/O occurs. The independently
-qualified normal CPU indexing lane is unchanged and is not evidence of
-resident semantics during this run. `make test-desktop-cpu-search` checks the
-unwired entry against private cached CPU inputs; it is not a UI or overlap proof.
-
-## Added-stream-stall policy
-
-The 25 ms per-operation and 50 ms semantic-plus-rerank limits are estimates
-of **added stream stall**, not provider timeouts. Ordinary local chat and Rig
-open the window on a nonempty text or reasoning delta, not at admission or
-first byte. Finish, cancellation drain or settlement closes it. This does not
-release the reservation. A subsequent exchange waits for an outstanding
-search to drain; uncertainty still fences the claim.
-
-The serving owner accepts a trusted, turn-specific set of `WarmEstimate`s
-through `streaming_turn` and `bind_estimates`. Capture the turn before
-collecting evidence. Match the exact chat claim and model, server scope,
-retrieval profile and stage. The issuer must bound the whole warm operation,
-set expiry and invalidate on any worker or residency change (even on the
-same port). A health response alone is not that proof. **No live source is
-installed by default.** Without current evidence, or with more than one
-conflicting holder, search waits or degrades as before. Settings never
-provide an estimate or priority.
-
-Only an independent standard semantic query and rerank can qualify, each
-once per pipeline, within the supplied envelope and hard limits of 1,024
-query bytes and 20 documents totaling 16 KiB. HQ, retries, indexing (even
-one item), unbound tools and cold activation get no overlapping grant.
-Revalidate the selected registration and live profile under admission;
-decline rather than load. Check evidence and turn again at the single POST
-arm. Charge a positive estimate of at most 25 ms atomically at grant, with
-no refund for cancellation or lost residency. Allow one stage at a time,
-up to **50 ms across all callers per retained reservation**. Another query,
-turn, pause or evidence update does not reset the ledger. A confirmed
-awaited child borrows only its own paused reservation, not this allowance.
-
-The loopback test `competing_search_enters_held_stream` records both POSTs
-before SSE completion, refuses cold activation and checks exhaustion with
-injected charges. Admission logs report queue wait, policy, claim, active
-count and estimated stall; exchange logs separate activation and service.
-None of these durations measures added stall. See the [paired baseline](inference-fabric.md#calibrate-the-user-search-interruption-budget).
-
-## Deferred integration
-
-The ordinary deployment remains one execution domain. The [matched CPU
-backfill baseline](https://github.com/th3raid0r/u-forge.ai/issues/112#issuecomment-7682799062)
-compares dispatch paths, not simultaneous hardware. Two independent gates remain:
-
-- **Live overlapping search:** qualify an exact route and workload against the
-  added-stall policy above. Separate admission wait, activation and service
-  time. A stage that waited until chat ended or returned only lexical hits
-  is not a successful overlap sample.
-- **Concurrent backfill:** demonstrate independent routing, physical
-  placement and compatible embedding spaces before widening bulk demand.
-  End-to-end evidence must show different batches executing concurrently,
-  ordered reassembly after out-of-order completion, sibling cancellation,
-  and no partial lane publication. Synthetic claim tests prove only the
-  coordinator's conflict rules.
-
-Neither gate is met by a second backend label, a spare residency slot, or
-a successful private CPU protocol test.
+# Lemonade admission and cancellation
+
+[Routing](manual-routing-policy.md) selects a candidate. The [serving owner](../crates/u-forge-core/src/lemonade/serving_admission.rs)
+decides when it can execute. All Lemonade connections in this process share
+one conflict table, including replacement queues. A second URL, credential,
+model slot or device name doesn't buy independent capacity. This coordinates
+our requests, not other clients of the server.
+
+## Order and lifetime
+
+Acquire the chat profile gate **before** generation admission. Hold both
+through activation, streaming and the entire Rig tool loop. Pass the grant
+into the provider; don't acquire it again at a worker. Unprofiled providers
+acquire their own grant. Speech shares the table. Whispercpp tries once at
+provider entry and reports `FabricBusy`; other speech waits.
+
+[Conflicting waiters](../crates/u-forge-core/src/queue/admission.rs) normally
+run FIFO. Generation may pass each older bulk waiter once at a released
+attempt boundary. It cannot interrupt a running batch. Grant all needed
+resources together and never hold the state lock across I/O.
+
+Arm **each POST** before dispatch can send. Before that point a confirmed
+unsent request can release its claim. Afterwards distinguish three outcomes:
+
+- **Logical end:** cancellation or receiver loss stops publication. The
+  transport retains the claim and drains the same exchange. Acknowledged
+  profile changes still count. Don't replay a chat POST.
+- **Confirmed completion:** a complete decoded synchronous result settles
+  service even if its shape fails validation. Streaming chat requires the
+  ordered final choice, `[DONE]` and clean body end. Allow the pinned proxy's
+  single duplicate canonical marker, not arbitrary trailing events. A Rig
+  finish event isn't transport completion.
+- **Uncertain completion:** disconnect, ambiguous reply or drain expiry after
+  possible dispatch fences conflicting work. Ordinary clients cannot clear
+  this by waiting, rebuilding a queue or reading health. The [isolated pilot](native-cpu-embedding.md)
+  has separate proof of retirement.
+
+Ordinary SSE delegates field decoding to `sse-stream`. Keep the raw framing
+guard: complete LF/CRLF blocks up to 1 MiB including comments, strict UTF-8,
+no bare CR or incomplete tail. Tool name or argument content counts toward
+first response; role, ID and keepalive alone don't. Management needs a named
+job terminal, not 100%, EOF or chat's marker. Losing the progress observer
+doesn't cancel a durable job. Keep the guard until the decoder exposes raw
+bytes, strict fields, a hard size limit and unfinished input at clean EOF.
+Keep direct JSON for [flat sampling extensions](https://github.com/lemonade-sdk/lemonade/blob/v2026.50.10/docs/api/openai.md#post-v1chatcompletions)
+until the SDK preserves keyless authorization, timeout and no-retry behavior
+without custom mapping. Rig's adapter also needs backpressure, cancellation
+and independent transport settlement.
+
+## Activation under the grant
+
+Discovery can list models without health. Reuse requires fresh healthy
+residency with matching identity, device classes and effective load options,
+including generated backend arguments. Otherwise issue at most one declarative
+load and recheck health before chat proceeds. An acknowledgement isn't evidence
+of effective options. Lemonade owns same-registration replacement. A policy
+handoff alone doesn't unload anything. A cold HQ load needs known spare
+embedding capacity; don't speculate about eviction. A pinned occupant counts.
+[FLM has one slot per type](https://github.com/lemonade-sdk/lemonade/blob/v2026.50.10/src/cpp/server/router.cpp#L1226-L1241)
+even with a higher server limit. Reconcile a resident HQ model in its own slot.
+
+Apply [local or remote consent](manual-routing-policy.md#local-models-only)
+before content leaves the client, including continuations and singleton retries.
+Keep request, health and release names distinct:
+
+- Keep the selected ID on the wire. For a bare name [check](https://github.com/lemonade-sdk/lemonade/blob/v2026.50.10/src/cpp/include/lemon/canonical_id.h#L13-L29) `user.`, `extra.`,
+  then `builtin.`; only a 404 advances. Require import evidence for `extra.`.
+  Real registrations precede aliases. Only after excluding direct winners can
+  a verified alias chain establish a downloaded target with matching recipe
+  and checkpoint. Qualified direct selections stay exact.
+  Resolve explicit loads under the grant before forming backend options.
+  Use the verified recipe over suffix guesses. A direct embedding provider
+  may retain an alias target's identity, not permission for reuse: check
+  each declarative load acknowledgement.
+- Health uses the public name. A direct load echoes the request; an alias
+  load or refusal can name the target cache key (`user.X`, `extra.X`, or
+  bare `X` for a built-in). Reject aliases to shadowed built-ins: resolving
+  the [rewritten bare key](https://github.com/lemonade-sdk/lemonade/blob/v2026.50.10/src/cpp/server/model_manager.cpp#L767-L770)
+  can select a different model. Release a built-in by
+  `builtin.X`. Never accept a changed name on prefix or weight similarity.
+- A complete, correlated refusal before execution (missing/unsupported model,
+  capacity, residency or explicit pre-start rejection) makes that model
+  unavailable without retry or fence. Match status, type, code, parameter and
+  model. The pin's exact `403 admin_required` before resolving backend arguments
+  applies **only** to `/load` with `llamacpp_args`. Don't retry without those
+  options. Generic or truncated failures don't prove refusal.
+
+## Indexing, search and tools
+
+Ordinary embeddings and reranking enter admission directly. Custom providers
+share a FIFO per compatible cohort. A worker count isn't a hardware budget.
+
+**Bulk:** standard, HQ, rebuilds and rechunking share one producer window
+across queue generations. Keep demand through retry and ordered assembly.
+Full batches, tails and fallback singletons are all bulk. Release execution
+between attempts, including before retrying malformed batch indices singly.
+Recheck registration, live profile and [space](embedding-attestation.md)
+each time. Only explicitly retryable, confirmed-quiescent failures get bulk
+backoff (100 then 200 ms, three attempts total). Never publish a partial
+replacement. Producer retirement can precede transport drain.
+
+**Independent searches:** one foreground inference stage and one ad-hoc
+submission can be outstanding across ordinary queues. Excess demand fails
+fast. The [profile wait policy](manual-routing-policy.md#search-and-indexing)
+bounds admission, not inference. A denied semantic grant skips later inference;
+retain keyword and fused evidence. Ordinary ceilings are 64 KiB per query and
+128 rerank documents totaling 2 MiB; adapters can impose smaller limits.
+
+**Rig:** ordinary semantic and hybrid tools on a retained reservation report
+keyword fallback rather than waiting on their own parent or cold-loading a
+model. Revalidate the chat profile before resuming. Coalesce committed mutation
+IDs for cancellable indexing after release; missed work remains recoverable
+through [projection tickets](../ARCHITECTURE.md#from-commit-to-search). Only
+a qualified paused parent may lend to one awaited child. That child ignores
+only its parent, fails fast on other conflicts and must settle before resume.
+
+## When can requests overlap?
+
+**Placement.** Stock discovery doesn't prove isolation. CPU, integrated GPU
+and XDNA can share host RAM; count staging and partial offload too. A trusted
+[placement probe](../crates/u-forge-core/src/lemonade/topology.rs) must bind
+each exact resident registration to a live worker incarnation and all material
+memory domains. Use stable host identity and canonical PCI addresses for
+dedicated memory. Restart on the same port invalidates evidence. Missing or
+stale evidence means exclusive execution.
+
+For [a two-worker deployment](https://github.com/th3raid0r/u-forge.ai/issues/277),
+provision two direct `embeddings` registrations and enough slots on the
+server. Attach `PlacementProbe` before building providers. Supply exact
+`SelectedModel`s and load-time devices (`llamacpp_device`, e.g. `Vulkan0`,
+only for llama.cpp). Don't send device flags in inference bodies or to FLM
+or Loom. Changing device on one registration replaces its profile after drain;
+a second device requires a second name.
+
+A standard companion requires distinct downloaded registrations, the same
+logical model and verified space, no exact pin, sufficient slots and disjoint
+live claims. Two aliases aren't two registrations. One llama.cpp device and
+enabled FLM can qualify; two llama.cpp devices require explicit integration.
+Only a second real batch triggers a nonwaiting activation attempt. Fall back
+to serial work if unavailable. Recheck both bindings at paired boundaries;
+never load under a narrowed grant. Join in input order, cancel the sibling on
+failure and keep search on the primary.
+
+**Stream interruption.** There is no default live estimator. To admit a
+competing warm standard query or rerank, bind expiring evidence to the exact
+turn, claim, model, worker, profile and workload. Open on nonempty text or
+reasoning, close on finish or drain. Recheck at dispatch; never load or retry
+under this allowance. Only one stage at a time, each once per pipeline, up to
+1,024 query bytes and 20 documents totaling 16 KiB. Charge positive estimates
+of **added stall** at grant: at most 25 ms per operation and 50 ms across all
+callers on the reservation. No refunds or resets on cancellation, pause or
+evidence updates. A burst may pass only bulk already blocked by its stream.
+HQ, indexing and unbound tools don't qualify. Require [matched measurements](inference-fabric.md#calibrate-the-user-search-interruption-budget)
+before enabling overlap; request timing alone proves neither independence nor stall.

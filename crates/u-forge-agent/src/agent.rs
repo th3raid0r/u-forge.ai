@@ -39,8 +39,7 @@ pub fn select_history_window(
     budget::select_history_window(history, system_prompt, current_msg, 0, max_context_tokens)
 }
 
-/// Sampling and generation parameters for the agent, built from
-/// [`ChatDeviceConfig`] + [`ChatConfig`].
+/// Sampling and generation parameters for one agent configuration.
 #[derive(Debug, Clone)]
 pub struct AgentParams {
     /// Sampling temperature. `None` defers to the server/model default.

@@ -2,164 +2,77 @@
 globs: *.toml,*.yaml,*.yml,config.*
 ---
 
-# Environment and Configuration
+# Desktop configuration
 
-## Environment Variables
+No environment variables are required. [AppConfig](../crates/u-forge-core/src/config.rs)
+uses absolute XDG bases, not the working directory:
 
-```bash
-# All optional — the app runs with nothing set.
-export LEMONADE_URL="http://localhost:13305/api/v1"  # Explicit external server instead of the owned runtime
-export LEMONADE_API_KEY="..."                        # Optional inference key override
-export LEMONADE_ADMIN_API_KEY="..."                  # Optional management key override
-export UFORGE_SCHEMA_DIR="./defaults/example_data/eel-gate/ontology"  # load_default_schemas() override
-export RUST_LOG=info                                 # Log verbosity
+| Base | Fallback | Under that base |
+| --- | --- | --- |
+| `XDG_CONFIG_HOME` | `~/.config` | `u-forge/u-forge.toml` |
+| `XDG_DATA_HOME` | `~/.local/share` | `u-forge/db/` and `u-forge/defaults/` |
+| `XDG_CACHE_HOME` | `~/.cache` | `u-forge/lemonade/` including models, backends and `config.json` |
 
-export UFORGE_SKIP_EMBEDDED_LEMONADE=1   # Skip automatic runtime provisioning
-export UFORGE_LEMOND_PATH="/path/to/lemonade/lemond" # Owned-development binary override
+First launch rewrites the [template](../defaults/config/u-forge.toml) paths
+for the user. Defaults revision 2 seeds Eel Gate; upgrading revision 1 adds
+missing starter files without replacing existing ones, changing the profile
+or opening a world. The `.defaults-revision` marker prevents reseeding deleted
+files. Require explicit migrations for later revisions.
+
+- `[storage].db_path` contains `knowledge.db`. Obsolete dimension keys don't
+  select vector widths. See [index repair](../docs/embedding-attestation.md#explicit-index-repair).
+- `[data].schema_dir` and `import_file` prefill setup and import. Choose the
+  directory directly containing declarations or a package. `UFORGE_SCHEMA_DIR`
+  affects `SchemaIngestion::load_default_schemas()` only; its fallback is
+  `./defaults/example_data/eel-gate/ontology`.
+- Read [profile ownership](../ARCHITECTURE.md#backend-profile-file) before
+  editing model settings. Back up the file before converting flat profiles.
+
+## Lemonade connection selection
+
+Desktop startup calls `resolve_runtime_connection()`. Without `LEMONADE_URL`,
+launch the [packaged runtime](../BUILD.md#build-and-run) on an available
+loopback port (13305–13315); never adopt an existing listener. Development
+can override the executable with `UFORGE_LEMOND_PATH`. Owned launches retain
+portable cache and configuration, migrating missing legacy entries. Apply
+`[lemonade].max_loaded_models` (default **2** per model type) to the owned
+server only. Unavailable inference must not disable the graph.
+
+`LEMONADE_URL` selects an **external** service, even on loopback. Use HTTP(S)
+with no credentials, query or fragment. A bare origin selects `/v1`; `/v0`,
+`/api/v1` and `/api/v0` are also accepted. Check [data sharing](../docs/manual-routing-policy.md#local-models-only)
+before connecting: the selected server receives requests even in local-only
+mode. Use `LEMONADE_API_KEY` for inference and `LEMONADE_ADMIN_API_KEY` for
+management. [External management changes](../crates/u-forge-core/src/lemonade/management.rs)
+require **both keys**, confirmation for that action and a successful admin
+probe of `/config`. On split-key servers the [pin](../packaging/lemonade-embeddable.sha256)
+requires admin authorization to load with `llamacpp_args`, even generated
+batch parameters. Don't rely on empty admin keys bypassing authentication.
+
+`resolve_lemonade_url()` is separate. It normalizes an explicit URL **without**
+a probe or fallback. Only if unset does it check `/v1/health` on `localhost:13305`
+then `127.0.0.1:13305` (2 s each). Keep probing out of desktop startup and
+[owned tests](testing-debugging.mdc#canonical-suites).
+
+## Engines and upgrades
+
+- Use [upstream installation and migration instructions](https://github.com/lemonade-sdk/lemonade/wiki/Migration)
+  for external servers. Inspect `/v1/system-info` for `flm:npu`, `loom:hrx`
+  or `gufo:rocm`. Guest models can stay hidden until their engine is installed.
+  **Recheck** refreshes evidence; it doesn't install an engine or download weights.
+- For `action_required` on an owned container backend check rootless Podman,
+  crun and effective render-group access as the desktop user. For an external
+  server, ask its operator. First ROCm load can download a runtime.
+- When upgrading pre-11.8 servers, account for Whisper language autodetection
+  and [explicit llama.cpp arguments replacing defaults](https://github.com/lemonade-sdk/lemonade/releases/tag/v11.8.0).
+  Review [pin compatibility](../BUILD.md#lemonade-pin-review) separately.
+
+## Module-specific logging
+
+```sh
+export RUST_LOG=info,u_forge_core::graph::storage=debug,u_forge_core::lemonade::management=debug,u_forge_core::lemonade::embedded::lemond=debug
 ```
 
-The desktop application has one canonical user profile:
-
-- `$XDG_CONFIG_HOME/u-forge/u-forge.toml` (fallback: `~/.config/u-forge/u-forge.toml`)
-- `$XDG_DATA_HOME/u-forge` (fallback: `~/.local/share/u-forge`) for databases and editable seeded defaults
-- `$XDG_CACHE_HOME/u-forge/lemonade` (fallback: `~/.cache/u-forge/lemonade`) for expendable Lemonade state
-
-The current working directory is never searched for `u-forge.toml`. At first
-launch, the packaged config template is transformed to absolute XDG data paths,
-and packaged schemas/example data are copied into the data directory. A defaults
-revision marker makes that seed one-time: user edits and deletions are not
-restored implicitly. A later defaults revision requires an explicit migration.
-
-### Module-specific logging
-
-```bash
-export RUST_LOG=u_forge_core::graph::storage=debug,u_forge_core::ai::embeddings=info
-
-# Lemonade discovery plus redacted stdout/stderr from the owned lemond child.
-export RUST_LOG=info,u_forge_core::lemonade::management=debug,u_forge_core::lemonade::embedded::lemond=debug
-```
-
-`RUST_LOG` controls u-forge's tracing filter. Embeddable Lemonade has its own
-`log_level` setting in `$XDG_CACHE_HOME/u-forge/lemonade/config.json`, or
-`~/.cache/u-forge/lemonade/config.json` when `XDG_CACHE_HOME` is unset. Models
-and downloaded backends live under that same cache root; model paths never
-fall back to the global Hugging Face cache.
-The typed `[lemonade].max_loaded_models` u-forge setting defaults to `1` and is
-applied idempotently to the app-owned server through `POST /internal/set` before
-provider activation. Lemonade interprets this as a per-model-type residency
-limit. External servers are operator-owned and are never changed implicitly.
-Set that JSON field to `"debug"` when Lemonade's default informational child
-events are insufficient; u-forge forwards those lines only when the dedicated
-`lemond` tracing target above is enabled and redacts both runtime credentials.
-
-## Import Path Resolution
-
-The desktop app reads `[data].schema_dir` and `[data].import_file` from its XDG
-configuration to pre-populate the new-world flow and explicit import dialogs.
-The lower-level
-`SchemaIngestion::load_default_schemas()` helper checks `UFORGE_SCHEMA_DIR`
-and otherwise uses `./defaults/example_data/eel-gate/ontology`. Select the
-package or loose schema directory itself; the loader does not recurse.
-
-## Database Location
-
-`KnowledgeGraph::new(db_path)` opens (or creates) a SQLite database at
-`<db_path>/knowledge.db`. The directory is created automatically.
-
-The verified embedding model determines its native vector width. The old
-`[storage].embedding_dimensions` and `high_quality_embedding_dimensions`
-keys are ignored. A changed space triggers [automatic replacement](../docs/embedding-attestation.md#high-quality-qwen-embeddings)
-on desktop activation or explicit MCP indexing, never on graph open or search.
-
-The desktop app uses the persistent path from `[storage].db_path`.
-
----
-
-## Lemonade Server
-
-Lemonade Server provides all AI inference (embedding, reranking, chat, STT,
-TTS) via an OpenAI-compatible HTTP API. On x86_64 Linux with GNU libc, building
-the desktop UI downloads the checksum-pinned upstream Ubuntu x64 Embeddable
-[Lemonade 2026.50.10 release](https://github.com/lemonade-sdk/lemonade/releases/tag/v2026.50.10)
-into `target/`. `make release` packages that runtime, the desktop executable,
-and the complete defaults tree into an AppImage built on Ubuntu 26.04. The
-build adds the `reasoning` catalog label to built-in Gemma 4 GGUF models and
-retains the upstream backend version manifest. If provisioning is skipped or
-unavailable, AI features degrade gracefully and the knowledge graph remains
-usable.
-
-### Standalone setup and upgrade notes
-
-Use the [upstream installers](https://github.com/lemonade-sdk/lemonade/releases)
-for an external server. Use `lemonade backends` to inspect available runtimes,
-`lemonade pull <model>` to download a model, and `GET /v1/health` to check the
-server and its loaded models. Install FLM with `lemonade backends install flm:npu`
-on supported hardware before selecting its dynamically discovered models.
-
-- On compatible AMD hardware, inspect `/v1/system-info` for `loom:hrx` and
-  `gufo:rocm`. A fresh `/v1/models?show_all=true` catalog can include Loom but
-  omit `Qwen4-35B-A3B-Gufo`: Lemonade hides models served only by a
-  [guest backend](https://github.com/lemonade-sdk/lemonade/blob/v2026.50.10/docs/api/lemonade.md)
-  until that backend is installed. Rediscover after install; backend installation
-  and model download are separate operations.
-- For a container backend marked `action_required`, Setup shows Lemonade's
-  reason and offers copyable operator guidance. Embedded `lemond` runs as the
-  desktop user: check rootless Podman, crun, and effective render-group access
-  in that session. For an external server, contact its operator instead.
-  **Recheck** reads discovery and download state; it neither executes commands
-  nor installs anything. Installing the backend alone does not pull a chat model.
-  Retry only a stopped download; active jobs can still be paused or cancelled.
-- Owned launches retain their existing private cache and config in Lemonade's
-  portable mode. A fresh install writes only u-forge's config overrides.
-  Upgrading an external system service is separate; see the
-  [upstream migration guide](https://github.com/lemonade-sdk/lemonade/wiki/Migration#v117x--v1180---v1181).
-- [Lemonade 11.8.0](https://github.com/lemonade-sdk/lemonade/releases/tag/v11.8.0)
-  made Whisper auto-detect the input language when none is supplied, and changed
-  explicit `llamacpp_args` to replace model and architecture arguments.
-- The first ROCm model load may download the new
-  [ROCm 10 runtime](https://github.com/lemonade-sdk/lemonade/releases/tag/v2026.41.1).
-- For an authenticated external server, supply its inference key in
-  `LEMONADE_API_KEY`. An empty admin key no longer bypasses authentication as of
-  [2026.47.1](https://github.com/lemonade-sdk/lemonade/releases/tag/v2026.47.1).
-  On servers with split keys, loading with explicit `llamacpp_args` (including
-  generated batch-size arguments) requires `LEMONADE_ADMIN_API_KEY` on
-  2026.50.10. Loads without these arguments still use the inference key.
-
-### Lemonade connection selection
-
-The desktop uses `lemonade::resolve_runtime_connection()` at startup:
-`LEMONADE_URL` selects an external connection, otherwise the app launches its
-private pinned runtime on an available loopback port. It must not adopt a
-process already listening on a candidate port. If the selected connection is
-unavailable, graph functionality still works.
-
-`lemonade::resolve_lemonade_url()` is for external-server discovery, including
-direct Cargo integration tests. It normalizes `LEMONADE_URL` without a health
-probe when set; otherwise it probes `/v1/health` on `localhost:13305` and then
-`127.0.0.1:13305` (2 s timeout per request). Keep that probe out of desktop
-startup and the [canonical test fixture](testing-debugging.mdc#canonical-suites).
-
-### Endpoints in Use
-
-| Endpoint | Method | Provider / Purpose |
-|---|---|---|
-| `/api/v1/models` | GET | `LemonadeServerCatalog::discover()` |
-| `/system-info` | GET | `LemonadeServerCatalog::discover()` — installed backends |
-| `/api/v1/health` | GET | `LemonadeServerCatalog::discover()` + manual verification |
-| `/api/v1/load` | POST | `load_model()` — load a model before inference |
-| `/api/v1/embeddings` | POST (JSON) | `LemonadeProvider` |
-| `/api/v1/audio/transcriptions` | POST (multipart) | `LemonadeTranscriptionProvider` (wait) / `LemonadeSttProvider` (fail fast) |
-| `/api/v1/audio/speech` | POST (JSON) | `LemonadeTtsProvider` |
-| `/api/v1/chat/completions` | POST (JSON) | `LemonadeChatProvider` |
-| `/api/v1/rerank` | POST (JSON) | `LemonadeRerankProvider` |
-
-## Troubleshooting
-
-| Problem | Fix |
-|---|---|
-| `Lemonade Server not available` | Check the owned runtime; if using a standalone server, verify the desktop's `LEMONADE_URL` |
-| `lemonade pull` fails | Check disk space, network access, and whether the model's backend is installed |
-| Schema not found | Verify the selected schema directory directly contains the schema JSON files; desktop paths come from `[data].schema_dir`, not `UFORGE_SCHEMA_DIR` |
-| Dimension mismatch | Check provider verification and indexing status; wait for the selected model to finish indexing |
-| Whisper not loaded in RAM | First transcription call triggers load; subsequent calls are fast. `GET /api/v1/health` shows loaded models |
-| Transcription error: "Could not open audio data" | Audio bytes empty or not a valid WAV/MP3/OGG |
+The final target forwards child logs with both runtime keys redacted. Set
+`log_level` in the owned cache's `config.json` to `"debug"` for more child
+events. Review logs for world data before sharing.

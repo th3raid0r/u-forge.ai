@@ -1,7 +1,7 @@
 //! Lemonade Server system information — hardware display and logging.
 //!
 //! [`SystemInfo::fetch`] retrieves processor, memory, OS version, and device
-//! presence from `GET /api/v1/system-info`.  Use this for human-readable
+//! presence from the API's `system-info` route.  Use this for human-readable
 //! capability display; for model selection and provider construction use
 //! [`LemonadeServerCatalog`](super::catalog::LemonadeServerCatalog).
 

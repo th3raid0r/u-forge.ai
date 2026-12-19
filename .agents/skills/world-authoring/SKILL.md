@@ -34,90 +34,41 @@ hash. Check counts and the new revision with the response and `status`.
 If the tools aren't enabled, report the required [launch mode](../../../docs/world-handoff.md);
 never use `create_world`, desktop JSONL or `export_release` as a substitute.
 
-## “Where does Iva live?”
+## Read and change facts
 
-Use `find` with `{"name":"Iva"}`. For ambiguous names, match candidates
-against the user’s context and ask only if the identity remains unclear.
-If Iva is missing, report that result.
+Follow the [edit contract](../../../docs/scratch-authoring.md#update-saved-facts).
+Resolve exact IDs with `find` and `node`. Page to null `next_offset` (under
+`candidates` for `find`). Use context to disambiguate; ask if still uncertain.
+Use fictional data, verify the package and copy the current `revision` from
+`status` as `expected_revision` on writes.
 
-Check Iva’s `edges` for an outgoing `lives_in` link. Follow `next_offset`
-until null (under `candidates` for `find`). Resolve linked places with
-`node`. If there’s no such link, say that Iva’s home is unrecorded.
+- **Where does Iva live?** Report a missing Iva. Otherwise look for outgoing
+  `lives_in` in `edges` and follow each place ID. No link means unrecorded.
+  To save a home, check `relationship` and `targets` for a plain person → place
+  pair. Report existing links. Insert missing records, then connect. Ask before
+  displacing a known home unless the move is clear. Use `replace_relationship`
+  for a move or change of carrier; preserve ownership and history.
+- **Update Siv's progress.** Verify objective, index, progress and threshold
+  from `node`. Patch the existing value with `update_properties`; replacement
+  deletes omitted fields. Keep occurrences as Events. Progress isn't a
+  [completion link](../../../docs/scratch-authoring.md#link-an-event-to-one-objective).
+  Check `anchored_pairs`, declared key and retirement field. Never substitute
+  an index, plain edge or patch for a missing rule. Verify both ends. Keep the
+  source fixed on replacement; omitted target selectors mean plain.
+- **What did Mara tell Ivo?** Page [viewpoint](../../../docs/scratch-authoring.md#narrative-facts-and-viewpoint)
+  as Ivo about Mara. Separate speech from public context; neither proves belief.
+  Don't substitute GM notes or search. For new speech check visibility, exact
+  endpoints and metadata. Use the source item key, recipient ID, fresh request
+  UUID and actual words, never inferred secret text. Confirm recipient and
+  wording before moving speech. For edits copy direction, both selectors and
+  fact version. Supply complete reviewed metadata on update, none on unlink.
 
-## “Iva lives in Ford. Save that.”
-
-1. Resolve both names as above. Check that `lives_in` goes from a person to a
-   place with `relationship` and `targets`. If the link already exists, report
-   it. If Iva has a different recorded home and the request doesn’t clearly
-   authorize changing it, ask before replacing the link.
-2. Use `insert` for missing records and `connect` for a new link. For an
-   authorized move or change of carrier, use `replace_relationship` with the
-   exact old edge’s `from` and `edge_type`, its `to` as `old_to` and its
-   `fact_version` as `expected_fact_version`. Set `new_to` to the resolved
-   replacement ID. This preserves
-   ownership, Events and unrelated links. Pass the `revision` from `status`
-   as `expected_revision` on each write.
-3. Check for `committed`, then read `edges` again. A failed link doesn't undo
-   earlier inserts. For a lost `insert` or unguarded `connect` reply, inspect what was
-   saved before retrying. For a guarded write, use the receipt
-   recovery below.
-
-## “Siv has two proofs now. Update the objective.”
-
-Read `node` for the resolved actor. Check the objective, index, current
-progress and threshold. Use `update_properties` with the node ID,
-`expected_revision` from `status` and `expected_fact_version` from `node`.
-Use `change: {kind: "patch", path: "/objectives/0/progress", value: 2}` for
-an existing first objective. This replaces only that value. `replace` takes
-`properties` as the complete desired object and deletes omitted fields; use
-it only after retaining all intended fields. Validate through the tool and
-read `node` again after `committed`. Keep historical facts like departure
-and hearing as Events, not additional versions of the actor.
-
-## “Which objective did the hearing complete?”
-
-Check `relationship` for an exact `anchored_pairs` entry. `targets` lists
-plain pairs only. If the ontology lacks the rule, report the gap; never
-substitute a plain edge or a progress patch. Read the owner's `node` and
-use the value of `key_field` in the declared collection, not an index or
-display name. Check `retired_field` before creating links.
-
-For each authorized completion, `connect` the Event to the actor with
-`to_anchor: {collection:"objectives", key:"seal"}` using the real key.
-For an objective → place link use `from_anchor` instead. Verify the exact
-selectors with `edges` from both owners. Progress is independent.
-
-To correct one target, copy the old edge's `from_anchor` if present and
-`to_anchor` as `old_to_anchor` into `replace_relationship`. Supply
-`new_to` and the desired `new_to_anchor` even for the same owner. Omission
-means plain, not unchanged. Keep the source fixed. Use `unlink` with the exact directed key and guards for explicit removal. [Examples](../../../docs/scratch-authoring.md#link-an-event-to-one-objective).
-
-## “What did Mara tell Ivo?”
-
-Resolve IDs, then use `viewpoint` with `viewpoint_id` Ivo and `subject_id`
-Mara. Follow `next_offset`. Separate attributed speech from public context;
-neither establishes belief. Don't substitute the GM's full notes or search
-for this read. Use `node` and `edges` for complete GM inspection.
-
-To record speech, check `describe` for field visibility and incoming/outgoing
-rules. Check `relationship` for exact endpoint combinations, disclosure
-fields and required metadata. Use `connect` with the source item key,
-recipient ID, fresh request UUID and the words actually spoken as `metadata`.
-Never fill the message from the source note. For `update_relationship` or
-`unlink`, copy direction, both selectors and fact version from the exact row.
-Supply the full desired metadata for an update, none for unlink. Never move
-speech implicitly: confirm recipient and wording before `replace_relationship`
-and supply reviewed metadata. [Examples](../../../docs/scratch-authoring.md#narrative-facts-and-viewpoint).
-
-## Recover a guarded edit
-
-For a guarded write, generate one fresh UUID as `request_id` and retain
-its original arguments. If only the reply is lost, resend those arguments
-with the same UUID to the same world, even after reopening. `replayed: true`
-confirms the earlier commit without rewriting it. Read back current facts;
-a receipt is not a snapshot. On `stale_revision` or `stale_fact`, rediscover
-and reconsider the edit before generating a new UUID. Do not automatically
-refresh a guard and retry. See [examples and receipts](../../../docs/scratch-authoring.md#update-saved-facts).
+For guarded edits retain the original arguments and a fresh request UUID per
+intent. Use the row's `fact_version` as `expected_fact_version`. Require
+`committed`, then read back. A failed link doesn't undo inserts. For [lost
+replies](../../../docs/scratch-authoring.md#lost-replies), replay receipt-backed
+edits **unchanged in the same world**; otherwise inspect before retrying. Never
+automatically refresh stale guards. Receipts aren't current facts.
 
 ## “Can we track who’s on duty?”
 
