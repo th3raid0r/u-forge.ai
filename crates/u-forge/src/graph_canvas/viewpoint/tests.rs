@@ -55,6 +55,68 @@ fn releasing_over_explanation_finishes_canvas_gestures(cx: &mut gpui::TestAppCon
 }
 
 #[gpui::test]
+fn double_click_requires_two_clicks_on_the_same_actor(cx: &mut gpui::TestAppContext) {
+    cx.update(crate::UiTheme::init);
+    let dir = tempfile::tempdir().unwrap();
+    let graph = Arc::new(KnowledgeGraph::new(dir.path()).unwrap());
+    let [mara, ivo, ..] = super::super::viewpoint_fixture::seed(&graph).unwrap();
+    let snapshot = Arc::new(RwLock::new(build_snapshot(&graph).unwrap()));
+    let selection = cx.new(|_| SelectionModel::new(snapshot.clone()));
+    let canvas = cx.new(|cx| GraphCanvas::new(snapshot, graph.clone(), selection, cx));
+    let (_, cx) =
+        cx.add_window_view(|window, cx| gpui::component::Root::new(canvas.clone(), window, cx));
+    cx.simulate_resize(size(px(800.), px(700.)));
+    cx.run_until_parked();
+    let center = canvas.read_with(cx, |c, _| c.canvas_bounds.get().center());
+    let other = center + point(px(100.), px(-50.));
+    let empty = center + point(px(200.), px(150.));
+    let left = MouseButton::Left;
+    let mods = gpui::Modifiers::default();
+    let second = |cx: &mut gpui::VisualTestContext, position, end| {
+        cx.simulate_event(MouseDownEvent {
+            position,
+            button: left,
+            modifiers: mods,
+            click_count: 2,
+            first_mouse: false,
+        });
+        if position != end {
+            cx.simulate_mouse_move(end, Some(left), mods);
+        }
+        cx.simulate_event(MouseUpEvent {
+            position: end,
+            button: left,
+            modifiers: mods,
+            click_count: 2,
+        });
+        cx.run_until_parked();
+    };
+    let pin = |cx: &mut gpui::VisualTestContext| canvas.read_with(cx, |c, _| c.lens.pin);
+    let layout = graph.load_layout().unwrap();
+    cx.simulate_click(center, mods);
+    second(cx, other, other);
+    assert_eq!(pin(cx), None, "different hit targets");
+    cx.simulate_click(center, mods);
+    second(cx, center, center);
+    assert_eq!(pin(cx), Some(mara));
+    cx.simulate_click(empty, mods);
+    second(cx, empty, empty);
+    assert_eq!(pin(cx), Some(mara));
+    assert_eq!(graph.load_layout().unwrap(), layout);
+    assert_eq!(canvas.read_with(cx, |c, _| c.camera), Vec2::ZERO);
+
+    let delta = point(px(22.), px(10.));
+    cx.simulate_click(other, mods);
+    second(cx, other, other + delta);
+    assert_eq!(pin(cx), Some(mara), "second press became a drag");
+    assert_ne!(graph.load_layout().unwrap()[&ivo], layout[&ivo]);
+    cx.simulate_click(empty, mods);
+    second(cx, empty, empty + delta);
+    assert_eq!(pin(cx), Some(mara));
+    assert_ne!(canvas.read_with(cx, |c, _| c.camera), Vec2::ZERO);
+}
+
+#[gpui::test]
 fn pin_inspect_switch_unlink_and_clear(cx: &mut gpui::TestAppContext) {
     cx.update(|cx| {
         crate::UiTheme::init(cx);

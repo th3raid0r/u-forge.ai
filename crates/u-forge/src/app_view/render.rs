@@ -577,6 +577,18 @@ impl Render for AppView {
                     .min_h_0()
                     .min_w_0()
                     .overflow_hidden()
+                    .capture_any_mouse_down(cx.listener(|this, event, window, cx| {
+                        this.graph_canvas.update(cx, |canvas, cx| {
+                            canvas.continue_covered_click(event, window, cx);
+                        });
+                    }))
+                    .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, _, cx| {
+                        if event.pressed_button == Some(gpui::MouseButton::Left) {
+                            this.graph_canvas.update(cx, |canvas, _| {
+                                canvas.cancel_covered_drag(event.position);
+                            });
+                        }
+                    }))
                     // Handle Details/World Canvas resize drags.
                     .on_drag_move::<ResizeEditorCanvas>(move |event, _window, cx: &mut App| {
                         let mouse_y = f32::from(event.event.position.y);
