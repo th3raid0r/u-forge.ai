@@ -13,7 +13,7 @@ serde_json = "1.0.151"
 tracing = "0.1.44"
 
 [dev-dependencies]
-criterion = "0.5.1"
+criterion.workspace = true
 tempfile = "3.27.0"
 
 [[bench]]
