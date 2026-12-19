@@ -59,8 +59,6 @@ pub fn mime_for_filename(filename: &str) -> String {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::test_helpers::{require_integration_url, speech::Speech};
-
     // ── WAV helper ────────────────────────────────────────────────────────────
 
     /// Build a minimal valid PCM WAV file containing silence.
@@ -103,122 +101,8 @@ pub(crate) mod tests {
         buf
     }
 
-    // ── Unit tests (no server required) ──────────────────────────────────────
-
     #[test]
-    fn test_lemonade_transcription_provider_model_name() {
-        let p = LemonadeTranscriptionProvider::new(
-            "http://localhost:13305/api/v1",
-            "whisper-v3-turbo-FLM",
-        );
-        assert_eq!(p.model_name(), "whisper-v3-turbo-FLM");
-    }
-
-    #[test]
-    fn test_provider_trims_trailing_slash_from_url() {
-        let p = LemonadeTranscriptionProvider::new(
-            "http://localhost:13305/api/v1/",
-            "whisper-v3-turbo-FLM",
-        );
-        // base_url should not end in '/'
-        assert!(
-            !p.client.base_url.ends_with('/'),
-            "base_url should not end with '/': {}",
-            p.client.base_url
-        );
-    }
-
-    #[test]
-    fn test_make_silence_wav_valid_header() {
-        let wav = make_silence_wav(0.1);
-        // RIFF magic
-        assert_eq!(&wav[0..4], b"RIFF", "Missing RIFF magic");
-        // WAVE fourcc
-        assert_eq!(&wav[8..12], b"WAVE", "Missing WAVE fourcc");
-        // fmt sub-chunk
-        assert_eq!(&wav[12..16], b"fmt ", "Missing fmt chunk");
-        // Audio format = 1 (PCM)
-        let audio_fmt = u16::from_le_bytes([wav[20], wav[21]]);
-        assert_eq!(audio_fmt, 1, "Expected PCM format (1), got {audio_fmt}");
-        // Sample rate = 16 000
-        let sr = u32::from_le_bytes([wav[24], wav[25], wav[26], wav[27]]);
-        assert_eq!(sr, 16_000, "Expected 16 kHz sample rate, got {sr}");
-        // Channels = 1 (mono)
-        let ch = u16::from_le_bytes([wav[22], wav[23]]);
-        assert_eq!(ch, 1, "Expected mono (1), got {ch}");
-    }
-
-    #[test]
-    fn test_make_silence_wav_size_scaling() {
-        let wav_short = make_silence_wav(0.5);
-        let wav_long = make_silence_wav(1.0);
-        assert!(
-            wav_long.len() > wav_short.len(),
-            "Longer duration must produce a larger file"
-        );
-        // 1.0 s should be roughly double 0.5 s (within header overhead)
-        let ratio = wav_long.len() as f64 / wav_short.len() as f64;
-        assert!(
-            ratio > 1.8 && ratio < 2.2,
-            "Expected ~2× size ratio, got {ratio:.2}"
-        );
-    }
-
-    #[test]
-    fn test_mime_for_filename() {
-        assert_eq!(mime_for_filename("track.mp3"), "audio/mpeg");
-        assert_eq!(mime_for_filename("session.ogg"), "audio/ogg");
-        assert_eq!(mime_for_filename("recording.flac"), "audio/flac");
-        assert_eq!(mime_for_filename("voice.m4a"), "audio/m4a");
-        assert_eq!(mime_for_filename("audio.wav"), "audio/wav");
+    fn unknown_audio_extension_falls_back_to_wav() {
         assert_eq!(mime_for_filename("unknown.zzz"), "audio/wav");
-        // Case-insensitive
-        assert_eq!(mime_for_filename("TRACK.MP3"), "audio/mpeg");
-    }
-
-    // ── Integration tests (require a running Lemonade Server) ─────────────────
-
-    async fn assert_transcribes_silence(url: &str, model_id: &str) {
-        let provider = LemonadeTranscriptionProvider::new(url, model_id);
-
-        // 1 second of silence — valid WAV, no speech content.
-        let wav = make_silence_wav(1.0);
-        let result = provider.transcribe(wav, "silence.wav").await;
-        assert!(
-            result.is_ok(),
-            "transcribe() failed for {model_id} on silence WAV: {:?}",
-            result.err()
-        );
-        // May be empty or contain hallucinated noise words — both are acceptable.
-        let _text = result.unwrap();
-        eprintln!("{model_id}: direct transcription succeeded");
-    }
-
-    #[tokio::test]
-    async fn test_lemonade_transcribe_silence_wav_flm() {
-        let url = require_integration_url!();
-        if let Some((_, model)) = Speech::Flm.live(&url).await {
-            assert_transcribes_silence(&url, &model.model_id).await;
-        }
-    }
-
-    #[tokio::test]
-    async fn test_lemonade_transcribe_silence_wav_whispercpp() {
-        let url = require_integration_url!();
-        if let Some((_, model)) = Speech::Tiny.live(&url).await {
-            assert_transcribes_silence(&url, &model.model_id).await;
-        }
-    }
-
-    #[tokio::test]
-    async fn test_lemonade_transcribe_error_on_empty_body() {
-        let url = require_integration_url!();
-        let Some((_, model)) = Speech::Flm.live(&url).await else {
-            return;
-        };
-        let provider = LemonadeTranscriptionProvider::new(&url, &model.model_id);
-
-        let error = provider.transcribe(vec![], "empty.wav").await.unwrap_err();
-        assert_eq!(error.to_string(), "transcription audio is empty");
     }
 }

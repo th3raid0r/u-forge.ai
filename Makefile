@@ -10,8 +10,7 @@ CI_LEMONADE_TEST_FILTERS := \
 	--skip lemonade \
 	--skip startup_tests::fresh_start_measures_until_setup_is_painted \
 	--skip startup_tests::configured_start_measures_metadata_before_activation \
-	--skip via_provider_factory \
-	--skip two_transcription_workers_compete
+	--skip via_provider_factory
 CI_OFFLINE_ENV := env \
 	-u LEMONADE_URL \
 	-u LEMONADE_API_KEY \
@@ -89,7 +88,7 @@ help:
 	@printf '%s\n' '  make check      Check required targets and run workspace clippy'
 	@printf '%s\n' '  make test       Test in parallel with one pinned embedded Lemonade server'
 	@printf '%s\n' '  make test TEST_FILTER=substring  Focus owned tests and speech preparation'
-	@printf '%s\n' '  make test-flm-preparation        Check speech fixtures offline (requires ffmpeg)'
+	@printf '%s\n' '  make test-flm-preparation        Check speech fixtures offline'
 	@printf '%s\n' '  make test-canvas  Test graph view and desktop canvas offline'
 	@printf '%s\n' '  make test-ci    Test in parallel without provisioning or Lemonade tests'
 	@printf '%s\n' '  make test-model-policy  Run offline catalog, routing and recorded chat fixtures'
@@ -201,7 +200,7 @@ test-backend-settings:
 .PHONY: test-flm-preparation
 test-flm-preparation:
 	$(call run_tests,offline speech preparation,$(CI_OFFLINE_ENV) $(CARGO) test --locked --offline -p u-forge-core --example with_embedded_lemonade)
-	$(call run_tests,offline speech selection,$(CI_OFFLINE_ENV) $(CARGO) test --locked --offline -p u-forge-core --lib -- lemonade::transcription::tests lemonade::selector::tests::test_select_stt lemonade::topology::tests test_helpers::live_speech reject_llamacpp_chat_as_standalone_transcription buffered_audio_requires_decoded_samples)
+	$(call run_tests,offline speech selection,$(CI_OFFLINE_ENV) $(CARGO) test --locked --offline -p u-forge-core --lib -- lemonade::transcription::tests lemonade::selector::tests::test_select_stt lemonade::topology::tests test_helpers::live_speech reject_llamacpp_chat_as_standalone_transcription)
 	$(call run_silent,owned runner lint,$(CI_OFFLINE_ENV) $(CARGO) clippy --locked --offline -p u-forge-core --example with_embedded_lemonade -- -D warnings)
 
 .PHONY: test-handoff compare-handoff

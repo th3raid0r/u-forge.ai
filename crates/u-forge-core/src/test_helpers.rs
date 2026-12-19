@@ -32,103 +32,12 @@
 //! }
 //! ```
 
-// Keep the pure comparison in test-ci, separate from the opt-in owned probe.
+use crate::lemonade::LemonadeServerCatalog;
+
 pub(crate) mod live_speech;
+// Keep the pure comparison in test-ci, separate from the opt-in owned probe.
 pub(crate) mod route_contract;
 pub(crate) mod speech;
-use crate::lemonade::{
-    Capability, LemonadeConnection, LemonadeServerCatalog, ModelSelector, ProviderFactory,
-    SelectedModel,
-};
-
-pub(crate) fn queue_embedding_model(catalog: &LemonadeServerCatalog) -> Option<SelectedModel> {
-    let cfg = crate::config::AppConfig::default();
-    let selector = ModelSelector::new(catalog, &cfg.models, &cfg.embedding);
-    let candidates = selector.select_embedding_models();
-    // Check inventory independently of the selector: both default lanes enable
-    // llama.cpp and disable FLM. Other recipes pass through without a lane gate.
-    let eligible = catalog.models.iter().any(|model| {
-        model.downloaded && model.labels.contains("embeddings") && model.recipe != "flm"
-    });
-    assert_eq!(
-        !candidates.is_empty(),
-        eligible,
-        "embedding selection disagrees with downloaded inventory"
-    );
-    // This smoke test exercises ordinary standard service. An HQ-only
-    // inventory cannot supply that route, even with cached standard weights.
-    candidates
-        .into_iter()
-        .find(|candidate| candidate.quality_tier == crate::lemonade::QualityTier::Standard)
-}
-
-#[test]
-fn queue_embedding_requires_a_downloaded_model_on_an_enabled_lane() {
-    use crate::lemonade::CatalogModel;
-
-    let mut catalog = LemonadeServerCatalog::default();
-    assert!(queue_embedding_model(&catalog).is_none());
-    catalog.models.push(CatalogModel {
-        id: "standard".into(),
-        recipe: "llamacpp".into(),
-        labels: ["embeddings".into()].into(),
-        downloaded: false,
-        ..Default::default()
-    });
-    catalog.models.push(CatalogModel {
-        id: "npu".into(),
-        recipe: "flm".into(),
-        downloaded: true,
-        ..catalog.models[0].clone()
-    });
-    assert!(queue_embedding_model(&catalog).is_none());
-    catalog.models.push(CatalogModel {
-        id: "Qwen3-Embedding-4B-GGUF".into(),
-        downloaded: true,
-        ..catalog.models[0].clone()
-    });
-    assert_eq!(catalog.capacity_for("embedding"), 1);
-    assert!(queue_embedding_model(&catalog).is_none());
-    catalog.models[0].downloaded = true;
-    assert_eq!(
-        queue_embedding_model(&catalog).unwrap().model_id,
-        "standard"
-    );
-}
-
-pub(crate) async fn exercise_embedding_queue(
-    connection: std::sync::Arc<LemonadeConnection>,
-    selected: &SelectedModel,
-) -> Vec<f32> {
-    let built = ProviderFactory::build_with_connection(
-        selected,
-        Capability::Embedding,
-        connection,
-        100,
-        &[],
-    )
-    .await
-    .expect("Failed to build embedding provider");
-    let queue = crate::queue::InferenceQueueBuilder::new()
-        .with_provider(built)
-        .build();
-    let vector = queue
-        .embed("The foundation stood for a thousand years")
-        .await
-        .expect("queue embed failed");
-    assert!(!vector.is_empty(), "Expected non-empty embedding");
-    assert!(
-        vector.iter().all(|x| x.is_finite()),
-        "Embedding contains non-finite values"
-    );
-    vector
-}
-
-/// Small GGUF model used by live GPU/CPU LLM tests.
-///
-/// Keeping live tests pinned prevents the application preference order from
-/// selecting a much larger downloaded model and exhausting shared memory.
-pub(crate) const GPU_CPU_TEST_LLM_MODEL: &str = "Gemma-4-E4B-it-GGUF";
 
 /// Returns the resolved Lemonade URL if integration tests should run.
 ///

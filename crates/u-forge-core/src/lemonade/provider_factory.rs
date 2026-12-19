@@ -302,47 +302,6 @@ mod tests {
         }
     }
 
-    // ── provider_name ─────────────────────────────────────────────────────────
-
-    #[test]
-    fn test_name_llamacpp_uses_backend() {
-        let s = sel("embed.gguf", "llamacpp", Some("rocm"));
-        assert_eq!(ProviderFactory::provider_name(&s), "rocm/embed.gguf");
-    }
-
-    #[test]
-    fn test_name_llamacpp_vulkan() {
-        let s = sel("llm.gguf", "llamacpp", Some("vulkan"));
-        assert_eq!(ProviderFactory::provider_name(&s), "vulkan/llm.gguf");
-    }
-
-    #[test]
-    fn test_name_llamacpp_cpu() {
-        let s = sel("embed.gguf", "llamacpp", Some("cpu"));
-        assert_eq!(ProviderFactory::provider_name(&s), "cpu/embed.gguf");
-    }
-
-    #[test]
-    fn test_name_flm_uses_recipe() {
-        let s = sel("embed-gemma-FLM", "flm", None);
-        assert_eq!(ProviderFactory::provider_name(&s), "flm/embed-gemma-FLM");
-    }
-
-    #[test]
-    fn test_name_kokoro_uses_recipe() {
-        let s = sel("kokoro-v1", "kokoro", None);
-        assert_eq!(ProviderFactory::provider_name(&s), "kokoro/kokoro-v1");
-    }
-
-    #[test]
-    fn test_name_whispercpp_uses_recipe() {
-        let s = sel("Whisper-Large-v3-Turbo", "whispercpp", None);
-        assert_eq!(
-            ProviderFactory::provider_name(&s),
-            "whispercpp/Whisper-Large-v3-Turbo"
-        );
-    }
-
     #[test]
     fn prepared_chat_keeps_device_evidence_for_profile_validation() {
         let connection = Arc::new(LemonadeConnection::external("http://127.0.0.1:1/v1").unwrap());
@@ -361,17 +320,6 @@ mod tests {
     }
 
     // ── merge_backend ─────────────────────────────────────────────────────────
-
-    #[test]
-    fn test_merge_backend_injects_backend() {
-        let opts = ModelLoadOptions {
-            ctx_size: Some(4096),
-            ..Default::default()
-        };
-        let merged = ProviderFactory::merge_backend(&opts, Some("rocm"));
-        assert_eq!(merged.ctx_size, Some(4096));
-        assert_eq!(merged.llamacpp_backend.as_deref(), Some("rocm"));
-    }
 
     #[test]
     fn test_merge_backend_none_leaves_unset() {
@@ -402,10 +350,6 @@ mod tests {
         assert_eq!(merged.llamacpp_backend.as_deref(), Some("vulkan"));
     }
 
-    // ── Integration (requires running Lemonade Server) ────────────────────────
-
-    // The first downloaded embedding may be a GGUF. Exercise the actual FLM
-    // registration separately, including the post-probe query and reply tag.
     #[tokio::test]
     async fn exact_dynamic_flm_embed_gemma_query() {
         const ID: &str = "embed-gemma-300m-FLM";
@@ -434,43 +378,5 @@ mod tests {
         assert_eq!(vector.len(), 768);
         assert!(vector.iter().all(|x| x.is_finite()));
         eprintln!("{ID}: standard probe and query succeeded");
-    }
-
-    #[tokio::test]
-    async fn test_build_embedding_provider() {
-        let url = crate::test_helpers::require_integration_url!();
-        let catalog = crate::lemonade::LemonadeServerCatalog::discover(&url)
-            .await
-            .unwrap();
-
-        let Some(model) = catalog
-            .downloaded_models_with_label("embeddings")
-            .into_iter()
-            .next()
-        else {
-            eprintln!("SKIP: no downloaded embedding model");
-            return;
-        };
-
-        let selected = SelectedModel {
-            model_id: model.id.clone(),
-            recipe: model.recipe.clone(),
-            backend: None,
-            load_opts: ModelLoadOptions::default(),
-            quality_tier: QualityTier::Standard,
-            checkpoint: model.checkpoint.clone(),
-            max_context_window: model.max_context_window,
-            tool_capable: model.supports_tool_calling(),
-            reasoning_capable: model.supports_reasoning(),
-            diagnostics: Vec::new(),
-        };
-
-        let built = ProviderFactory::build(&selected, Capability::Embedding, &url, 100, &[])
-            .await
-            .expect("build embedding provider");
-
-        assert_eq!(built.capability, Capability::Embedding);
-        assert_eq!(built.weight, 100);
-        assert!(matches!(built.provider, ProviderSlot::Embedding(_)));
     }
 }

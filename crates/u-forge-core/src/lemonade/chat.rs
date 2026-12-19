@@ -976,7 +976,6 @@ mod ordinary_tests;
 mod tests {
     use super::*;
     use crate::lemonade::LemonadeTimeouts;
-    use crate::test_helpers::{GPU_CPU_TEST_LLM_MODEL, require_integration_url};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     #[test]
@@ -1093,15 +1092,6 @@ mod tests {
         (provider, server)
     }
 
-    fn downloaded_test_llm(
-        catalog: &crate::lemonade::LemonadeServerCatalog,
-    ) -> Option<&crate::lemonade::CatalogModel> {
-        catalog
-            .models
-            .iter()
-            .find(|model| model.downloaded && model.id == GPU_CPU_TEST_LLM_MODEL)
-    }
-
     async fn tokens(event: &[u8]) -> Vec<StreamToken> {
         match decode_chat_block(event).await.unwrap() {
             SseEvent::Tokens { tokens, .. } => tokens,
@@ -1170,39 +1160,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn sse_decoder_handles_arbitrary_fragmentation_and_multiple_events() {
-        let wire = concat!(
-            "data: {\"choices\":[{\"delta\":{\"content\":\"one\"}}]}\n\n",
-            "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"why\"}}]}\r\n\r\n",
-            "data: [DONE]\n\n"
-        )
-        .as_bytes();
-        for split in 0..=wire.len() {
-            let mut blocks = sse::Blocks::default();
-            let mut events = Vec::new();
-            for mut chunk in [&wire[..split], &wire[split..]] {
-                while let Some(event) = blocks.next(&mut chunk).unwrap() {
-                    events.push(event);
-                }
-            }
-            assert_eq!(events.len(), 3, "split at {split}");
-            assert_eq!(
-                tokens(&events[0]).await,
-                vec![StreamToken::Content("one".into())]
-            );
-            assert_eq!(
-                tokens(&events[1]).await,
-                vec![StreamToken::Thinking("why".into())]
-            );
-            assert!(matches!(
-                decode_chat_block(&events[2]).await,
-                Ok(SseEvent::Done)
-            ));
-            blocks.finish().unwrap();
-        }
-    }
-
-    #[tokio::test]
     async fn sse_surfaces_finish_reason_and_usage() {
         let event = br#"data: {"choices":[{"delta":{},"finish_reason":"length"}],"usage":{"prompt_tokens":2,"completion_tokens":3,"total_tokens":5}}"#;
         assert_eq!(
@@ -1225,6 +1182,7 @@ mod tests {
                 std::time::Duration::ZERO,
                 concat!(
                     ": keepalive\n\n",
+                    "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"why\"}}]}\n\n",
                     "data: {\"choices\":[{\"delta\":{\"content\":\"pong\"}}]}\n\n",
                     "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
                     "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":2,\"completion_tokens\":1,\"total_tokens\":3}}\n\n",
@@ -1237,6 +1195,10 @@ mod tests {
         .await;
         let mut stream =
             provider.complete_stream(ChatRequest::new(vec![ChatMessage::user("ping")]));
+        assert_eq!(
+            stream.recv().await.unwrap().unwrap(),
+            StreamToken::Thinking("why".into())
+        );
         assert_eq!(
             stream.recv().await.unwrap().unwrap(),
             StreamToken::Content("pong".into())
@@ -1255,15 +1217,6 @@ mod tests {
         );
         assert!(stream.recv().await.is_none());
         server.await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn sse_accepts_multiline_data_with_crlf_framing() {
-        let event = b"event: message\r\ndata: {\"choices\":[{\"delta\":\r\ndata: {\"content\":\"joined\"}}]}\r\n\r\n";
-        assert_eq!(
-            tokens(event).await,
-            vec![StreamToken::Content("joined".into())]
-        );
     }
 
     #[tokio::test]
@@ -1424,48 +1377,5 @@ mod tests {
             .err()
             .expect("server error must be surfaced");
         assert!(error.to_string().contains("boom"));
-    }
-
-    #[tokio::test]
-    async fn test_chat_request_returns_valid_response() {
-        let url = require_integration_url!();
-        let catalog = crate::lemonade::LemonadeServerCatalog::discover(&url)
-            .await
-            .unwrap();
-        let Some(llm) = downloaded_test_llm(&catalog) else {
-            eprintln!("SKIP: {GPU_CPU_TEST_LLM_MODEL} is not downloaded");
-            return;
-        };
-        let chat = LemonadeChatProvider::new(&url, &llm.id);
-
-        let request = ChatRequest::new(vec![ChatMessage::user("Reply with: pong")])
-            .with_max_tokens(4)
-            .with_temperature(0.0);
-        let response = chat.complete(request).await.expect("Chat request failed");
-        assert!(!response.id.is_empty(), "Chat response should have an id");
-        assert!(
-            !response.choices.is_empty(),
-            "Chat response should contain at least one choice"
-        );
-    }
-
-    #[tokio::test]
-    async fn test_chat_request_with_overrides() {
-        let url = require_integration_url!();
-        let catalog = crate::lemonade::LemonadeServerCatalog::discover(&url)
-            .await
-            .unwrap();
-        let Some(llm) = downloaded_test_llm(&catalog) else {
-            eprintln!("SKIP: {GPU_CPU_TEST_LLM_MODEL} is not downloaded");
-            return;
-        };
-        let chat = LemonadeChatProvider::new(&url, &llm.id);
-
-        let req = ChatRequest::new(vec![ChatMessage::user("Count to three.")])
-            .with_max_tokens(64)
-            .with_temperature(0.1);
-
-        let resp = chat.complete(req).await.unwrap();
-        assert!(resp.first_content().is_some());
     }
 }

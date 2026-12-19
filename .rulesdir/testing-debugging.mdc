@@ -105,7 +105,7 @@ order because that can load a much larger model during the serial test flow.
 Use `gemma4-it-e4b-FLM` for any live NPU LLM test. For speech, use the [owned fixtures](../BUILD.md#owned-speech-tests).
 Keep the runner's test-name filter in sync when adding or renaming live
 speech tests. Never use URL discovery or require mode as permission to pull.
-Direct and factory tests share exact IDs; a disappeared prepared model fails.
+Factory tests use exact IDs; a disappeared prepared model fails.
 Only count successful requests, not unsupported skips or local empty-input
 rejection. Run `make test-flm-preparation` for deterministic coverage.
 

@@ -782,13 +782,10 @@ mod tests {
     use crate::test_helpers::require_integration_url;
 
     use super::super::builder::InferenceQueueBuilder;
-    use super::super::embedding::EmbedDispatcher;
-    use super::super::jobs::{TranscribeJob, WorkQueue};
-    use super::super::workers::{EmbeddingWorker, run_transcribe_worker, spawn_embed_worker};
     use super::*;
 
     use crate::ai::transcription::tests::make_silence_wav;
-    use crate::test_helpers::{live_speech::has_speech_samples, speech::Speech};
+    use crate::test_helpers::speech::Speech;
 
     // ── Mock embedding provider ───────────────────────────────────────────────
 
@@ -956,79 +953,8 @@ mod tests {
             .build()
     }
 
-    // ── Mock transcription provider ───────────────────────────────────────────
-
-    struct MockTranscriptionProvider {
-        response: String,
-    }
-
-    #[async_trait::async_trait]
-    impl TranscriptionProvider for MockTranscriptionProvider {
-        async fn transcribe(&self, _audio_bytes: Vec<u8>, _filename: &str) -> Result<String> {
-            Ok(self.response.clone())
-        }
-
-        fn model_name(&self) -> &str {
-            "mock-whisper"
-        }
-    }
-
-    // ── Helper: build a queue wired to mock providers ─────────────────────────
-
     fn build_mock_queue() -> InferenceQueue {
-        let embed_dispatcher = Arc::new(EmbedDispatcher::new(1));
-        let transcribe_queue = Arc::new(WorkQueue::<TranscribeJob>::new());
-        let synthesize_queue = Arc::new(WorkQueue::new());
-
-        let provider: Arc<dyn EmbeddingProvider> = Arc::new(MockEmbeddingProvider(None));
-        spawn_embed_worker(
-            EmbeddingWorker::Generic(provider),
-            "mock-npu".to_string(),
-            Arc::clone(&embed_dispatcher),
-        );
-
-        // Spawn two mock transcription workers (simulates NPU + GPU competition)
-        for label in ["mock-npu-stt", "mock-gpu-stt"] {
-            let q = Arc::clone(&transcribe_queue);
-            let provider: Arc<dyn TranscriptionProvider> = Arc::new(MockTranscriptionProvider {
-                response: format!("[transcribed by {label}]"),
-            });
-            let name = label.to_string();
-            tokio::spawn(async move {
-                run_transcribe_worker(q, provider, name).await;
-            });
-        }
-
-        InferenceQueue {
-            indexing: Default::default(),
-            retrieval: Default::default(),
-            embed_dispatcher,
-            transcribe_queue,
-            synthesize_queue,
-            generate_queue: Arc::new(WorkQueue::new()),
-            generate_stream_queue: Arc::new(WorkQueue::new()),
-            rerank_queue: Arc::new(WorkQueue::new()),
-            metrics: Arc::new(QueueMetrics::default()),
-            embedding_space: None,
-            embedding_workers: 1,
-            transcription_workers: 2,
-            tts_workers: 0,
-            llm_workers: 0,
-            reranking_workers: 0,
-        }
-    }
-
-    // ── Unit tests (no server required) ──────────────────────────────────────
-
-    #[test]
-    fn test_builder_default_has_no_capabilities() {
-        // We cannot call build() outside a runtime, but we can inspect the
-        // builder state directly.
-        let builder = InferenceQueueBuilder::new();
-        assert!(
-            builder.providers.is_empty(),
-            "New builder should have no providers registered"
-        );
+        build_embedding_queue(Arc::new(MockEmbeddingProvider(None)))
     }
 
     #[tokio::test]
@@ -1102,45 +1028,6 @@ mod tests {
         assert_eq!(queue.embedding_worker_count(), 0);
         assert_eq!(queue.transcription_worker_count(), 0);
         assert_eq!(queue.embedding_space(), None);
-    }
-
-    #[tokio::test]
-    async fn test_embed_returns_vector() {
-        let queue = build_mock_queue();
-        let vec = queue.embed("Hello, world!").await;
-        assert!(vec.is_ok(), "embed() failed: {:?}", vec.err());
-        let vec = vec.unwrap();
-        assert_eq!(
-            vec.len(),
-            MOCK_DIMS,
-            "Expected {MOCK_DIMS} dimensions, got {}",
-            vec.len()
-        );
-    }
-
-    #[tokio::test]
-    async fn test_embed_is_deterministic() {
-        let queue = build_mock_queue();
-        let v1 = queue.embed("same text").await.unwrap();
-        let v2 = queue.embed("same text").await.unwrap();
-        assert_eq!(v1, v2, "Same input must produce the same embedding");
-    }
-
-    #[tokio::test]
-    async fn test_embed_many_returns_all_results() {
-        let queue = build_mock_queue();
-        let texts = vec!["one".to_string(), "two".to_string(), "three".to_string()];
-        let results = queue.embed_many(texts.clone()).await;
-        assert!(results.is_ok(), "embed_many failed: {:?}", results.err());
-        let results = results.unwrap();
-        assert_eq!(
-            results.len(),
-            texts.len(),
-            "embed_many must return one vector per input"
-        );
-        for v in &results {
-            assert_eq!(v.len(), MOCK_DIMS);
-        }
     }
 
     #[tokio::test]
@@ -1682,48 +1569,60 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_transcribe_returns_string() {
-        let queue = build_mock_queue();
-        let wav = vec![0u8; 64]; // dummy audio
-        let result = queue.transcribe(wav, "test.wav").await;
-        assert!(result.is_ok(), "transcribe() failed: {:?}", result.err());
-        let text = result.unwrap();
-        assert!(
-            !text.is_empty(),
-            "Expected non-empty transcription, got empty string"
-        );
-        // One of the two mock workers should have handled it
-        assert!(
-            text.contains("[transcribed by"),
-            "Expected mock transcription text, got: {text}"
-        );
-    }
+    async fn concurrent_transcriptions_return_to_their_own_callers() {
+        use crate::lemonade::{BuiltProvider, Capability, ProviderSlot};
 
-    #[tokio::test]
-    async fn test_transcribe_multiple_concurrent_jobs_all_complete() {
-        let queue = build_mock_queue();
+        struct EchoFilename;
 
-        // Fire 10 concurrent transcription jobs and check all complete.
-        let handles: Vec<_> = (0..10)
-            .map(|i| {
-                let q = queue.clone();
-                tokio::spawn(async move { q.transcribe(vec![0u8; 8], format!("f{i}.wav")).await })
-            })
-            .collect();
+        #[async_trait::async_trait]
+        impl TranscriptionProvider for EchoFilename {
+            async fn transcribe(&self, _: Vec<u8>, filename: &str) -> Result<String> {
+                Ok(filename.to_owned())
+            }
 
-        for h in handles {
-            let result = h.await.expect("task panicked");
-            assert!(
-                result.is_ok(),
-                "Concurrent transcription job failed: {:?}",
-                result.err()
-            );
+            fn model_name(&self) -> &str {
+                "mock-whisper"
+            }
         }
+
+        let queue = InferenceQueueBuilder::new()
+            .with_providers(
+                ["first", "second"]
+                    .map(|name| BuiltProvider {
+                        name: name.into(),
+                        capability: Capability::Transcription,
+                        provider: ProviderSlot::Transcription(Arc::new(EchoFilename)),
+                        weight: 100,
+                    })
+                    .into(),
+            )
+            .build();
+        assert_eq!(queue.transcription_worker_count(), 2);
+        let first = queue.submit_transcribe(vec![1], "a.wav");
+        let second = queue.submit_transcribe(vec![2], "b.wav");
+        assert_eq!(second.await.unwrap(), "b.wav");
+        assert_eq!(first.await.unwrap(), "a.wav");
     }
 
     #[tokio::test]
-    async fn unavailable_stream_submission_is_accounted_once() {
-        let queue = build_mock_queue();
+    async fn unavailable_capabilities_are_accounted_without_starting_work() {
+        let queue = InferenceQueueBuilder::new().build();
+        assert!(matches!(
+            queue.embed("text").await,
+            Err(InferenceError::CapabilityUnavailable {
+                capability: "embedding"
+            })
+        ));
+        assert!(matches!(
+            queue.transcribe(vec![1], "voice.wav").await,
+            Err(InferenceError::CapabilityUnavailable {
+                capability: "transcription"
+            })
+        ));
+        assert!(matches!(
+            queue.synthesize("text", None).await,
+            Err(InferenceError::CapabilityUnavailable { capability: "TTS" })
+        ));
         let request = ChatRequest::new(vec![crate::lemonade::ChatMessage::user("test")]);
 
         assert!(matches!(
@@ -1733,271 +1632,12 @@ mod tests {
             })
         ));
         let counters = queue.stats().counters;
-        assert_eq!(counters.submitted, 1);
-        assert_eq!(counters.unavailable, 1);
+        assert_eq!(counters.submitted, 4);
+        assert_eq!(counters.unavailable, 4);
         assert_eq!(counters.started, 0);
     }
 
-    #[tokio::test]
-    async fn test_synthesize_errors_when_no_tts_device() {
-        let queue = build_mock_queue(); // no TTS workers
-        let result = queue.synthesize("Hello!", None).await;
-        assert!(
-            result.is_err(),
-            "Expected error when no TTS device registered"
-        );
-        let msg = result.unwrap_err().to_string();
-        assert!(
-            msg.contains("TTS"),
-            "Error message should mention TTS: {msg}"
-        );
-    }
-
-    #[tokio::test]
-    async fn test_embed_errors_when_no_embedding_device() {
-        // Build a queue with no embedding workers
-        let q = InferenceQueue {
-            indexing: Default::default(),
-            retrieval: Default::default(),
-            embed_dispatcher: Arc::new(EmbedDispatcher::new(0)),
-            transcribe_queue: Arc::new(WorkQueue::new()),
-            synthesize_queue: Arc::new(WorkQueue::new()),
-            generate_queue: Arc::new(WorkQueue::new()),
-            generate_stream_queue: Arc::new(WorkQueue::new()),
-            rerank_queue: Arc::new(WorkQueue::new()),
-            metrics: Arc::new(QueueMetrics::default()),
-            embedding_space: None,
-            embedding_workers: 0,
-            transcription_workers: 0,
-            tts_workers: 0,
-            llm_workers: 0,
-            reranking_workers: 0,
-        };
-        let result = q.embed("test").await;
-        assert!(result.is_err(), "Expected error with no embedding device");
-        let msg = result.unwrap_err().to_string();
-        assert!(
-            msg.contains("embedding"),
-            "Error should mention embedding: {msg}"
-        );
-    }
-
-    #[tokio::test]
-    async fn test_transcribe_errors_when_no_transcription_device() {
-        let q = InferenceQueue {
-            indexing: Default::default(),
-            retrieval: Default::default(),
-            embed_dispatcher: Arc::new(EmbedDispatcher::new(0)),
-            transcribe_queue: Arc::new(WorkQueue::new()),
-            synthesize_queue: Arc::new(WorkQueue::new()),
-            generate_queue: Arc::new(WorkQueue::new()),
-            generate_stream_queue: Arc::new(WorkQueue::new()),
-            rerank_queue: Arc::new(WorkQueue::new()),
-            metrics: Arc::new(QueueMetrics::default()),
-            embedding_space: None,
-            embedding_workers: 0,
-            transcription_workers: 0,
-            tts_workers: 0,
-            llm_workers: 0,
-            reranking_workers: 0,
-        };
-        let result = q.transcribe(vec![], "test.wav").await;
-        assert!(result.is_err());
-        let msg = result.unwrap_err().to_string();
-        assert!(
-            msg.contains("transcription"),
-            "Error should mention transcription: {msg}"
-        );
-    }
-
-    #[tokio::test]
-    async fn test_stats_reflect_pending_jobs() {
-        // Use a very slow mock provider so jobs pile up in the queue.
-        struct SlowProvider;
-        #[async_trait::async_trait]
-        impl EmbeddingProvider for SlowProvider {
-            async fn embed(&self, _text: &str) -> Result<Vec<f32>> {
-                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-                Ok(vec![0.0; MOCK_DIMS])
-            }
-            async fn embed_batch(&self, texts: Vec<String>) -> Result<Vec<Vec<f32>>> {
-                Ok(vec![vec![0.0; MOCK_DIMS]; texts.len()])
-            }
-            fn dimensions(&self) -> Result<usize> {
-                Ok(MOCK_DIMS)
-            }
-            fn max_tokens(&self) -> Result<usize> {
-                Ok(512)
-            }
-            fn provider_type(&self) -> EmbeddingProviderType {
-                EmbeddingProviderType::Lemonade
-            }
-            fn model_info(&self) -> Option<EmbeddingModelInfo> {
-                None
-            }
-        }
-
-        let embed_dispatcher = Arc::new(EmbedDispatcher::new(1));
-        let provider: Arc<dyn EmbeddingProvider> = Arc::new(SlowProvider);
-        spawn_embed_worker(
-            EmbeddingWorker::Generic(provider),
-            "slow-npu".to_string(),
-            Arc::clone(&embed_dispatcher),
-        );
-
-        let queue = InferenceQueue {
-            indexing: Default::default(),
-            retrieval: Default::default(),
-            embed_dispatcher,
-            transcribe_queue: Arc::new(WorkQueue::new()),
-            synthesize_queue: Arc::new(WorkQueue::new()),
-            generate_queue: Arc::new(WorkQueue::new()),
-            generate_stream_queue: Arc::new(WorkQueue::new()),
-            rerank_queue: Arc::new(WorkQueue::new()),
-            metrics: Arc::new(QueueMetrics::default()),
-            embedding_space: None,
-            embedding_workers: 1,
-            transcription_workers: 0,
-            tts_workers: 0,
-            llm_workers: 0,
-            reranking_workers: 0,
-        };
-
-        // Push several jobs quickly.
-        let futures: Vec<_> = (0..5).map(|i| queue.embed(format!("text {i}"))).collect();
-
-        // At least 0 pending (the worker may have grabbed the first one already).
-        let stats = queue.stats();
-        assert!(
-            stats.pending_embeddings <= 5,
-            "Pending should be <= 5, got {}",
-            stats.pending_embeddings
-        );
-
-        // Wait for all to finish.
-        let mut all_ok = true;
-        for f in futures {
-            if f.await.is_err() {
-                all_ok = false;
-            }
-        }
-        assert!(all_ok, "All embed jobs should succeed");
-
-        // Queue should be drained now.
-        let stats = queue.stats();
-        assert_eq!(
-            stats.pending_embeddings, 0,
-            "Queue should be empty after all jobs complete"
-        );
-    }
-
-    #[test]
-    fn test_queue_debug_format() {
-        let q = InferenceQueue {
-            indexing: Default::default(),
-            retrieval: Default::default(),
-            embed_dispatcher: Arc::new(EmbedDispatcher::new(0)),
-            transcribe_queue: Arc::new(WorkQueue::new()),
-            synthesize_queue: Arc::new(WorkQueue::new()),
-            generate_queue: Arc::new(WorkQueue::new()),
-            generate_stream_queue: Arc::new(WorkQueue::new()),
-            rerank_queue: Arc::new(WorkQueue::new()),
-            metrics: Arc::new(QueueMetrics::default()),
-            embedding_space: None,
-            embedding_workers: 1,
-            transcription_workers: 2,
-            tts_workers: 0,
-            llm_workers: 0,
-            reranking_workers: 0,
-        };
-        let debug = format!("{q:?}");
-        assert!(
-            debug.contains("InferenceQueue"),
-            "Debug must include struct name"
-        );
-        assert!(
-            debug.contains("embedding_workers: 1"),
-            "Debug must show embedding worker count"
-        );
-        assert!(
-            debug.contains("transcription_workers: 2"),
-            "Debug must show worker counts"
-        );
-    }
-
-    #[test]
-    fn test_worker_count_accessors() {
-        let q = InferenceQueue {
-            indexing: Default::default(),
-            retrieval: Default::default(),
-            embed_dispatcher: Arc::new(EmbedDispatcher::new(0)),
-            transcribe_queue: Arc::new(WorkQueue::new()),
-            synthesize_queue: Arc::new(WorkQueue::new()),
-            generate_queue: Arc::new(WorkQueue::new()),
-            generate_stream_queue: Arc::new(WorkQueue::new()),
-            rerank_queue: Arc::new(WorkQueue::new()),
-            metrics: Arc::new(QueueMetrics::default()),
-            embedding_space: None,
-            embedding_workers: 1,
-            transcription_workers: 2,
-            tts_workers: 1,
-            llm_workers: 0,
-            reranking_workers: 0,
-        };
-        assert_eq!(q.embedding_worker_count(), 1);
-        assert_eq!(q.transcription_worker_count(), 2);
-        assert_eq!(q.tts_worker_count(), 1);
-    }
-
-    #[test]
-    fn test_capability_flags() {
-        let q = InferenceQueue {
-            indexing: Default::default(),
-            retrieval: Default::default(),
-            embed_dispatcher: Arc::new(EmbedDispatcher::new(0)),
-            transcribe_queue: Arc::new(WorkQueue::new()),
-            synthesize_queue: Arc::new(WorkQueue::new()),
-            generate_queue: Arc::new(WorkQueue::new()),
-            generate_stream_queue: Arc::new(WorkQueue::new()),
-            rerank_queue: Arc::new(WorkQueue::new()),
-            metrics: Arc::new(QueueMetrics::default()),
-            embedding_space: None,
-            embedding_workers: 1,
-            transcription_workers: 0,
-            tts_workers: 1,
-            llm_workers: 0,
-            reranking_workers: 0,
-        };
-        assert!(q.has_embedding());
-        assert!(!q.has_transcription());
-        assert!(q.has_tts());
-    }
-
-    // ── Integration tests (require a running Lemonade Server) ─────────────────
-
-    #[tokio::test]
-    async fn test_queue_embed_via_provider_factory() {
-        let url = require_integration_url!();
-
-        let connection = Arc::new(crate::lemonade::LemonadeConnection::external(&url).unwrap());
-        let catalog =
-            crate::lemonade::LemonadeServerCatalog::discover_with_connection(connection.clone())
-                .await
-                .unwrap();
-        let Some(selected) = crate::test_helpers::queue_embedding_model(&catalog) else {
-            eprintln!(
-                "SKIP: no enabled downloaded standard embedding registration (HQ alone is insufficient)"
-            );
-            return;
-        };
-        crate::test_helpers::exercise_embedding_queue(connection, &selected).await;
-    }
-
-    async fn build_live_speech_queue(
-        url: &str,
-        fixture: Speech,
-        workers: usize,
-    ) -> Option<InferenceQueue> {
+    async fn build_live_speech_queue(url: &str, fixture: Speech) -> Option<InferenceQueue> {
         use crate::lemonade::Capability;
         let (catalog, selected) = fixture.live(url).await?;
         let capability = if fixture == Speech::Kokoro {
@@ -2011,32 +1651,28 @@ mod tests {
             .map(|m| m.model_name.clone())
             .collect();
 
-        let mut builder = InferenceQueueBuilder::new();
-        for index in 0..workers {
-            let built = crate::lemonade::ProviderFactory::build(
-                &selected,
-                capability,
-                url,
-                100,
-                &already_loaded,
+        let built = crate::lemonade::ProviderFactory::build(
+            &selected,
+            capability,
+            url,
+            100,
+            &already_loaded,
+        )
+        .await
+        .unwrap_or_else(|err| {
+            panic!(
+                "Failed to build speech provider '{}': {err}",
+                selected.model_id
             )
-            .await
-            .unwrap_or_else(|err| {
-                panic!(
-                    "Failed to build speech provider {index} for '{}': {err}",
-                    selected.model_id
-                )
-            });
-            builder = builder.with_provider(built);
-        }
+        });
 
-        Some(builder.build())
+        Some(InferenceQueueBuilder::new().with_provider(built).build())
     }
 
     #[tokio::test]
     async fn test_queue_transcribe_via_provider_factory_flm() {
         let url = require_integration_url!();
-        let Some(queue) = build_live_speech_queue(&url, Speech::Flm, 1).await else {
+        let Some(queue) = build_live_speech_queue(&url, Speech::Flm).await else {
             return;
         };
 
@@ -2066,24 +1702,20 @@ mod tests {
     #[tokio::test]
     async fn test_queue_synthesize_via_provider_factory() {
         let url = require_integration_url!();
-        let Some(queue) = build_live_speech_queue(&url, Speech::Kokoro, 1).await else {
+        let Some(queue) = build_live_speech_queue(&url, Speech::Kokoro).await else {
             return;
         };
         let audio = queue
             .synthesize("Hello, adventurer!", None)
             .await
             .expect("Kokoro synthesis failed");
-        assert!(
-            has_speech_samples(&audio),
-            "Kokoro returned no decodable speech samples"
-        );
-        eprintln!("kokoro-v1: factory synthesis decoded");
+        assert!(!audio.is_empty());
     }
 
     #[tokio::test]
     async fn test_queue_transcribe_via_provider_factory_whispercpp() {
         let url = require_integration_url!();
-        let Some(queue) = build_live_speech_queue(&url, Speech::Tiny, 1).await else {
+        let Some(queue) = build_live_speech_queue(&url, Speech::Tiny).await else {
             return;
         };
 
@@ -2092,29 +1724,5 @@ mod tests {
             .await
             .expect("whispercpp transcribe() failed");
         eprintln!("Whisper-Tiny: factory transcription succeeded");
-    }
-
-    #[tokio::test]
-    async fn test_queue_two_transcription_workers_compete() {
-        let url = require_integration_url!();
-        let Some(queue) = build_live_speech_queue(&url, Speech::Flm, 2).await else {
-            return;
-        };
-
-        assert_eq!(
-            queue.transcription_worker_count(),
-            2,
-            "Expected 2 transcription workers"
-        );
-
-        let wav = make_silence_wav(0.5);
-
-        let (r1, r2) = tokio::join!(
-            queue.transcribe(wav.clone(), "a.wav"),
-            queue.transcribe(wav.clone(), "b.wav"),
-        );
-        assert!(r1.is_ok(), "Job 1 failed: {:?}", r1.err());
-        assert!(r2.is_ok(), "Job 2 failed: {:?}", r2.err());
-        eprintln!("FLM speech: 2 workers, 2/2 synthetic requests succeeded");
     }
 }

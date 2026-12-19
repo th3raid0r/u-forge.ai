@@ -95,9 +95,8 @@ that predates router attestation is not proof of this contract.
 When changing the pin, verify the archive and extracted executable hashes,
 review the exact source's routing and output paths, and run the owned
 `lemonade::embedding_identity::tests` with only the private EmbeddingGemma
-model and CPU backend fixture. The live test compares both single and batch
-OpenAI string-array requests with the directly attached child
-(per-coordinate absolute tolerance `1e-6`) and checks retrieval after a
-backend restart. The override fixture changes a real executable's bytes
+model and CPU backend fixture. The live test indexes a provider batch,
+reopens the graph and checks retrieval after a backend restart, then
+rejects a changed profile. The override fixture changes a real executable's bytes
 without changing its reported version and requires attestation to fail.
 Never add a version-only fallback.
