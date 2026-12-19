@@ -1,10 +1,52 @@
 //! Shared workspace rows and status readouts.
 use super::theme::UiTheme;
-use gpui::component::{button::Button, h_flex, label::Label, list::ListItem, tooltip::Tooltip};
+use gpui::assets::IconName as Glyph;
+use gpui::component::{
+    ActiveTheme, Selectable,
+    button::{Button, ButtonCustomVariant, ButtonVariants},
+    h_flex,
+    label::Label,
+    list::ListItem,
+    tooltip::Tooltip,
+};
 use gpui::{
     App, ElementId, IntoElement, ParentElement, RenderOnce, SharedString, Window, div, prelude::*,
     px,
 };
+use u_forge_core::routing_policy::ManualRoutingPreference as PowerMode;
+
+pub(crate) fn power_icon(mode: PowerMode) -> Glyph {
+    match mode {
+        PowerMode::Performance => Glyph::Zap,
+        PowerMode::PowerSaver => Glyph::Leaf,
+    }
+}
+
+pub(crate) fn power_button(id: &'static str, mode: PowerMode, selected: bool, cx: &App) -> Button {
+    Button::new(id)
+        .icon(power_icon(mode))
+        .selected(selected)
+        .when(selected, |button| {
+            let fill = match mode {
+                PowerMode::Performance => cx.theme().danger,
+                PowerMode::PowerSaver => cx.theme().success,
+            };
+            button.custom(
+                ButtonCustomVariant::new(cx)
+                    .color(fill)
+                    .active(fill)
+                    .hover(fill)
+                    .foreground(UiTheme::get(cx).colors.text_inverse.into()),
+            )
+        })
+}
+
+pub(crate) fn power_help(mode: PowerMode) -> &'static str {
+    match mode {
+        PowerMode::Performance => "Performance · Auto prefers GPU, then NPU, then CPU.",
+        PowerMode::PowerSaver => "Power saver · Auto prefers NPU, then CPU, and avoids GPU.",
+    }
+}
 
 /// Give the virtual list a full-width layout root, but keep short rows
 /// and their hit targets at their natural width.

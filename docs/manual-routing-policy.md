@@ -7,7 +7,14 @@ prove the engine is installed or the model fits.
 
 ## Ordinary chat
 
-Choose Performance or Power saver. The active profile governs direct chat,
+Use the lightning bolt (**Performance**) or leaf (**Power saver**) on the
+right of the menu bar to switch saved profiles. Only the selected button is
+colored: red for Performance, green for Power saver. Work in progress finishes
+first. If Backend Settings has unsaved edits, save or discard them there
+before switching. In Assistant, hover over the matching icon for selection
+details or click it to open Backend Settings.
+
+The active profile governs direct chat,
 Assistant tools, indexing and retrieval, not speech. Performance prefers GPU,
 then NPU, then CPU. Power saver prefers NPU, then CPU; GPU-only work is deferred
 unless explicitly authorized. Gufo needs a compatible AMD GPU **and** XDNA.

@@ -186,6 +186,16 @@ impl AppView {
                                 view.state.embedding_status = Some(format!("Standard semantic work unavailable: {reason}"));
                             }
                         }
+                        if let Some(mut changes) = owner.changes() {
+                            cx.spawn(async move |this, cx| {
+                                while changes.changed().await.is_ok() {
+                                    if this.update(cx, |_, cx| cx.notify()).is_err() {
+                                        break;
+                                    }
+                                }
+                            })
+                            .detach();
+                        }
                         view.cpu_chat = Some(owner);
                     }
                     Err(error) => {

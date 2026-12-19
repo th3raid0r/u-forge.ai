@@ -3,10 +3,13 @@
 //! Both save paths validate the same draft [`AppConfig`]. The view never
 //! renders serialized configuration text.
 
+use gpui::base::StyledExt;
 use gpui::component::{
-    Disableable, Selectable,
+    Disableable, Selectable, Sizable,
     button::{Button, ButtonVariants},
     label::Label,
+    scroll::ScrollableElement,
+    tooltip::Tooltip,
 };
 use std::path::PathBuf;
 
@@ -21,12 +24,24 @@ use u_forge_core::{
 
 use crate::editable::{TextChanged, TextFieldView};
 
+use crate::ui::components::{power_button, power_help};
 use crate::ui::theme::UiTheme;
 use u_forge_core::routing_activation::{RoutingControl, RoutingPhase};
 
 mod chat_profiles;
 mod routing;
 mod workload;
+
+fn help_label(id: &'static str, label: String, help: &'static str) -> impl IntoElement {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .gap_1()
+        .child(Label::new(label).whitespace_normal())
+        .child(gpui::component::Icon::new(gpui::assets::IconName::Info).small())
+        .tooltip(move |window, cx| Tooltip::new(help).build(window, cx))
+}
 
 pub(crate) use chat_profiles::RefreshChatProfiles;
 
@@ -60,6 +75,7 @@ pub(crate) struct SettingsRebuildRequested(pub(crate) EmbeddingTarget);
 pub(crate) struct SettingsView {
     service: Option<gpui::Entity<SetupPanel>>,
     focus: FocusHandle,
+    form_scroll: gpui::ScrollHandle,
     draft: AppConfig,
     chooser: chat_profiles::Chooser,
     dirty: bool,
@@ -151,6 +167,7 @@ impl SettingsView {
         Self {
             service: None,
             focus: cx.focus_handle(),
+            form_scroll: gpui::ScrollHandle::default(),
             chooser: chat_profiles::Chooser::new(&config, cx),
             draft: config,
             dirty: false,
@@ -425,6 +442,11 @@ impl Render for SettingsView {
         let handle = cx.weak_entity();
         let active_device = self.active_device().clone();
 
+        let heading = |title: &'static str| {
+            Label::new(title)
+                .text_size(theme.typography.body)
+                .font_semibold()
+        };
         let row = |id: &'static str, label: &'static str, control: gpui::AnyElement| {
             div()
                 .flex()
@@ -434,6 +456,8 @@ impl Render for SettingsView {
                 .child(
                     Label::new(label)
                         .id(format!("settings-label-{id}"))
+                        .min_w_0()
+                        .whitespace_normal()
                         .flex_grow(1.),
                 )
                 .child(control)
@@ -454,6 +478,7 @@ impl Render for SettingsView {
                     .gap(px(theme.metrics.space_2))
                     .child(
                         Button::new(format!("{id}-minus"))
+                            .small()
                             .label("−")
                             .accessibility_label(format!("Decrease {title}"))
                             .on_click(move |_, _, cx| {
@@ -469,6 +494,7 @@ impl Render for SettingsView {
                     .child(
                         div().debug_selector(move || format!("{id}-plus")).child(
                             Button::new(format!("{id}-plus"))
+                                .small()
                                 .label("+")
                                 .accessibility_label(format!("Increase {title}"))
                                 .on_click(move |_, _, cx| {
@@ -517,7 +543,7 @@ impl Render for SettingsView {
             .flex()
             .flex_col()
             .gap(px(theme.metrics.space_3))
-            .child(Label::new("Appearance").text_size(theme.typography.body))
+            .child(heading("Appearance"))
             .child(stepper(
                 "Text size",
                 "settings-font",
@@ -549,7 +575,7 @@ impl Render for SettingsView {
                 Box::new(|v| v.draft.ui.window_controls_left = !v.draft.ui.window_controls_left),
             ))
             .child(toggle(
-                "Diagnostic controls elsewhere",
+                "Diagnostics",
                 "settings-diagnostics",
                 if self.draft.ui.show_advanced_controls {
                     "Shown"
@@ -756,9 +782,9 @@ impl Render for SettingsView {
             .flex()
             .flex_col()
             .gap_3()
-            .child(Label::new("Search results"))
+            .child(heading("Search results"))
             .child(stepper(
-                "FTS candidates",
+                "Word candidates",
                 "settings-fts",
                 self.draft.chat.fts_limit.to_string(),
                 Box::new(|v| {
@@ -767,7 +793,7 @@ impl Render for SettingsView {
                 Box::new(|v| v.draft.chat.fts_limit = (v.draft.chat.fts_limit + 5).min(1_000)),
             ))
             .child(stepper(
-                "Semantic candidates",
+                "Meaning candidates",
                 "settings-semantic",
                 self.draft.chat.semantic_limit.to_string(),
                 Box::new(|v| {
@@ -779,7 +805,7 @@ impl Render for SettingsView {
                 }),
             ))
             .child(stepper(
-                "Returned nodes",
+                "Results shown",
                 "settings-search-limit",
                 self.draft.chat.search_limit.to_string(),
                 Box::new(|v| {
@@ -788,14 +814,14 @@ impl Render for SettingsView {
                 Box::new(|v| v.draft.chat.search_limit = (v.draft.chat.search_limit + 1).min(100)),
             ))
             .child(stepper(
-                "Hybrid semantic weight",
+                "Best Match · meaning weight",
                 "settings-alpha",
                 format!("{:.1}", self.draft.chat.alpha),
                 Box::new(|v| v.draft.chat.alpha = (v.draft.chat.alpha - 0.1).max(0.0)),
                 Box::new(|v| v.draft.chat.alpha = (v.draft.chat.alpha + 0.1).min(1.0)),
             ))
             .child(stepper(
-                "HQ semantic boost",
+                "HQ boost",
                 "settings-hq-boost",
                 format!("{:.1}", self.draft.chat.hq_semantic_boost),
                 Box::new(|v| {
@@ -811,7 +837,7 @@ impl Render for SettingsView {
             .flex()
             .flex_col()
             .gap(px(theme.metrics.space_3))
-            .child(Label::new("Runtime").text_size(theme.typography.body))
+            .child(heading("Runtime"))
             .child(stepper(
                 "Managed model limit",
                 "settings-max-loaded-models",
@@ -830,8 +856,19 @@ impl Render for SettingsView {
             .flex()
             .flex_col()
             .gap(px(theme.metrics.space_3))
-            .child(Label::new("Assistant").text_size(theme.typography.body))
-            .child("Restart to apply prompt and agent limits.")
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(heading("Assistant"))
+                    .child(
+                        Label::new("Restart to apply")
+                            .text_sm()
+                            .text_color(theme.colors.text_muted),
+                    ),
+            )
             .child(
                 div()
                     .text_color(theme.colors.text_muted)
@@ -864,7 +901,7 @@ impl Render for SettingsView {
                 }),
             ))
             .child(stepper(
-                "Unchanged-call repeats",
+                "Repeated tool calls",
                 "settings-repeat",
                 self.draft.chat.agent.repeated_call_limit.to_string(),
                 Box::new(|v| {
@@ -880,11 +917,15 @@ impl Render for SettingsView {
         let expert_toggle = {
             let target = handle.clone();
             Button::new("settings-expert")
-                .label(if self.show_expert {
+                .small()
+                .icon(gpui::assets::IconName::SlidersHorizontal)
+                .label("Expert")
+                .tooltip(if self.show_expert {
                     "Hide expert settings"
                 } else {
                     "Show expert settings"
                 })
+                .aria_expanded(self.show_expert)
                 .selected(self.show_expert)
                 .on_click(move |_, _, cx| {
                     target
@@ -938,24 +979,25 @@ impl Render for SettingsView {
             } else {
                 "settings-body"
             })
-            .debug_selector(|| "settings-viewport".into())
             .pr(px(theme.metrics.space_2))
-            .min_h_0()
-            .flex_1()
+            .size_full()
+            .min_w(gpui::rems(if self.backend { 25. } else { 20. }))
             .flex()
             .flex_col()
             .gap(px(theme.metrics.space_4))
             .overflow_y_scroll()
+            .restrict_scroll_to_axis()
             .child(
                 div()
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(if self.backend {
+                    .flex_wrap()
+                    .child(heading(if self.backend {
                         "Backend Settings"
                     } else {
                         "Application Settings"
-                    })
+                    }))
                     .child(
                         div()
                             .debug_selector(|| "settings-expert".into())
@@ -1174,6 +1216,7 @@ impl Render for SettingsView {
                             div()
                                 .flex()
                                 .gap(px(theme.metrics.space_3))
+                                .flex_wrap()
                                 .child(rebuild_standard)
                                 .child(rebuild_hq),
                         ),
@@ -1192,7 +1235,25 @@ impl Render for SettingsView {
             .bg(theme.colors.app_surface)
             .text_size(theme.typography.label)
             .text_color(theme.colors.text)
-            .child(body)
+            // Both side docks can leave less than one row of controls.
+            // Pan the form, not the Save button or the other docks.
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(
+                        div()
+                            .id("settings-viewport")
+                            .debug_selector(|| "settings-viewport".into())
+                            .size_full()
+                            .overflow_x_scroll()
+                            .restrict_scroll_to_axis()
+                            .track_scroll(&self.form_scroll)
+                            .child(body),
+                    )
+                    .horizontal_scrollbar(&self.form_scroll),
+            )
             .children(
                 self.chooser
                     .backend_menu

@@ -2,7 +2,7 @@
 //! execution and persistence state transitions.
 
 use super::*;
-use crate::ui::components::{dock_list_row, row_with_action};
+use crate::ui::components::{dock_list_row, power_help, power_icon, row_with_action};
 use gpui::assets::IconName as Glyph;
 use gpui::base::ElementExt as _;
 use gpui::base::TestSupportExt as _;
@@ -302,12 +302,41 @@ impl Render for ChatPanel {
                 this.history_dropdown_open = !this.history_dropdown_open;
                 cx.notify();
             }));
+        let profile = self.model_owner.as_ref().and_then(|owner| {
+            let app = owner.upgrade()?;
+            if cpu_only {
+                return None;
+            }
+            let mode = app.read(cx).state.app_config.chat.mode();
+            let help = self
+                .available_models
+                .get(self.selected_model_idx)
+                .filter(|model| model.recipe != "cloud")
+                .and_then(|model| model.effective_limits.as_ref())
+                .filter(|limits| !limits.diagnostics.is_empty())
+                .map_or_else(
+                    || power_help(mode).to_owned(),
+                    |limits| limits.diagnostics.join("\n"),
+                );
+            Some(
+                Button::new("chat-power-profile")
+                    .small()
+                    .ghost()
+                    .icon(power_icon(mode))
+                    .accessibility_label(format!("{} · Open Backend Settings", mode.label()))
+                    .tooltip(format!("{help}\nOpen Backend Settings"))
+                    .on_click(|_, window, cx| {
+                        window.dispatch_action(Box::new(crate::actions::OpenLemonadeSetup), cx);
+                    }),
+            )
+        });
         let model = Button::new("model-selector-btn")
             .small()
             .min_w_0()
             .flex_shrink_1()
             .track_focus(&self.model_focus)
-            .label(format!("Model: {model_label}"))
+            .accessibility_label(format!("Model: {model_label}"))
+            .label(model_label)
             .tooltip(if cpu_only {
                 "CPU profile fixed for this launch"
             } else {
@@ -659,8 +688,9 @@ impl Render for ChatPanel {
                             .flex()
                             .flex_row()
                             .items_center()
-                            .gap_2()
+                            .gap_1()
                             .w_full()
+                            .children(profile)
                             .child(model)
                             .child(thinking),
                     ),

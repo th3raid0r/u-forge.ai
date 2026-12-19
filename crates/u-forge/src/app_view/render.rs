@@ -1,6 +1,6 @@
 use gpui::component::{
     Disableable, Selectable, Sizable, WindowExt,
-    button::{Button, ButtonVariants},
+    button::{Button, ButtonGroup, ButtonVariants},
     resizable::resize_handle,
     status_bar::StatusBar,
     tab::{Tab, TabBar},
@@ -28,7 +28,8 @@ use crate::dock_state::RESIZE_HANDLE_SIZE;
 use crate::panel_contracts::{DockPosition, PanelId, WorldCanvasViewId};
 use crate::search_panel::SearchPanelStatus;
 use crate::startup::StartupMilestone;
-use crate::ui::components::{StatusItem, StatusTone};
+use crate::ui::components::{StatusItem, StatusTone, power_button, power_help};
+use u_forge_core::routing_policy::ManualRoutingPreference as PowerMode;
 
 use crate::ui::theme::UiTheme;
 use crate::window_chrome::{
@@ -166,6 +167,73 @@ fn status_action_item(
         })
         .when(!placement.icon_only, |button| button.label(placement.label))
         .on_click(move |_, window, cx| target.dispatch_action(action.as_ref(), window, cx))
+}
+
+impl AppView {
+    fn power_toggle(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        use u_forge_core::routing_activation::{RoutingMode, RoutingPhase};
+
+        let (selected, pending, disabled) = if self.uses_cpu_routing() {
+            let status = self
+                .cpu_chat
+                .as_ref()
+                .and_then(|session| session.changes())
+                .map(|changes| changes.borrow().clone());
+            let mode = status.as_ref().and_then(|s| match s.requested {
+                RoutingMode::Performance => Some(PowerMode::Performance),
+                RoutingMode::PowerSaver => Some(PowerMode::PowerSaver),
+                RoutingMode::Legacy => None,
+            });
+            (
+                mode.or(self.state.app_config.manual_routing_preference),
+                status.as_ref().is_some_and(|s| {
+                    matches!(s.phase, RoutingPhase::Draining | RoutingPhase::Pending)
+                }),
+                status.is_none_or(|s| !s.accepts_requests()),
+            )
+        } else {
+            (
+                Some(self.saved_settings().chat.mode()),
+                self.profile_pending,
+                self.setup_installing,
+            )
+        };
+        let choices = [
+            ("power-performance", PowerMode::Performance),
+            ("power-saver", PowerMode::PowerSaver),
+        ];
+        let group = ButtonGroup::new("power-profiles")
+            .small()
+            .disabled(disabled)
+            .children(choices.map(|(id, mode)| {
+                let help = if self.uses_cpu_routing() {
+                    format!("{} · Uses the verified CPU profile.", mode.label())
+                } else {
+                    format!(
+                        "{}\nApplies to chat, indexing and search.",
+                        power_help(mode)
+                    )
+                };
+                power_button(id, mode, selected == Some(mode), cx)
+                    .accessibility_label(format!("Power profile: {}", mode.label()))
+                    .tooltip(help)
+            }))
+            .on_click(cx.listener(move |view, indices: &Vec<usize>, window, cx| {
+                if let Some(&index) = indices.first() {
+                    view.switch_power_profile(choices[index].1, window, cx);
+                }
+            }));
+        div()
+            .ml_auto()
+            .mr_2()
+            .flex()
+            .items_center()
+            .gap_2()
+            .when(pending, |row| {
+                row.child(div().text_sm().child("Switching…"))
+            })
+            .child(group)
+    }
 }
 
 impl Render for AppView {
@@ -427,7 +495,8 @@ impl Render for AppView {
                         1,
                         &self.view_menu_button_focus,
                         cx,
-                    )),
+                    ))
+                    .child(self.power_toggle(cx)),
             )
             .child({
                 let handle_sidebar = handle.clone();

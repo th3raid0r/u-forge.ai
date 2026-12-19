@@ -563,7 +563,8 @@ impl ChatPanel {
                 provider.default_max_tokens =
                     limits.direct_generation.min(u32::MAX as usize) as u32;
             }
-            if !limits.diagnostics.is_empty() {
+            // Local profile details live on the power icon. Keep remote notices inline.
+            if model.recipe == "cloud" && !limits.diagnostics.is_empty() {
                 notes.push(limits.diagnostics.join("; "));
             }
         }

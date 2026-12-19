@@ -1,10 +1,12 @@
-//! Assistant changes the saved logical constraint, never the provider index.
+//! Quick changes to the saved backend profiles, never the provider index.
 use super::*;
 
 #[cfg(test)]
 mod tests;
 use gpui::component::menu::PopupMenuItem;
+use u_forge_core::config::BackendProfiles;
 use u_forge_core::lemonade::{Capability, catalog::LogicalModelId};
+use u_forge_core::routing_policy::ManualRoutingPreference as PowerMode;
 
 impl AppView {
     fn model_label(&self, id: Option<&LogicalModelId>) -> String {
@@ -87,10 +89,57 @@ impl AppView {
         if self.saved_settings().chat.logical_model.as_ref() == id {
             return Ok(());
         }
-        let saved = self
-            .saved_settings()
-            .persist_backend_profiles(&candidate.backend_profiles())
-            .map_err(|error| format!("Could not switch model: {error}"))?;
+        self.save_quick_choice(&candidate.backend_profiles(), cx)
+            .map_err(|error| format!("Could not switch model: {error}"))
+    }
+
+    pub(in crate::app_view) fn switch_power_profile(
+        &mut self,
+        mode: PowerMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.uses_cpu_routing() {
+            if let Some(session) = &self.cpu_chat {
+                use u_forge_core::routing_activation::RoutingMode;
+                session.request_mode(match mode {
+                    PowerMode::Performance => RoutingMode::Performance,
+                    PowerMode::PowerSaver => RoutingMode::PowerSaver,
+                });
+            }
+            return;
+        }
+        let mut profiles = self.saved_settings().backend_profiles();
+        if profiles.active == mode {
+            return;
+        }
+        if let Some(settings) = self.settings_view.clone()
+            && settings.read(cx).dirty_for(true)
+        {
+            self.open_backend_settings(window, cx);
+            settings.update(cx, |settings, cx| {
+                settings.set_error(
+                    "Save or discard backend edits before switching profiles.".into(),
+                    cx,
+                );
+            });
+            return;
+        }
+        profiles.active = mode;
+        if let Err(error) = self.save_quick_choice(&profiles, cx) {
+            self.state.data_status = Some(format!("Could not switch power profile: {error}"));
+            cx.notify();
+        }
+    }
+
+    fn save_quick_choice(
+        &mut self,
+        profiles: &BackendProfiles,
+        cx: &mut Context<Self>,
+    ) -> anyhow::Result<()> {
+        let saved = self.saved_settings().persist_backend_profiles(profiles)?;
+        self.profile_limit_pending |=
+            saved.lemonade.max_loaded_models != self.saved_settings().lemonade.max_loaded_models;
         if let Some(settings) = &self.settings_view {
             settings.update(cx, |view, cx| view.rebase_backend(&saved, cx));
         }

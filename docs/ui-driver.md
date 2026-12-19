@@ -96,8 +96,8 @@ and the normal Lemonade cache (typically `~/.cache/u-forge`), not a running
 server. The world and app settings are still temporary. The runtime can load
 models and use your accelerators. Use cached chat and Standard embedding
 models and allow time for startup. The driver connects to the runner's
-server, so Backend Settings calls it **External**. Check **Advanced: execution
-details and engines** there for the actual session route.
+server, so Backend Settings calls it **External**. Turn on **Execution
+details** there for the actual session route.
 
 Accept the shipped schema and data. Wait until `find role:dialog` returns
 zero matches before opening Search with Ctrl+Shift+F:
