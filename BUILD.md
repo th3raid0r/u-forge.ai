@@ -40,12 +40,14 @@ selection and paths](.rulesdir/environment-config.mdc).
 
 ### Isolated Code Mode helper (Linux x86_64)
 
-`make build` includes `u-forge-js-worker` as a workspace member. For a
-standalone desktop build, `cargo run -p u-forge` alone doesn't build it.
-Build both from the same checkout with the same profile and target:
+On native Linux x86_64, `cargo run -p u-forge` builds and stages the
+debug helper automatically. Stable Cargo doesn't build dependency binaries,
+so the desktop build script builds the worker separately under `OUT_DIR`.
+For release or cross builds, build both packages explicitly with the same
+profile and target:
 
 ```bash
-cargo build --locked -p u-forge -p u-forge-js-worker
+cargo build --locked --release -p u-forge -p u-forge-js-worker
 ```
 
 The [worker](crates/u-forge-js-worker/README.md) and `u-forge` are siblings
@@ -55,7 +57,8 @@ The host must use only `std::env::current_exe()?.with_file_name("u-forge-js-work
 as an absolute path. No working-directory or `PATH` search, configuration
 override, shell or substitute interpreter. The ordinary Assistant probes isolation before advertising `run_js`.
 If the worker is absent, fails startup or can't isolate (requires seccomp
-filters and Linux 5.11+ `close_range(CLOEXEC)`), use ordinary typed tools.
+filters and Linux 5.11+ `close_range(CLOEXEC)`), ordinary typed tools remain
+available unless **Force Code Mode** is on.
 Never replay a partially executed script as fallback. See
 [Assistant scripts](ARCHITECTURE.md#assistant-scripts) for usage.
 

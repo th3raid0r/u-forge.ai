@@ -898,6 +898,7 @@ impl AppView {
                 .is_some_and(|connection| connection.ownership() == LemonadeOwnership::External);
         let running = &self.state.app_config.chat;
         let agent_changed = next_config.chat.system_prompt != running.system_prompt
+            || next_config.chat.force_code_mode != running.force_code_mode
             || next_config.chat.max_tool_turns != running.max_tool_turns
             || next_config.chat.agent.repeated_call_limit != running.agent.repeated_call_limit;
 
@@ -1286,6 +1287,7 @@ impl AppView {
                     cx,
                 )
                 .with_workspace(graph.clone(), selection.clone());
+                panel.force_code_mode = app_config.chat.force_code_mode;
                 panel.model_owner = Some(model_owner);
                 panel
             })

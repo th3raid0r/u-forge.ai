@@ -15,40 +15,49 @@ use tokio::sync::Semaphore;
 use u_forge_core::{KnowledgeGraph, ObjectId, queue::CancellationToken};
 use u_forge_js_worker::{Failure, Worker};
 
-use super::{ToolError, UpsertEdgeTool, UpsertNodeTool, mutation::MutationOutcome, validation};
+use super::{
+    FtsSearchTool, HybridSearchTool, SemanticSearchTool, ToolError, UpsertEdgeTool, UpsertNodeTool,
+    ViewpointTool, mutation::MutationOutcome, validation,
+};
 use crate::stream::AgentTools;
 
 const LIMITS: Limits = Limits {
     max_code_bytes: 16 * 1024,
     max_calls: 32,
     max_in_flight: 1,
-    max_output_bytes: 4096,
-    max_message_bytes: 128 * 1024,
+    max_output_bytes: u_forge_js_worker::FRAME,
+    max_message_bytes: u_forge_js_worker::FRAME,
     timeout: Duration::from_secs(5),
     boot_timeout: Duration::from_secs(1),
 };
 static WORKERS: Semaphore = Semaphore::const_new(2);
 const READ: &str = "read";
 const EDIT: &str = "edit";
-const NAMES: [&str; 4] = [
+const NAMES: [&str; 8] = [
+    validation::FTS_NAME,
+    validation::HYBRID_NAME,
+    validation::SEMANTIC_NAME,
+    validation::VIEWPOINT_NAME,
     EDIT,
     READ,
     validation::UPSERT_NODE_NAME,
     validation::UPSERT_EDGE_NAME,
 ];
 
-pub(super) const DESCRIPTION: &str = "GM only, never viewpoint. Async JavaScript body; no imports or IO. \
+pub(super) const DESCRIPTION: &str = "Async JavaScript function body in code; no imports or IO. Await calls sequentially. \
+For GM search use await tools.search_fts({query,limit?}), tools.search_semantic({query,limit?}) or tools.search_hybrid({query,limit?,alpha?,rerank?}); these return plain text. \
+For viewpoint evidence use ONLY JSON.parse(await tools.viewpoint({viewpoint_id,subject_id?,offset?,limit?})), never GM search or raw reads. \
 Use JSON.parse(await tools.read({op:'exact',name:'Mara'})) → {outcome:'missing'|'unique'|'ambiguous',candidates:{items:[{id,object_type}],next_offset}}. \
 Other read arguments: {op:'node',id} → node or null; {op:'edges',id} → {items:[{from,to,edge_type,from_anchor?,to_anchor?,weight,metadata}],next_offset} or null. \
 IDs are UUID strings. Pass offset on exact/edges for next page. {op:'object_schema',name,schema?} or {op:'edge_schema',name} → definition or null. \
-Only when asked to write: tools.upsert_node and tools.upsert_edge take the ordinary tool arguments, return JSON text {operation_id,node_id,edges,replayed}. \
+Only when asked to write: tools.upsert_node({name,object_type,properties?,node_id?}) and tools.upsert_edge({source,target,edge_type,weight?}) return JSON text {operation_id,node_id,edges,replayed}. \
 Await in order; use node_id for links. upsert_edge is plain only. \
 For precise edits use tools.edit, same receipt. Copy version from node or edge read. \
 {op:'patch',id,version,path,value} replaces an existing JSON Pointer relative to properties; {op:'replace',id,version,properties} replaces all properties. \
 Relationship edge={from,to,edge_type}, each endpoint {id,anchor:null or {collection,key}}. \
 {op:'link',edge,weight?,metadata?} creates only; {op:'update',edge,version,weight?,metadata?}; {op:'unlink',edge,version}; {op:'move',edge,version,to,metadata?} changes target endpoint. \
 Metadata is a complete string map; omitted preserves it, required to move disclosures. No schema edits. Refusals throw and are reported by call number even if caught. Commits survive failure; never retry writes. \
-Return only relevant facts with source IDs (4096 bytes); logs discarded. 5 seconds, 32 calls, 8 writes.";
+Return relevant facts with source IDs; aim for at most 32K tokens (200K maximum). Logs discarded. 5 seconds, 32 calls, 8 writes.";
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -112,6 +121,8 @@ pub(crate) struct CodeMode {
     pub(crate) path: PathBuf,
     pub(crate) graph: Arc<KnowledgeGraph>,
     pub(crate) tools: AgentTools,
+    pub(crate) hybrid: HybridSearchTool,
+    pub(crate) semantic: SemanticSearchTool,
     pub(crate) nodes: UpsertNodeTool,
     pub(crate) edges: UpsertEdgeTool,
 }
@@ -143,12 +154,14 @@ impl Tool for CodeMode {
         let Program { code } = validation::decode(RUN_JS, raw)?;
         let bridge = Bridge::new(LIMITS, code, NAMES.map(String::from).into())
             .map_err(|e| ToolError::Input(e.to_string()))?;
-        let permit = WORKERS.try_acquire().map_err(|_| {
-            ToolError::Input("Not started: workers busy; use ordinary tools".into())
-        })?;
+        let permit = WORKERS
+            .try_acquire()
+            .map_err(|_| ToolError::Input("Not started: Code Mode workers busy".into()))?;
         let mut host = self.clone();
         let stop = Stop(self.tools.cancellation.child_token());
         host.tools.cancellation = stop.0.clone();
+        host.hybrid = host.hybrid.during_generation(stop.0.clone());
+        host.semantic = host.semantic.during_generation(stop.0.clone());
         host.nodes = host.nodes.during_generation(host.tools.clone());
         host.edges = host.edges.during_generation(host.tools.clone());
         // Keep the spawning thread alive through reap (Linux PDEATHSIG). The
@@ -175,12 +188,23 @@ impl CodeMode {
         let mut committed = Vec::new();
         let mut refused = Vec::new();
         let result = self.drive(bridge, &mut committed, &mut refused).await;
-        match result {
-            Ok(value) => json!({"value":value,"committed":committed,"refused":refused}),
-            Err(error) => {
-                json!({"error":error,"committed":committed,"refused":refused,"retry":false})
+        let error = match result {
+            Ok(value) => {
+                // Count the actual model-visible JSON, including escaping and
+                // receipts. The continuation still has to fit the model window.
+                const MAX_RESULT_TOKENS: usize = 200_000;
+                let reply = json!({"value":value,"committed":committed,"refused":refused});
+                let text = reply.to_string();
+                if text.len() <= MAX_RESULT_TOKENS
+                    || crate::budget::count_tokens(&text) <= MAX_RESULT_TOKENS
+                {
+                    return reply;
+                }
+                "script result exceeds 200,000 tokens; return fewer facts".into()
             }
-        }
+            Err(error) => error,
+        };
+        json!({"error":error,"committed":committed,"refused":refused,"retry":false})
     }
 
     async fn drive(
@@ -228,12 +252,7 @@ impl CodeMode {
                         actions.extend(bridge.on_reply(id, reply));
                     }
                     // Bridge::result includes console text. Never forward logs or exceptions.
-                    Action::End(Ended::Returned(value))
-                        if value.len() <= LIMITS.max_output_bytes =>
-                    {
-                        return Ok(value);
-                    }
-                    Action::End(Ended::Returned(_)) => return Err("result too large".into()),
+                    Action::End(Ended::Returned(value)) => return Ok(value),
                     Action::End(_) => return Err("script failed or call refused".into()),
                 }
             }
@@ -299,6 +318,37 @@ impl CodeMode {
                 Read::EdgeSchema { name } => encode(&ontology.edge(&name).map(|s| s.definition)),
             };
         }
+        // Reuse the normal validation, retrieval and viewpoint projection.
+        // Search replies are evidence text, not JSON receipts.
+        let mut context = ToolContext::new();
+        let read = match name {
+            validation::FTS_NAME => {
+                FtsSearchTool::new(self.graph.clone())
+                    .call(&mut context, args)
+                    .await
+            }
+            validation::HYBRID_NAME => self.hybrid.call(&mut context, args).await,
+            validation::SEMANTIC_NAME => self.semantic.call(&mut context, args).await,
+            validation::VIEWPOINT_NAME => {
+                ViewpointTool::new(self.graph.clone(), self.tools.cancellation.clone())
+                    .call(&mut context, args)
+                    .await
+            }
+            _ => return self.write(name, args, committed).await,
+        };
+        let text = read.map_err(|_| "read refused")?;
+        if text.len() > u_forge_js_worker::FRAME {
+            return Err("reply too large");
+        }
+        Ok(text)
+    }
+
+    async fn write(
+        &self,
+        name: &str,
+        args: Value,
+        committed: &mut Vec<MutationOutcome>,
+    ) -> Result<String, &'static str> {
         // Bound the authoritative outcome list before issuing a slot. Each
         // move yields at most two directed keys. Bound the serialized selectors
         // (including escaping), not the unrelated property/metadata payload.
@@ -336,11 +386,11 @@ impl CodeMode {
 }
 
 // Fail closed on overflow, without allocating an unbounded JSON string or
-// truncating a fact. Leave room for the outer protocol's escaping.
+// truncating a fact. The worker also checks the final escaped frame.
 fn encode(value: &impl Serialize) -> Result<String, &'static str> {
-    let mut bytes = [0; 32 * 1024];
-    let mut cursor = std::io::Cursor::new(bytes.as_mut_slice());
-    serde_json::to_writer(&mut cursor, value).map_err(|_| "reply too large")?;
-    let len = cursor.position() as usize;
-    String::from_utf8(bytes[..len].to_vec()).map_err(|_| "invalid reply")
+    use bytes::BufMut;
+    let mut bytes = Vec::new();
+    let writer = (&mut bytes).limit(u_forge_js_worker::FRAME).writer();
+    serde_json::to_writer(writer, value).map_err(|_| "reply too large")?;
+    String::from_utf8(bytes).map_err(|_| "invalid reply")
 }

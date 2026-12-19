@@ -61,6 +61,7 @@ system_prompt = "You are a knowledgeable assistant for a TTRPG worldbuilding too
 alpha = 0.5                     # 0.0 = FTS5-only, 1.0 = semantic-only
 search_limit = 3
 hq_semantic_boost = 3           # HQ semantic rank weight relative to Standard
+force_code_mode = false         # require run_js for every Assistant message; no direct chat or typed fallback
 max_tool_turns = 24             # model calls per user message, including the final answer
 reasoning_control = "request"
 response_reserve = 1024

@@ -201,11 +201,25 @@ not compacted text; changed results and successful writes are progress.
 
 ## Assistant scripts
 
-On Linux x86-64 the ordinary GM Assistant can combine reads and edits in
-one `run_js` call. Ask, for example, “Find the Guardian, create Port with
+On Linux x86-64, pick a model with tool calling. In **Application Settings →
+Assistant**, turn on **Force Code Mode**, save and restart (or set
+`force_code_mode = true` under `[chat]`). Each message, including a retry,
+must run a script before the Assistant answers. Only `run_js` is offered,
+including on continuations. A missing or busy helper, a direct-chat-only route
+or a model that skips the call gives an error instead of falling back.
+Leave the switch off (default) to let the model choose among available tools.
+
+In Eel Gate, try “Which of Siv’s objectives is retired, and how far along is
+the other one?” Expand **run_js** in the transcript to see the JavaScript,
+returned facts and host receipts.
+
+The Assistant can combine reads and edits in one `run_js` call.
+Ask, for example, “Find the Guardian, create Port with
 description Harbor, and link the Guardian to Port with protects. Cite IDs.”
 This assumes those types and the relationship are declared. The tool
-accepts an async function body; each nested call returns JSON **text**:
+accepts an async function body. Nested calls return JSON **text** except
+`tools.search_fts`, `tools.search_semantic` and `tools.search_hybrid`, which
+return plain text. Use `tools.viewpoint` for projected evidence.
 
 ```js
 const found = JSON.parse(await tools.read({op: "exact", name: "Guardian"}));
@@ -262,9 +276,12 @@ return JSON.parse(await tools.edit({op: "update", edge, version: e.version, weig
 The [host](crates/u-forge-agent/src/tools/code_mode.rs) uses Rig's Bridge
 directly and a [fresh isolated worker](crates/u-forge-js-worker/README.md).
 If the sibling fails its readiness probe or both worker slots are occupied,
-the six ordinary tools remain. No automatic retry. Each program has 5 seconds,
-16 KiB source, 32 sequential calls, 8 committed writes, 32 KiB per nested
-reply and 4096 bytes of final text. Console and intermediate replies stay
+the six ordinary tools remain in optional mode. No automatic retry. Each program has 5 seconds,
+16 KiB source, 32 sequential calls and 8 committed writes. Aim for **32K
+tokens** of returned text. Above 200,000 estimated tokens, return fewer facts.
+The whole result still has to fit the active model’s context alongside the
+prompt, history and answer reserve. The worker’s pipe and heap are measured
+in bytes, not tokens. Console and intermediate replies stay
 out of history. The host separately reports committed IDs on success or
 failure, plus refused call numbers even when caught. These host fields are
 authoritative; script text is not. Cancellation can

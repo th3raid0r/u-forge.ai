@@ -491,6 +491,7 @@ pub(crate) struct ContextHook {
     preamble: String,
     current_request: String,
     definitions: TokenEstimate,
+    pub(crate) force_code_mode: bool,
     generation_ceiling: usize,
 }
 
@@ -533,6 +534,38 @@ fn admit_completion(
 impl ContextHook {
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     pub(crate) fn include_code_mode(&mut self) {
+        if self.force_code_mode {
+            self.definitions = TokenEstimate {
+                tokens: 0,
+                used_fallback: false,
+            };
+            self.preamble.push_str(
+                "\nCode Mode is required. Start every turn by calling run_js, even for a simple question. \
+                 All graph operations above are async tools inside the script, not separate calls. \
+                 Answer from the returned result.",
+            );
+        } else {
+            self.preamble.push_str(
+                "\nPrefer run_js for named records, precise edits and questions needing multiple lookups.",
+            );
+        }
+        self.preamble.push_str(
+            "\nFor named records, resolve names AND fetch facts in ONE run_js script. \
+             In scripts, pass the IDs from exact or links directly as variables, not names or UUID literals. \
+             In your answer, copy requested IDs in full from the result, without abbreviations or placeholders. \
+             Adapt this example to the question:\n\
+             const read = async args => JSON.parse(await tools.read(args));\n\
+             async function lookup(name) {\n\
+               const hit = await read({op:'exact', name});\n\
+               if (hit.outcome !== 'unique') return hit;\n\
+               const {id} = hit.candidates.items[0];\n\
+               const node = await read({op:'node', id});\n\
+               const links = await read({op:'edges', id});\n\
+               return {id, name, properties:node.properties, links:links.items};\n\
+             }\n\
+             return [await lookup('Mara'), await lookup('Port')];\n\
+             Return relevant fields and IDs, not version arrays. Use viewpoint instead for personal knowledge.",
+        );
         let definition = validation::CODE_MODE.definition();
         let serialized = serde_json::json!({"type":"function","function":definition}).to_string();
         add_estimate(
@@ -561,6 +594,7 @@ impl ContextHook {
             preamble,
             current_request: current_request.into(),
             definitions,
+            force_code_mode: params.force_code_mode,
             generation_ceiling: usize::try_from(params.max_tokens.unwrap_or_default())
                 .unwrap_or(usize::MAX),
         }
@@ -734,6 +768,11 @@ impl ContextHook {
             return CompletionCallAction::stop(reason);
         }
         let mut patch = RequestPatch::new().preamble(fitted.preamble);
+        // Require a script for the new user message, not an endless chain of
+        // tool calls: continuations may answer or request another script.
+        if self.force_code_mode && state.diagnostics.model_calls == 1 {
+            patch = patch.tool_choice(rig::completion::message::ToolChoice::Required);
+        }
         if reserve > 0 {
             patch = patch.max_tokens(reserve as u64);
         }

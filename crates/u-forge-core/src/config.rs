@@ -909,6 +909,10 @@ pub struct ChatConfig {
     #[serde(default = "ChatConfig::default_hq_semantic_boost")]
     pub hq_semantic_boost: f32,
 
+    /// Require a script before every Assistant answer, with no direct chat fallback.
+    #[serde(default)]
+    pub force_code_mode: bool,
+
     /// Maximum model calls per Assistant message, including the final answer.
     #[serde(default = "ChatConfig::default_max_tool_turns")]
     pub max_tool_turns: usize,
@@ -1009,6 +1013,7 @@ impl Default for ChatConfig {
             semantic_limit: Self::default_candidate_limit(),
             rerank: true,
             hq_semantic_boost: Self::default_hq_semantic_boost(),
+            force_code_mode: false,
             max_tool_turns: Self::default_max_tool_turns(),
         }
     }

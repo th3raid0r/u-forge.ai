@@ -35,6 +35,17 @@ fn main() {
         panic!("failed to stage u-forge defaults: {error}");
     }
 
+    // Stable Cargo builds only the library of a binary dependency. A plain
+    // `cargo run -p u-forge` needs its executable too. Release packaging
+    // explicitly builds both packages, including for cross compilation.
+    if env::var("PROFILE").as_deref() == Ok("debug")
+        && env::var("HOST") == env::var("TARGET")
+        && env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux")
+        && env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("x86_64")
+    {
+        stage_dev_worker().expect("failed to build the Code Mode helper");
+    }
+
     if env_flag(SKIP_ENV) {
         println!("cargo:warning=skipping Embeddable Lemonade bootstrap ({SKIP_ENV} is set)");
         return;
@@ -131,6 +142,44 @@ fn profile_dir() -> Result<PathBuf, Box<dyn Error>> {
         .and_then(Path::parent)
         .map(Path::to_path_buf)
         .ok_or_else(|| "Cargo OUT_DIR did not contain the expected target profile directory".into())
+}
+
+fn stage_dev_worker() -> Result<(), Box<dyn Error>> {
+    const WORKER: &str = "u-forge-js-worker";
+    let destination = profile_dir()?.join(WORKER);
+    println!("cargo:rerun-if-changed=../u-forge-js-worker");
+    println!("cargo:rerun-if-changed=../../Cargo.lock");
+    println!("cargo:rerun-if-changed=../../Cargo.toml");
+    println!("cargo:rerun-if-changed={}", destination.display());
+
+    // Never wait on the parent Cargo process's target directory lock.
+    let target = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("worker");
+    let triple = env::var("TARGET")?;
+    let status = Command::new(env::var_os("CARGO").unwrap())
+        .args([
+            "build",
+            "--locked",
+            "--offline",
+            "--bin",
+            WORKER,
+            "-p",
+            WORKER,
+        ])
+        .args(["--target", &triple])
+        .arg("--target-dir")
+        .arg(&target)
+        .env_remove("CARGO_BUILD_BUILD_DIR")
+        .env_remove("RUSTC_WORKSPACE_WRAPPER")
+        .status()?;
+    if !status.success() {
+        return Err(format!("{WORKER} build exited with {status}").into());
+    }
+    // Publish atomically: never truncate a running helper or a hard-linked
+    // Cargo artifact from an explicit workspace build.
+    let staged = target.join(WORKER);
+    fs::copy(target.join(triple).join("debug").join(WORKER), &staged)?;
+    fs::rename(staged, destination)?;
+    Ok(())
 }
 
 fn stage_u_forge_defaults() -> Result<(), Box<dyn Error>> {

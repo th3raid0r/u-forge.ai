@@ -170,8 +170,14 @@ enum CommandKind {
 #[derive(Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
 enum Reply {
-    Ok { text: String },
-    Error { message: String },
+    Ok {
+        #[serde(rename = "text")]
+        _text: String,
+    },
+    Error {
+        #[serde(rename = "message")]
+        _message: String,
+    },
 }
 
 #[derive(Deserialize)]
@@ -242,25 +248,18 @@ fn exchange(
                 match serde_json::from_str(&reply).map_err(|_| Protocol)? {
                     CommandKind::ToolReply {
                         id: reply_id,
-                        result,
-                    } if id == reply_id => {
-                        let (Reply::Ok { text } | Reply::Error { message: text }) = result;
-                        if text.len() > 64 * 1024 {
-                            return Err(Limit);
-                        }
-                    }
+                        result: Reply::Ok { .. } | Reply::Error { .. },
+                    } if id == reply_id => {}
                     _ => return Err(Protocol),
                 }
                 wire::write(&mut stdin, &reply).map_err(|_| Gone)?;
             }
             Event::Done { ok, value, error } => {
-                let size = match (ok, value, error) {
-                    (true, Some(value), None) => value.len(),
-                    (false, None, Some(error)) => error.len(),
-                    _ => return Err(Protocol),
-                };
-                if size + bytes > 64 * 1024 {
-                    return Err(Limit);
+                if !matches!(
+                    (ok, value, error),
+                    (true, Some(_), None) | (false, None, Some(_))
+                ) {
+                    return Err(Protocol);
                 }
                 return events.try_send(frame).map_err(|_| Limit);
             }

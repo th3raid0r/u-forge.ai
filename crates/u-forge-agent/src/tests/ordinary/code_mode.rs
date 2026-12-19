@@ -7,6 +7,7 @@ async fn begin(
     graph: Arc<KnowledgeGraph>,
     binding: MutationRun,
     code: &str,
+    force_code_mode: bool,
 ) -> (ChatRunHandle, TcpListener) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/v1", listener.local_addr().unwrap());
@@ -37,7 +38,10 @@ async fn begin(
             prompt: "edit and cite".into(),
             history: vec![],
             reasoning: ReasoningPolicy::Default,
-            params: AgentParams::default(),
+            params: AgentParams {
+                force_code_mode,
+                ..Default::default()
+            },
             context: ChatRunContext {
                 profile: Some((runtime, profile())),
                 cancellation: Default::default(),
@@ -49,7 +53,12 @@ async fn begin(
     health(&listener, WARM).await;
     let (mut socket, first) = receive(&listener, "/v1/chat/completions").await;
     let tools = first["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 7);
+    if force_code_mode {
+        assert_eq!(tools.len(), 1);
+        assert_eq!(first["tool_choice"], "required");
+    } else {
+        assert_eq!(tools.len(), 7);
+    }
     let script = tools
         .iter()
         .find(|t| t["function"]["name"] == "run_js")
@@ -89,7 +98,7 @@ async fn begin(
 
 async fn turn(graph: &Arc<KnowledgeGraph>, binding: &MutationRun, code: &str) -> Value {
     timeout(WAIT, async {
-        let (mut run, listener) = begin(graph.clone(), binding.clone(), code).await;
+        let (mut run, listener) = begin(graph.clone(), binding.clone(), code, false).await;
         let Some(ChatEvent::ToolResult { content, .. }) = run.events.recv().await else {
             panic!("missing script result")
         };
@@ -106,6 +115,52 @@ async fn turn(graph: &Arc<KnowledgeGraph>, binding: &MutationRun, code: &str) ->
         reply(&mut socket, "text/event-stream", &done, 0).await;
         assert_eq!(run.completion.await.unwrap().as_deref(), Some("done"));
         result
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+async fn forced_turn_requires_only_run_js_then_can_answer_from_search() {
+    timeout(WAIT, async {
+        let (graph, _dir, guardian, ..) = graph_with_edge_contract();
+        graph
+            .add_text_chunk(
+                guardian,
+                "Guardian keeps the bell.".into(),
+                u_forge_core::ChunkType::Description,
+            )
+            .unwrap();
+        let binding = graph.begin_mutation_run(None, true).unwrap();
+        let (mut run, listener) = begin(
+            graph,
+            binding,
+            "return await tools.search_fts({query:'bell'});",
+            true,
+        )
+        .await;
+        let Some(ChatEvent::ToolResult { content, .. }) = run.events.recv().await else {
+            panic!("missing script result")
+        };
+        assert!(content.contains(&guardian.to_string()), "{content}");
+        health(&listener, WARM).await;
+        let (mut socket, continuation) = receive(&listener, "/v1/chat/completions").await;
+        assert_ne!(continuation["tool_choice"], "required");
+        let tools = continuation["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0]["function"]["name"], "run_js");
+        assert_eq!(
+            continuation["messages"].as_array().unwrap().last().unwrap()["content"],
+            content
+        );
+        let done = delta(
+            json!({"role":"assistant","content":"Guardian"}),
+            Value::Null,
+        ) + &delta(json!({}), json!("stop"))
+            + "data: [DONE]\n\n";
+        reply(&mut socket, "text/event-stream", &done, 0).await;
+        assert_eq!(run.completion.await.unwrap().as_deref(), Some("Guardian"));
     })
     .await
     .unwrap()
@@ -186,12 +241,38 @@ async fn failures_cannot_hide_commits_or_create_authority() {
     assert_eq!(result["refused"], json!([2]));
     assert!(Arc::ptr_eq(&ontology, &graph.ontology()));
     assert_eq!(graph.find_by_name_only("Port").unwrap().len(), 1);
-    let result = turn(&graph, &binding, "return 'x'.repeat(4097)").await;
-    assert_eq!(result["error"], "result too large");
     let result = turn(&graph, &binding, "await tools.read({op:'schema_write'})").await;
     assert!(result["error"].is_string());
     let result = turn(&graph, &binding, "for(;;){}").await;
     assert!(result["error"].is_string());
+}
+
+#[tokio::test]
+#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+async fn large_read_and_return_reach_the_model_intact() {
+    let (graph, _dir, _, sanctum, _) = graph_with_edge_contract();
+    let description = "Harbor bells. ".repeat(16_000);
+    let tokens = crate::budget::count_tokens(&description);
+    assert!(tokens > 32_000 && tokens < 200_000);
+    let mut edit = graph.begin_patch(sanctum).unwrap();
+    edit.node
+        .set_property("description".into(), description.clone());
+    graph.commit_edit(&edit, &CancellationToken::new()).unwrap();
+    let binding = graph.begin_mutation_run(None, false).unwrap();
+    let result = turn(
+        &graph,
+        &binding,
+        &format!("return JSON.parse(await tools.read({{op:'node',id:'{sanctum}'}})).properties.description;"),
+    ).await;
+    assert_eq!(result["value"].as_str(), Some(description.as_str()));
+    // The raw text fits, but the escaped string delivered to Rig does not.
+    assert!(crate::budget::count_tokens(&"1\n\n".repeat(70_000)) < 200_000);
+    let too_large = turn(&graph, &binding, r"return '1\n\n'.repeat(70000)").await;
+    assert!(
+        too_large["error"]
+            .as_str()
+            .is_some_and(|error| error.contains("200,000 tokens"))
+    );
 }
 
 #[tokio::test]
@@ -203,7 +284,7 @@ async fn ambiguous_names_and_caught_refusals_remain_visible() {
         .unwrap();
     let mut edit = graph.begin_patch(sanctum).unwrap();
     edit.node
-        .set_property("description".into(), "RAW_SENTINEL".repeat(3000));
+        .set_property("description".into(), "RAW_SENTINEL".repeat(700_000));
     graph.commit_edit(&edit, &CancellationToken::new()).unwrap();
     let binding = graph.begin_mutation_run(None, true).unwrap();
     let result = turn(
@@ -238,6 +319,7 @@ async fn cancellation_after_publication_preserves_the_receipt() {
             graph.clone(),
             binding.clone(),
             &format!("{CREATE} for(;;){{}}"),
+            false,
         )
         .await;
         events.recv().await.unwrap();

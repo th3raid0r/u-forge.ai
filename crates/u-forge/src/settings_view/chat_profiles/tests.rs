@@ -473,9 +473,12 @@ fn first_run_settings_agent_edits_require_restart(cx: &mut TestAppContext) {
     cx.update(|window, cx| app.update(cx, |app, cx| app.open_settings(window, cx)));
     settings.update(cx, |view, cx| {
         view.draft.chat.system_prompt.push_str(" Test");
+        view.draft.chat.force_code_mode = true;
         view.mark_dirty(cx);
         cx.emit(SettingsSaveRequested);
     });
+    assert!(AppConfig::load(&path).unwrap().chat.force_code_mode);
+    assert!(!app.read_with(cx, |app, cx| app.chat_panel.read(cx).force_code_mode));
     settings.read_with(cx, |view, _| {
         assert!(view.status.as_deref().unwrap().contains("Restart to apply"));
     });

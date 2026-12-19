@@ -28,6 +28,54 @@ async fn run_request(url: &str, params: AgentParams) -> ChatRunOutcome {
 }
 
 #[tokio::test]
+async fn force_code_mode_without_sibling_stops_before_provider_admission() {
+    let params = AgentParams {
+        force_code_mode: true,
+        ..Default::default()
+    };
+    let result = run_request("http://127.0.0.1:1/v1", params).await;
+    assert!(
+        matches!(result, Err(ChatRunError::Agent(message)) if message.contains("u-forge-js-worker"))
+    );
+}
+
+#[tokio::test]
+async fn force_code_mode_rejects_text_only_completion_without_streaming_it() {
+    let items = [
+        Item::StreamAssistantItem(rig::streaming::Item::Event(StreamEvent::Text {
+            part: Part::new(0),
+            text: "direct".into(),
+        })),
+        Item::FinalResponse(rig::agent::PromptResponse::new(
+            "direct",
+            Default::default(),
+        )),
+    ];
+    let mut handle = context().start(move |sink| async move {
+        let budget = ContextHook::new(
+            &AgentParams {
+                force_code_mode: true,
+                ..Default::default()
+            },
+            Default::default(),
+            "system".into(),
+            "",
+            crate::estimate_tokens(""),
+        );
+        drive_turns(
+            Box::pin(stream::iter(items.into_iter().map(Ok))),
+            &sink,
+            &budget,
+        )
+        .await
+    });
+    assert!(handle.events.recv().await.is_none());
+    assert!(
+        matches!(handle.completion.await, Err(ChatRunError::Agent(message)) if message.contains("run_js"))
+    );
+}
+
+#[tokio::test]
 async fn irreducible_context_is_not_a_provider_failure() {
     let mut params = AgentParams::default();
     params.budget.context_tokens = 1;
