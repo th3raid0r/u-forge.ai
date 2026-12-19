@@ -49,6 +49,28 @@ pub async fn accept(listener: &TcpListener, metadata: impl Fn(&str) -> Option<Va
     }
 }
 
+pub async fn read_request(mut socket: TcpStream, path: &str) -> (TcpStream, Value) {
+    let mut bytes = Vec::new();
+    loop {
+        assert_ne!(socket.read_buf(&mut bytes).await.unwrap(), 0);
+        if let Some(end) = bytes.windows(4).position(|line| line == b"\r\n\r\n") {
+            let headers = String::from_utf8_lossy(&bytes[..end]).to_lowercase();
+            assert_eq!(headers.split_whitespace().nth(1).unwrap(), path);
+            let length = headers
+                .lines()
+                .find_map(|line| line.strip_prefix("content-length: "))
+                .map(|size| size.parse::<usize>().unwrap())
+                .unwrap_or_default();
+            if length == 0 {
+                return (socket, Value::Null);
+            }
+            if bytes.len() >= end + 4 + length {
+                return (socket, serde_json::from_slice(&bytes[end + 4..]).unwrap());
+            }
+        }
+    }
+}
+
 pub fn direct(path: &str, recipe: &str, label: &str) -> Option<Value> {
     let id = path.strip_prefix("/v1/models/")?;
     Some(row(

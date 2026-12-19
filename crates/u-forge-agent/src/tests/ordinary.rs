@@ -7,10 +7,11 @@ use crate::AgentRunRequest;
 use serde_json::Value;
 use std::time::Duration;
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::AsyncWriteExt,
     net::{TcpListener, TcpStream},
     time::timeout,
 };
+use u_forge_core::lemonade::model_fixture::read_request;
 use u_forge_core::{
     ReasoningPolicy,
     lemonade::{
@@ -46,28 +47,6 @@ async fn receive(listener: &TcpListener, path: &str) -> (TcpStream, Value) {
     })
     .await;
     read_request(socket, path).await
-}
-
-async fn read_request(mut socket: TcpStream, path: &str) -> (TcpStream, Value) {
-    let mut bytes = Vec::new();
-    loop {
-        assert_ne!(socket.read_buf(&mut bytes).await.unwrap(), 0);
-        if let Some(end) = bytes.windows(4).position(|line| line == b"\r\n\r\n") {
-            let headers = String::from_utf8_lossy(&bytes[..end]).to_lowercase();
-            assert_eq!(headers.split_whitespace().nth(1).unwrap(), path);
-            let length = headers
-                .lines()
-                .find_map(|line| line.strip_prefix("content-length: "))
-                .map(|size| size.parse::<usize>().unwrap())
-                .unwrap_or_default();
-            if length == 0 {
-                return (socket, Value::Null);
-            }
-            if bytes.len() >= end + 4 + length {
-                return (socket, serde_json::from_slice(&bytes[end + 4..]).unwrap());
-            }
-        }
-    }
 }
 
 async fn reply(socket: &mut TcpStream, kind: &str, body: &str, remaining: usize) {

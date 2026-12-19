@@ -165,12 +165,27 @@ subjects. Replays don't repeat notifications or indexing. Scratch edits use
 [separate request IDs](docs/scratch-authoring.md#lost-replies); a `GraphEdit`
 operation ID alone isn't durable deduplication.
 
-[Fit each model call](crates/u-forge-agent/src/budget.rs), not the cumulative
-conversation. Reserve response space, keep tool results with their calls and
-trim older history with an omission notice. Include complete schema records,
-prioritizing labels in the request and retained history, then tool results.
-Keep all bindings of a label together. Context overflow and repeated unchanged
-calls are separate stops; changed results and successful mutations are progress.
+[Fit each agent call](crates/u-forge-agent/src/budget/working_set.rs), not the
+cumulative conversation. Count the preamble, all schema records, definitions,
+history, prompt, framing and generation against the selected model's reconciled
+window. A generation ceiling at least as large as the window means “as much as
+fits”: plan for a response the size of the 10% headroom, then give it any spare
+space below pressure. Otherwise plan for the configured generation. After
+compaction, cap generation at the remaining space and send exactly that reserve
+on this Rig call, including tool continuations. With no known window, leave
+sizing to Lemonade. Below 90%
+send the full working set. At or above 90%, try to get back below it; only the
+hard window can stop dispatch. Legacy schema and cumulative caps are read for
+compatibility but not enforced or written as agent settings.
+
+Compact oldest eligible turns first with a notice. Keep tool calls, IDs, errors,
+writes and the current result intact. A completed native search can substitute
+a marked list of hits, bindings and chunk IDs for older evidence in the request
+only. Unknown formats stay whole. Rank complete schema records by the request
+and retained history, then tool results; keep all bindings of a label together
+and report omitted counts. Context overflow and unchanged-call repetition are
+separate typed stops. Repeat checks use canonical arguments and raw outcomes,
+not compacted text; changed results and successful writes are progress.
 
 ## Desktop and inference
 
