@@ -43,7 +43,8 @@ impl ViewpointTool {
 }
 
 fn parse_id(field: &str, value: &str) -> Result<ObjectId, ToolError> {
-    ObjectId::parse_str(value).map_err(|_| ToolError(format!("{field} must be a UUID, not a name")))
+    ObjectId::parse_str(value)
+        .map_err(|_| ToolError::Input(format!("{field} must be a UUID, not a name")))
 }
 
 impl Tool for ViewpointTool {
@@ -51,6 +52,10 @@ impl Tool for ViewpointTool {
     type Error = ToolError;
     type Args = serde_json::Value;
     type Output = String;
+
+    fn map_error(&self, error: Self::Error) -> rig::tool::ToolExecutionError {
+        error.into_rig()
+    }
 
     fn description(&self) -> String {
         validation::find(Self::NAME)
@@ -77,14 +82,14 @@ impl Tool for ViewpointTool {
         let cancellation = self.cancellation.clone();
         tokio::select! {
             biased;
-            _ = self.cancellation.cancelled() => Err(ToolError("Viewpoint cancelled".into())),
+            _ = self.cancellation.cancelled() => Err(ToolError::Diagnostic("Viewpoint cancelled".into())),
             result = tokio::task::spawn_blocking(move || {
                 if cancellation.is_cancelled() {
-                    return Err(ToolError("Viewpoint cancelled".into()));
+                    return Err(ToolError::Diagnostic("Viewpoint cancelled".into()));
                 }
                 let page = graph.viewpoint(Some(viewpoint), subject, args.offset, args.limit.unwrap_or(PAGE_SIZE))?;
-                serde_json::to_string(&page).map_err(|e| ToolError(format!("Viewpoint serialization failed: {e}")))
-            }) => result.map_err(|e| ToolError(format!("Viewpoint read failed: {e}")))?,
+                serde_json::to_string(&page).map_err(|e| ToolError::Diagnostic(format!("Viewpoint serialization failed: {e}")))
+            }) => result.map_err(|e| ToolError::Diagnostic(format!("Viewpoint read failed: {e}")))?,
         }
     }
 }

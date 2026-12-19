@@ -37,37 +37,24 @@ impl NativeResults {
     }
 
     fn project(&self, calls: &Message, results: &Message) -> Option<Message> {
-        let Message::Assistant { content: calls, .. } = calls else {
-            return None;
-        };
         let Message::User { content } = results else {
             return None;
         };
-        // Only project a complete, unambiguous batch. A split result or
-        // unknown ID must not turn into a guessed match.
-        let mut ids = HashMap::new();
-        for item in calls.iter() {
-            if let AssistantContent::ToolCall(call) = item
-                && ids.insert(&call.id, call.function.name.as_str()).is_some()
-            {
-                return None;
-            }
-        }
-        if ids.len() != content.len() {
-            return None;
-        }
+        // Never repair or synthesize receipts. Project only a complete batch.
+        rig::conversation::pairing::validate(&[calls, results]).ok()?;
         let mut projected = content.clone();
         let mut changed = false;
         for item in projected.iter_mut() {
             let UserContent::ToolResult(result) = item else {
                 return None;
             };
-            let name = ids.remove(&result.id)?;
+            let name = result.name.as_str();
             // In a mixed batch, retain failed calls and writes verbatim.
-            let Some(raw) = result.content.first_ref().as_text() else {
+            let Some(raw) = result.content.first()?.as_text() else {
                 continue;
             };
-            if result.content.len() != 1
+            if result.is_error
+                || result.content.len() != 1
                 || !self
                     .searches
                     .get(name)
@@ -98,7 +85,7 @@ impl NativeResults {
                 continue;
             }
             changed = true;
-            result.content = rig::OneOrMany::one(ToolResultContent::text(visible.join("\n")));
+            result.content = vec![ToolResultContent::text(visible.join("\n"))];
         }
         changed.then_some(Message::User { content: projected })
     }
@@ -139,7 +126,8 @@ fn archived_text(message: &Message) -> bool {
         Message::User { content } => content
             .iter()
             .all(|part| matches!(part, UserContent::Text(t) if disposable(&t.text))),
-        Message::Assistant { content, .. } => content
+        Message::Assistant(turn) => turn
+            .content
             .iter()
             .all(|part| matches!(part, AssistantContent::Text(t) if disposable(&t.text))),
         _ => false,
@@ -175,7 +163,12 @@ impl ContextHook {
         desired.min(context.saturating_sub(input).max(1))
     }
 
-    pub(super) fn fit(&self, prompt: &Message, history: &[Message], context: usize) -> Fit {
+    pub(super) fn fit(
+        &self,
+        prompt: &Message,
+        history: &[impl std::borrow::Borrow<Message>],
+        context: usize,
+    ) -> Fit {
         let reserve = self.fitting_reserve(context);
         let target = pressure(context).saturating_sub(1).saturating_sub(reserve);
         let limit = context.saturating_sub(reserve);
@@ -184,7 +177,10 @@ impl ContextHook {
         input.tokens = input
             .tokens
             .saturating_add(REPLY_PRIMING_TOKENS + REQUEST_ENVELOPE_TOKENS);
-        let mut serialized: Vec<_> = history.iter().map(serialize_message).collect();
+        let mut serialized: Vec<_> = history
+            .iter()
+            .map(|m| serialize_message(m.borrow()))
+            .collect();
         let costs: Vec<_> = serialized.iter().map(|text| message_cost(text)).collect();
         for cost in &costs {
             input = input.plus(*cost);
@@ -224,7 +220,7 @@ impl ContextHook {
         };
         let mut messages = history
             .iter()
-            .map(|m| Some(Cow::Borrowed(m)))
+            .map(|m| Some(Cow::Borrowed(m.borrow())))
             .collect::<Vec<_>>();
         let full = schema(&messages, &serialized, usize::MAX);
         let preamble = |records: &str, omitted: bool| {
@@ -251,21 +247,24 @@ impl ContextHook {
         }
 
         // Measure each message once. Change cached costs, not an ever-shrinking
-        // serialized suffix. Rig 0.41 has no pairing helper; safe_start on newer
-        // Rig can discard the current result. We never delete a tool message.
+        // serialized suffix. Rig validates pairs above; a safe suffix alone
+        // could still discard a receipt. Keep all tool messages.
         let mut omitted = false;
         let mut projected_read = false;
         let mut starts = history
             .iter()
             .enumerate()
-            .filter_map(|(i, m)| user_turn(m).then_some(i))
+            .filter_map(|(i, m)| user_turn(m.borrow()).then_some(i))
             .peekable();
         while let Some(start) = starts.next() {
             let end = starts.peek().copied().unwrap_or(history.len());
             if input.plus(overhead).tokens <= target {
                 break;
             }
-            if history[start..end].iter().all(archived_text) {
+            if history[start..end]
+                .iter()
+                .all(|m| archived_text(m.borrow()))
+            {
                 // Prefer keeping the newest turn over filling the window with
                 // less relevant schema. Only reclaim it if needed to fit.
                 if end == history.len() && !full.is_empty() {
@@ -299,7 +298,7 @@ impl ContextHook {
                     let Some(projected) = self
                         .lock()
                         .results
-                        .project(&history[index - 1], &history[index])
+                        .project(history[index - 1].borrow(), history[index].borrow())
                     else {
                         continue;
                     };
@@ -356,7 +355,7 @@ impl ContextHook {
                 input.tokens = input.tokens.saturating_add(removed);
                 omitted = false;
                 for (message, original) in messages.iter_mut().zip(history) {
-                    message.get_or_insert(Cow::Borrowed(original));
+                    message.get_or_insert(Cow::Borrowed(original.borrow()));
                 }
             }
         }
