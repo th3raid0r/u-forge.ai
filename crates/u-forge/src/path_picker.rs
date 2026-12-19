@@ -7,9 +7,57 @@ use gpui::{Context, Entity, EventEmitter, FocusHandle, Task, Window, div, prelud
 
 // ── Picker mode & kind ────────────────────────────────────────────────────────
 
+#[derive(Clone, Copy)]
 pub(crate) enum PickerMode {
     File,
     Directory,
+}
+
+/// One native prompt per form. Bind the target at launch, not on reply.
+#[derive(Default)]
+pub(crate) struct BrowseRequest {
+    generation: u64,
+    task: Option<Task<()>>,
+}
+
+impl BrowseRequest {
+    pub(crate) fn invalidate(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.task = None;
+    }
+
+    pub(crate) fn start<T: 'static>(
+        &mut self,
+        mode: PickerMode,
+        field: Entity<TextFieldView>,
+        cx: &mut Context<T>,
+        owner: fn(&T) -> &Self,
+    ) {
+        self.invalidate();
+        let generation = self.generation;
+        let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: matches!(mode, PickerMode::File),
+            directories: matches!(mode, PickerMode::Directory),
+            multiple: false,
+            prompt: None,
+        });
+        self.task = Some(cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = rx.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            this.update(cx, |form, cx| {
+                if owner(form).generation == generation {
+                    field.update(cx, |field, cx| {
+                        field.set_content(&path.to_string_lossy(), cx);
+                    });
+                }
+            })
+            .ok();
+        }));
+    }
 }
 
 /// Which AppView operation the picker is driving.
@@ -37,8 +85,7 @@ pub(crate) struct PathPickerModal {
     pub(crate) path_field: Entity<TextFieldView>,
     pub(crate) dialog: FormDialog,
     return_focus: FocusHandle,
-    browse_generation: u64,
-    browse_task: Option<Task<()>>,
+    browse: BrowseRequest,
 }
 
 impl EventEmitter<PreviousRequested> for PathPickerModal {}
@@ -68,44 +115,13 @@ impl PathPickerModal {
             path_field,
             dialog: FormDialog::default(),
             return_focus,
-            browse_generation: 0,
-            browse_task: None,
+            browse: BrowseRequest::default(),
         }
     }
 
     fn browse(&mut self, cx: &mut Context<Self>) {
-        let (files, directories) = match self.mode {
-            PickerMode::File => (true, false),
-            PickerMode::Directory => (false, true),
-        };
-        let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
-            files,
-            directories,
-            multiple: false,
-            prompt: None,
-        });
-        self.browse_generation = self.browse_generation.wrapping_add(1);
-        let generation = self.browse_generation;
-        self.browse_task.take();
-        self.browse_task = Some(cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(paths))) = rx.await else {
-                return;
-            };
-            let Some(path) = paths.into_iter().next() else {
-                return;
-            };
-            let path_str = path.to_string_lossy().into_owned();
-
-            this.update(cx, |modal, cx| {
-                if modal.browse_generation != generation {
-                    return;
-                }
-                modal.path_field.update(cx, |field, cx| {
-                    field.set_content(&path_str, cx);
-                });
-            })
-            .ok();
-        }));
+        self.browse
+            .start(self.mode, self.path_field.clone(), cx, |form| &form.browse);
     }
 
     fn finish<E: 'static>(&mut self, event: E, window: &mut Window, cx: &mut Context<Self>)
@@ -115,8 +131,7 @@ impl PathPickerModal {
         if !self.dialog.close(window, cx) {
             return;
         }
-        self.browse_generation = self.browse_generation.wrapping_add(1);
-        self.browse_task = None;
+        self.browse.invalidate();
         self.return_focus.focus(window, cx);
         cx.emit(event);
     }
@@ -242,6 +257,16 @@ mod tests {
             Some(vec!["new".into()])
         });
         cx.run_until_parked();
+        for response in [None, Some(vec![])] {
+            click_control(cx, "Browse for a path");
+            cx.simulate_path_prompt_response(|_| response);
+            cx.run_until_parked();
+            assert_eq!(
+                picker.read_with(cx, |p, cx| p.path_field.read(cx).value(cx).to_string()),
+                "new"
+            );
+            assert!(confirmed.try_recv().is_err());
+        }
         cx.update(|window, cx| {
             picker
                 .read(cx)

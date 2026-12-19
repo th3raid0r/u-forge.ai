@@ -9,15 +9,14 @@ use gpui::component::{
     dialog::{Dialog, DialogFooter},
 };
 use gpui::{
-    Context, Entity, EventEmitter, Focusable, Render, Subscription, Task, Window, div, prelude::*,
-    px,
+    Context, Entity, EventEmitter, Focusable, Render, Subscription, Window, div, prelude::*, px,
 };
 use u_forge_core::SchemaIngestion;
 
 use crate::{
     editable::{TextChanged, TextFieldView},
     form_dialog::FormDialog,
-    path_picker::path_row,
+    path_picker::{BrowseRequest, PickerMode, path_row},
 };
 
 #[derive(Debug, Clone)]
@@ -43,8 +42,7 @@ pub(crate) struct WorldSetupModal {
     focused_page: Option<WorldSetupPage>,
     status: String,
     busy: bool,
-    browse_generation: u64,
-    browse_task: Option<Task<()>>,
+    browse: BrowseRequest,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -78,8 +76,7 @@ impl WorldSetupModal {
             focused_page: None,
             status: "Choose the schema that defines your world.".to_string(),
             busy: false,
-            browse_generation: 0,
-            browse_task: None,
+            browse: BrowseRequest::default(),
             _subscriptions: subscriptions,
         }
     }
@@ -111,51 +108,20 @@ impl WorldSetupModal {
         cx.notify();
     }
 
-    fn invalidate_browse(&mut self) {
-        self.browse_generation = self.browse_generation.wrapping_add(1);
-        self.browse_task = None;
-    }
-
     fn browse(&mut self, cx: &mut Context<Self>) {
-        let schema = self.page == WorldSetupPage::Schema;
-        let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
-            files: !schema,
-            directories: schema,
-            multiple: false,
-            prompt: None,
-        });
-        self.invalidate_browse();
-        let generation = self.browse_generation;
-        let field = if schema {
-            self.schema_dir.clone()
-        } else {
-            self.data_file.clone()
+        let (mode, field) = match self.page {
+            WorldSetupPage::Schema => (PickerMode::Directory, &self.schema_dir),
+            WorldSetupPage::Data => (PickerMode::File, &self.data_file),
         };
-        self.browse_task = Some(cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(paths))) = rx.await else {
-                return;
-            };
-            let Some(path) = paths.into_iter().next() else {
-                return;
-            };
-
-            this.update(cx, |modal, cx| {
-                if modal.browse_generation != generation {
-                    return;
-                }
-                field.update(cx, |field, cx| {
-                    field.set_content(&path.to_string_lossy(), cx);
-                });
-            })
-            .ok();
-        }));
+        self.browse
+            .start(mode, field.clone(), cx, |form| &form.browse);
     }
 
     fn next(&mut self, cx: &mut Context<Self>) {
         let path = PathBuf::from(self.schema_dir.read(cx).value(cx).trim());
         match SchemaIngestion::load_import_directory(&path) {
             Ok(_) => {
-                self.invalidate_browse();
+                self.browse.invalidate();
                 self.page = WorldSetupPage::Data;
                 self.status =
                     "Use the Eel Gate manifest, choose a JSONL file, or start with rules only."
@@ -180,7 +146,7 @@ impl WorldSetupModal {
             cx.notify();
             return;
         }
-        self.invalidate_browse();
+        self.browse.invalidate();
         self.busy = true;
         cx.notify();
         cx.emit(WorldCreateRequested {
@@ -191,7 +157,7 @@ impl WorldSetupModal {
 
     fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.dialog.close(window, cx) {
-            self.invalidate_browse();
+            self.browse.invalidate();
             cx.emit(WorldSetupClosed);
         }
     }
@@ -226,14 +192,14 @@ impl WorldSetupModal {
                 Button::new("world-setup-skip-data")
                     .label("Start without initial data")
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.invalidate_browse();
+                        this.browse.invalidate();
                         this.data_file
                             .update(cx, |field, cx| field.set_content("", cx));
                     })),
             );
             footer = footer.child(Button::new("world-setup-back").label("Back").on_click(
                 cx.listener(|this, _, _, cx| {
-                    this.invalidate_browse();
+                    this.browse.invalidate();
                     this.page = WorldSetupPage::Schema;
                     this.status = "Choose the schema that defines your world.".to_string();
                     cx.notify();
@@ -325,7 +291,7 @@ mod tests {
         }));
         click_control(cx, "Browse for a path");
         cx.simulate_path_prompt_response(|options| {
-            assert!(options.directories && !options.files);
+            assert!(options.directories && !options.files && !options.multiple);
             Some(vec![schema.clone()])
         });
         cx.run_until_parked();
@@ -370,7 +336,21 @@ mod tests {
             setup.read_with(cx, |form, cx| form.data_file.read(cx).value(cx).to_string()),
             "missing-data"
         );
+        click_control(cx, "Browse for a path");
+        cx.simulate_path_prompt_response(|options| {
+            assert!(options.files && !options.directories && !options.multiple);
+            Some(vec!["selected.jsonl".into()])
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            setup.read_with(cx, |form, cx| form.data_file.read(cx).value(cx).to_string()),
+            "selected.jsonl"
+        );
+        assert!(requests.try_recv().is_err());
+        click_control(cx, "Browse for a path");
         click_control(cx, "Start without initial data");
+        cx.simulate_path_prompt_response(|_| Some(vec!["late.jsonl".into()]));
+        cx.run_until_parked();
         assert!(requests.try_recv().is_err());
         click_control(cx, "Create");
         let request = requests.try_recv().unwrap();
