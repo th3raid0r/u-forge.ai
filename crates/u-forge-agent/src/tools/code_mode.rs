@@ -46,13 +46,15 @@ const NAMES: [&str; 8] = [
 
 pub(super) const DESCRIPTION: &str = "Async JavaScript function body in code; no imports or IO. Await calls sequentially. \
 For GM search use await tools.search_fts({query,limit?}), tools.search_semantic({query,limit?}) or tools.search_hybrid({query,limit?,alpha?,rerank?}); these return plain text. \
-For viewpoint evidence use ONLY JSON.parse(await tools.viewpoint({viewpoint_id,subject_id?,offset?,limit?})), never GM search or raw reads. \
-Use JSON.parse(await tools.read({op:'exact',name:'Mara'})) → {outcome:'missing'|'unique'|'ambiguous',candidates:{items:[{id,object_type}],next_offset}}. \
-Other read arguments: {op:'node',id} → node or null; {op:'edges',id} → {items:[{from,to,edge_type,from_anchor?,to_anchor?,weight,metadata}],next_offset} or null. \
-IDs are UUID strings. Pass offset on exact/edges for next page. {op:'object_schema',name,schema?} or {op:'edge_schema',name} → definition or null. \
-Only when asked to write: tools.upsert_node({name,object_type,properties?,node_id?}) and tools.upsert_edge({source,target,edge_type,weight?}) return JSON text {operation_id,node_id,edges,replayed}. \
+Await graph functions directly (objects, NOT JSON text). For viewpoint evidence use ONLY graph.viewpoint({viewpoint_id,subject_id?,offset?,limit?}) → {records,next_offset}, never GM search or raw reads. \
+graph.resolve(name,offset=0) → {outcome:'missing'|'unique'|'ambiguous',id? (unique),candidates:{items:[{id,object_type}],next_offset}}. \
+ref = unique match, candidate, node or UUID. graph.node(ref) → {id,name,object_type,properties,version,...} or null. \
+graph.items(ref,collection) → [{id,anchor:{collection,key},value}] for a keyed collection. \
+graph.related(ref,offset=0) → {items:[{from,to,edge_type,from_anchor?,to_anchor?,weight,metadata,version,direction:'in'|'out'|'self',other:UUID}],next_offset} or null. Pass next_offset until null. \
+graph.read({op:'object_schema',name,schema?}) or graph.read({op:'edge_schema',name}) → definition or null. \
+Only when asked to write: graph.upsert_node({name,object_type,properties?,node_id?}) and graph.upsert_edge({source,target,edge_type,weight?}) return {operation_id,node_id,edges,replayed}. \
 Await in order; use node_id for links. upsert_edge is plain only. \
-For precise edits use tools.edit, same receipt. Copy version from node or edge read. \
+For precise edits use graph.edit, same receipt. Copy version from node or edge read. \
 {op:'patch',id,version,path,value} replaces an existing JSON Pointer relative to properties; {op:'replace',id,version,properties} replaces all properties. \
 Relationship edge={from,to,edge_type}, each endpoint {id,anchor:null or {collection,key}}. \
 {op:'link',edge,weight?,metadata?} creates only; {op:'update',edge,version,weight?,metadata?}; {op:'unlink',edge,version}; {op:'move',edge,version,to,metadata?} changes target endpoint. \

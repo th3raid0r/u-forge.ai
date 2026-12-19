@@ -19,6 +19,51 @@
             };
         }
     });
+    // Keep the raw text interface for existing programs and search. Only
+    // decode operations whose successful replies are always JSON.
+    const structured = call => async args => decode(await call(args));
+    const read = structured(tools.read);
+    const identity = ref => {
+        const id = typeof ref === "string" ? ref : ref?.id;
+        if (!id) throw new Error("Expected a UUID, record, candidate or unique match");
+        return id;
+    };
+    const node = ref => read({op: "node", id: identity(ref)});
+    globalThis.graph = {
+        read, node,
+        viewpoint: structured(tools.viewpoint),
+        upsert_node: structured(tools.upsert_node),
+        upsert_edge: structured(tools.upsert_edge),
+        edit: structured(tools.edit),
+        async resolve(name, offset = 0) {
+            const hit = await read({op: "exact", name, offset});
+            if (hit.outcome === "unique" && hit.candidates.items.length) {
+                hit.id = hit.candidates.items[0].id;
+            }
+            return hit;
+        },
+        async items(ref, collection) {
+            const owner = ref?.properties ? ref : await node(ref);
+            if (!owner) return null;
+            const schema = await read({op: "object_schema", name: owner.object_type, schema: owner.schema_name});
+            const key = schema?.anchors?.[collection]?.key;
+            if (!key) throw new Error("Unknown keyed collection: " + collection);
+            return (owner.properties[collection] ?? []).map(value => ({
+                id: owner.id, anchor: {collection, key: value[key]}, value
+            }));
+        },
+        async related(ref, offset = 0) {
+            const id = identity(ref);
+            const page = await read({op: "edges", id, offset});
+            if (!page) return null;
+            for (const edge of page.items) {
+                const outgoing = edge.from === id.toLowerCase();
+                edge.direction = edge.from === edge.to ? "self" : outgoing ? "out" : "in";
+                edge.other = outgoing ? edge.to : edge.from;
+            }
+            return page;
+        }
+    };
     const print = (...values) => log(values.map(text).join(" "));
     const console = Object.freeze({log: print, info: print, warn: print, error: print, debug: print});
     globalThis.console = console;

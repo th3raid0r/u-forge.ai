@@ -217,29 +217,83 @@ The Assistant can combine reads and edits in one `run_js` call.
 Ask, for example, “Find the Guardian, create Port with
 description Harbor, and link the Guardian to Port with protects. Cite IDs.”
 This assumes those types and the relationship are declared. The tool
-accepts an async function body. Nested calls return JSON **text** except
-`tools.search_fts`, `tools.search_semantic` and `tools.search_hybrid`, which
-return plain text. Use `tools.viewpoint` for projected evidence.
+accepts an async function body. Every fresh program has the same `graph`
+functions. Await them for **ordinary JS values**. The raw `tools` calls
+still return text for compatibility. In particular, `tools.search_fts`,
+`tools.search_semantic` and `tools.search_hybrid` return plain search text,
+not JSON.
+
+### Script graph API
+
+- `graph.resolve(name, offset = 0)` matches an exact name across types.
+  Returns `{outcome, candidates: {items: [{id, object_type}], next_offset}}`.
+  Outcome is `"missing"`, `"ambiguous"` or `"unique"` across **all** pages.
+  Only a unique result with a candidate on this page also has `.id`.
+  A **ref** is a UUID string, a unique hit with that ID, a chosen candidate or a node.
+- `graph.node(ref)` returns the record (including `id`, `name`, `object_type`,
+  `schema_name`, `properties` and `version`) or null for a missing owner.
+- `graph.items(ref, collection)` uses the node you pass or fetches it, then
+  reads its object schema for the literal key field. Returns an array of
+  `{id, anchor: {collection, key}, value}` with the owner's ID and original
+  item, including retired items. Empty for an absent declared collection,
+  null for a missing owner; throws for an unknown keyed collection.
+- `graph.related(ref, offset = 0)` returns null for a missing owner, otherwise
+  `{items, next_offset}`. Each edge retains `from`, `to`, `edge_type`, both
+  anchors when present, metadata, weight and version. `direction` is
+  `"out"`, `"in"` or `"self"` relative to ref. Pass `edge.other` to
+  `graph.node` to fetch the opposite endpoint. Follow non-null offsets on
+  resolve and related (32 rows per page; separate calls aren't a snapshot).
+- `graph.read(args)` decodes the raw read operations: `{op:"exact", name, offset?}`,
+  `{op:"node", id}`, `{op:"edges", id, offset?}` (without derived fields),
+  `{op:"object_schema", name, schema?}` or `{op:"edge_schema", name}`
+  (definition or null). These and the helpers above are unprojected GM reads.
+  For personal knowledge use **only** `graph.viewpoint({viewpoint_id,
+  subject_id?, offset?, limit?})` → `{records, next_offset}`.
+- `graph.upsert_node`, `graph.upsert_edge` and `graph.edit` each take one
+  argument object per call (not an array) and return a decoded receipt
+  `{operation_id, node_id, edges, replayed}`. No schema writes.
+
+For example, join by owner, collection and key rather than array position:
 
 ```js
-const found = JSON.parse(await tools.read({op: "exact", name: "Guardian"}));
-if (found.outcome !== "unique") return found;
-const source = found.candidates.items[0].id;
-const existing = JSON.parse(await tools.read({op: "exact", name: "Port"}));
-if (existing.outcome !== "missing") return existing;
-const port = JSON.parse(await tools.upsert_node({
-  object_type: "location", name: "Port", properties: {description: "Harbor"}
-}));
-await tools.upsert_edge({source, target: port.node_id, edge_type: "protects"});
-return {source, target: port.node_id};
+async function aims(actor, place) {
+  const a = await graph.resolve(actor), b = await graph.resolve(place);
+  if (a.outcome !== "unique" || b.outcome !== "unique") return {a, b};
+  const objectives = await graph.items(a, "objectives");
+  const matches = [];
+  let offset = 0;
+  do {
+    const page = await graph.related(a, offset);
+    if (!page) return null;
+    for (const e of page.items) {
+      if (e.edge_type !== "targets" || e.to !== b.id) continue;
+      const item = objectives.find(i => i.id === e.from &&
+        i.anchor.collection === e.from_anchor?.collection && i.anchor.key === e.from_anchor.key);
+      if (item) matches.push({item, target: e.to, targetAnchor: e.to_anchor});
+    }
+    offset = page.next_offset;
+  } while (offset !== null);
+  return matches;
+}
+return aims("Siv", "Eel Gate");
 ```
 
-Use `read` with `node` or `edges` and a UUID `id`; follow `next_offset`
-with `offset` on edges and exact names. These are unprojected GM facts,
-**not** evidence for a viewpoint. Use `viewpoint` separately. Inspect active
-definitions by name with `object_schema` or `edge_schema`. No schema writes.
+For the Guardian example:
+
+```js
+const found = await graph.resolve("Guardian");
+if (found.outcome !== "unique") return found;
+const existing = await graph.resolve("Port");
+if (existing.outcome !== "missing") return existing;
+const port = await graph.upsert_node({
+  object_type: "location", name: "Port", properties: {description: "Harbor"}
+});
+await graph.upsert_edge({source: found.id, target: port.node_id, edge_type: "protects"});
+return {source: found.id, target: port.node_id};
+```
+
 The ordinary `upsert_node` requires name and type even on update;
-`upsert_edge` writes only plain links. Use `tools.edit` inside a script
+`upsert_edge` writes only plain links. Use `graph.edit` inside a script
 for exact changes. It returns the same JSON receipt as an upsert.
 Copy the opaque `version` from the node or individual edge you read;
 a changed fact invalidates that version. It does not grant permission.
@@ -270,7 +324,7 @@ const edge = {
   to: {id: e.to, anchor: e.to_anchor ?? null},
   edge_type: e.edge_type
 };
-return JSON.parse(await tools.edit({op: "update", edge, version: e.version, weight: 0.5}));
+return await graph.edit({op: "update", edge, version: e.version, weight: 0.5});
 ```
 
 The [host](crates/u-forge-agent/src/tools/code_mode.rs) uses Rig's Bridge

@@ -551,18 +551,13 @@ impl ContextHook {
         }
         self.preamble.push_str(
             "\nFor named records, resolve names AND fetch facts in ONE run_js script. \
-             Never type out UUIDs yourself or pass a name as id. Use the IDs from exact directly. \
+             Never type out UUIDs yourself or pass a name as id. Pass unique matches directly to graph functions. \
              Adapt this example to the question:\n\
-             const read = async args => JSON.parse(await tools.read(args));\n\
-             async function lookup(name) {\n\
-               const hit = await read({op:'exact', name});\n\
-               if (hit.outcome !== 'unique') return hit;\n\
-               const {id} = hit.candidates.items[0];\n\
-               const node = await read({op:'node', id});\n\
-               const links = await read({op:'edges', id});\n\
-               return {id, name, properties:node.properties, links:links.items};\n\
-             }\n\
-             return [await lookup('Mara'), await lookup('Port')];\n\
+             const hit = await graph.resolve('Mara');\n\
+             if (hit.outcome !== 'unique') return hit;\n\
+             const node = await graph.node(hit);\n\
+             const links = await graph.related(hit);\n\
+             return {id:hit.id, properties:node.properties, links:links.items};\n\
              Return relevant fields and IDs, not version arrays. Use viewpoint instead for personal knowledge.",
         );
         let definition = validation::CODE_MODE.definition();
