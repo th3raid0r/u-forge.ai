@@ -1468,6 +1468,85 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn cancellation_after_first_commit_keeps_only_committed_writes() -> Result<()> {
+        use std::task::{Context, Wake, Waker};
+
+        struct CancelOnCommit(CancellationToken);
+        impl Wake for CancelOnCommit {
+            fn wake(self: Arc<Self>) {
+                self.0.cancel();
+            }
+        }
+
+        for reject in [false, true] {
+            let (dir, graph) = create_test_graph();
+            if reject {
+                reject_middle_node(&dir)?;
+            }
+            let path = dir.path().join("cancel.jsonl");
+            let entries = [
+                node(1, "location", "First"),
+                node(2, "location", "First"),
+                node(3, "location", "Second"),
+                node(4, "location", "Middle"),
+                JsonEntry::Edge {
+                    from: source_id(2).to_string(),
+                    to: source_id(3).to_string(),
+                    edge_type: "near".into(),
+                },
+            ];
+            let lines = entries
+                .iter()
+                .map(serde_json::to_string)
+                .collect::<serde_json::Result<Vec<_>>>()?;
+            fs::write(&path, lines.join("\n"))?;
+
+            // Register a synchronous wake on the first committed change, not a racing task.
+            let token = CancellationToken::new();
+            let waker = Waker::from(Arc::new(CancelOnCommit(token.clone())));
+            let mut changes = graph.subscribe_changes();
+            let mut first_change = std::pin::pin!(changes.recv());
+            assert!(
+                first_change
+                    .as_mut()
+                    .poll(&mut Context::from_waker(&waker))
+                    .is_pending()
+            );
+
+            let mut import = DataIngestion::new(&graph);
+            let error = import
+                .import_json_data_with_cancellation(&path, &token)
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains("cancelled"));
+            let committed = if reject { 1 } else { 3 };
+            assert_eq!(graph.get_all_objects()?.len(), committed);
+            assert_eq!(import.stats.objects_created, committed);
+            assert_eq!(import.stats.objects_reused, 1);
+            assert!(graph.get_all_edges()?.is_empty());
+            assert!(graph.search_pending()?);
+            assert!(import.stats.diagnostics_path.is_none());
+            assert!(!dir.path().join(".u-forge-import-diagnostics").exists());
+
+            let first = graph.find_by_name("location", "First")?[0].id;
+            let mut retry = DataIngestion::new(&graph);
+            retry.import_json_data(&path).await?;
+            assert_eq!(retry.stats.objects_created, usize::from(reject));
+            assert_eq!(retry.stats.objects_reused, committed + 1);
+            assert_eq!(retry.stats.object_records_skipped, usize::from(reject));
+            let edges = graph.get_all_edges()?;
+            assert_eq!(edges.len(), 1);
+            assert_eq!(edges[0].from, first);
+            let sidecar = fs::read_to_string(retry.stats.diagnostics_path.unwrap())?;
+            assert_eq!(
+                sidecar.matches("object:location:storage").count(),
+                usize::from(reject)
+            );
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn test_json_parsing() {
         let json_data = r#"{"entitytype":"node","id":"00000000-0000-0000-0000-000000000001","nodetype":"location","properties":{"name":"Test Location","description":"A place"}}
 {"entitytype":"edge","from":"Location A","to":"Location B","edgeType":"connects_to"}"#;
