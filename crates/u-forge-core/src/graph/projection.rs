@@ -16,6 +16,10 @@ mod tests;
 // A projection contract, not a database schema version. Missing means the
 // original #127 writer. Unknown versions are readable, never overwritten.
 const REVISION: &str =
+    "paths-v2/text-splitter-0.33.6/tiktoken-rs-0.12.1/o200k-harmony-ordinary/1024/reserve-128";
+// Same Harmony vocabulary, ordinary encoding and splitter. Leave existing
+// bindings intact; plan() still checks saved counts before reusing slots.
+const PATHS_V2_0120: &str =
     "paths-v2/text-splitter-0.33.6/tiktoken-rs-0.12.0/o200k-harmony-ordinary/1024/reserve-128";
 const _: () = assert!(super::MAX_CHUNK_TOKENS == 1024 && CITATION_RESERVE == 128);
 
@@ -25,7 +29,9 @@ fn bound(conn: &Connection) -> Result<bool> {
         .query_row([], |r| r.get(0))
         .optional()?;
     ensure!(
-        revision.as_deref().is_none_or(|v| v == REVISION),
+        revision
+            .as_deref()
+            .is_none_or(|v| matches!(v, REVISION | PATHS_V2_0120)),
         "Unsupported search projection revision; use a compatible build"
     );
     Ok(revision.is_some())

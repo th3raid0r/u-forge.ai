@@ -69,6 +69,15 @@ fn paths_v2_replays_ordinary_harmony_chunks_and_both_vector_indexes() -> Result<
         storage.search_chunks_semantic_hq(&hq, &[1.; 8], 1)?[0].0,
         id
     );
+    // Compatibility is not permission to bless a stale saved count.
+    storage.upsert_node(node.clone())?;
+    storage.conn.lock().execute(
+        "UPDATE chunks SET token_count=1 WHERE projection_slot=0",
+        [],
+    )?;
+    let error = storage.project_pending_chunks(&token).unwrap_err();
+    assert!(error.to_string().contains("Token counts changed"));
+    assert_eq!(storage.pending_page("", 1)?, [node.id]);
     let revision: String = storage.conn.lock().query_row(
         "SELECT value FROM schema_metadata WHERE key='search_projection'",
         [],

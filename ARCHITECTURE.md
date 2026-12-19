@@ -124,6 +124,10 @@ with selectors. Underscore keys aren't indexed; **fictional privacy isn't a
 search filter**. The projection revision binds rendering, splitting, ordinary
 `o200k_harmony` token counts and the 1,024-token cap (128 reserved for long
 continuation citations). On first refresh, queue pre-versioned owned output.
+The paths-v2 bindings for tiktoken-rs 0.12.0 and 0.12.1 are compatible:
+the Harmony vocabulary and ordinary merge rules are unchanged. Existing
+0.12.0 indexes keep their binding and need no rebuild; new bindings use
+0.12.1. Older builds reject the new binding for publication and enrichment.
 Unknown revisions block projection and enrichment. Change pins, golden cases
 and replay policy together; don't resplit identical text on dependency drift.
 
