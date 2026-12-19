@@ -63,7 +63,7 @@ pub enum EmbeddedRuntimeError {
 }
 
 // A snapshot is disposable until a child starts. Once it can serve, release
-// it only after exact retirement and after the last artifact reader has left.
+// it only after exact retirement.
 struct PrivateSnapshot {
     root: tempfile::TempDir,
     retirement_required: AtomicBool,
@@ -105,7 +105,7 @@ pub struct EmbeddedLemonade {
     // The outer Option identifies isolated launches even after retirement
     // takes their snapshot. An idle adapter can retain this launcher, not
     // the retired files.
-    private_snapshot: Option<Mutex<Option<Arc<PrivateSnapshot>>>>,
+    private_snapshot: Option<Mutex<Option<PrivateSnapshot>>>,
     #[cfg(target_os = "linux")]
     native_attempt_recovery: Mutex<Option<crate::queue::admission::AttemptRecovery>>,
     #[cfg(target_os = "linux")]
@@ -312,7 +312,7 @@ impl EmbeddedLemonade {
                         shutdown_complete: AtomicBool::new(false),
                         shutdown_lock: tokio::sync::Mutex::new(None),
                         private_snapshot: private_snapshot
-                            .map(|snapshot| Mutex::new(Some(Arc::new(snapshot)))),
+                            .map(|snapshot| Mutex::new(Some(snapshot))),
                         #[cfg(target_os = "linux")]
                         native_attempt_recovery: Mutex::new(None),
                         #[cfg(target_os = "linux")]
@@ -415,29 +415,6 @@ impl EmbeddedLemonade {
         self.private_snapshot.is_some()
     }
 
-    /// Read-only attestation can outlive its async waiter on cancellation.
-    /// Pin the files in the blocking closure, not in the waiter or adapter.
-    #[cfg(target_os = "linux")]
-    pub(super) async fn with_snapshot_in_blocking<T: Send + 'static>(
-        &self,
-        read: impl FnOnce() -> Result<T> + Send + 'static,
-    ) -> Result<T> {
-        let snapshot = self
-            .private_snapshot
-            .as_ref()
-            .map(|slot| {
-                slot.lock()
-                    .clone()
-                    .context("private CPU snapshot already retired")
-            })
-            .transpose()?;
-        tokio::task::spawn_blocking(move || {
-            let _snapshot = snapshot;
-            read()
-        })
-        .await?
-    }
-
     #[cfg(target_os = "linux")]
     pub(super) fn has_fenced_native_attempt(&self) -> bool {
         self.native_attempt_recovery
@@ -446,9 +423,7 @@ impl EmbeddedLemonade {
             .is_some_and(|r| r.is_fenced())
     }
 
-    /// Staged direct chat only. The caller has attested the native child as a
-    /// member of this exact launch's private group before giving us a receipt.
-    /// Do not use the legacy best-effort shutdown or an HTTP endpoint as proof.
+    /// Only a completed teardown of the launch group retires its receipts.
     #[cfg(target_os = "linux")]
     pub(super) async fn teardown_direct_chat(self: &Arc<Self>) -> Result<bool> {
         let launcher = self.clone();
@@ -497,8 +472,7 @@ impl EmbeddedLemonade {
             .take()
             .is_some_and(|receipt| receipt.confirm_quiescent());
         // Both transport gates are held and only the exact tree and its
-        // attempt have been retired. Detached artifact readers, if any,
-        // release their own snapshot references when finished.
+        // attempt have been retired.
         if isolated {
             let snapshot = self
                 .private_snapshot
@@ -644,15 +618,6 @@ async fn wait_until_ready(
 ) -> Result<()> {
     let deadline = tokio::time::Instant::now() + connection.timeouts().readiness_load;
     let liveness = EmbeddedLiveness::new(&connection)?;
-    #[cfg(target_os = "linux")]
-    let (pid, port) = (
-        connection
-            .owned_router_pid()
-            .context("missing spawned router PID")?,
-        reqwest::Url::parse(connection.origin())?
-            .port_or_known_default()
-            .context("missing router port")?,
-    );
     loop {
         {
             let mut guard = child.lock().await;
@@ -665,21 +630,13 @@ async fn wait_until_ready(
                 anyhow::bail!("missing private CPU router");
             }
         }
-        #[cfg(target_os = "linux")]
-        let may_probe = !isolated || super::listener::check_loopback_listener(pid, port).is_ok();
-        #[cfg(not(target_os = "linux"))]
-        let may_probe = {
-            let _ = isolated;
-            true
-        };
-        if may_probe && liveness.probe().await.is_ok() {
-            // /live is only a hint: a different process can win the bind
-            // race. Never return a credentialed Linux connection to it.
-            #[cfg(target_os = "linux")]
-            if super::listener::check_loopback_listener(pid, port).is_ok() {
-                return Ok(());
+        if liveness.probe().await.is_ok() {
+            if let Some(process) = child.lock().await.as_mut() {
+                anyhow::ensure!(
+                    !child_has_exited(process)?,
+                    "lemond exited during readiness"
+                );
             }
-            #[cfg(not(target_os = "linux"))]
             return Ok(());
         }
         if tokio::time::Instant::now() >= deadline {
@@ -733,11 +690,10 @@ async fn shutdown_parts_with_timeouts(
     // later. Even a lost reply can mean success, so wait rather than retry.
     match child_has_exited(&mut process) {
         Ok(false) => {
-            if let Err(error) =
-                tokio::time::timeout(admin_timeout, request_shutdown(connection, &process))
-                    .await
-                    .context("timed out requesting embedded Lemonade shutdown")
-                    .and_then(|result| result)
+            if let Err(error) = tokio::time::timeout(admin_timeout, request_shutdown(connection))
+                .await
+                .context("timed out requesting embedded Lemonade shutdown")
+                .and_then(|result| result)
             {
                 tracing::warn!(%error, "Embedded Lemonade shutdown reply unconfirmed");
             }
@@ -763,56 +719,9 @@ async fn shutdown_parts_with_timeouts(
     kill_and_reap(process, kill_timeout).await;
 }
 
-#[cfg(target_os = "linux")]
-async fn request_shutdown(connection: Arc<LemonadeConnection>, child: &Child) -> Result<()> {
-    use super::listener::{check_loopback_listener, owns_accepted_socket};
-    use http_body_util::Empty;
-    use hyper::{Request, body::Bytes, client::conn::http1, header};
-    use hyper_util::rt::TokioIo;
-    use std::net::{SocketAddr, SocketAddrV4};
-    use tokio_util::task::AbortOnDropHandle;
-
-    let pid = child.id().context("missing owned router")?;
-    anyhow::ensure!(connection.owned_router_pid() == Some(pid), "router changed");
-    let address: SocketAddrV4 = connection
-        .origin()
-        .strip_prefix("http://")
-        .context("missing owned HTTP origin")?
-        .parse()?;
-    anyhow::ensure!(address.ip().is_loopback());
-    check_loopback_listener(pid, address.port())?;
-    let stream = tokio::net::TcpStream::connect(address).await?;
-    let SocketAddr::V4(local) = stream.local_addr()? else {
-        anyhow::bail!("unexpected local endpoint");
-    };
-    // The router can die between checking the listener and connecting.
-    // Bind the admin request to the socket it actually accepted. No pool,
-    // proxy, redirects or automatic replay to a replacement on the same port.
-    while !owns_accepted_socket(pid, address, local)? {
-        anyhow::ensure!(!exact_tree::has_exited(child)?, "owned router exited");
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
-    let (mut sender, driver) = http1::handshake(TokioIo::new(stream)).await?;
-    let _driver = AbortOnDropHandle::new(tokio::spawn(driver));
-    let key = connection
-        .admin_api_credential()
-        .context("missing admin credential")?;
-    let mut auth = header::HeaderValue::from_str(&format!("Bearer {key}"))?;
-    auth.set_sensitive(true);
-    let request = Request::post("/internal/shutdown")
-        .header(header::HOST, address.to_string())
-        .header(header::AUTHORIZATION, auth)
-        .header(header::CONNECTION, "close")
-        .body(Empty::<Bytes>::new())?;
-    let status = sender.send_request(request).await?.status();
-    anyhow::ensure!(status.is_success(), "shutdown returned {status}");
-    Ok(())
-}
-
-#[cfg(not(target_os = "linux"))]
-async fn request_shutdown(connection: Arc<LemonadeConnection>, _child: &Child) -> Result<()> {
+async fn request_shutdown(connection: Arc<LemonadeConnection>) -> Result<()> {
     super::LemonadeHttpClient::from_connection(connection)
-        .post_admin_empty("/shutdown", &serde_json::json!({}))
+        .request_shutdown()
         .await
 }
 
@@ -1378,7 +1287,7 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn retired_snapshot_outlives_cancelled_reader_waiter_only_until_last_use() {
+        async fn retirement_removes_only_the_selected_launch_snapshot() {
             let parent = tempfile::tempdir().unwrap();
             let (launch, backend, _pause) = launch_with_dead_router(parent.path()).await;
             let snapshot = launch.data_root().to_owned();
@@ -1388,56 +1297,10 @@ mod tests {
             let (other, other_backend, _other_pause) = launch_with_dead_router(parent.path()).await;
             let other_artifacts = other.data_root().join("lemond");
 
-            let (started, ready) = tokio::sync::oneshot::channel();
-            let (release, wait) = std::sync::mpsc::channel();
-            let (read, read_done) = tokio::sync::oneshot::channel();
-            let waiter = tokio::spawn({
-                let launch = launch.clone();
-                let artifacts = artifacts.clone();
-                async move {
-                    launch
-                        .with_snapshot_in_blocking(move || {
-                            started.send(()).unwrap();
-                            wait.recv_timeout(Duration::from_secs(10))?;
-                            read.send(std::fs::read(artifacts)).unwrap();
-                            Ok(())
-                        })
-                        .await
-                }
-            });
-            tokio::time::timeout(Duration::from_secs(3), ready)
-                .await
-                .unwrap()
-                .unwrap();
-            waiter.abort();
-            assert!(waiter.await.unwrap_err().is_cancelled());
-
             launch.retire_isolated().await.unwrap();
             assert!(backend.exited());
-            assert!(
-                artifacts.is_file(),
-                "the detached reader still needs its snapshot"
-            );
-            assert!(
-                launch.with_snapshot_in_blocking(|| Ok(())).await.is_err(),
-                "retired snapshot admitted a new reader"
-            );
-            assert!(other_artifacts.is_file());
-            assert!(!other_backend.exited());
-
-            release.send(()).unwrap();
-            tokio::time::timeout(Duration::from_secs(3), read_done)
-                .await
-                .unwrap()
-                .unwrap()
-                .expect("detached reader could not read its retained evidence");
-            tokio::time::timeout(Duration::from_secs(3), async {
-                while snapshot.exists() {
-                    tokio::time::sleep(Duration::from_millis(5)).await;
-                }
-            })
-            .await
-            .expect("the snapshot survived its final reader");
+            assert!(!artifacts.exists());
+            assert!(!snapshot.exists());
             assert!(other_artifacts.is_file());
             assert!(!other_backend.exited());
             other.retire_isolated().await.unwrap();
@@ -1829,12 +1692,8 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(5), async {
             let client = async {
                 wait_until_ready(connection.clone(), child, false).await.unwrap();
-                // The ordinary pool must also be clean, even before staged
-                // callers choose the fresh-hop policy.
-                for client in [
-                    LemonadeHttpClient::from_connection(connection.clone()),
-                    LemonadeHttpClient::fresh_direct_hop(connection.clone()).unwrap(),
-                ] {
+                for _ in 0..2 {
+                    let client = LemonadeHttpClient::from_connection(connection.clone());
                     let health: serde_json::Value = client.get_json("/health").await.unwrap();
                     assert_eq!(health, "owned");
                 }

@@ -14,8 +14,8 @@ On activation or a saved model change, the desktop compares each verified
 space with its index, even when every chunk already has a vector. A different
 space requires fresh embeddings for all stored chunks. That includes a change
 of checkpoint at the same width and the old owned CPU v2 profile whose input
-limits cannot be recovered. Never relabel existing vectors. HQ and the staged
-native pilot do not inherit the ordinary EmbedGemma equivalence rule.
+limits cannot be recovered. Never relabel existing vectors. The CPU pilot uses
+the same Standard registration. HQ remains a separate space.
 
 ## Publication boundary
 
@@ -71,26 +71,20 @@ including authored notes. Cancelling this manual request leaves the index
 unchanged. Retry an interrupted forced refresh manually if the index still
 matches the model.
 
-## Owned Lemonade embedding attestation
+## CPU embedding compatibility
 
-The persisted vector lane verifies two different things:
+The [CPU pilot](native-cpu-embedding.md) verifies its private inputs when
+staging them. For serving, the selected connection supplies the catalog,
+load acknowledgement, health and embedding responses. The registered
+llama.cpp Q8_0 model with 2048 context uses the existing Standard identity;
+keep its serving name distinct from the index key. Check the resident
+checkpoint, recipe, device and effective options before reuse and after a
+request. A missing resident may be loaded for indexing, not during pilot
+search. Reject a mismatched reply model, invalid width or non-finite values.
 
-- **Router contract:** u-forge reads the running owned `lemond` through
-  `/proc/<spawned-pid>/exe` on Linux. Its SHA-256 must match a reviewed
-  artifact. Before and after inference, its process start time, executable
-  and mapped files must still match, and health's version must agree with
-  the artifact. A version match alone is not evidence. `UFORGE_LEMOND_PATH`
-  may select a byte-for-byte approved runtime; another build, even one
-  reporting the same version, cannot assert a persisted space.
-- **Backend profile:** health must describe an owned CPU llama.cpp child,
-  verified against its process, effective options, mapped backend binaries
-  and single GGUF. These prove the tokenizer, checkpoint and execution profile.
-  Hashes of child binaries are not evidence for router preprocessing.
-
-[Approved router hashes](../crates/u-forge-core/src/lemonade/embedding_identity.rs)
-bind `lemond:openai-embedding-forward:v1`: literal inputs pass through without
-retokenization, pooling or normalization by the router. JSON bytes needn't be
-identical. Changing approved routers alone doesn't change this space. On a
-[pin change](../BUILD.md#lemonade-pin-review), verify archive and extracted
-executable digests, review request and result forwarding and rerun the owned
-embedding proof. Never accept a version-only fallback.
+An existing compatible Standard index needs no rebuild. The old CPU v2
+digest does not disclose its preprocessing profile. The pilot leaves those
+rows intact and offers chat and keyword search. To replace them, opt out
+of the pilot, restart with ordinary Standard EmbedGemma retrieval and let
+the desktop recompute the index. See [explicit repair](#explicit-index-repair)
+for a manual refresh. Return to the pilot after the replacement commits.

@@ -81,8 +81,7 @@ async fn exercise(
         .expect("the pinned lane must qualify");
     let mut status = cpu.changes().unwrap();
     let connection = cpu.inner.launcher.connection();
-    let health = LemonadeHttpClient::fresh_direct_hop(connection.clone())
-        .unwrap()
+    let health = LemonadeHttpClient::from_connection(connection.clone())
         .get_json::<serde_json::Value>("/health")
         .await
         .unwrap();

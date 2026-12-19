@@ -25,7 +25,7 @@ use crate::{
         EmbeddedLemonade, LemonadeRuntime, LemonadeRuntimeProfile, LoadedProfileKey,
         chat_run::WeakChatEventSink,
         client::LemonadeHttpClient,
-        owned_native::{BackendProof, OwnedNative as OwnedChat},
+        owned_native::OwnedNative as OwnedChat,
         runtime::direct_admission::DirectProfile,
         serving_admission::{
             ServingAdmission,
@@ -66,7 +66,7 @@ impl StagedDirectChat {
         );
         // Reject unsupported routes without touching any runtime endpoints.
         let profile = DirectProfile::new(profile)?;
-        let trust = DirectTrust::Owned(Arc::new(OwnedChat::attest(launcher).await?));
+        let trust = DirectTrust::Owned(Arc::new(OwnedChat::new(launcher)?));
         Self::with_trust(provider, runtime, profile, trust)
     }
 
@@ -81,15 +81,7 @@ impl StagedDirectChat {
             "staged chat provider and profile must use the same connection"
         );
         let serving = runtime.connection().serving_admission();
-        let client = match &trust {
-            DirectTrust::Owned(_) => {
-                LemonadeHttpClient::fresh_direct_hop(runtime.connection().clone())?
-            }
-            #[cfg(test)]
-            DirectTrust::Fixture(_) => provider.client.clone(),
-            #[cfg(feature = "native-search-fixture")]
-            DirectTrust::RigFixture(_) => provider.client.clone(),
-        };
+        let client = provider.client.clone();
         Ok(Self {
             provider,
             client,

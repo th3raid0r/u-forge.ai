@@ -16,15 +16,11 @@ pub mod embedding;
 #[cfg(target_os = "linux")]
 mod embedding_identity;
 pub mod health;
-#[cfg(target_os = "linux")]
-mod listener;
 pub mod load;
 pub mod management;
 #[cfg(any(test, feature = "native-search-fixture"))]
 #[doc(hidden)]
 pub mod model_fixture;
-#[cfg(target_os = "linux")]
-mod owned_http;
 #[cfg(target_os = "linux")]
 mod owned_native;
 #[cfg(target_os = "linux")]

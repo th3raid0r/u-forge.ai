@@ -46,5 +46,4 @@ exec_env=(env -u LEMONADE_URL -u LEMONADE_API_KEY -u LEMONADE_ADMIN_API_KEY
     "HF_HUB_OFFLINE=1" "LEMONADE_BACKEND_WATCHDOG=0"
     "UFORGE_EMBEDDING_PROOF_CACHE=$cache" "UFORGE_EMBEDDING_PROOF_LEMOND=$root/router/lemond"
     "UFORGE_SKIP_EMBEDDED_LEMONADE=1" "UFORGE_INTEGRATION_TESTS=skip")
-"${exec_env[@]}" env http_proxy=http://127.0.0.1:1 "$@" owned_embedding_rejects_inherited_proxy -- --ignored --nocapture --test-threads=1
 "${exec_env[@]}" "$@" owned_pinned_embedding_transport -- --ignored --nocapture --test-threads=1

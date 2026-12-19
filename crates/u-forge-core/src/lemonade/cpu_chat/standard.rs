@@ -83,7 +83,11 @@ pub(super) fn stage(
         .stored_embedding_space(EmbeddingTarget::Standard)?
     {
         ensure!(
-            space.model == MODEL && space.checkpoint_revision == format!("gguf:sha256:{SHA}"),
+            !space.legacy_cpu_gemma(),
+            "legacy CPU index: turn off the CPU pilot and restart with Standard EmbedGemma to rebuild the index"
+        );
+        ensure!(
+            space == crate::EmbeddingSpace::standard_gemma(),
             "the stored standard embedding lane has a different model or checkpoint"
         );
     }
@@ -141,13 +145,7 @@ pub(super) async fn activate(
         selected,
         EMBEDDING_DIMENSIONS,
         cancellation,
-        move |space| {
-            ensure!(
-                space.checkpoint_revision == format!("gguf:sha256:{SHA}"),
-                "the executing embedding checkpoint did not match the pinned input"
-            );
-            before_probe.check_embedding_space(EmbeddingTarget::Standard, space)
-        },
+        move |space| before_probe.check_embedding_space(EmbeddingTarget::Standard, space),
     )
     .await?;
     let space = provider
@@ -189,6 +187,56 @@ mod tests {
         cfg.models.load_params.get_mut(MODEL).unwrap().llamacpp_args =
             Some("--threads-batch 8".into());
         assert!(select(&cfg).is_err());
+    }
+
+    #[test]
+    fn compatible_standard_index_is_reusable_but_legacy_cpu_requires_rebuild() {
+        for (space, expected) in [
+            (EmbeddingSpace::standard_gemma(), "missing or unverified"),
+            (
+                EmbeddingSpace::old_cpu_fixture(),
+                "restart with Standard EmbedGemma",
+            ),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let graph = KnowledgeGraph::new(root.path().join("db")).unwrap();
+            let node = ObjectBuilder::location("Harbor".into())
+                .add_to_graph(&graph)
+                .unwrap();
+            let chunk = graph
+                .add_text_chunk(node, "Tidebeacon".into(), ChunkType::UserNote)
+                .unwrap()[0];
+            let vector = vec![1.0; EMBEDDING_DIMENSIONS];
+            graph
+                .upsert_chunk_embedding(&space, chunk, &vector)
+                .unwrap();
+
+            // Only the compatible lane should advance to staging the input file.
+            let error = stage(
+                &root.path().join("inputs"),
+                &root.path().join("private"),
+                ModelLoadOptions::default(),
+                &graph,
+            )
+            .unwrap_err();
+            assert!(error.to_string().contains(expected), "{error:#}");
+            assert_eq!(
+                graph
+                    .storage
+                    .stored_embedding_space(EmbeddingTarget::Standard)
+                    .unwrap()
+                    .as_ref(),
+                Some(&space)
+            );
+            assert_eq!(
+                graph.search_chunks_semantic(&space, &vector, 1).unwrap()[0].0,
+                chunk
+            );
+            assert_eq!(
+                graph.search_chunks_fts("tidebeacon", 1).unwrap()[0].0,
+                chunk
+            );
+        }
     }
 
     #[test]

@@ -37,11 +37,10 @@ Supply read-only inputs under
 - `gemma-4-E4B-it-Q4_K_M.gguf` from `unsloth/gemma-4-E4B-it-GGUF`,
   revision `bfc15c382204943c3a8fff0c750b94ae2364d7a3`.
 
-The launcher verifies private copies, constructs its own offline registry
-and checks listener ownership before credentialed traffic. The [router and
-child proofs](embedding-attestation.md#owned-lemonade-embedding-attestation)
-are distinct. Never treat a PID, port, health reply or mutable cache alone
-as authority. Don't expose the connection or a general queue.
+The launcher verifies private copies and constructs a local registry. Chat
+and embedding requests use the launcher's connection and Lemonade's public
+API. Credentials stay with that connection. Lemonade manages its backends;
+loading system libraries or enriching metadata doesn't disqualify a route.
 
 ## Optional standard lane
 
@@ -81,16 +80,16 @@ other caches. The verified embedding profile uses context 2048 and the
 matching micro-batch, not additional application workers or a new global
 residency setting.
 
-A populated lane without recognizable provenance or with a different known
-model/checkpoint is rejected before embedding activation. After admission,
-attest the executing backend, compare the full embedding space before probing, and
-validate the dimension probe before exposing the lane. An empty lane binds at
-its first successful publication, not at startup. Recheck the space at query
-and publication time; a distinct model, checkpoint, effective profile or
-unidentified populated lane never silently replaces vectors. Missing or
-incompatible evidence is reported in the desktop and leaves Words/FTS and
-existing vectors intact. If the physical terminal itself is uncertain, retire
-or fence the private tree rather than opening an alternate session.
+The pilot reuses the [Standard EmbedGemma space](embedding-attestation.md#cpu-embedding-compatibility).
+A different or unidentified populated lane remains untouched. For a legacy
+CPU v2 index, use ordinary Standard EmbedGemma retrieval to rebuild before
+returning to the pilot. Chat and Words/FTS remain available.
+
+Compare the selected catalog and resident profile, then validate the probe
+and each response before using vectors. An empty lane binds at its first
+successful publication, not at startup. Recheck the space at query and
+publication time. If a request's completion is uncertain, retire or fence
+the private session rather than opening an alternate one.
 
 ## Scheduling and retirement
 
@@ -114,8 +113,8 @@ evidence is lost after rename, report the mode as saved for restart, not
 effective now.
 
 Retire only the fenced attempt whose exact owned serving tree is proven gone.
-Join transport lifetime and keep the private snapshot until the last artifact
-reader exits. Preserve it if retirement is uncertain. Neither logical
+Join the transport before releasing the private snapshot. Preserve it if
+retirement is uncertain. Neither logical
 cancellation nor an old queue's lifetime proves physical settlement.
 
 ## Test-only tool path

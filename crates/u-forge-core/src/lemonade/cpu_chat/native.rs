@@ -399,8 +399,7 @@ mod tests {
 
     async fn backend(chat: &CpuChat) -> (u32, u16) {
         // White-box evidence only; there is no equivalent escape in the app.
-        let health = LemonadeHttpClient::fresh_direct_hop(chat.inner.launcher.connection())
-            .unwrap()
+        let health = LemonadeHttpClient::from_connection(chat.inner.launcher.connection())
             .get_json::<serde_json::Value>("/health")
             .await
             .unwrap();
