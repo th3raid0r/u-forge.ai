@@ -1,20 +1,40 @@
-# u-forge.ai · Universe Forge
+# Universe Forge
 
-A local desktop workspace for tabletop game masters. Connect people, places,
-events and rules on a canvas. Edit either end of a relationship, trace what
-an actor could know, or search your notes. Your world lives in SQLite.
-**No account or model is required** for editing or keyword search.
+**“Bread boats go free. Can we prove it?”**
 
-![Siv’s viewpoint on the Eel Gate canvas, with the highlighted route to the gate and the objective that links them](assets/images/u-forge-ai.png)
+Six months ago you wrote a rumor about a tollgate. Now the party has a boat
+full of bread. **u-forge.ai** is a local desktop app for building tabletop
+worlds. Follow the links on your canvas or ask the optional AI Assistant
+to trace the evidence for you.
+
+[Run on Linux](#run-on-linux) · [Eel Gate](#start-a-world) · [Ask the Assistant](#talk-to-your-world)
+
+<a href="assets/images/u-forge-ai.png">
+  <picture>
+    <source media="(max-width: 600px)" srcset="assets/images/eel-gate.png">
+    <img src="assets/images/u-forge-ai.png" alt="Siv’s goal is to exempt bread boats at Eel Gate. The Assistant traces the old pledge to Orra’s shell, not the Witness Siv carries.">
+  </picture>
+</a>
+
+The rumor at Eel Gate says *Nobody promised free passage.* Siv recorded
+the promise on a shell called a Witness. So the party asks Siv to hand
+it over. **Right person, wrong shell.** Orra carries the promise. Siv
+carries the ruling.
+
+Campaigns grow sideways like that. You never wrote an answer to the party’s
+question. You wrote enough of a world to work one out.
 
 ## Run on Linux
 
 **[Back up an existing world](docs/graph-checkpoint.md) before running
 another build.** Startup can upgrade the database before the window opens.
 
-Download the x86_64 [AppImage](COMPAT.md) and its `.sha256` file from
-[Releases](https://github.com/th3raid0r/u-forge.ai/releases/latest). In a
-directory containing just that release, verify before running:
+**[Build from source](BUILD.md)** for the v0.2.0 work shown here, including
+Eel Gate and Viewpoint. The packaged alpha may differ.
+
+For a prebuilt x86_64 Linux alpha, get the [AppImage](COMPAT.md) and its
+`.sha256` file from [Releases](https://github.com/th3raid0r/u-forge.ai/releases/latest).
+In a directory containing just that release, verify before running:
 
 ```bash
 sha256sum --check u-forge-*-x86_64.AppImage.sha256 &&
@@ -22,27 +42,46 @@ sha256sum --check u-forge-*-x86_64.AppImage.sha256 &&
   ./u-forge-*-x86_64.AppImage
 ```
 
-This is alpha software. The instructions below describe the checkout; a
-released build may differ. [Build from source](BUILD.md) for these features.
-
 ## Start a world
 
 1. In **Create your world**, keep both paths and click **Next**, then **Create**.
-   This opens [Eel Gate](defaults/example_data/eel-gate/) with 16 items and
-   31 relationships. Choose **Clear file path**, then **Create** for just the
-   [Sine Nomine rules](docs/sine-nomine.md), or [supply your own](.rulesdir/schema-system.mdc).
-2. Select **Siv** in World. Open **Relationships** in Details, then choose
-   **Viewpoint → Use selected actor** on the canvas. Zoom in to see the
-   diamond on the line to Eel Gate. It marks a link to one of Siv’s
-   objectives: *Exempt bread boats*.
-3. Try **Words** search for *Witness*. Two assets share the name. Follow each
-   `current_recording` to a recording event, then `involves` to its operator.
-   [Custody and authorship can differ](docs/sine-nomine.md#keep-a-history-another-gm-can-read).
+   [Eel Gate](defaults/example_data/eel-gate/) opens with 16 items and 31
+   relationships. For an empty world, choose **Clear file path** before
+   **Create** to keep just the [Sine Nomine rules](docs/sine-nomine.md).
+2. Open **Search**, choose **Words** and search for *bread*. Open **Old pledge**:
+   “Bread boats shall pass free.” Select the other hit, **Siv**. Open **Relationships** in
+   Details and choose **Viewpoint → Use selected actor** on the canvas.
+   Zoom in. The diamond on the line to Eel Gate ties one particular objective
+   to the gate: *Exempt bread boats*.
+3. Back in **World**, open **The second seal**. It completes that objective.
+   In **Relationships**, click **Edit** beside `adjudicates` to see the verdict
+   on that exact rumor: *refuted*. Click **Cancel** to leave it unchanged.
+   Does the tollkeeper back down or demand the original promise? Your call.
 
 **Viewpoint is a GM aid, not a player-safe screen.** Private notes remain
 inspectable, including [the source of a shared clue](docs/sine-nomine.md#tell-one-person).
 
-## Optional Assistant
+## Talk to your world
+
+*Who carries the Witness that recorded the old pledge about bread boats?
+Check both shells.* [See the Assistant’s answer](assets/images/witness.png).
+
+Check the answer yourself. Search **Words** for *Witness*. Follow each
+`current_recording` to its event, then `derived_from` to the source and
+`involves` to the operator. Orra carries **ochre 18**, the pledge Siv recorded.
+Siv carries **cobalt 17**, Orra’s recording of the ruling.
+[See how to keep that history](docs/sine-nomine.md#keep-a-history-another-gm-can-read).
+
+You define [what exists, which details matter and what can link to what](.rulesdir/schema-system.mdc).
+In a ghost story, give an oath an expiry date and let it haunt a house.
+Those definitions shape the editor and guide the Assistant’s tools. Ask
+which houses are still haunted, or have it add a new oath and link it to
+the house where it was sworn.
+
+Your world lives in SQLite on your machine. Editing, exploring and **Words**
+search need no account, model or server.
+
+### Set up models
 
 Open **File → Backend Settings** to choose [Lemonade](https://github.com/lemonade-sdk/lemonade)
 models for semantic search, reranking and chat. A tool-capable Assistant can
@@ -50,10 +89,9 @@ also change facts. Review [model settings and data sharing](docs/manual-routing-
 before using an external service or enabling remote chat. Even a local server
 can forward history and tool results to a remote provider.
 
-The Assistant can make up to 24 model calls per message by default, including
-the final answer. Existing settings are preserved. To raise an older limit of
-5, change **File → Backend Settings → Assistant → Tool turns**, save, and
-restart the app.
+The default is 24 model calls per message, including the final answer.
+Existing limits are preserved. To change yours, set **Assistant → Tool turns**
+in Backend Settings, save and restart.
 
 Reopen saved replies offline. **Copy** takes selected text, or the original
 Markdown if nothing in that reply is selected. Links are inactive; remote
@@ -71,9 +109,11 @@ images aren't fetched.
 
 ## Development
 
-Proposals include a timeline, a map based on `located_in`, session transcription
-with speaker attribution and importing sourced rules from PDFs. These aren't
-release promises. Track scope and decisions in [GitHub Issues](https://github.com/th3raid0r/u-forge.ai/issues).
+The ambition is to ask *“When did we make that promise?”* and follow the
+answer to the night your players said it, the place on the map and the rule
+you used to settle it. A timeline, a map from `located_in` links, session
+transcripts with named speakers and sourced rules from PDFs are proposals,
+not release promises. [Follow development](https://github.com/th3raid0r/u-forge.ai/issues).
 
 [Build, test and release](BUILD.md) · [Architecture](ARCHITECTURE.md) ·
 [Configuration and paths](.rulesdir/environment-config.mdc) ·
