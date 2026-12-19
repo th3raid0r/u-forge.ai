@@ -76,7 +76,7 @@ fn version_two_upgrade_preserves_tickets_and_unrelated_catalog_entries() -> Resu
     let unrelated = |db: &Connection| -> rusqlite::Result<Vec<String>> {
         db.prepare(
             "SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL
-             AND name NOT IN ('edges', 'mutation_receipts') ORDER BY type, name",
+             AND name NOT IN ('nodes', 'edges', 'mutation_receipts') ORDER BY type, name",
         )?
         .query_map([], |row| row.get(0))?
         .collect()
@@ -93,6 +93,31 @@ fn version_two_upgrade_preserves_tickets_and_unrelated_catalog_entries() -> Resu
         !conn
             .prepare("SELECT 1 FROM mutation_receipts")?
             .exists([])?
+    );
+    Ok(())
+}
+
+#[test]
+fn version_four_upgrade_defaults_to_schema_without_rewriting_properties() -> Result<()> {
+    let schema = format!(
+        "{}\n{OWNED_CHUNKS}\n{RECEIPTS}\n{ANCHORED_EDGES}\nPRAGMA user_version=4;",
+        development()
+    );
+    reject(&schema, "DROP INDEX idx_nodes_name_only")?;
+    reject(&schema, "PRAGMA user_version=5")?;
+    reject(&schema, "PRAGMA user_version=6")?;
+    let (root, conn) = unversioned(&schema)?;
+    conn.execute_batch(
+        "INSERT INTO nodes VALUES ('a','location',NULL,'Town',' {  } ','then','now')",
+    )?;
+    let _storage = KnowledgeGraphStorage::new_with_embedding_dimensions(root.path(), 4, 8)?;
+    assert!(Baseline::read(&conn)? == Baseline::Current);
+    assert!(
+        conn.prepare(
+            "SELECT 1 FROM nodes WHERE id='a' AND properties=' {  } ' AND updated_at='now'
+         AND visibility_overrides='{}'"
+        )?
+        .exists([])?
     );
     Ok(())
 }

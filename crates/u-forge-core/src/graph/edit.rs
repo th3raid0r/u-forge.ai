@@ -523,16 +523,18 @@ fn stage_node(
         }
         node.touch();
         tx.execute(
-            "UPDATE nodes SET object_type=?2, schema_name=?3, name=?4, properties=?5, updated_at=?6 WHERE id=?1",
+            "UPDATE nodes SET object_type=?2, schema_name=?3, name=?4, properties=?5, updated_at=?6, visibility_overrides=?7 WHERE id=?1",
             params![node.id.to_string(), node.object_type, node.schema_name, node.name,
-                node.properties.to_string(), node.updated_at.to_rfc3339()],
+                node.properties.to_string(), node.updated_at.to_rfc3339(),
+                serde_json::to_string(&node.visibility_overrides).map_err(anyhow::Error::from)?],
         )?
     } else {
         tx.execute(
-            "INSERT INTO nodes (id, object_type, schema_name, name, properties, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            "INSERT INTO nodes (id, object_type, schema_name, name, properties, created_at, updated_at, visibility_overrides)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![node.id.to_string(), node.object_type, node.schema_name, node.name,
-                node.properties.to_string(), node.created_at.to_rfc3339(), node.updated_at.to_rfc3339()],
+                node.properties.to_string(), node.created_at.to_rfc3339(), node.updated_at.to_rfc3339(),
+                serde_json::to_string(&node.visibility_overrides).map_err(anyhow::Error::from)?],
         )?
     };
     if written != 1 {

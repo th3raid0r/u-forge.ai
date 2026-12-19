@@ -35,13 +35,14 @@ impl KnowledgeGraphStorage {
     ) -> Result<()> {
         let mut statement = conn.prepare(
             "INSERT INTO nodes
-                     (id, object_type, schema_name, name, properties, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                     (id, object_type, schema_name, name, properties, created_at, updated_at, visibility_overrides)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
                  ON CONFLICT(id) DO UPDATE SET
                      object_type = excluded.object_type,
                      schema_name = excluded.schema_name,
                      name = excluded.name,
                      properties = excluded.properties,
+                     visibility_overrides = excluded.visibility_overrides,
                      updated_at = excluded.updated_at",
         )?;
         for node in metadata {
@@ -53,6 +54,7 @@ impl KnowledgeGraphStorage {
                 node.properties.to_string(),
                 node.created_at.to_rfc3339(),
                 node.updated_at.to_rfc3339(),
+                serde_json::to_string(&node.visibility_overrides)?,
             ])?;
         }
 
@@ -67,29 +69,7 @@ impl KnowledgeGraphStorage {
     /// `edges` and `chunks` tables and wipe out every relationship and text
     /// chunk every time a node property changes.
     pub fn upsert_node(&self, metadata: ObjectMetadata) -> Result<()> {
-        let conn = self.conn.lock();
-        conn.execute(
-            "INSERT INTO nodes
-                 (id, object_type, schema_name, name, properties, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-             ON CONFLICT(id) DO UPDATE SET
-                 object_type  = excluded.object_type,
-                 schema_name  = excluded.schema_name,
-                 name         = excluded.name,
-                 properties   = excluded.properties,
-                 updated_at   = excluded.updated_at",
-            params![
-                metadata.id.hyphenated().to_string(),
-                metadata.object_type,
-                metadata.schema_name,
-                metadata.name,
-                metadata.properties.to_string(),
-                metadata.created_at.to_rfc3339(),
-                metadata.updated_at.to_rfc3339(),
-            ],
-        )
-        .context("Failed to upsert node")?;
-        Ok(())
+        Self::upsert_nodes_on(&self.conn.lock(), &[metadata]).context("Failed to upsert node")
     }
 
     /// Retrieve a node by its UUID.  Returns `Ok(None)` when the ID is unknown.
@@ -103,7 +83,7 @@ impl KnowledgeGraphStorage {
     ) -> Result<Option<ObjectMetadata>> {
         let result = conn
             .query_row(
-                "SELECT id, object_type, schema_name, name, properties, created_at, updated_at
+                "SELECT id, object_type, schema_name, name, properties, created_at, updated_at, visibility_overrides
                  FROM nodes
                  WHERE id = ?1",
                 params![id.hyphenated().to_string()],
@@ -122,7 +102,7 @@ impl KnowledgeGraphStorage {
 
     pub(super) fn get_all_objects_on(conn: &rusqlite::Connection) -> Result<Vec<ObjectMetadata>> {
         let mut stmt = conn.prepare(
-            "SELECT id, object_type, schema_name, name, properties, created_at, updated_at
+            "SELECT id, object_type, schema_name, name, properties, created_at, updated_at, visibility_overrides
              FROM nodes",
         )?;
         let rows = stmt.query_map([], RawNodeRow::from_row)?;
@@ -140,7 +120,7 @@ impl KnowledgeGraphStorage {
     pub fn find_nodes_by_name(&self, object_type: &str, name: &str) -> Result<Vec<ObjectMetadata>> {
         let conn = self.conn.lock();
         let mut stmt = conn.prepare(
-            "SELECT id, object_type, schema_name, name, properties, created_at, updated_at
+            "SELECT id, object_type, schema_name, name, properties, created_at, updated_at, visibility_overrides
              FROM nodes
              WHERE object_type = ?1 AND name = ?2",
         )?;
@@ -160,7 +140,7 @@ impl KnowledgeGraphStorage {
     pub fn find_nodes_by_name_only(&self, name: &str) -> Result<Vec<ObjectMetadata>> {
         let conn = self.conn.lock();
         let mut stmt = conn.prepare(
-            "SELECT id, object_type, schema_name, name, properties, created_at, updated_at
+            "SELECT id, object_type, schema_name, name, properties, created_at, updated_at, visibility_overrides
              FROM nodes
              WHERE name = ?1",
         )?;
@@ -180,7 +160,7 @@ impl KnowledgeGraphStorage {
     pub fn get_nodes_paginated(&self, offset: usize, limit: usize) -> Result<Vec<ObjectMetadata>> {
         let conn = self.conn.lock();
         let mut stmt = conn.prepare(
-            "SELECT id, object_type, schema_name, name, properties, created_at, updated_at
+            "SELECT id, object_type, schema_name, name, properties, created_at, updated_at, visibility_overrides
              FROM nodes
              ORDER BY name
              LIMIT ?1 OFFSET ?2",

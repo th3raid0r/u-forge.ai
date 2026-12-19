@@ -216,13 +216,14 @@ pub(super) fn str_to_chunk_type(s: &str) -> ChunkType {
     }
 }
 
-/// Raw values in the canonical seven-column node projection.
+/// Raw values in the canonical node projection.
 pub(super) struct RawNodeRow {
     id: String,
     object_type: String,
     schema_name: Option<String>,
     name: String,
     properties: String,
+    visibility_overrides: String,
     created_at: String,
     updated_at: String,
 }
@@ -237,6 +238,7 @@ impl RawNodeRow {
             properties: row.get(4)?,
             created_at: row.get(5)?,
             updated_at: row.get(6)?,
+            visibility_overrides: row.get(7)?,
         })
     }
 
@@ -247,6 +249,8 @@ impl RawNodeRow {
             object_type: self.object_type,
             schema_name: self.schema_name,
             name: self.name,
+            visibility_overrides: serde_json::from_str(&self.visibility_overrides)
+                .context("Invalid node visibility overrides")?,
             properties: serde_json::from_str(&self.properties)
                 .with_context(|| format!("Invalid properties JSON: '{}'", self.properties))?,
             created_at: chrono::DateTime::parse_from_rfc3339(&self.created_at)

@@ -54,9 +54,21 @@ fn handoff_restores_retired_history_bindings_times_and_full_keys() -> Result<()>
     graph.apply_migration(&preview, &cancel)?;
     let mut facts = history();
     facts.edges[0].weight = 0.0;
+    let actor = facts
+        .nodes
+        .iter_mut()
+        .find(|n| n.object_type == "actor")
+        .unwrap();
+    actor
+        .visibility_overrides
+        .insert("objectives".into(), crate::schema::Visibility::Public);
     facts.restore(&graph, &cancel)?;
     let bundle = dir.path().join("world");
     let exported = graph.export_world(&release, &bundle, &cancel)?;
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(bundle.join("manifest.json"))?)?;
+    assert_eq!(manifest["version"], 2);
+    assert_eq!(manifest["requires"][2], "property-visibility");
     assert!(graph.export_world(&release, &bundle, &cancel).is_err());
     let target = config(&dir.path().join("copy"));
     assert!(import_world(&bundle, "wrong", &target, &cancel).is_err());
@@ -306,6 +318,14 @@ fn handoff_rejects_rehashed_invalid_facts_before_publication() -> Result<()> {
             s.edges[0].metadata.insert("extra".into(), "invalid".into());
         },
         "validation",
+    )?;
+    reject(
+        |s| {
+            s.nodes[0]
+                .visibility_overrides
+                .insert("undeclared".into(), crate::schema::Visibility::Public);
+        },
+        "Invalid node",
     )?;
     reject(|s| s.edges[0].weight = -0.0, "weight")?;
     Ok(())

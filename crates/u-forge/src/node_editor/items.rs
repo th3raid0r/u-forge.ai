@@ -199,9 +199,8 @@ impl EditorTab {
                             None => {
                                 let text = match value {
                                     Value::String(s) => s.clone(),
-                                    Value::Number(_) | Value::Bool(_) => value.to_string(),
                                     Value::Null => "—".into(),
-                                    _ => "Structured value retained".into(),
+                                    _ => value.to_string(),
                                 };
                                 card.child(
                                     Label::new(format!("{label}: {text}"))

@@ -196,11 +196,31 @@ destination per fixture run. The script owns all joins, selection and ranking.
 
 These operations work over MCP and the scratch CLI. For example, in a fresh
 [Sine Nomine proposal](drafts/sine-nomine/proposal/) world, `describe` actor.
-Read `definition.properties.<field>.visibility` for **any** top-level field,
-including name, scalars, nested objects and keyed arrays. A marker covers
-the whole value. Public is available background, private is available to
-its owner and unmarked is withheld. These are viewpoint annotations, not
-permissions: the GM still reads the full `node`, `edges` and search results.
+Read `definition.properties.<field>.visibility` for the **schema default**.
+A `node` can also carry `visibility_overrides` beside `properties`. A local
+choice wins for that entity and field only. Public means available background,
+not that everyone knows it. Private is available to the owner; Unmarked is
+withheld. Name visibility gates identification of the entity. These are
+Viewpoint annotations, not permissions: the GM still reads the full `node`,
+`edges` and search results.
+
+In **Details → Properties**, use the **Schema** or **Local** menu beside a
+declared field. Choose **Public**, **Private**, or **Use schema default**
+(including Unmarked). Save the tab to commit, or discard to cancel. An
+explicit choice, even one matching today's default, stays with this field
+through edits, clearing and refilling until reset. Reset before removing or
+renaming the field in the schema. **Clear Schema** keeps choices inactive
+until a matching definition returns. To drop one, use **Reset** beside the
+inactive choice in Details and save, even if the property has no value.
+[World handoff](world-handoff.md) preserves the choices; desktop data-only
+JSONL is not a world handoff.
+
+The scope is the **entire top-level value**. For unkeyed traits there is no
+per-index setting. Making a keyed secrets list Public deliberately publishes
+**all** its entries, including retired and future ones. There is no per-item
+Public action. To tell one recipient about one secret, keep the list private
+and use the stable item key with `shared_with` below. Changing the list back
+to Private does not erase earlier disclosures.
 
 Follow `incoming_rules` and `outgoing_rules` with `relationship`. For
 `edgeRules`, use `definition.rule.endpoints` grouped by source type. Each

@@ -408,6 +408,44 @@ fn tab_close_buttons_work_after_redraws(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn details_visibility_uses_workspace_save_and_dirty_close(cx: &mut TestAppContext) {
+    use crate::ui::click_control;
+    use u_forge_core::{ObjectTypeSchema, PropertySchema, SchemaDefinition, schema::Visibility};
+    let fixture = Fixture::new();
+    let graph = &fixture.graph;
+    let mut schema = SchemaDefinition::new("imported_schemas".into(), "1".into(), String::new());
+    schema.add_object_type(
+        "character".into(),
+        ObjectTypeSchema::new("character".into(), String::new())
+            .with_property("name".into(), PropertySchema::string("Name")),
+    );
+    graph.get_schema_manager().save_schema(&schema).unwrap();
+    let node = fixture.add_node(0);
+    let view = fixture.start(build_snapshot(graph).unwrap(), cx);
+    let (_, cx) =
+        cx.add_window_view(|window, cx| gpui::component::Root::new(view.clone(), window, cx));
+    cx.simulate_resize(gpui::size(gpui::px(1600.), gpui::px(900.)));
+    view.update(cx, |app, cx| {
+        app.selection
+            .update(cx, |s, cx| s.select_by_id(Some(node.id), cx));
+        app.dock_state.activate_panel(PanelId::Details);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    click_control(cx, "Visibility for name: Unmarked");
+    click_control(cx, "Public");
+    click_control(cx, "Save the active Details item (Ctrl+S)");
+    let saved = graph.get_object(node.id).unwrap().unwrap();
+    assert_eq!(saved.visibility_overrides["name"], Visibility::Public);
+    click_control(cx, "Visibility for name: Public");
+    click_control(cx, "Private");
+    click_control(cx, "Close Node 0");
+    click_control(cx, "Don't Save");
+    assert!(view.read_with(cx, |app, cx| app.node_editor.read(cx).tabs.is_empty()));
+    assert_eq!(graph.get_object(node.id).unwrap().unwrap(), saved);
+}
+
+#[gpui::test]
 fn command_popups_shield_background_and_dispatch_once(cx: &mut TestAppContext) {
     let fixture = Fixture::new();
     let node = fixture.add_node(0);

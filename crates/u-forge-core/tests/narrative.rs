@@ -423,6 +423,98 @@ fn parallel_payloads_reopen_and_preserve_revision_and_retirement() -> Result<()>
 }
 
 #[test]
+fn visibility_is_local_to_one_property_and_survives_value_changes() -> Result<()> {
+    use u_forge_core::{graph::viewpoint::Availability::*, schema::Visibility::*};
+    let (dir, g) = world()?;
+    let schema = g.ontology().revision_digest()?;
+    let a = mara(&g)?;
+    let b = mara(&g)?;
+    let observer = add(&g, "actor", "Stranger")?;
+    for id in [a, b] {
+        let mut edit = g.begin_patch(id)?;
+        edit.node.properties["traits"] = json!(["watchful"]);
+        g.commit_edit(&edit, &CancellationToken::new())?;
+    }
+    put(&g, disclosure(a, b, "entrance"))?;
+    let other = g.get_object(b)?;
+    let stale = g.begin_patch(a)?;
+    let mut reveal = g.begin_patch(a)?;
+    reveal
+        .node
+        .visibility_overrides
+        .insert("traits".into(), Public);
+    g.commit_edit(&reveal, &CancellationToken::new())?;
+    assert!(matches!(g.commit_edit(&stale, &CancellationToken::new()),
+        Err(u_forge_core::EditError::NodeChanged(id)) if id == a));
+    drop(g);
+
+    let g = KnowledgeGraph::new(dir.path())?;
+    let page = |viewer, subject| -> Result<String> {
+        Ok(serde_json::to_string(&g.viewpoint(
+            Some(viewer),
+            Some(subject),
+            0,
+            100,
+        )?)?)
+    };
+    let check = |visible: bool| -> Result<()> {
+        let (_, cues) = g.viewpoint_canvas(Some(observer))?;
+        let fields = &cues.nodes[&a].properties;
+        assert_eq!(
+            fields["traits"].availability,
+            if visible { Background } else { Unavailable }
+        );
+        assert_eq!(fields["role"].availability, Background);
+        assert_eq!(fields["secrets"].availability, Unavailable);
+        assert_eq!(
+            cues.nodes[&b].properties["traits"].availability,
+            Unavailable
+        );
+        let seen = page(observer, a)?;
+        assert_eq!(seen.contains("watchful"), visible);
+        assert!(seen.contains("miller") && !seen.contains("Nine crows"));
+        assert!(!page(observer, b)?.contains("watchful"));
+        assert!(page(a, a)?.contains("watchful"));
+        let tip = page(b, a)?;
+        assert!(tip.contains("Look beneath the mill") && !tip.contains("Nine crows"));
+        assert_eq!(g.get_object(b)?, other);
+        assert_eq!(g.ontology().revision_digest()?, schema);
+        Ok(())
+    };
+    check(true)?;
+    let mut clear = g.begin_patch(a)?;
+    clear
+        .node
+        .properties
+        .as_object_mut()
+        .unwrap()
+        .remove("traits");
+    g.commit_edit(&clear, &CancellationToken::new())?;
+    let mut refill = g.begin_patch(a)?;
+    refill.node.properties["traits"] = json!(["watchful", "quiet"]);
+    g.commit_edit(&refill, &CancellationToken::new())?;
+    assert!(page(observer, a)?.contains("quiet"));
+    let values = g.get_object(a)?.unwrap().properties;
+    let mut hide = g.begin_patch(a)?;
+    hide.node
+        .visibility_overrides
+        .insert("traits".into(), Private);
+    g.commit_edit(&hide, &CancellationToken::new())?;
+    check(false)?;
+    let mut reset = g.begin_patch(a)?;
+    assert_eq!(
+        reset.node.visibility_overrides.remove("traits"),
+        Some(Private)
+    );
+    g.commit_edit(&reset, &CancellationToken::new())?;
+    check(false)?;
+    let saved = g.get_object(a)?.unwrap();
+    assert_eq!(saved.properties, values);
+    assert!(saved.visibility_overrides.is_empty());
+    Ok(())
+}
+
+#[test]
 fn disclosure_projects_speech_not_private_notes_or_link_identity() -> Result<()> {
     use u_forge_core::graph::viewpoint::{Availability::*, Basis};
     let (dir, g) = world()?;

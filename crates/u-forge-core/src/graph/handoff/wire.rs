@@ -1,4 +1,4 @@
-//! Closed v1 directory. Filenames are constants, never input from a manifest.
+//! Closed v1/v2 directories. Filenames are constants, never input from a manifest.
 use super::{CancellationToken, Identity, Release, Snapshot, Summary};
 use anyhow::{Context, Result, ensure};
 use serde::{Serialize, de::DeserializeOwned};
@@ -96,9 +96,22 @@ impl Files {
         let package = pin();
         let node_count = graph.nodes.len();
         let edge_count = graph.edges.len();
+        // Preserve v1 byte-for-byte unless the world needs the new feature.
+        // The reader derives this from the records too, rejecting downgrades.
+        let mut requires = vec!["anchored-edges", "edge-rules"];
+        let version = if graph
+            .nodes
+            .iter()
+            .any(|n| !n.visibility_overrides.is_empty())
+        {
+            requires.push("property-visibility");
+            2
+        } else {
+            1
+        };
         let bytes = line(&serde_json::json!({
-            "format":"u-forge.world", "version":1,
-            "requires":["anchored-edges","edge-rules"],
+            "format":"u-forge.world", "version":version,
+            "requires":requires,
             "package":package, "namespace":"imported_schemas",
             "node_count":node_count, "edge_count":edge_count,
             "files":{

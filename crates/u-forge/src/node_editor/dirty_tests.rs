@@ -161,6 +161,9 @@ fn warden_id_field_moves_in_one_save_and_reopens_offline(cx: &mut TestAppContext
         assert!(!tab.field_entities.contains_key("currentLocation"));
         assert!(!tab.field_entities.contains_key("originalLocationEvidence"));
     });
+    assert!(before.properties.get("originalLocationEvidence").is_none());
+    click_control(cx, "Visibility for originalLocationEvidence: Unmarked");
+    click_control(cx, "Private");
     let windport = old[0].to;
     panel.update(cx, |panel, cx| {
         panel.tabs[0].pinned = true;
@@ -205,6 +208,10 @@ fn warden_id_field_moves_in_one_save_and_reopens_offline(cx: &mut TestAppContext
     let reopened = KnowledgeGraph::new(temp.path()).unwrap();
     reopened.refresh_search(&CancellationToken::new()).unwrap();
     let saved = reopened.get_object(id).unwrap().unwrap();
+    assert_eq!(
+        saved.visibility_overrides["originalLocationEvidence"],
+        u_forge_core::schema::Visibility::Private
+    );
     assert_eq!(saved.properties["role"], "Warden of Windport");
     assert_eq!(
         saved.properties["description"],
@@ -247,6 +254,7 @@ fn warden_id_field_moves_in_one_save_and_reopens_offline(cx: &mut TestAppContext
         panel.open_or_focus_tab(id, cx);
         let tab = &panel.tabs[panel.active_tab.unwrap()];
         assert_eq!(tab.edited_edges[0].to_name, "Chroniclevault");
+        assert_eq!(tab.visibility("originalLocationEvidence"), "Private");
         assert!(!tab.field_entities.contains_key("currentLocation"));
     });
 }
@@ -639,6 +647,139 @@ fn save_and_reopen(
         assert!(!tab.dirty);
     });
     cx.run_until_parked();
+}
+
+#[gpui::test]
+fn new_draft_accepts_required_empty_values_and_primitive_lists(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let graph = Arc::new(KnowledgeGraph::new(temp.path()).unwrap());
+    let mut schema = SchemaDefinition::new("imported_schemas".into(), "1".into(), String::new());
+    schema.add_object_type(
+        "Service".into(),
+        ObjectTypeSchema::new("Service".into(), String::new())
+            .with_property("tags".into(), PropertySchema::array(PropertyType::String))
+            .with_property("annotation".into(), PropertySchema::string("Annotation"))
+            .with_property("scores".into(), PropertySchema::array(PropertyType::Number))
+            .with_property("flags".into(), PropertySchema::array(PropertyType::Boolean))
+            .with_required_property("annotation".into())
+            .with_required_property("scores".into())
+            .with_required_property("flags".into())
+            .with_required_property("tags".into()),
+    );
+    graph.get_schema_manager().save_schema(&schema).unwrap();
+    let first = graph
+        .add_object(
+            ObjectMetadata::new("Service".into(), "First".into())
+                .with_json_property("tags".into(), json!([]))
+                .with_json_property("annotation".into(), json!(""))
+                .with_json_property("scores".into(), json!([]))
+                .with_json_property("flags".into(), json!([])),
+        )
+        .unwrap();
+    let (panel, cx) = open_panel(graph.clone(), first, cx);
+    let draft = ObjectMetadata::new("Service".into(), "Second".into());
+    let id = draft.id;
+    panel.update(cx, |p, cx| {
+        p.open_new_draft(draft, cx);
+        cx.notify();
+    });
+    cx.simulate_resize(gpui::size(gpui::px(550.), gpui::px(1400.)));
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        let p = panel.read(cx);
+        p.tabs[p.active_tab.unwrap()].field_entities["annotation"]
+            .read(cx)
+            .focus_handle(cx)
+            .focus(window, cx);
+    });
+    cx.simulate_input("x");
+    cx.simulate_keystrokes("ctrl-a backspace");
+    for (key, text) in [("scores", "7"), ("flags", "true")] {
+        click_control(cx, &format!("Add to {key}"));
+        cx.simulate_input(text);
+        cx.simulate_keystrokes("enter");
+    }
+    panel.update(cx, |p, cx| {
+        let result = p.save_active_tab(cx);
+        assert_eq!(result.saved_ids, [id], "{result:?}");
+    });
+    assert_eq!(
+        graph.get_object(id).unwrap().unwrap().properties,
+        json!({"tags":[], "annotation":"", "scores":[7.0], "flags":[true]})
+    );
+}
+
+#[gpui::test]
+fn clearing_schema_keeps_absent_field_overrides_resettable(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let graph = Arc::new(KnowledgeGraph::new(temp.path()).unwrap());
+    let mut schema = SchemaDefinition::new("imported_schemas".into(), "1".into(), String::new());
+    schema.add_object_type(
+        "actor".into(),
+        ObjectTypeSchema::new("actor".into(), String::new())
+            .with_property("role".into(), PropertySchema::string("Role")),
+    );
+    let token = CancellationToken::new();
+    let preview = graph.preview_imported_schemas(schema.clone()).unwrap();
+    graph.activate_schemas(&preview, &token).unwrap();
+    let id = graph
+        .add_object(ObjectMetadata::new("actor".into(), "Mara".into()))
+        .unwrap();
+    let (panel, cx) = open_panel(graph.clone(), id, cx);
+    click_control(cx, "Visibility for role: Unmarked");
+    click_control(cx, "Public");
+    panel.update(cx, |p, cx| {
+        assert_eq!(p.save_active_tab(cx).saved_ids, [id])
+    });
+    let clear = graph.preview_clear_schemas().unwrap();
+    graph.activate_schemas(&clear, &token).unwrap();
+    schema
+        .object_types
+        .get_mut("actor")
+        .unwrap()
+        .properties
+        .remove("role");
+    let blocked = graph.preview_imported_schemas(schema.clone()).unwrap();
+    assert!(blocked.conflicts().iter().any(|m| m.contains("role")));
+    panel.update(cx, |p, cx| {
+        p.refresh_clean_edges(HashMap::from([(id, graph.begin_patch(id).unwrap())]), cx);
+        assert_eq!(p.tabs[0].visibility("role"), "Unmarked");
+        cx.notify();
+    });
+    cx.run_until_parked();
+    click_control(cx, "Reset visibility for role");
+    click_control(cx, "Undo reset visibility for role");
+    panel.update(cx, |p, cx| {
+        assert!(!p.has_dirty_tabs());
+        p.close_tab(0, cx);
+        p.open_or_focus_tab(id, cx);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    click_control(cx, "Reset visibility for role");
+    panel.update(cx, |p, cx| {
+        assert_eq!(p.save_active_tab(cx).saved_ids, [id])
+    });
+    let saved = graph.get_object(id).unwrap().unwrap();
+    assert!(saved.visibility_overrides.is_empty());
+    assert_eq!(saved.properties, json!({}));
+    let replacement = graph.preview_imported_schemas(schema).unwrap();
+    graph.activate_schemas(&replacement, &token).unwrap();
+}
+
+#[gpui::test]
+fn visibility_revert_restores_unmarked_and_keeps_the_boolean(cx: &mut TestAppContext) {
+    let (_temp, panel, cx) = open_bound_service(cx);
+    click_control(cx, "Visibility for description: Unmarked");
+    click_control(cx, "Private");
+    panel.read_with(cx, |p, _| assert!(p.has_dirty_tabs()));
+    click_control(cx, "Visibility for description: Private");
+    click_control(cx, "Use schema default");
+    panel.read_with(cx, |p, _| {
+        assert!(!p.has_dirty_tabs());
+        assert_eq!(p.tabs[0].visibility("description"), "Unmarked");
+        assert_eq!(p.tabs[0].edited_values["description"], false);
+    });
 }
 
 #[gpui::test]

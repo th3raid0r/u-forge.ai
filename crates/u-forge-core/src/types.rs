@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use uuid::Uuid as ForgeUuid;
 
@@ -195,6 +195,10 @@ pub struct ObjectMetadata {
     pub updated_at: chrono::DateTime<chrono::Utc>,
     /// All schema-defined properties, stored as a JSON object.
     pub properties: serde_json::Value,
+    /// Whole-property choices for this node, independent of the current values.
+    /// Omit empty maps to preserve legacy fact digests and world records.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub visibility_overrides: BTreeMap<String, crate::schema::Visibility>,
 }
 
 impl ObjectMetadata {
@@ -208,6 +212,7 @@ impl ObjectMetadata {
             created_at: now,
             updated_at: now,
             properties: serde_json::Value::Object(serde_json::Map::new()),
+            visibility_overrides: BTreeMap::new(),
         }
     }
 

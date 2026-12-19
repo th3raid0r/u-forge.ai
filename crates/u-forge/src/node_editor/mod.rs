@@ -162,7 +162,7 @@ pub(crate) struct NodeEditorPanel {
     pub(crate) active_tab: Option<usize>,
     /// Keeps the active tab visible when tabs are opened, selected, or moved.
     tab_bar_scroll: ScrollHandle,
-    /// Right-click actions for a Details tab.
+    /// One popup at a time: tab actions or a property visibility choice.
     tab_context_menu: Option<crate::ui::popup::Popup>,
     #[allow(dead_code)]
     selection: Entity<SelectionModel>,
@@ -427,10 +427,13 @@ impl NodeEditorPanel {
             let Some(current) = edit.original() else {
                 continue;
             };
-            if tab
-                .baseline
-                .original()
-                .is_some_and(|old| old.edges() == current.edges())
+            // A schema activation can change the controls (including reset-only
+            // choices after Clear Schema) without changing a single edge.
+            if std::ptr::eq(tab.baseline.ontology(), edit.ontology())
+                && tab
+                    .baseline
+                    .original()
+                    .is_some_and(|old| old.edges() == current.edges())
             {
                 tab.peer_edges = None;
                 continue;
@@ -844,11 +847,23 @@ fn persist_editor_values(
 
     // Preserve authored properties not represented by a control.
     let mut properties = metadata.properties.as_object().cloned().unwrap_or_default();
+    let schema = baseline
+        .ontology()
+        .object(&metadata.object_type, metadata.schema_name.as_deref());
     for (key, value) in edited_values {
-        if key == "name" {
+        // A reverted control must not create a property on an unrelated save.
+        // Required fields distinguish absent from explicitly empty (including tags: []).
+        let required = schema
+            .as_ref()
+            .is_some_and(|s| s.definition.required_properties.contains(key));
+        if key == "name"
+            || (!required
+                && properties.get(key).is_none_or(serde_json::Value::is_null)
+                && field_spec::is_empty_control(key, value))
+        {
             continue;
         }
-        if key == "description" && value.as_str().is_some_and(str::is_empty) {
+        if !required && key == "description" && value.as_str().is_some_and(str::is_empty) {
             if properties.get(key).is_some_and(|old| old != value) {
                 properties.remove(key);
             }

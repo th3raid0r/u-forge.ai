@@ -77,8 +77,8 @@ pub(crate) fn values_equal(a: &serde_json::Value, b: &serde_json::Value) -> bool
 }
 
 // Missing properties can acquire blank text inputs or the empty tags array
-// seeded by from_metadata. Neither represents an edit; false and zero do.
-fn is_empty_control(key: &str, value: &serde_json::Value) -> bool {
+// seeded by from_edit. Neither represents an edit; false and zero do.
+pub(super) fn is_empty_control(key: &str, value: &serde_json::Value) -> bool {
     value.is_null()
         || value.as_str().is_some_and(str::is_empty)
         || (key == "tags" && value.as_array().is_some_and(Vec::is_empty))
@@ -203,7 +203,7 @@ impl EditorTab {
             HashMap::from([("name".into(), serde_json::Value::String(meta.name.clone()))]);
         if let Some(properties) = meta.properties.as_object() {
             for (key, value) in properties {
-                if !key.eq_ignore_ascii_case("name") {
+                if key != "name" {
                     edited_values.insert(key.clone(), value.clone());
                 }
             }
@@ -252,9 +252,7 @@ impl EditorTab {
         match self
             .baseline
             .ontology()
-            .object(&self.object_type, self.baseline.node.schema_name.as_deref())
-            .and_then(|s| s.definition.properties.get(field))
-            .and_then(|p| p.visibility)
+            .property_visibility(&self.baseline.node, field)
         {
             Some(Visibility::Private) => "Private",
             Some(Visibility::Public) => "Public",
@@ -382,6 +380,9 @@ impl EditorTab {
         });
 
         self.dirty = self.baseline.original().is_none()
+            || self.baseline.original().is_some_and(|saved| {
+                saved.node().visibility_overrides != orig.visibility_overrides
+            })
             || !self.baseline.confirmations().is_empty()
             || self.relationship.is_some()
             || !self.baseline.edges.is_empty()

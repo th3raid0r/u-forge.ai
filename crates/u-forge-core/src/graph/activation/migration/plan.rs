@@ -464,6 +464,17 @@ impl KnowledgeGraph {
                     after.object(&node.object_type, node.schema_name.as_deref()),
                     node.properties.as_object(),
                 ) {
+                    // A rename can strand a local choice even on an absent
+                    // value. Property normalization alone won't report it.
+                    for key in node.visibility_overrides.keys() {
+                        if !selected.definition.properties.contains_key(key) {
+                            step.conflicts.push(Conflict::property(
+                                node,
+                                key,
+                                "Reset the local visibility override before removing this field",
+                            ));
+                        }
+                    }
                     for error in selected
                         .normalize(values, NormalizationPolicy::STRICT)
                         .errors

@@ -206,16 +206,7 @@ impl KnowledgeGraph {
 }
 
 fn node_cue(view: &EffectiveOntology, node: &ObjectMetadata, own: bool) -> Result<NodeCue> {
-    let schema = view.object(&node.object_type, node.schema_name.as_deref());
-    let field = |key: &str| {
-        Cue::classify(
-            schema
-                .as_ref()
-                .and_then(|s| s.definition.properties.get(key))
-                .and_then(|p| p.visibility),
-            own,
-        )
-    };
+    let field = |key: &str| Cue::classify(view.property_visibility(node, key), own);
     let mut identity = field("name");
     if own {
         ensure!(
@@ -268,7 +259,12 @@ fn classify(
         view.definitions().any(|s| s.object_types.values().any(|o| o
             .properties
             .get("name")
-            .is_some_and(|p| p.visibility.is_some()))),
+            .is_some_and(|p| p.visibility.is_some())))
+            || rows
+                .objects
+                .iter()
+                .any(|node| node.visibility_overrides.contains_key("name")
+                    && view.property_visibility(node, "name").is_some()),
         "Viewpoint requires definitions with name visibility"
     );
     let mut cues = CanvasCues::default();
@@ -318,11 +314,7 @@ fn classify(
             })?;
             if let Some(d) = rule.and_then(|r| r.disclosure.as_ref())
                 && Some(edge.to) == viewpoint
-                && view
-                    .object(&source.object_type, source.schema_name.as_deref())
-                    .and_then(|s| s.definition.properties.get("name"))
-                    .and_then(|p| p.visibility)
-                    == Some(Visibility::Public)
+                && view.property_visibility(source, "name") == Some(Visibility::Public)
             {
                 let cue = Cue::connected(Basis::Disclosure);
                 speech = Some(cue);
