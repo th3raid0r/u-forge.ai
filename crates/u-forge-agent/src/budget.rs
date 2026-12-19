@@ -551,8 +551,7 @@ impl ContextHook {
         }
         self.preamble.push_str(
             "\nFor named records, resolve names AND fetch facts in ONE run_js script. \
-             In scripts, pass the IDs from exact or links directly as variables, not names or UUID literals. \
-             In your answer, copy requested IDs in full from the result, without abbreviations or placeholders. \
+             Never type out UUIDs yourself or pass a name as id. Use the IDs from exact directly. \
              Adapt this example to the question:\n\
              const read = async args => JSON.parse(await tools.read(args));\n\
              async function lookup(name) {\n\
