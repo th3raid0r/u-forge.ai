@@ -237,7 +237,7 @@ impl From<&SelectedModel> for AvailableModel {
             reasoning_capable: sel.reasoning_capable,
             sampling: ChatDeviceConfig::default(),
             effective_limits: None,
-            max_tool_turns: 5,
+            max_tool_turns: u_forge_core::ChatConfig::default_max_tool_turns(),
             agent_budget: EffectiveAgentBudget::default(),
         }
     }

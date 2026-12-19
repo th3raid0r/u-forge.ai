@@ -109,7 +109,16 @@ impl GraphAgent {
                     .history(history)
                     .max_turns(params.max_tool_turns.min(2))
                     .await;
-                let outcome = drive_turns(stream, &sink, &budget).await?;
+                // This staged route has a fixed ceiling, not the interactive
+                // Tool turns setting. Don't direct users to change it.
+                let outcome = match drive_turns(stream, &sink, &budget).await {
+                    Err(ChatRunError::TurnLimit { max_turns }) => {
+                        return Err(ChatRunError::Agent(format!(
+                            "Native search reached its turn limit ({max_turns})."
+                        )));
+                    }
+                    other => other?,
+                };
                 if !matches!(*flow.lock().expect("native search state"), Phase::Finished) {
                     return Err(ChatRunError::Incomplete("native Rig answer"));
                 }
