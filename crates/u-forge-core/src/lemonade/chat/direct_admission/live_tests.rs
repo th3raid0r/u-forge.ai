@@ -2,7 +2,6 @@
 //! a cached, reflinked GGUF, with no endpoint from the ambient environment.
 use std::{
     fs,
-    io::Write,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -19,8 +18,8 @@ use crate::routing_activation::{RoutingMode, RoutingPhase};
 
 use crate::lemonade::{
     ChatEvent, ChatMessage, LemonadeConnection, LemonadeOwnership, LemonadeTimeouts,
-    ModelLoadOptions, ProviderFactory, QualityTier, SelectedModel, load::load_chat_acknowledged,
-    owned_native::test_fixture::Paused, unload::unload_chat_acknowledged,
+    ModelLoadOptions, ProviderFactory, QualityTier, SelectedModel,
+    owned_native::test_fixture::Paused,
 };
 
 const MODEL: &str = "owned-chat-fixture";
@@ -381,83 +380,6 @@ async fn private_pinned_owned_chat_proof() {
         .unwrap();
     assert!(rejection.to_string().contains("exact connection"));
     reject_counterfeit(&launcher, &model).await;
-
-    let other = launch(&root.join("wrong/lemond"), &root.join("wrong-cache")).await;
-    let wrong = LemonadeHttpClient::from_connection(other.connection());
-    assert_eq!(
-        wrong.get_json::<Value>("/health").await.unwrap()["version"],
-        "2026.51.5"
-    );
-    let rejection = ProviderFactory::prepare_llm(&other.connection(), &model)
-        .staged_direct(other.clone())
-        .await
-        .err()
-        .unwrap();
-    assert!(format!("{rejection:#}").contains("executing artifact checksum mismatch"));
-    other.shutdown().await;
-
-    // Check the cached CPU artifact before any load, rejecting the same
-    // version.txt with different bytes. Restore only this private copy.
-    let exe = cache.join("bin/llamacpp/cpu/llama-server");
-    let original_len = fs::metadata(&exe).unwrap().len();
-    fs::OpenOptions::new()
-        .append(true)
-        .open(&exe)
-        .unwrap()
-        .write_all(&[0])
-        .unwrap();
-    let rejection = stage.activate(&CancellationToken::new()).await.unwrap_err();
-    assert!(
-        rejection
-            .to_string()
-            .contains("unverified cached CPU chat artifact"),
-        "{rejection:#}"
-    );
-    assert_eq!(
-        client.get_json::<Value>("/health").await.unwrap()["all_models_loaded"],
-        json!([])
-    );
-    // Fault injection: bypass only the cache preflight, deliberately loading
-    // the runnable ELF with an extra byte under the same version and path.
-    // Exercise the real post-activation binding while it is still executing;
-    // restoring the cache first could test only pathname replacement.
-    assert_eq!(
-        fs::read_to_string(exe.with_file_name("version.txt")).unwrap(),
-        "b12973"
-    );
-    let mut options = model.load_opts.clone();
-    options.llamacpp_backend = Some("cpu".into());
-    stage.trust.check_router().unwrap();
-    load_chat_acknowledged(&stage.client, MODEL, &model.checkpoint, &options)
-        .await
-        .unwrap();
-    let row = backend_health(&stage.client).await;
-    assert_eq!(
-        fs::read_link(format!("/proc/{}/exe", backend_pid(&row))).unwrap(),
-        exe
-    );
-    let rejected = stage
-        .trust
-        .bind_backend(&stage.client, stage.profile.key())
-        .await
-        .err()
-        .expect("a same-version wrong executing CPU child was accepted");
-    assert!(
-        rejected
-            .to_string()
-            .contains("executing artifact checksum mismatch"),
-        "{rejected}"
-    );
-    stage.trust.check_router().unwrap();
-    unload_chat_acknowledged(&stage.client, MODEL)
-        .await
-        .unwrap();
-    fs::OpenOptions::new()
-        .write(true)
-        .open(&exe)
-        .unwrap()
-        .set_len(original_len)
-        .unwrap();
 
     let routing = OwnedChatRouting::activate(
         stage.clone(),

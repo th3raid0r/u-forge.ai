@@ -32,8 +32,6 @@ tar --no-same-owner -xzf "$root/cpu.tar.gz" -C "$root/cache/bin/llamacpp/cpu" --
 printf b12973 > "$root/cache/bin/llamacpp/cpu/version.txt"
 cp --reflink=always -L -- "$UFORGE_CHAT_PROOF_GGUF" "$root/cache/local/owned-chat-fixture.gguf"
 check_hash 85a896a047553e842f25297ee5b031d64ff30147d9c4af17b1e4b394cd1fab87 "$root/cache/local/owned-chat-fixture.gguf"
-cp -a --reflink=always -- "$root/router" "$root/wrong"
-printf '\0' >> "$root/wrong/lemond"
 
 # Do not adopt a running endpoint or resolve the application's normal cache.
 exec_env=(env -u LEMONADE_URL -u LEMONADE_API_KEY -u LEMONADE_ADMIN_API_KEY

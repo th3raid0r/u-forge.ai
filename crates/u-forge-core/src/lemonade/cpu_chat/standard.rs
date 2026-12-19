@@ -83,8 +83,8 @@ pub(super) fn stage(
         .stored_embedding_space(EmbeddingTarget::Standard)?
     {
         ensure!(
-            space.model == MODEL && space.checkpoint_revision == format!("gguf:sha256:{SHA}"),
-            "the stored standard embedding lane has a different model or checkpoint"
+            space == crate::EmbeddingSpace::standard_gemma(),
+            "the stored standard embedding lane has a different model or checkpoint; use ordinary Standard EmbedGemma retrieval to rebuild a legacy CPU index"
         );
     }
     let repository = data.join("models/models--ggml-org--embeddinggemma-300M-GGUF");
@@ -141,13 +141,7 @@ pub(super) async fn activate(
         selected,
         EMBEDDING_DIMENSIONS,
         cancellation,
-        move |space| {
-            ensure!(
-                space.checkpoint_revision == format!("gguf:sha256:{SHA}"),
-                "the executing embedding checkpoint did not match the pinned input"
-            );
-            before_probe.check_embedding_space(EmbeddingTarget::Standard, space)
-        },
+        move |space| before_probe.check_embedding_space(EmbeddingTarget::Standard, space),
     )
     .await?;
     let space = provider

@@ -251,7 +251,7 @@ impl LemonadeProvider {
         // reload, and the replacement must prove the same space before POST.
         #[cfg(target_os = "linux")]
         let pin = if let Some(identity) = &self.identity {
-            if self.model != identity.space.model {
+            if self.model != identity.model() {
                 return Err(InferenceError::provider(
                     "embedding model changed after verification",
                 ));
@@ -325,7 +325,7 @@ impl LemonadeProvider {
                         .map_err(InferenceError::provider)
                 })
                 .await?;
-            if response.model != identity.space.model {
+            if response.model != identity.model() {
                 return Err(InferenceError::provider(
                     "embedding response was not for the verified model",
                 ));
@@ -638,7 +638,7 @@ impl EmbeddingProvider for LemonadeProvider {
         }
         #[cfg(target_os = "linux")]
         if let Some(identity) = &self.identity {
-            return (self.model == identity.space.model).then(|| identity.space.clone());
+            return (self.model == identity.model()).then(|| identity.space.clone());
         }
         None
     }

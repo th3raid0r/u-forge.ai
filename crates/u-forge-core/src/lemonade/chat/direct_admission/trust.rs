@@ -74,7 +74,7 @@ impl DirectTrust {
                         );
                     }
                 }
-                owned.preflight_cpu().await
+                owned.check_router()
             }
             .await
             .map_err(InferenceError::provider),
@@ -93,19 +93,7 @@ impl DirectTrust {
         match self {
             Self::Owned(owned) => async {
                 let live = live_backend(owned, client, key).await?;
-                let proof = owned
-                    .attest_backend(
-                        live.pid,
-                        live.model.backend_url.clone(),
-                        live.launch_command.clone(),
-                        owned.local_checkpoint(
-                            key.checkpoint
-                                .as_deref()
-                                .context("missing chat checkpoint")?,
-                        )?,
-                    )
-                    .await?;
-                Ok::<_, anyhow::Error>(Some(BoundBackend { live, proof }))
+                Ok::<_, anyhow::Error>(Some(BoundBackend { live }))
             }
             .await
             .map_err(InferenceError::provider),
@@ -120,12 +108,9 @@ impl DirectTrust {
         }
     }
 
-    pub(super) fn check_before_output(&self, proof: Option<&BoundBackend>) -> Result<()> {
+    pub(super) fn check_before_output(&self, _proof: Option<&BoundBackend>) -> Result<()> {
         match self {
-            Self::Owned(owned) => proof
-                .context("missing executing CPU chat child proof")?
-                .proof
-                .check(owned),
+            Self::Owned(owned) => owned.check_router(),
             #[cfg(test)]
             Self::Fixture(_) => Ok(()),
             #[cfg(feature = "native-search-fixture")]
@@ -155,7 +140,7 @@ impl DirectTrust {
                         && live.launch_command == proof.live.launch_command,
                     "the native CPU chat child changed during generation"
                 );
-                proof.proof.check(owned)
+                owned.check_router()
             }
             .await
             .map_err(InferenceError::provider),
@@ -181,7 +166,6 @@ impl DirectTrust {
 
 pub(super) struct BoundBackend {
     live: LiveBackend,
-    proof: BackendProof,
 }
 
 #[derive(Deserialize)]

@@ -25,8 +25,9 @@ use crate::{
         EmbeddingModelInfo, EmbeddingProvider, EmbeddingProviderType, EmbeddingSpace,
     },
     lemonade::{
-        EmbeddedLemonade, LemonadeConnection, ModelLoadOptions, QualityTier, SelectedModel,
-        embedding_identity::{BoundProcess, EmbeddingIdentity},
+        EmbeddedLemonade, LemonadeConnection, LoadedModelEntry, ModelLoadOptions, QualityTier,
+        SelectedModel,
+        embedding_identity::EmbeddingIdentity,
         load::LoadRequest,
         owned_http::{Credential, OwnedHttp, PreparedRequest},
         owned_native::{OwnedNative, RouterWitness},
@@ -56,7 +57,7 @@ struct Recovery {
     route: ExchangeRoute,
     api_base: String,
     router: Option<Arc<RouterWitness>>,
-    backend: Option<Arc<BoundProcess>>,
+    backend: Option<Arc<LoadedModelEntry>>,
     attempt: AttemptRecovery,
 }
 
@@ -211,7 +212,9 @@ impl AdmittedEmbedding {
                 .is_some_and(|device| device != "cpu")
             || selected.quality_tier == QualityTier::NotApplicable
             || selected.checkpoint.is_empty()
-            || dimensions == 0
+            || selected
+                .registered_space()
+                .is_none_or(|space| space.dimensions != dimensions)
         {
             return Err(InferenceError::CapabilityUnavailable {
                 capability: "attested embedding",
@@ -228,9 +231,8 @@ impl AdmittedEmbedding {
                     let _retirement = launcher.isolated_embedding_guard()?;
                     let router = sequence
                         .prepare(async {
-                            let router = OwnedNative::attest(launcher)
-                                .await
-                                .map_err(InferenceError::provider)?;
+                            let router =
+                                OwnedNative::new(launcher).map_err(InferenceError::provider)?;
                             OwnedHttp::new(Arc::new(router), connection.clone())
                                 .map(Arc::new)
                                 .map_err(InferenceError::provider)
@@ -242,17 +244,16 @@ impl AdmittedEmbedding {
                         model,
                         checkpoint,
                         options,
-                        router: Some(router.clone()),
+                        router: Some(router),
                     });
                     target.load(sequence).await?;
                     let identity = sequence
                         .prepare(async {
-                            EmbeddingIdentity::attest_staged(
+                            EmbeddingIdentity::attest(
                                 target.connection.clone(),
                                 &target.model,
                                 dimensions,
                                 target.options.clone(),
-                                router,
                             )
                             .await
                             .map(Arc::new)
@@ -546,7 +547,7 @@ struct LoadAck {
     checkpoint: String,
 }
 
-type BackendPin = Option<(Arc<EmbeddingIdentity>, Arc<BoundProcess>)>;
+type BackendPin = Option<(Arc<EmbeddingIdentity>, Arc<LoadedModelEntry>)>;
 
 impl Target {
     fn retirement_guard(&self) -> InferenceResult<Option<tokio::sync::OwnedRwLockReadGuard<()>>> {
@@ -577,13 +578,8 @@ impl Target {
         if let Some(http) = &self.router {
             sequence
                 .prepare(async {
-                    // Do not use the general catalog client: the inference key
-                    // must not reach a pooled or unverified metadata listener.
                     let preflight = async {
-                        let (models, info) = tokio::try_join!(
-                            http.get::<Models>("/models?show_all=true"),
-                            http.get::<Value>("/system-info"),
-                        )?;
+                        let models: Models = http.get("/models?show_all=true").await?;
                         let mut models = models.data.iter().filter(|m| m.id == self.model);
                         let model = models.next().ok_or_else(|| anyhow::anyhow!(
                             "selected CPU embedding model is absent from the owned catalog"
@@ -593,10 +589,7 @@ impl Target {
                             && model.labels.iter().any(|label| label.eq_ignore_ascii_case("embeddings")),
                             "selected CPU embedding model has an ambiguous or different catalog identity");
                         ensure!(model.downloaded, "selected CPU embedding checkpoint is not installed in the private cache");
-                        ensure!(info.pointer("/recipes/llamacpp/backends/cpu/state")
-                            .and_then(Value::as_str) == Some("installed"),
-                            "the pinned native CPU backend is not installed");
-                        http.router.preflight_cpu().await
+                        Ok::<_,anyhow::Error>(())
                     };
                     preflight.await.map_err(|e| {
                         InferenceError::classify_timeout(e, TimeoutClass::ModelActivation)
@@ -706,11 +699,6 @@ impl Target {
                     .prepare_post(kind, body, credential)
                     .await
                     .map_err(|e| InferenceError::classify_timeout(e, kind.timeout_class()))?;
-                if let Some((identity, backend)) = &pin {
-                    identity
-                        .check_staged(backend)
-                        .map_err(InferenceError::provider)?;
-                }
                 Ok(request)
             })
             .await?;
@@ -797,11 +785,6 @@ impl Target {
             http.router
                 .check_router()
                 .map_err(InferenceError::provider)?;
-            if matches!(kind, ExchangeRoute::Load) {
-                EmbeddingIdentity::confirm_loaded_child(http, &self.model)
-                    .await
-                    .map_err(|e| InferenceError::classify_timeout(e, kind.timeout_class()))?;
-            }
         }
         if let Some((identity, process)) = pin {
             identity

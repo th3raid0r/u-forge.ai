@@ -1,6 +1,6 @@
 //! Private pinned proof, run by make test-owned-embedding.
 
-use std::{io::Write, time::Duration};
+use std::{fs, path::PathBuf, time::Duration};
 
 use serde_json::{Value, json};
 use tokio::{
@@ -18,7 +18,7 @@ use crate::{
         EmbeddedLemonade, LemonadeServerCatalog, QualityTier, SelectedModel,
         embedding::admitted::AdmittedEmbedding,
         listener::loopback_listener,
-        owned_http::{Credential, PreparedRequest},
+        owned_http::{Credential, OwnedHttp, PreparedRequest},
         owned_native::{OwnedNative, test_fixture::Paused},
         serving_admission::SHARED_OWNER_TEST,
         unload_model_with_connection,
@@ -165,7 +165,7 @@ async fn wrong_router_cannot_receive_credentials(http: &OwnedHttp, selected: &Se
 
 async fn exercise(launcher: Arc<EmbeddedLemonade>) {
     let connection = launcher.connection();
-    let router = Arc::new(OwnedNative::attest(launcher.clone()).await.unwrap());
+    let router = Arc::new(OwnedNative::new(launcher.clone()).unwrap());
     let http = Arc::new(OwnedHttp::new(router, connection.clone()).unwrap());
     let catalog = LemonadeServerCatalog::discover_with_connection(connection.clone())
         .await
@@ -175,7 +175,6 @@ async fn exercise(launcher: Arc<EmbeddedLemonade>) {
         .iter()
         .find(|model| model.downloaded && model.id == MODEL && model.recipe == "llamacpp")
         .expect("private cached EmbeddingGemma must be installed");
-    assert!(catalog.has_installed_backend("llamacpp", "cpu"));
     let opts = ModelLoadOptions {
         ctx_size: Some(2048),
         llamacpp_backend: Some("cpu".into()),
@@ -215,35 +214,22 @@ async fn exercise(launcher: Arc<EmbeddedLemonade>) {
         .unwrap();
     assert_eq!(before.len(), EMBEDDING_DIMENSIONS);
 
-    let identity = EmbeddingIdentity::attest_staged(
+    let identity = EmbeddingIdentity::attest(
         connection.clone(),
         MODEL,
         EMBEDDING_DIMENSIONS,
         opts.clone(),
-        http.clone(),
     )
     .await
     .unwrap();
     let stale = identity.resident().await.unwrap().unwrap();
-    let mut wrong_child = stale.backend.clone();
-    wrong_child.backend_url = connection.api_base().into();
-    let wrong = attest_staged_child(&http, &wrong_child)
-        .await
-        .err()
-        .unwrap();
-    assert!(
-        wrong
-            .to_string()
-            .contains("not held by the executing process"),
-        "{wrong:#}"
-    );
+    assert_eq!(space, EmbeddingSpace::standard_gemma());
 
     // Evict the exact child. A stale saved pin must not certify a terminal
     // or authorize output, and user search must not activate a replacement.
     unload_model_with_connection(connection.clone(), MODEL)
         .await
         .unwrap();
-    assert!(identity.check_staged(&stale).is_err());
     assert!(identity.confirm(&stale).await.is_err());
     assert!(matches!(
         queue
@@ -267,60 +253,34 @@ async fn exercise(launcher: Arc<EmbeddedLemonade>) {
                 .zip(&before)
                 .all(|(a, b)| (a - b).abs() <= 1e-5)
     }));
-    assert!(
-        identity.check_staged(&stale).is_err(),
-        "old pin after new child"
-    );
 
     let replacement =
         InferenceQueueBuilder::new().build_admitted_lane("replacement".into(), provider);
     let live = identity.resident().await.unwrap().unwrap();
-    cancel_and_drain(&queue, &replacement, &http, &live.backend).await;
+    cancel_and_drain(&queue, &replacement, &http, &live).await;
 
-    // Modify the executable after unloading, then exercise the *running*
-    // binary rejection rather than only the cached-file preflight.
-    let exe = fs::read_link(format!("/proc/{}/exe", live.backend.pid)).unwrap();
+    // An equal-width load with a different preprocessing profile cannot
+    // continue an existing lane or publish vectors into its space.
     unload_model_with_connection(connection.clone(), MODEL)
         .await
         .unwrap();
-    fs::OpenOptions::new()
-        .append(true)
-        .open(exe)
-        .unwrap()
-        .write_all(&[0])
-        .unwrap();
-    load_model_for_recipe_with_connection(connection.clone(), MODEL, "llamacpp", &opts, &[])
+    let changed = ModelLoadOptions {
+        ctx_size: Some(4096),
+        ..opts
+    };
+    load_model_for_recipe_with_connection(connection, MODEL, "llamacpp", &changed, &[])
         .await
         .unwrap();
-    let (_, changed) = staged_live_backend(&http, MODEL).await.unwrap().unwrap();
-    let error = attest_staged_child(&http, &changed).await.err().unwrap();
-    assert!(
-        error
-            .to_string()
-            .contains("executing artifact checksum mismatch"),
-        "{error:#}"
-    );
-    let rejected = AdmittedEmbedding::activate(
-        launcher,
-        connection,
-        &selected,
-        EMBEDDING_DIMENSIONS,
-        &CancellationToken::new(),
-    )
-    .await
-    .err()
-    .expect("unverified cache must not authorize a load");
-    assert!(
-        rejected.to_string().contains("unverified cached CPU"),
-        "{rejected}"
-    );
+    assert!(identity.resident().await.is_err());
+    assert!(queue.submit_embed(text).await.is_err());
+    assert_eq!(queue.embedding_space(), Some(&space));
 }
 
 async fn cancel_and_drain(
     queue: &InferenceQueue,
     replacement: &InferenceQueue,
     http: &OwnedHttp,
-    backend: &LiveBackend,
+    backend: &LoadedModelEntry,
 ) {
     let dir = tempfile::tempdir().unwrap();
     let graph = Arc::new(
@@ -355,7 +315,15 @@ async fn cancel_and_drain(
     };
     let before = lexical();
     assert!(!before.is_empty());
-    let pid = backend.pid;
+    let health: Value = http.get("/health").await.unwrap();
+    let pid = health["all_models_loaded"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["model_name"] == MODEL)
+        .unwrap()["pid"]
+        .as_u64()
+        .unwrap() as u32;
     let port = reqwest::Url::parse(&backend.backend_url)
         .unwrap()
         .port()
@@ -436,23 +404,4 @@ async fn owned_pinned_embedding_transport() {
     launcher.shutdown().await;
     result.unwrap();
     eprintln!("pinned embedding proof: private runtime shut down");
-}
-
-#[tokio::test]
-#[ignore = "requires replicated pinned cache and injected proxy; run make test-owned-embedding"]
-async fn owned_embedding_rejects_inherited_proxy() {
-    assert_eq!(
-        std::env::var("http_proxy").as_deref(),
-        Ok("http://127.0.0.1:1")
-    );
-    let launcher = launch().await;
-    let result = OwnedNative::attest(launcher.clone()).await;
-    launcher.shutdown().await;
-    let error = result
-        .err()
-        .expect("a live pinned router with an inherited proxy must not attest");
-    assert!(
-        error.to_string().contains("proxy or process overrides"),
-        "{error:#}"
-    );
 }
