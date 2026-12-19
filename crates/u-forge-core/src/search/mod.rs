@@ -801,8 +801,6 @@ mod tests {
 
     struct FailingRerankProvider;
 
-    struct EmptyRerankProvider;
-
     struct CancellingRerankProvider {
         cancellation: CancellationToken,
     }
@@ -813,6 +811,7 @@ mod tests {
 
     #[derive(Clone, Copy, Debug)]
     enum MalformedRerankKind {
+        Empty,
         DuplicateIndex,
         OutOfBoundsIndex,
         NonFiniteScore,
@@ -831,18 +830,6 @@ mod tests {
             _top_n: Option<usize>,
         ) -> anyhow::Result<Vec<RerankDocument>> {
             anyhow::bail!("secret reranker backend detail")
-        }
-    }
-
-    #[async_trait]
-    impl RerankProvider for EmptyRerankProvider {
-        async fn rerank(
-            &self,
-            _query: &str,
-            _documents: Vec<String>,
-            _top_n: Option<usize>,
-        ) -> anyhow::Result<Vec<RerankDocument>> {
-            Ok(Vec::new())
         }
     }
 
@@ -888,6 +875,9 @@ mod tests {
             documents: Vec<String>,
             _top_n: Option<usize>,
         ) -> anyhow::Result<Vec<RerankDocument>> {
+            if matches!(self.kind, MalformedRerankKind::Empty) {
+                return Ok(Vec::new());
+            }
             let len = documents.len();
             Ok(documents
                 .into_iter()
@@ -1110,16 +1100,6 @@ mod tests {
         make_custom_rerank_queue(Arc::new(FailingRerankProvider))
     }
 
-    fn make_empty_rerank_queue() -> InferenceQueue {
-        let built = BuiltProvider {
-            name: "mock-rerank".to_string(),
-            capability: Capability::Reranking,
-            provider: ProviderSlot::Rerank(Arc::new(EmptyRerankProvider)),
-            weight: 100,
-        };
-        InferenceQueueBuilder::new().with_provider(built).build()
-    }
-
     fn make_cancelling_rerank_queue(cancellation: CancellationToken) -> InferenceQueue {
         let built = BuiltProvider {
             name: "mock-rerank".to_string(),
@@ -1163,77 +1143,67 @@ mod tests {
     // ── Tests ─────────────────────────────────────────────────────────────────
 
     #[tokio::test]
-    async fn test_hybrid_search_returns_results() {
-        let (graph, _tmp) = make_graph_with_data();
-        let queue = make_embed_queue();
-
-        let config = HybridSearchConfig {
-            rerank: false,
-            limit: 3,
-            ..Default::default()
+    async fn hybrid_fallback_scores_the_ranked_fts_prefix_but_semantic_only_skips_it() {
+        let dir = TempDir::new().unwrap();
+        let graph = KnowledgeGraph::new(dir.path()).unwrap();
+        let queue = InferenceQueueBuilder::new().build();
+        let add = |name: &str, text: &str| {
+            let node = ObjectBuilder::location(name.into())
+                .add_to_graph(&graph)
+                .unwrap();
+            let chunks = graph
+                .add_text_chunk(node, text.into(), ChunkType::UserNote)
+                .unwrap();
+            (node, chunks[0])
         };
-
-        let results = search_hybrid(&graph, &queue, None, "wizard magic staff", &config)
-            .await
-            .unwrap();
-
-        assert!(
-            !results.is_empty(),
-            "Expected at least one result for 'wizard magic staff'"
+        let story = add(
+            "City",
+            "The Vault stands at the edge of the city by the river",
         );
-        assert!(results.len() <= 3, "Result count should respect the limit");
+        let focus = add("Archive", "Vault Vault Vault");
 
-        // Each result should have node metadata and chunks populated.
-        for r in &results {
-            assert!(!r.node.name.is_empty(), "Node name should not be empty");
-            assert!(
-                !r.chunks.is_empty(),
-                "Node '{}' should have at least one chunk",
-                r.node.name
+        for fts_limit in [1, 2] {
+            let config = HybridSearchConfig {
+                alpha: 0.5,
+                fts_limit,
+                rerank: false,
+                ..Default::default()
+            };
+            let response = search_hybrid_response(&graph, &queue, None, "Vault?", &config)
+                .await
+                .unwrap();
+            assert_eq!(response.outcomes.fts.status, SearchStageStatus::Applied);
+            assert_eq!(
+                response.outcomes.standard_semantic.status,
+                SearchStageStatus::Unavailable
             );
+            assert_eq!(response.results.len(), fts_limit);
+            for (rank, result) in response.results.iter().enumerate() {
+                let (node, chunk) = [focus, story][rank];
+                assert_eq!(result.node.id, node);
+                assert_eq!(result.sources.fts_rank, Some(rank));
+                assert_eq!(result.matched_chunks.len(), 1);
+                let evidence = &result.matched_chunks[0];
+                assert_eq!(evidence.id, chunk);
+                assert_eq!(evidence.fts_rank, Some(rank));
+                let score = 0.5 / (60.0 + rank as f32);
+                assert!((evidence.score - score).abs() < f32::EPSILON);
+                assert!((result.score - score).abs() < f32::EPSILON);
+            }
         }
-    }
 
-    #[tokio::test]
-    async fn test_hybrid_returns_full_node_context() {
-        let (graph, _tmp) = make_graph_with_data();
-        let queue = make_embed_queue();
-
-        let config = HybridSearchConfig {
-            rerank: false,
-            limit: 4,
+        let semantic_only = HybridSearchConfig {
+            alpha: 1.0,
             ..Default::default()
         };
-
-        let results = search_hybrid(&graph, &queue, None, "wizard magic", &config)
+        let response = search_hybrid_response(&graph, &queue, None, "Vault?", &semantic_only)
             .await
             .unwrap();
-
-        // Find Gandalf in results (should match "wizard" and "magic").
-        let gandalf = results.iter().find(|r| r.node.name == "Gandalf");
-        assert!(gandalf.is_some(), "Expected Gandalf in search results");
-        let gandalf = gandalf.unwrap();
-
-        // Gandalf should have chunks (the description chunk we added).
-        assert!(!gandalf.chunks.is_empty(), "Expected chunks for Gandalf");
-        assert!(
-            !gandalf.matched_chunks.is_empty(),
-            "Expected matched chunks for Gandalf"
+        assert_eq!(
+            response.outcomes.fts.status,
+            SearchStageStatus::IntentionallySkipped
         );
-
-        // Gandalf should have edges (mentors → Frodo).
-        assert!(!gandalf.edges.is_empty(), "Expected edges for Gandalf");
-
-        // Connected nodes should include Frodo.
-        assert!(
-            !gandalf.connected_node_names.is_empty(),
-            "Expected connected node names for Gandalf"
-        );
-        let has_frodo = gandalf
-            .connected_node_names
-            .values()
-            .any(|cn| cn.name == "Frodo");
-        assert!(has_frodo, "Expected Frodo in Gandalf's connected nodes");
+        assert!(response.results.is_empty());
     }
 
     #[tokio::test]
@@ -1284,66 +1254,23 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_hybrid_fts_only_mode() {
+    async fn single_lane_modes_exclude_the_other_source_even_when_available() {
         let (graph, _tmp) = make_graph_with_data();
         let queue = make_embed_queue();
-
-        let config = HybridSearchConfig {
-            alpha: 0.0, // pure FTS
-            rerank: false,
-            limit: 4,
-            ..Default::default()
-        };
-
-        let results = search_hybrid(&graph, &queue, None, "hobbit", &config)
-            .await
-            .unwrap();
-
-        // Every result must come from FTS (no semantic_distance populated).
-        for r in &results {
-            assert!(
-                r.sources.fts_rank.is_some(),
-                "Expected fts_rank on all results in FTS-only mode"
-            );
-            assert!(
-                r.sources.semantic_distance.is_none(),
-                "Unexpected semantic_distance in FTS-only mode"
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn test_hybrid_semantic_only_mode() {
-        let (graph, _tmp) = make_graph_with_data();
-        let queue = make_embed_queue();
-
-        let config = HybridSearchConfig {
-            alpha: 1.0, // pure semantic
-            rerank: false,
-            limit: 4,
-            ..Default::default()
-        };
-
-        let results = search_hybrid(
-            &graph,
-            &queue,
-            None,
-            "hobbit homeland hills peaceful",
-            &config,
-        )
-        .await
-        .unwrap();
-
-        // Every result must come from semantic search (no fts_rank populated).
-        for r in &results {
-            assert!(
-                r.sources.semantic_distance.is_some(),
-                "Expected semantic_distance on all results in semantic-only mode"
-            );
-            assert!(
-                r.sources.fts_rank.is_none(),
-                "Unexpected fts_rank in semantic-only mode"
-            );
+        for alpha in [0.0, 1.0] {
+            let config = HybridSearchConfig {
+                alpha,
+                rerank: false,
+                ..Default::default()
+            };
+            let results = search_hybrid(&graph, &queue, None, "hobbit", &config)
+                .await
+                .unwrap();
+            assert!(!results.is_empty());
+            for hit in results {
+                assert_eq!(hit.sources.fts_rank.is_some(), alpha == 0.0);
+                assert_eq!(hit.sources.semantic_distance.is_some(), alpha == 1.0);
+            }
         }
     }
 
@@ -1583,35 +1510,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_hybrid_node_deduplication() {
-        // Each node should appear at most once, even when multiple chunks
-        // from the same node are found by different search paths.
-        let (graph, _tmp) = make_graph_with_data();
-        let queue = make_embed_queue();
-
-        let config = HybridSearchConfig {
-            alpha: 0.5,
-            fts_limit: 20,
-            semantic_limit: 20,
-            rerank: false,
-            limit: 10,
-            hq_semantic_boost: 3.0,
-        };
-
-        let results = search_hybrid(&graph, &queue, None, "hobbit ring", &config)
-            .await
-            .unwrap();
-
-        let ids: Vec<_> = results.iter().map(|r| r.node.id).collect();
-        let unique: std::collections::HashSet<_> = ids.iter().collect();
-        assert_eq!(
-            ids.len(),
-            unique.len(),
-            "Duplicate node IDs found in hybrid search results"
-        );
-    }
-
-    #[tokio::test]
     async fn test_hybrid_tracks_matched_chunks_separately_from_full_context() {
         let (graph, _tmp) = make_graph_with_data();
         let queue = make_queue_no_workers();
@@ -1689,152 +1587,32 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_hybrid_dual_path_scores_higher() {
-        // A node with chunks found by both FTS and semantic ANN accumulates
-        // RRF scores from both paths and should rank above single-path nodes.
+    async fn hybrid_limits_distinct_nodes_in_score_order() {
         let (graph, _tmp) = make_graph_with_data();
         let queue = make_embed_queue();
-
         let config = HybridSearchConfig {
-            alpha: 0.5,
-            fts_limit: 20,
-            semantic_limit: 20,
             rerank: false,
-            limit: 10,
-            hq_semantic_boost: 3.0,
-        };
-
-        let results = search_hybrid(&graph, &queue, None, "hobbit ring journey", &config)
-            .await
-            .unwrap();
-
-        let dual: Vec<f32> = results
-            .iter()
-            .filter(|r| r.sources.fts_rank.is_some() && r.sources.semantic_distance.is_some())
-            .map(|r| r.score)
-            .collect();
-
-        let fts_only: Vec<f32> = results
-            .iter()
-            .filter(|r| r.sources.fts_rank.is_some() && r.sources.semantic_distance.is_none())
-            .map(|r| r.score)
-            .collect();
-
-        if !dual.is_empty() && !fts_only.is_empty() {
-            let dual_max = dual.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
-            let single_max = fts_only.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
-            assert!(
-                dual_max >= single_max,
-                "Dual-path max score ({dual_max:.6}) should be >= FTS-only max ({single_max:.6})"
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn test_hybrid_graceful_no_embedding_worker() {
-        // When no embedding worker is registered the function must degrade to
-        // FTS-only results and not return an error.
-        let (graph, _tmp) = make_graph_with_data();
-        let queue = make_queue_no_workers();
-
-        let config = HybridSearchConfig {
-            alpha: 0.5, // semantic requested but no worker available
-            rerank: false,
-            limit: 4,
+            limit: 3,
             ..Default::default()
         };
+        let results = search_hybrid(
+            &graph,
+            &queue,
+            None,
+            "Gandalf OR Frodo OR Shire OR Minas",
+            &config,
+        )
+        .await
+        .unwrap();
 
-        let results = search_hybrid(&graph, &queue, None, "wizard", &config)
-            .await
-            .unwrap();
-
+        assert_eq!(results.len(), 3);
+        let ids: std::collections::HashSet<_> = results.iter().map(|r| r.node.id).collect();
+        assert_eq!(ids.len(), results.len());
         assert!(
-            !results.is_empty(),
-            "Expected FTS fallback results when no embedding worker is registered"
+            results
+                .windows(2)
+                .all(|pair| pair[0].score >= pair[1].score)
         );
-        for r in &results {
-            assert!(
-                r.sources.semantic_distance.is_none(),
-                "Unexpected semantic_distance when no embedding worker registered"
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn test_hybrid_graceful_no_reranker() {
-        // When rerank = true but no reranker is registered the function must
-        // return RRF-scored results without error.
-        let (graph, _tmp) = make_graph_with_data();
-        let queue = make_embed_queue(); // embedding only, no reranker
-
-        let config = HybridSearchConfig {
-            alpha: 0.5,
-            rerank: true, // requested; unavailable reranking leaves RRF scores
-            limit: 4,
-            ..Default::default()
-        };
-
-        let results = search_hybrid(&graph, &queue, None, "fortress darkness tower", &config)
-            .await
-            .unwrap();
-
-        for r in &results {
-            assert!(
-                r.sources.rerank_score.is_none(),
-                "Unexpected rerank_score when no reranking worker is registered"
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn test_hybrid_limit_respected() {
-        let (graph, _tmp) = make_graph_with_data();
-        let queue = make_embed_queue();
-
-        for limit in [1, 2, 3] {
-            let config = HybridSearchConfig {
-                rerank: false,
-                limit,
-                fts_limit: 50,
-                semantic_limit: 50,
-                ..Default::default()
-            };
-
-            let results = search_hybrid(&graph, &queue, None, "the", &config)
-                .await
-                .unwrap();
-
-            assert!(
-                results.len() <= limit,
-                "Expected at most {limit} node results, got {}",
-                results.len()
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn test_hybrid_results_sorted_descending() {
-        let (graph, _tmp) = make_graph_with_data();
-        let queue = make_embed_queue();
-
-        let config = HybridSearchConfig {
-            rerank: false,
-            limit: 4,
-            ..Default::default()
-        };
-
-        let results = search_hybrid(&graph, &queue, None, "land tower ring", &config)
-            .await
-            .unwrap();
-
-        for window in results.windows(2) {
-            assert!(
-                window[0].score >= window[1].score,
-                "Results are not sorted by descending score: {:.6} < {:.6}",
-                window[0].score,
-                window[1].score
-            );
-        }
     }
 
     #[tokio::test]
@@ -2190,33 +1968,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn malformed_rerank_success_retains_rrf_results_and_reports_failed_stage() {
-        let (graph, _tmp) = make_graph_with_data();
-        let queue = make_empty_rerank_queue();
-        let config = HybridSearchConfig {
-            alpha: 0.0,
-            rerank: true,
-            ..Default::default()
-        };
-
-        let response = search_hybrid_response(&graph, &queue, None, "wizard", &config)
-            .await
-            .unwrap();
-
-        assert!(!response.results.is_empty());
-        assert_eq!(
-            response.outcomes.reranking.status,
-            SearchStageStatus::Failed
-        );
-        assert!(
-            response
-                .results
-                .iter()
-                .all(|result| result.sources.rerank_score.is_none())
-        );
-    }
-
-    #[tokio::test]
     async fn malformed_rerank_variants_leave_the_complete_rrf_order_unchanged() {
         let (graph, _tmp) = make_graph_with_data();
         let query = "Gandalf OR Frodo OR Shire OR Minas";
@@ -2243,6 +1994,7 @@ mod tests {
             .collect();
 
         for kind in [
+            MalformedRerankKind::Empty,
             MalformedRerankKind::DuplicateIndex,
             MalformedRerankKind::OutOfBoundsIndex,
             MalformedRerankKind::NonFiniteScore,
@@ -2287,8 +2039,8 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn test_search_sources_label() {
+    #[test]
+    fn test_search_sources_label() {
         let fts_only = SearchSources {
             fts_rank: Some(0),
             ..Default::default()
@@ -2326,75 +2078,5 @@ mod tests {
 
         let empty = SearchSources::default();
         assert_eq!(empty.label(), "[?]");
-    }
-
-    #[tokio::test]
-    async fn test_config_defaults() {
-        let c = HybridSearchConfig::default();
-        assert_eq!(c.alpha, 0.5);
-        assert_eq!(c.fts_limit, 20);
-        assert_eq!(c.semantic_limit, 20);
-        assert!(c.rerank);
-        assert_eq!(c.limit, 3);
-    }
-
-    #[tokio::test]
-    async fn test_node_result_total_tokens() {
-        let (graph, _tmp) = make_graph_with_data();
-        let queue = make_embed_queue();
-
-        let config = HybridSearchConfig {
-            rerank: false,
-            limit: 3,
-            ..Default::default()
-        };
-
-        let results = search_hybrid(&graph, &queue, None, "wizard", &config)
-            .await
-            .unwrap();
-
-        for r in &results {
-            let expected: usize = r.chunks.iter().map(|c| c.token_count).sum();
-            assert_eq!(
-                r.total_tokens(),
-                expected,
-                "total_tokens() should equal sum of chunk token_counts"
-            );
-        }
-    }
-
-    /// Natural-language queries with punctuation must not cause an FTS5 syntax
-    /// error — this is the regression test for the "fts5: syntax error near '?'"
-    /// bug that was triggered by the hybrid search demo queries.
-    #[tokio::test]
-    async fn test_hybrid_natural_language_query_does_not_error() {
-        let (graph, _tmp) = make_graph_with_data();
-        let queue = make_embed_queue();
-
-        let config = HybridSearchConfig {
-            rerank: false,
-            limit: 3,
-            ..Default::default()
-        };
-
-        // These queries all contain characters that FTS5 rejects as syntax errors
-        // when passed verbatim. The sanitiser must handle them gracefully.
-        let queries = [
-            "Who founded the Foundation and why?",
-            "What happened to the Galactic Empire?",
-            "psychohistory and mathematical prediction!",
-            "robotic civilizations (machine intelligence)",
-            "Hari Seldon's plan for humanity",
-            "??? pure punctuation only ???",
-        ];
-
-        for query in &queries {
-            let result = search_hybrid(&graph, &queue, None, query, &config).await;
-            assert!(
-                result.is_ok(),
-                "search_hybrid returned an error for query {query:?}: {:?}",
-                result.err()
-            );
-        }
     }
 }

@@ -199,7 +199,6 @@ async fn ordinary_backfill_rejects_delayed_authored_and_generated_edits() -> Res
 
 #[tokio::test]
 async fn ordinary_visibility_from_commit_to_fts_to_mock_ann() -> Result<()> {
-    use std::time::Instant;
     let (graph, _tmp) = make_graph();
     let token = CancellationToken::new();
     let queue = make_embed_queue();
@@ -208,7 +207,8 @@ async fn ordinary_visibility_from_commit_to_fts_to_mock_ann() -> Result<()> {
     let hub = ObjectBuilder::location("Westhaven".into()).add_to_graph(&graph)?;
     graph.refresh_search(&token)?;
     assert_eq!(sweep().await.stored, 1);
-    for degree in [0, 128] {
+    // One more affected node than the 32-object inline allowance.
+    for degree in [0, 32] {
         if degree > 0 {
             let nodes = (0..degree)
                 .map(|n| ObjectBuilder::location(format!("Harbor{n}")).build())
@@ -229,19 +229,15 @@ async fn ordinary_visibility_from_commit_to_fts_to_mock_ann() -> Result<()> {
         let old = draft.node.name.clone();
         let term = format!("Summergate{degree}");
         draft.node.name = term.clone();
-        let t = Instant::now();
         let receipt = graph.commit_edit(&draft, &token)?;
-        let commit = t.elapsed();
         assert_eq!(receipt.affected_ids.len(), degree + 1);
         let inline = graph.refresh_search_after_save()?;
-        let returned = t.elapsed();
         assert_eq!(inline.is_some(), degree == 0);
         if inline.is_none() {
             assert!(graph.search_pending()?);
             graph.refresh_search(&token)?;
         }
         let hits = graph.search_chunks_fts(&term, 1000)?;
-        let lexical = t.elapsed();
         assert_eq!(
             hits.iter()
                 .map(|h| h.1)
@@ -254,12 +250,7 @@ async fn ordinary_visibility_from_commit_to_fts_to_mock_ann() -> Result<()> {
         let outcome = sweep().await;
         assert_eq!(outcome.stored, hits.len());
         let vectors = graph.search_chunks_semantic(space, &vec![1.; EMBEDDING_DIMENSIONS], 512)?;
-        let semantic = t.elapsed();
         assert!(hits.iter().all(|hit| vectors.iter().any(|v| v.0 == hit.0)));
-        eprintln!(
-            "degree={degree} commit={commit:?} save_return={returned:?} exact_fts={lexical:?} mock_ann={semantic:?} refreshed_chunks={}",
-            hits.len()
-        );
     }
     Ok(())
 }
@@ -270,32 +261,29 @@ async fn bulk_import_visibility_uses_the_same_offline_pages_and_optional_sweep()
     let token = CancellationToken::new();
     let queue = make_embed_queue();
     let input = tmp.path().join("bulk.jsonl");
-    let rows = (0..1000).map(|n| format!(
+    // Force offline publication across a page boundary.
+    const ROWS: usize = 33;
+    let rows = (0..ROWS).map(|n| format!(
         r#"{{"entitytype":"node","id":"town{n}","nodetype":"location","properties":{{"name":"Harbor{n}"}}}}"#
     )).collect::<Vec<_>>();
     std::fs::write(&input, rows.join("\n"))?;
     let mut import = crate::DataIngestion::new(&graph);
-    let start = std::time::Instant::now();
     import.import_json_data(&input).await?;
-    let committed = start.elapsed();
-    assert_eq!(import.get_stats().objects_created, 1000);
+    assert_eq!(import.get_stats().objects_created, ROWS);
     assert!(graph.refresh_search_after_save()?.is_none());
     assert_eq!(graph.get_stats()?.chunk_count, 0);
-    assert_eq!(graph.refresh_search(&token)?, 1000);
-    let hits = graph.search_chunks_fts("Harbor997", 5)?;
-    let lexical = start.elapsed();
+    assert_eq!(graph.refresh_search(&token)?, ROWS);
+    let hits = graph.search_chunks_fts("Harbor32", 5)?;
     assert_eq!(hits.len(), 1);
     let result = EmbeddingPlan::embed_all()
         .execute(&graph, &queue, None, |_| {})
         .await;
-    assert_eq!(result.stored, 1000);
+    assert_eq!(result.stored, ROWS);
     let vectors = graph.search_chunks_semantic(
         queue.embedding_space().unwrap(),
         &vec![1.; EMBEDDING_DIMENSIONS],
-        1000,
+        ROWS,
     )?;
     assert!(vectors.iter().any(|v| v.0 == hits[0].0));
-    let semantic = start.elapsed();
-    eprintln!("bulk=1000 through_commit={committed:?} exact_fts={lexical:?} mock_ann={semantic:?}");
     Ok(())
 }

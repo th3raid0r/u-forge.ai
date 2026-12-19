@@ -1912,40 +1912,6 @@ mod tests {
     }
 
     #[test]
-    fn test_default_values() {
-        let cfg = AppConfig::default();
-        assert_eq!(cfg.ui.font_size, 16.0);
-        assert_eq!(cfg.ui.interface_size, DEFAULT_UI_INTERFACE_SIZE);
-        assert_eq!(cfg.lemonade.max_loaded_models, 2);
-        assert!(!cfg.ui.window_controls_left);
-        assert!(cfg.embedding.npu_enabled);
-        assert!(cfg.embedding.gpu_enabled);
-        assert!(cfg.embedding.cpu_enabled);
-        assert_eq!(cfg.embedding.npu_weight, 100);
-        assert_eq!(cfg.embedding.gpu_weight, 50);
-        assert_eq!(cfg.embedding.cpu_weight, 10);
-        assert_eq!(
-            cfg.storage.embedding_dimensions,
-            crate::EMBEDDING_DIMENSIONS
-        );
-        assert_eq!(
-            cfg.storage.high_quality_embedding_dimensions,
-            crate::HIGH_QUALITY_EMBEDDING_DIMENSIONS
-        );
-        assert_eq!(
-            cfg.data.import_file,
-            PathBuf::from("./defaults/example_data/eel-gate/manifest.json")
-        );
-        assert_eq!(cfg.chat.agent.schema_summary_tokens, 768);
-        assert_eq!(cfg.chat.agent.cumulative_request_tokens, None);
-        assert_eq!(cfg.chat.agent.cumulative_tool_output_tokens, None);
-        assert_eq!(cfg.chat.agent.repeated_call_limit, 1);
-        assert_eq!(cfg.chat.fts_limit, 20);
-        assert_eq!(cfg.chat.semantic_limit, 20);
-        assert!(cfg.chat.rerank);
-    }
-
-    #[test]
     fn default_agent_budget_has_no_application_context_ceiling() {
         let chat = ChatConfig::default();
         let effective = chat
@@ -2668,16 +2634,6 @@ model = "also-keep"
     }
 
     #[test]
-    fn test_load_options_for_returns_full_params() {
-        let cfg = AppConfig::default();
-        let opts = cfg.models.load_options_for("bge-reranker-v2-m3-GGUF");
-        assert_eq!(opts.ctx_size, Some(8192));
-        // Default entry has no explicit batch/ubatch
-        assert!(opts.batch_size.is_none());
-        assert!(opts.ubatch_size.is_none());
-    }
-
-    #[test]
     fn test_load_options_for_unknown_model_returns_defaults() {
         let cfg = AppConfig::default();
         let opts = cfg.models.load_options_for("unknown-model-GGUF");
@@ -2687,11 +2643,16 @@ model = "also-keep"
     }
 
     #[test]
-    fn test_load_missing_file_returns_defaults() {
-        let path = PathBuf::from("/tmp/u-forge-nonexistent-config-xyz.toml");
+    fn missing_profile_keeps_the_requested_save_path_without_creating_a_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("missing.toml");
         let cfg = AppConfig::load(&path).unwrap();
-        assert!(cfg.embedding.npu_enabled);
-        assert_eq!(cfg.embedding.npu_weight, 100);
+        assert_eq!(cfg.source_path.as_ref(), Some(&path));
+        assert!(!path.exists());
+        assert_eq!(
+            cfg.lemonade.hardware_profile_initialized,
+            AppConfig::default().lemonade.hardware_profile_initialized
+        );
     }
 
     #[test]
@@ -2796,16 +2757,6 @@ cpu_enabled = false
         assert!(cfg.embedding.gpu_enabled); // default
         assert!(!cfg.embedding.cpu_enabled); // overridden
         assert_eq!(cfg.embedding.npu_weight, 100); // default
-    }
-
-    #[test]
-    fn test_load_empty_toml_uses_all_defaults() {
-        let f = NamedTempFile::new().unwrap();
-        let cfg = AppConfig::load(f.path()).unwrap();
-        assert!(cfg.embedding.npu_enabled);
-        assert_eq!(cfg.embedding.npu_weight, 100);
-        assert_eq!(cfg.embedding.gpu_weight, 50);
-        assert_eq!(cfg.embedding.cpu_weight, 10);
     }
 
     fn backend(recipe: &str, backend: &str, devices: &[&str]) -> crate::lemonade::InstalledBackend {

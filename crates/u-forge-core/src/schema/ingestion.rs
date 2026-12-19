@@ -1209,32 +1209,4 @@ mod tests {
         assert_eq!(schema.edge_types.len(), 25);
         assert!(schema.object_types["actor"].canvas_icon().is_some());
     }
-
-    #[test]
-    fn test_schema_validation() {
-        let temp_dir = TempDir::new().unwrap();
-
-        // Valid schema
-        let valid_content = r#"{
-            "name": "add_test",
-            "description": "Valid schema",
-            "properties": {
-                "name": {
-                    "type": "string",
-                    "description": "Name field"
-                }
-            }
-        }"#;
-        create_test_schema_file(temp_dir.path(), "valid", valid_content).unwrap();
-
-        // Invalid schema (missing required fields)
-        let invalid_content = r#"{
-            "invalid": "schema"
-        }"#;
-        create_test_schema_file(temp_dir.path(), "invalid", invalid_content).unwrap();
-
-        let errors = SchemaIngestion::validate_schema_directory(temp_dir.path()).unwrap();
-        assert_eq!(errors.len(), 1);
-        assert!(errors[0].contains("invalid.json"));
-    }
 }

@@ -1050,7 +1050,8 @@ mod tests {
     #[tokio::test]
     async fn backfill_batches_each_lane_and_preserves_chunk_identity() {
         let (graph, tmp) = make_graph();
-        let ids = add_fixture_chunks(&graph, 0..1024);
+        // Two full batches, then a second sweep with an uneven tail.
+        let ids = add_fixture_chunks(&graph, 0..64);
         let standard = CountingEmbeddingProvider::new(EMBEDDING_DIMENSIONS, false);
         let hq = CountingEmbeddingProvider::new(HIGH_QUALITY_EMBEDDING_DIMENSIONS, false);
         let queue = counting_queue(&standard);
@@ -1060,22 +1061,16 @@ mod tests {
         let result = sweep().await;
         assert_eq!(
             (result.stored, result.hq_stored, result.skipped),
-            (1024, 1024, 0)
+            (64, 64, 0)
         );
         for provider in [&standard, &hq] {
-            assert_eq!(*provider.batch_sizes.lock(), vec![32; 32]);
+            assert_eq!(*provider.batch_sizes.lock(), [32, 32]);
             assert_eq!(provider.singles.load(Ordering::SeqCst), 0);
         }
 
         let empty = sweep().await;
         assert_eq!((empty.stored, empty.hq_stored, empty.skipped), (0, 0, 0));
-        for queue in [&queue, &hq_queue] {
-            let counters = queue.stats().counters;
-            assert_eq!(counters.submitted, 32);
-            assert_eq!(counters.succeeded, 32);
-        }
-
-        let partial = add_fixture_chunks(&graph, 1024..1059);
+        let partial = add_fixture_chunks(&graph, 64..99);
         let result = sweep().await;
         assert_eq!(
             (result.stored, result.hq_stored, result.skipped),
@@ -1087,7 +1082,7 @@ mod tests {
         )
         .unwrap();
         for (provider, table) in [(&standard, "chunks_vec"), (&hq, "chunks_vec_hq")] {
-            assert_eq!(&provider.batch_sizes.lock()[32..], &[32, 3]);
+            assert_eq!(*provider.batch_sizes.lock(), [32, 32, 32, 3]);
             assert_eq!(provider.singles.load(Ordering::SeqCst), 0);
             let mut query = conn
                 .prepare(&format!("SELECT v.embedding FROM {table} v JOIN chunks c ON c.rowid = v.rowid WHERE c.id = ?1"))

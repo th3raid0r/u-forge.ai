@@ -1547,70 +1547,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_json_parsing() {
-        let json_data = r#"{"entitytype":"node","id":"00000000-0000-0000-0000-000000000001","nodetype":"location","properties":{"name":"Test Location","description":"A place"}}
-{"entitytype":"edge","from":"Location A","to":"Location B","edgeType":"connects_to"}"#;
-
-        let mut nodes = Vec::new();
-        let mut edges = Vec::new();
-
-        for line in json_data.lines() {
-            if let Ok(entry) = serde_json::from_str::<JsonEntry>(line) {
-                match entry {
-                    JsonEntry::Node { .. } => nodes.push(entry),
-                    JsonEntry::Edge { .. } => edges.push(entry),
-                }
-            }
-        }
-
-        assert_eq!(nodes.len(), 1);
-        assert_eq!(edges.len(), 1);
-    }
-
-    #[tokio::test]
-    async fn test_properties_parsing() {
-        let (_temp_dir, graph) = create_test_graph();
-        let ingestion = DataIngestion::new(&graph);
-
-        let mut props = Map::new();
-        props.insert("name".to_string(), json!("Test"));
-        props.insert("description".to_string(), json!("A test location"));
-        props.insert("tags".to_string(), json!(["tag1", "tag2"]));
-        props.insert("goals".to_string(), json!(["goal1", "goal2"]));
-        props.insert("status".to_string(), json!("Active"));
-
-        let builder = crate::ObjectBuilder::location("Test".to_string());
-        let builder = ingestion.add_properties_to_builder(builder, &props);
-        let object = builder.build();
-
-        let tags = object
-            .get_json_property("tags")
-            .and_then(|v| v.as_array())
-            .unwrap();
-        assert!(tags.iter().any(|v| v.as_str() == Some("tag1")));
-        assert!(tags.iter().any(|v| v.as_str() == Some("tag2")));
-        assert_eq!(
-            object.get_property("description").as_deref(),
-            Some("A test location")
-        );
-        assert_eq!(
-            object.properties.get("status").and_then(|v| v.as_str()),
-            Some("Active")
-        );
-        // Array property stored as JSON
-        assert!(object.properties.get("goals").is_some());
-    }
-
-    #[tokio::test]
-    async fn test_import_roundtrip() {
-        let (_temp_dir, graph) = create_test_graph();
+    async fn import_preserves_typed_properties_and_counts_committed_facts() {
+        let (temp, graph) = create_test_graph();
         let mut ingestion = DataIngestion::new(&graph);
 
         let jsonl = r#"{"entitytype":"node","id":"00000000-0000-0000-0000-000000000001","nodetype":"location","properties":{"name":"Terminus","description":"A frontier world","tags":["planet","foundation"]}}
 {"entitytype":"node","id":"00000000-0000-0000-0000-000000000002","nodetype":"npc","properties":{"name":"Hari Seldon","role":"Mathematician","currentLocation":"Terminus"}}
 {"entitytype":"edge","from":"Hari Seldon","to":"Terminus","edgeType":"located_in"}"#;
 
-        let temp = TempDir::new().unwrap();
         let file = temp.path().join("test.jsonl");
         std::fs::write(&file, jsonl).unwrap();
 
@@ -1623,6 +1567,12 @@ mod tests {
         assert_eq!(stats.relationships_created, 1);
         assert_eq!(stats.parse_errors, 0);
         assert!(stats.diagnostics_path.is_none());
+        let town = &graph.find_by_name("location", "Terminus").unwrap()[0];
+        assert_eq!(town.properties["tags"], json!(["planet", "foundation"]));
+        assert_eq!(town.properties["description"], "A frontier world");
+        // Without a schema, legacy NPCs map to the built-in character type.
+        let npc = &graph.find_by_name("character", "Hari Seldon").unwrap()[0];
+        assert_eq!(npc.properties["role"], "Mathematician");
     }
 
     #[tokio::test]

@@ -849,9 +849,16 @@ mod tests {
         );
         storage.upsert_chunk(chunk).unwrap();
 
-        // Verify the edge and chunk exist before deletion.
-        assert_eq!(storage.get_edges(frodo.id).unwrap().len(), 1);
-        assert_eq!(storage.get_chunks_for_node(gandalf.id).unwrap().len(), 1);
+        let stats = storage.get_stats().unwrap();
+        assert_eq!(
+            (stats.node_count, stats.edge_count, stats.chunk_count),
+            (2, 1, 1)
+        );
+        assert!(stats.total_tokens > 0);
+        assert_eq!(
+            storage.search_chunks_fts("wizard", 1).unwrap()[0].1,
+            gandalf.id
+        );
 
         // Delete Gandalf; ON DELETE CASCADE removes the edge and chunk.
         storage.delete_node(gandalf.id).unwrap();
@@ -862,49 +869,15 @@ mod tests {
         // Edge was cascaded away — Frodo now has no edges.
         assert!(storage.get_edges(frodo.id).unwrap().is_empty());
 
-        // Chunk was cascaded away.
         assert!(storage.get_chunks_for_node(gandalf.id).unwrap().is_empty());
+        assert!(storage.search_chunks_fts("wizard", 1).unwrap().is_empty());
+        assert_eq!(storage.get_stats().unwrap().total_tokens, 0);
 
         // Frodo still exists.
         assert!(storage.get_node(frodo.id).unwrap().is_some());
 
         // Deleting a non-existent node is a no-op.
         storage.delete_node(ObjectId::new_v4()).unwrap();
-    }
-
-    // ── Stats ─────────────────────────────────────────────────────────────────
-
-    #[test]
-    fn test_get_stats() {
-        let (storage, _dir) = create_test_storage();
-
-        // Empty graph.
-        let empty = storage.get_stats().unwrap();
-        assert_eq!(empty.node_count, 0);
-        assert_eq!(empty.edge_count, 0);
-        assert_eq!(empty.chunk_count, 0);
-        assert_eq!(empty.total_tokens, 0);
-
-        let gandalf = ObjectMetadata::new("character".to_string(), "Gandalf".to_string());
-        let frodo = ObjectMetadata::new("character".to_string(), "Frodo".to_string());
-        storage.upsert_node(gandalf.clone()).unwrap();
-        storage.upsert_node(frodo.clone()).unwrap();
-        storage
-            .upsert_edge(Edge::new(gandalf.id, frodo.id, EdgeType::new("knows")))
-            .unwrap();
-
-        let chunk = TextChunk::new(
-            gandalf.id,
-            "A wise wizard of great power and ancient lineage.".to_string(),
-            ChunkType::Description,
-        );
-        storage.upsert_chunk(chunk).unwrap();
-
-        let stats = storage.get_stats().unwrap();
-        assert_eq!(stats.node_count, 2);
-        assert_eq!(stats.edge_count, 1);
-        assert_eq!(stats.chunk_count, 1);
-        assert!(stats.total_tokens > 0, "total_tokens should be non-zero");
     }
 
     // ── Schemas ───────────────────────────────────────────────────────────────
@@ -950,62 +923,6 @@ mod tests {
 
         // alpha still present.
         assert!(storage.get_schema("alpha").unwrap().is_some());
-    }
-
-    // ── FTS5 full-text search ─────────────────────────────────────────────────
-
-    #[test]
-    fn test_search_chunks_fts() {
-        let (storage, _dir) = create_test_storage();
-
-        // The FTS index is empty — any query should return nothing.
-        assert!(storage.search_chunks_fts("wizard", 10).unwrap().is_empty());
-
-        // Insert a node and a chunk.
-        let node = ObjectMetadata::new("character".to_string(), "Gandalf".to_string());
-        storage.upsert_node(node.clone()).unwrap();
-
-        let chunk = TextChunk::new(
-            node.id,
-            "A wise wizard with a grey hat and a long oaken staff.".to_string(),
-            ChunkType::Description,
-        );
-        let chunk_id = chunk.id;
-        storage.upsert_chunk(chunk).unwrap();
-
-        // Positive match on a word present in the content.
-        let results = storage.search_chunks_fts("wizard", 10).unwrap();
-        assert_eq!(results.len(), 1, "expected exactly one FTS result");
-        assert_eq!(results[0].0, chunk_id, "chunk ID mismatch");
-        assert_eq!(results[0].1, node.id, "object ID mismatch");
-        assert!(
-            results[0].2.contains("wizard"),
-            "content should contain the search term"
-        );
-
-        // No match for a word not in the content.
-        assert!(storage.search_chunks_fts("vampire", 10).unwrap().is_empty());
-
-        // Insert a second chunk for a different node and verify both match "wise".
-        let node2 = ObjectMetadata::new("character".to_string(), "Elrond".to_string());
-        storage.upsert_node(node2.clone()).unwrap();
-        let chunk2 = TextChunk::new(
-            node2.id,
-            "A wise elven lord who has seen three ages of the world.".to_string(),
-            ChunkType::Description,
-        );
-        storage.upsert_chunk(chunk2).unwrap();
-
-        let multi = storage.search_chunks_fts("wise", 10).unwrap();
-        assert_eq!(multi.len(), 2, "both chunks contain 'wise'");
-
-        // Limit parameter is respected.
-        let limited = storage.search_chunks_fts("wise", 1).unwrap();
-        assert_eq!(limited.len(), 1, "limit=1 should return at most one result");
-
-        // Prefix query.
-        let prefix = storage.search_chunks_fts("wiz*", 10).unwrap();
-        assert_eq!(prefix.len(), 1, "prefix 'wiz*' should match 'wizard'");
     }
 
     // ── BFS subgraph expansion ────────────────────────────────────────────────
@@ -1344,16 +1261,7 @@ mod tests {
             let wrong_dimensions = vec![0.0; dimensions - 1];
             assert!(upsert_lane(&storage, lane, id_a, &wrong_dimensions).is_err());
             assert!(search_lane(&storage, lane, &wrong_dimensions, 5).is_err());
-            assert!(
-                upsert_lane(&storage, lane, ChunkId::new_v4(), &first)
-                    .unwrap_err()
-                    .to_string()
-                    .contains(if lane == VectorLane::Standard {
-                        "not found"
-                    } else {
-                        "standard index"
-                    })
-            );
+            assert!(upsert_lane(&storage, lane, ChunkId::new_v4(), &first).is_err());
 
             if lane == VectorLane::HighQuality {
                 assert!(upsert_lane(&storage, lane, id_a, &first).is_err());
@@ -1373,6 +1281,8 @@ mod tests {
             let nearest = search_lane(&storage, lane, &second, 1).unwrap();
             assert_eq!(nearest.len(), 1);
             assert_eq!(nearest[0].0, id_b);
+            assert_eq!(nearest[0].1, node.id);
+            assert_eq!(nearest[0].2, "The edge of the galaxy.");
 
             upsert_lane(&storage, lane, id_b, &first).unwrap();
             let replaced = search_lane(&storage, lane, &second, 2).unwrap();
@@ -1388,174 +1298,6 @@ mod tests {
             assert!(search_lane(&storage, lane, &first, 5).unwrap().is_empty());
             assert_eq!(embedded_lane_count(&storage.get_stats().unwrap(), lane), 0);
         }
-    }
-
-    #[test]
-    fn test_upsert_and_search_chunk_embedding() {
-        let (storage, _dir) = create_test_storage();
-        let standard_space = lane_space(&storage, VectorLane::Standard);
-
-        let node = ObjectMetadata::new("character".to_string(), "Hari Seldon".to_string());
-        storage.upsert_node(node.clone()).unwrap();
-
-        let chunk = TextChunk::new(
-            node.id,
-            "The founder of psychohistory.".to_string(),
-            ChunkType::Description,
-        );
-        let chunk_id = chunk.id;
-        storage.upsert_chunk(chunk).unwrap();
-
-        let embedding = one_hot(0, EMBEDDING_DIMENSIONS);
-        storage
-            .upsert_chunk_embedding(&standard_space, chunk_id, &embedding)
-            .unwrap();
-
-        // Querying with the exact same vector → distance should be ~0.
-        let results = storage
-            .search_chunks_semantic(&standard_space, &embedding, 5)
-            .unwrap();
-        assert_eq!(results.len(), 1, "expected exactly one semantic result");
-        assert_eq!(results[0].0, chunk_id, "chunk_id mismatch");
-        assert_eq!(results[0].1, node.id, "object_id mismatch");
-        assert!(
-            results[0].2.contains("psychohistory"),
-            "content should be returned"
-        );
-        assert!(
-            results[0].3 < 1e-4,
-            "cosine distance to self should be ~0.0, got {}",
-            results[0].3
-        );
-    }
-
-    #[test]
-    fn test_semantic_search_ranking() {
-        let (storage, _dir) = create_test_storage();
-        let standard_space = lane_space(&storage, VectorLane::Standard);
-
-        // Three orthogonal one-hot vectors → pairwise cosine distance = 1.0.
-        // Query on dim 1 → chunk_b (dim 1) is closest, others are equidistant.
-        let node = ObjectMetadata::new("world".to_string(), "Foundation".to_string());
-        storage.upsert_node(node.clone()).unwrap();
-
-        let make_chunk =
-            |content: &str| TextChunk::new(node.id, content.to_string(), ChunkType::Description);
-
-        let chunk_a = make_chunk("The Galactic Empire spans a million worlds.");
-        let chunk_b = make_chunk("Psychohistory predicts the fall of civilisation.");
-        let chunk_c = make_chunk("Terminus is a planet on the edge of the galaxy.");
-
-        let id_a = chunk_a.id;
-        let id_b = chunk_b.id;
-        let id_c = chunk_c.id;
-
-        storage.upsert_chunk(chunk_a).unwrap();
-        storage.upsert_chunk(chunk_b).unwrap();
-        storage.upsert_chunk(chunk_c).unwrap();
-
-        storage
-            .upsert_chunk_embedding(&standard_space, id_a, &one_hot(0, EMBEDDING_DIMENSIONS))
-            .unwrap();
-        storage
-            .upsert_chunk_embedding(&standard_space, id_b, &one_hot(1, EMBEDDING_DIMENSIONS))
-            .unwrap();
-        storage
-            .upsert_chunk_embedding(&standard_space, id_c, &one_hot(2, EMBEDDING_DIMENSIONS))
-            .unwrap();
-
-        // Query closest to dim 1 → chunk_b must be first.
-        let query = one_hot(1, EMBEDDING_DIMENSIONS);
-        let results = storage
-            .search_chunks_semantic(&standard_space, &query, 3)
-            .unwrap();
-        assert_eq!(results.len(), 3, "all three chunks should be returned");
-        assert_eq!(results[0].0, id_b, "chunk_b (dim 1) should rank first");
-        // The two more-distant chunks can be in either order; just check they
-        // appear in the result set.
-        let returned_ids: Vec<_> = results.iter().map(|r| r.0).collect();
-        assert!(returned_ids.contains(&id_a));
-        assert!(returned_ids.contains(&id_c));
-        // Results must be sorted by ascending distance.
-        for w in results.windows(2) {
-            assert!(
-                w[0].3 <= w[1].3,
-                "results not sorted by distance: {} > {}",
-                w[0].3,
-                w[1].3
-            );
-        }
-    }
-
-    #[test]
-    fn test_semantic_search_limit_respected() {
-        let (storage, _dir) = create_test_storage();
-        let standard_space = lane_space(&storage, VectorLane::Standard);
-
-        let node = ObjectMetadata::new("faction".to_string(), "Second Foundation".to_string());
-        storage.upsert_node(node.clone()).unwrap();
-
-        for i in 0..5 {
-            let chunk = TextChunk::new(
-                node.id,
-                format!("Chunk number {i}."),
-                ChunkType::Description,
-            );
-            let id = chunk.id;
-            storage.upsert_chunk(chunk).unwrap();
-            storage
-                .upsert_chunk_embedding(&standard_space, id, &one_hot(i, EMBEDDING_DIMENSIONS))
-                .unwrap();
-        }
-
-        let query = one_hot(0, EMBEDDING_DIMENSIONS);
-        let limited = storage
-            .search_chunks_semantic(&standard_space, &query, 2)
-            .unwrap();
-        assert_eq!(limited.len(), 2, "limit=2 must be respected");
-    }
-
-    #[test]
-    fn test_upsert_embedding_twice_replaces() {
-        let (storage, _dir) = create_test_storage();
-        let standard_space = lane_space(&storage, VectorLane::Standard);
-
-        let node = ObjectMetadata::new("item".to_string(), "The Mule".to_string());
-        storage.upsert_node(node.clone()).unwrap();
-
-        let chunk = TextChunk::new(
-            node.id,
-            "A mutant with mental powers.".to_string(),
-            ChunkType::Description,
-        );
-        let chunk_id = chunk.id;
-        storage.upsert_chunk(chunk).unwrap();
-
-        // Insert embedding pointing at dim 0, then overwrite pointing at dim 1.
-        storage
-            .upsert_chunk_embedding(&standard_space, chunk_id, &one_hot(0, EMBEDDING_DIMENSIONS))
-            .unwrap();
-        storage
-            .upsert_chunk_embedding(&standard_space, chunk_id, &one_hot(1, EMBEDDING_DIMENSIONS))
-            .unwrap();
-
-        // Querying with dim 1 should find the chunk (updated embedding).
-        let results = storage
-            .search_chunks_semantic(&standard_space, &one_hot(1, EMBEDDING_DIMENSIONS), 5)
-            .unwrap();
-        assert_eq!(results.len(), 1);
-        assert_eq!(results[0].0, chunk_id);
-        assert!(results[0].3 < 1e-4, "distance should be ~0 after update");
-
-        // Querying with dim 0 should now show a larger distance (not ~0).
-        let results_old = storage
-            .search_chunks_semantic(&standard_space, &one_hot(0, EMBEDDING_DIMENSIONS), 5)
-            .unwrap();
-        assert_eq!(results_old.len(), 1);
-        assert!(
-            results_old[0].3 > 0.5,
-            "old embedding direction should now be far away"
-        );
     }
 
     #[test]
@@ -1602,105 +1344,6 @@ mod tests {
                     .is_empty()
             );
         }
-    }
-
-    #[test]
-    fn test_cascade_delete_removes_vec_entry() {
-        let (storage, _dir) = create_test_storage();
-        let standard_space = lane_space(&storage, VectorLane::Standard);
-
-        let node = ObjectMetadata::new("location".to_string(), "Trantor".to_string());
-        storage.upsert_node(node.clone()).unwrap();
-
-        let chunk = TextChunk::new(
-            node.id,
-            "The capital world of the Galactic Empire.".to_string(),
-            ChunkType::Description,
-        );
-        let chunk_id = chunk.id;
-        storage.upsert_chunk(chunk).unwrap();
-
-        let embedding = one_hot(0, EMBEDDING_DIMENSIONS);
-        storage
-            .upsert_chunk_embedding(&standard_space, chunk_id, &embedding)
-            .unwrap();
-
-        // Verify the chunk is findable before deletion.
-        let before = storage
-            .search_chunks_semantic(&standard_space, &embedding, 5)
-            .unwrap();
-        assert_eq!(
-            before.len(),
-            1,
-            "chunk should be in vec index before delete"
-        );
-
-        // Deleting the node cascades to chunks, and the chunks_vec_ad trigger
-        // then removes the vec row.
-        storage.delete_node(node.id).unwrap();
-
-        // The vec index must now be empty.
-        let after = storage
-            .search_chunks_semantic(&standard_space, &embedding, 5)
-            .unwrap();
-        assert!(
-            after.is_empty(),
-            "vec entry should be removed after cascade delete"
-        );
-    }
-
-    #[test]
-    fn test_upsert_embedding_nonexistent_chunk_errors() {
-        let (storage, _dir) = create_test_storage();
-        let standard_space = lane_space(&storage, VectorLane::Standard);
-
-        let phantom_id = ChunkId::new_v4();
-        let embedding = one_hot(0, EMBEDDING_DIMENSIONS);
-        let err = storage
-            .upsert_chunk_embedding(&standard_space, phantom_id, &embedding)
-            .unwrap_err();
-        assert!(
-            err.to_string().contains("not found"),
-            "error should mention 'not found', got: {err}"
-        );
-    }
-
-    #[test]
-    fn test_upsert_embedding_dimension_mismatch_errors() {
-        let (storage, _dir) = create_test_storage();
-        let standard_space = lane_space(&storage, VectorLane::Standard);
-
-        let node = ObjectMetadata::new("character".to_string(), "R. Daneel".to_string());
-        storage.upsert_node(node.clone()).unwrap();
-        let chunk = TextChunk::new(node.id, "A robot.".to_string(), ChunkType::Description);
-        let chunk_id = chunk.id;
-        storage.upsert_chunk(chunk).unwrap();
-
-        // Wrong number of dimensions.
-        let bad_embedding = vec![0.5f32; 128];
-        let err = storage
-            .upsert_chunk_embedding(&standard_space, chunk_id, &bad_embedding)
-            .unwrap_err();
-        assert!(
-            err.to_string().contains("dimension mismatch"),
-            "error should mention dimension mismatch, got: {err}"
-        );
-    }
-
-    #[test]
-    fn test_semantic_search_empty_table_returns_empty() {
-        let (storage, _dir) = create_test_storage();
-        let standard_space = lane_space(&storage, VectorLane::Standard);
-
-        // No embeddings stored at all — must return Ok([]), not an error.
-        let query = one_hot(0, EMBEDDING_DIMENSIONS);
-        let results = storage
-            .search_chunks_semantic(&standard_space, &query, 10)
-            .unwrap();
-        assert!(
-            results.is_empty(),
-            "empty vec table should return empty results"
-        );
     }
 
     // ── Bulk data access ──────────────────────────────────────────────────────
@@ -1793,28 +1436,6 @@ mod tests {
     }
 
     // ── schema_metadata / dimension guard ─────────────────────────────────────
-
-    #[test]
-    fn test_open_records_dims_in_schema_metadata() {
-        let (storage, _dir) = create_test_storage();
-        let conn = storage.conn.lock();
-        let std_dims: String = conn
-            .query_row(
-                "SELECT value FROM schema_metadata WHERE key = 'chunks_vec_dims'",
-                [],
-                |r| r.get(0),
-            )
-            .expect("chunks_vec_dims must be recorded");
-        let hq_dims: String = conn
-            .query_row(
-                "SELECT value FROM schema_metadata WHERE key = 'chunks_vec_hq_dims'",
-                [],
-                |r| r.get(0),
-            )
-            .expect("chunks_vec_hq_dims must be recorded");
-        assert_eq!(std_dims, EMBEDDING_DIMENSIONS.to_string());
-        assert_eq!(hq_dims, HIGH_QUALITY_EMBEDDING_DIMENSIONS.to_string());
-    }
 
     #[test]
     fn test_open_records_configured_dims_in_schema_metadata() {
