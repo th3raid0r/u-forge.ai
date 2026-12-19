@@ -30,8 +30,13 @@ fn put(g: &KnowledgeGraph, edge: Edge) {
     g.commit_edit(&edit, &CancellationToken::new()).unwrap();
 }
 
-fn choose(cx: &mut VisualTestContext, name: &str, id: ObjectId) {
-    click_control(cx, &format!("Choose {name} [{id}]"));
+fn pick(cx: &mut VisualTestContext, label: &str, query: &str) {
+    click_control(cx, label);
+    cx.simulate_input(query);
+    cx.run_until_parked();
+    assert_eq!(candidates(cx).len(), 1, "{label}: {query}");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
 }
 
 fn relationships(cx: &mut VisualTestContext) {
@@ -399,8 +404,7 @@ fn incoming_disclosure_and_item_navigation_share_one_draft(cx: &mut TestAppConte
     let (panel, cx) = open_panel(g.clone(), ivo, cx);
     relationships(cx);
     click_control(cx, "Incoming was told by · actor · there: secrets");
-    type_field(cx, "relationship-search", &mara.to_string());
-    choose(cx, "Mara", mara);
+    pick(cx, "Choose owner", &mara.to_string());
     cx.update(|w, _| {
         assert!(
             !snapshots(w)
@@ -665,8 +669,7 @@ fn single_target_self_link_keyboard_conflict_retains_input(cx: &mut TestAppConte
         keystroke: gpui::Keystroke::parse("enter").unwrap(),
     });
     cx.run_until_parked();
-    type_field(cx, "relationship-search", &a.to_string());
-    choose(cx, "Scene", a);
+    pick(cx, "Choose owner", &a.to_string());
     click_control(cx, "Stage");
     click_control(cx, "Confirm replacement");
     save(&panel, cx);
@@ -755,13 +758,11 @@ fn two_pickers_use_saved_peer_facts_and_enum_and_follow_keys_through_remote_reor
         cx,
         "Incoming compares · actor · here: objectives · there: rumors",
     );
-    type_field(cx, "relationship-search", &empty.to_string());
-    choose(cx, "Empty", empty);
+    pick(cx, "Choose owner", &empty.to_string());
     assert!(contains(cx, "No active rumors item"));
     click_control(cx, "Stage");
     assert!(g.get_relationships(target).unwrap().is_empty());
-    type_field(cx, "relationship-search", &source.to_string());
-    choose(cx, "Witness", source);
+    pick(cx, "Choose owner", &source.to_string());
     click_control(cx, "From rumors same");
     click_control(cx, "To objectives same");
     assert!(contains(cx, "Saved report"));

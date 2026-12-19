@@ -240,11 +240,70 @@ impl NodeEditorPanel {
         rows.into_any_element()
     }
 
-    pub(in crate::node_editor) fn relationship_panel(
-        &self,
+    fn owner_picker(
+        &mut self,
         index: usize,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let tab = &mut self.tabs[index];
+        let form = tab.relationship.as_mut().unwrap();
+        let kind = &form.route.peer_type;
+        let mut owners = self
+            .snapshot
+            .read()
+            .nodes
+            .iter()
+            .filter(|n| {
+                &n.object_type == kind
+                    && n.id != tab.node_id
+                    && form.eligible.as_ref().is_none_or(|ids| ids.contains(&n.id))
+            })
+            .map(|n| (n.id, n.name.clone()))
+            .collect::<Vec<_>>();
+        if kind == &tab.object_type {
+            owners.push((tab.node_id, tab.name.clone()));
+        }
+        owners.sort_by_cached_key(|(id, name)| (name.to_lowercase(), id.to_string()));
+        let choices = owners
+            .into_iter()
+            .map(|(id, name)| Choice {
+                value: id,
+                title: format!("{name} · {kind}"),
+                search: id.to_string(),
+            })
+            .collect();
+        Picker::render(
+            &mut form.owners,
+            "Choose owner",
+            choices,
+            form.peer.as_ref().map(|p| &p.id),
+            window,
+            cx,
+            |panel, id, _, _, _| {
+                let tab = &mut panel.tabs[panel.active_tab.unwrap()];
+                let f = tab.relationship.as_mut().unwrap();
+                if f.peer.as_ref().map(|p| p.id) != Some(id) {
+                    f.remote = None;
+                }
+                f.peer = if id == tab.node_id {
+                    Some(tab.baseline.node.clone())
+                } else {
+                    panel.graph.get_object(id).ok().flatten()
+                };
+                f.error = f.peer.is_none().then(|| "Owner no longer available".into());
+                f.review = None;
+            },
+        )
+    }
+
+    pub(in crate::node_editor) fn relationship_panel(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let owners = self.owner_picker(index, window, cx);
         let tab = &self.tabs[index];
         let form = tab.relationship.as_ref().unwrap();
         let route = &form.route;
@@ -322,82 +381,16 @@ impl NodeEditorPanel {
                         form.route = alternative.clone();
                         form.review = None;
                         form.error = None;
-                        form.search
-                            .update(cx, |input, cx| input.set_content("", cx));
                         cx.notify();
                     })),
             );
         }
-        let query = form.search.read(cx).value(cx).to_lowercase();
-        let mut owners = snapshot
-            .nodes
-            .iter()
-            .filter(|n| {
-                n.object_type == route.peer_type
-                    && n.id != tab.node_id
-                    && form.eligible.as_ref().is_none_or(|ids| ids.contains(&n.id))
-            })
-            .map(|n| (n.id, n.name.clone()))
-            .collect::<Vec<_>>();
-        if route.peer_type == tab.object_type {
-            owners.push((tab.node_id, tab.name.clone()));
-        }
-        owners.retain(|(id, name)| {
-            name.to_lowercase().contains(&query) || id.to_string().contains(&query)
-        });
-        owners.sort_by_cached_key(|(id, name)| (name.to_lowercase(), id.to_string()));
         body = body
             .child(line(format!(
                 "Choose {} · other tabs use saved values only",
                 route.peer_type
             )))
-            .child(
-                div()
-                    .debug_selector(|| "relationship-search".to_string())
-                    .child(form.search.clone()),
-            );
-        let mut list = div()
-            .id("relationship-owners")
-            .flex()
-            .flex_col()
-            .min_w_0()
-            .max_h(px(172.))
-            .overflow_y_scroll();
-        if owners.is_empty() {
-            list = list.child(line("No compatible owner matches this search."));
-        }
-        if owners.len() > 40 {
-            list = list.child(line(
-                "Showing 40 owners. Search by name or ID to narrow the list.",
-            ));
-        }
-        for (id, name) in owners.into_iter().take(40) {
-            let label = format!("{name} [{id}]");
-            list = list.child(
-                div().flex_none().child(line(&label)).child(
-                    Button::new(format!("pick-{id}"))
-                        .xsmall()
-                        .label("Choose")
-                        .accessibility_label(format!("Choose {label}"))
-                        .on_click(cx.listener(move |panel, _, _, cx| {
-                            let tab = &mut panel.tabs[index];
-                            let f = tab.relationship.as_mut().unwrap();
-                            if f.peer.as_ref().map(|p| p.id) != Some(id) {
-                                f.remote = None;
-                            }
-                            f.peer = if id == tab.node_id {
-                                Some(tab.baseline.node.clone())
-                            } else {
-                                panel.graph.get_object(id).ok().flatten()
-                            };
-                            f.error = f.peer.is_none().then(|| "Owner no longer available".into());
-                            f.review = None;
-                            cx.notify();
-                        })),
-                ),
-            );
-        }
-        body = body.child(list);
+            .child(owners);
         let mut previews = Vec::new();
         for local in [!route.incoming, route.incoming] {
             let (collection, chosen) = if local {

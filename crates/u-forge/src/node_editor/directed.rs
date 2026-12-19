@@ -6,7 +6,9 @@ use gpui::{
     component::{Sizable, button::Button},
 };
 use u_forge_core::{EdgeAnchor, EdgeKey, EdgeType, schema::Outgoing};
+mod picker;
 mod view;
+use picker::{Choice, Picker};
 
 pub(super) fn exact(edit: &GraphEdit, label: &str) -> bool {
     edit.ontology()
@@ -164,8 +166,7 @@ pub(super) struct Form {
     local: Option<Box<EdgeAnchor>>,
     remote: Option<Box<EdgeAnchor>>,
     fields: Vec<Field>,
-    search: Entity<TextFieldView>,
-    _search: Subscription,
+    owners: Option<Picker<ObjectId>>,
     origin: String,
     error: Option<String>,
     review: Option<Edge>,
@@ -235,8 +236,6 @@ impl Form {
             });
         }
         fields.sort_by_key(|f| (!f.required, f.name.clone()));
-        let search = cx.new(|cx| TextFieldView::new(false, "Search by name or ID", cx));
-        let sub = cx.subscribe(&search, |_, _, _: &TextChanged, cx| cx.notify());
         let (local, remote) = original
             .as_ref()
             .map(|e| {
@@ -254,8 +253,7 @@ impl Form {
             local,
             remote,
             fields,
-            search,
-            _search: sub,
+            owners: None,
             origin,
             error,
             review: None,

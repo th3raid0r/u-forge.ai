@@ -319,7 +319,7 @@ impl Render for NodeEditorPanel {
             (outer, detail_tab_height)
         };
         if tab.relationship.is_some() {
-            return outer.child(self.relationship_panel(active_idx, cx));
+            return outer.child(self.relationship_panel(active_idx, window, cx));
         }
         let outer = outer.when_some(tab.relationship_notice.as_ref(), |outer, notice| {
             outer.child(
