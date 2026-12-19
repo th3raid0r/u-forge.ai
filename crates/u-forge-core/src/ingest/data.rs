@@ -541,37 +541,12 @@ impl<'a> DataIngestion<'a> {
             .iter()
             .map(|pending| pending.metadata.clone())
             .collect::<Vec<_>>();
-        if self.graph.import_objects(metadata).is_ok() {
-            for pending in pending {
-                let candidate = ResolutionCandidate {
-                    id: pending.metadata.id,
-                    object_type: pending.node_type.clone(),
-                    name: pending.name,
-                };
-                push_candidate(name_to_candidates, candidate.clone());
-                push_source_candidate(source_id_to_candidates, &pending.source_id, candidate);
-                id_to_type.insert(pending.metadata.id, pending.node_type);
-                self.stats.objects_created += 1;
-            }
-            return Ok(());
-        }
-
+        let batch_committed = self.graph.import_objects(metadata).is_ok();
         for pending in pending {
-            cancellation.check_cancelled()?;
-            match self.graph.import_objects(vec![pending.metadata.clone()]) {
-                Ok(()) => {
-                    let id = pending.metadata.id;
-                    let candidate = ResolutionCandidate {
-                        id,
-                        object_type: pending.node_type.clone(),
-                        name: pending.name,
-                    };
-                    push_candidate(name_to_candidates, candidate.clone());
-                    push_source_candidate(source_id_to_candidates, &pending.source_id, candidate);
-                    id_to_type.insert(id, pending.node_type);
-                    self.stats.objects_created += 1;
-                }
-                Err(e) => {
+            // Only retries start new writes. Account for an atomic batch in full.
+            if !batch_committed {
+                cancellation.check_cancelled()?;
+                if let Err(e) = self.graph.import_objects(vec![pending.metadata.clone()]) {
                     let error = e.to_string();
                     self.record_object_validation_drop(
                         format!("object:{}:storage", pending.node_type),
@@ -588,8 +563,20 @@ impl<'a> DataIngestion<'a> {
                         properties = %pending.properties_json,
                         "Skipping object that failed storage import"
                     );
+                    continue;
                 }
             }
+
+            let id = pending.metadata.id;
+            let candidate = ResolutionCandidate {
+                id,
+                object_type: pending.node_type.clone(),
+                name: pending.name,
+            };
+            push_candidate(name_to_candidates, candidate.clone());
+            push_source_candidate(source_id_to_candidates, &pending.source_id, candidate);
+            id_to_type.insert(id, pending.node_type);
+            self.stats.objects_created += 1;
         }
         Ok(())
     }
