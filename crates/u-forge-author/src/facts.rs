@@ -1,4 +1,4 @@
-use crate::{Page, Workspace, page};
+use crate::{Page, Workspace};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use u_forge_core::{
@@ -95,25 +95,7 @@ pub struct Find {
     pub offset: usize,
 }
 
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Match {
-    Missing,
-    Unique,
-    Ambiguous,
-}
-
-#[derive(Debug, Serialize)]
-pub struct Lookup {
-    pub outcome: Match,
-    pub candidates: Page<CandidateId>,
-}
-
-#[derive(Debug, Serialize)]
-pub struct CandidateId {
-    pub id: ObjectId,
-    pub object_type: String,
-}
+pub use u_forge_core::graph::read::{CandidateId, Lookup, Match};
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -222,34 +204,14 @@ impl Workspace {
     }
 
     pub fn find(&self, request: Find) -> Result<Lookup, Issue> {
-        let mut nodes = self.graph.find_by_name_only(&request.name)?;
-        nodes.sort_by_key(|node| node.id.0);
-        let outcome = match nodes.len() {
-            0 => Match::Missing,
-            1 => Match::Unique,
-            _ => Match::Ambiguous,
-        };
-        let candidates = page(
-            nodes.into_iter().map(|node| CandidateId {
-                id: node.id,
-                object_type: node.object_type,
-            }),
-            request.offset,
-        );
-        Ok(Lookup {
-            outcome,
-            candidates,
-        })
-    }
-
-    fn read_node(&self, id: ObjectId) -> Result<ObjectMetadata, Issue> {
-        self.graph
-            .get_object(id)?
-            .ok_or_else(|| Issue::new("missing_node", format!("No node {id}")))
+        Ok(self.graph.find_exact(&request.name, request.offset)?)
     }
 
     pub fn node(&self, request: Node) -> Result<VersionedFact<ObjectMetadata>, Issue> {
-        let fact = self.read_node(request.id)?;
+        let fact = self
+            .graph
+            .get_object(request.id)?
+            .ok_or_else(|| missing_node(request.id))?;
         Ok(VersionedFact {
             fact_version: hex::encode(fact.revision_digest()?),
             fact,
@@ -257,25 +219,10 @@ impl Workspace {
     }
 
     pub fn edges(&self, request: Edges) -> Result<Page<VersionedFact<Edge>>, Issue> {
-        self.read_node(request.id)?;
-        let mut edges = self.graph.get_relationships(request.id)?;
-        edges.sort_by(|a, b| {
-            (
-                a.from.0,
-                a.to.0,
-                &a.edge_type.0,
-                &a.from_anchor,
-                &a.to_anchor,
-            )
-                .cmp(&(
-                    b.from.0,
-                    b.to.0,
-                    &b.edge_type.0,
-                    &b.from_anchor,
-                    &b.to_anchor,
-                ))
-        });
-        let Page { items, next_offset } = page(edges.into_iter(), request.offset);
+        let Page { items, next_offset } = self
+            .graph
+            .incident_edges(request.id, request.offset)?
+            .ok_or_else(|| missing_node(request.id))?;
         let items = items
             .into_iter()
             .map(|fact| {
@@ -366,6 +313,10 @@ pub struct Connected {
     pub request_id: Option<uuid::Uuid>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub replayed: Option<bool>,
+}
+
+fn missing_node(id: ObjectId) -> Issue {
+    Issue::new("missing_node", format!("No node {id}"))
 }
 
 fn duplicate_edge(key: EdgeKey) -> Issue {

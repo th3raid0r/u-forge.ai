@@ -5,7 +5,7 @@ use tempfile::TempDir;
 use u_forge_core::{
     Edge, EdgeAnchor, EdgeEdit, EdgeKey, EdgeType, EditError, GraphChange, GraphMutation,
     KnowledgeGraph, ObjectId, ObjectMetadata, SchemaDefinition, SchemaIngestion,
-    ingest::export_json_data, queue::CancellationToken,
+    graph::read::Match, ingest::export_json_data, queue::CancellationToken,
 };
 
 fn definition() -> Result<SchemaDefinition> {
@@ -67,6 +67,89 @@ fn world() -> Result<(TempDir, KnowledgeGraph, ObjectId, ObjectId, ObjectId)> {
         "The second seal".into(),
     ))?;
     Ok((dir, graph, siv, gate, seal))
+}
+
+#[test]
+fn follow_a_completed_objective_to_its_target() -> Result<()> {
+    let (_dir, graph, siv, gate, seal) = world()?;
+    let toll = objective("toll-exemption");
+    let winter = objective("winter-supply");
+    for link in [
+        edge(seal, "completes", siv).with_to_anchor(winter.clone()),
+        edge(seal, "completes", siv).with_to_anchor(toll.clone()),
+        edge(siv, "targets", gate).with_from_anchor(toll.clone()),
+    ] {
+        graph.apply_mutation(GraphMutation::UpsertEdge(link))?;
+    }
+
+    let start = graph.find_exact("The second seal", 0)?;
+    assert_eq!(start.outcome, Match::Unique);
+    let event = start.candidates.items[0].id;
+    let first = graph.incident_edges(event, 0)?.unwrap();
+    assert_eq!(first.items.len(), 2);
+    assert_eq!(first.items[0].to_anchor.as_deref(), Some(&toll));
+    assert_eq!(first.items[1].to_anchor.as_deref(), Some(&winter));
+    let completed = &first.items[0];
+    let second = graph.incident_edges(completed.to, 0)?.unwrap();
+    assert_eq!(second.items.len(), 3);
+    assert!(second.items.contains(completed));
+    let target = second
+        .items
+        .iter()
+        .find(|link| {
+            link.from == completed.to
+                && link.edge_type.as_str() == "targets"
+                && link.from_anchor == completed.to_anchor
+        })
+        .unwrap();
+    assert_eq!(graph.get_object(target.to)?.unwrap().name, "Eel Gate");
+    Ok(())
+}
+
+#[test]
+fn exact_outcomes_and_incident_pages_are_stable_across_offsets() -> Result<()> {
+    let (_dir, graph, siv, gate, _) = world()?;
+    let absent = ObjectId::new_v4();
+    assert!(graph.get_object(absent)?.is_none());
+    assert!(graph.incident_edges(absent, 0)?.is_none());
+    assert!(graph.incident_edges(siv, 0)?.unwrap().items.is_empty());
+    assert_eq!(graph.find_exact("siv", 0)?.outcome, Match::Missing);
+    assert_eq!(graph.find_exact("Siv", 1)?.outcome, Match::Unique);
+
+    let mut ids = vec![siv];
+    for _ in 0..32 {
+        ids.push(graph.add_object(actor("Siv"))?);
+    }
+    for &id in &ids {
+        let link = edge(id, "targets", gate).with_from_anchor(objective("winter-supply"));
+        graph.apply_mutation(GraphMutation::UpsertEdge(link))?;
+    }
+    ids.sort_by_key(|id| id.0);
+    for (offset, expected, next) in [
+        (0, &ids[..32], Some(32)),
+        (32, &ids[32..], None),
+        (33, &ids[33..], None),
+    ] {
+        let lookup = graph.find_exact("Siv", offset)?;
+        assert_eq!(lookup.outcome, Match::Ambiguous);
+        assert_eq!(lookup.candidates.next_offset, next);
+        assert_eq!(
+            lookup
+                .candidates
+                .items
+                .iter()
+                .map(|c| c.id)
+                .collect::<Vec<_>>(),
+            expected
+        );
+        let links = graph.incident_edges(gate, offset)?.unwrap();
+        assert_eq!(links.next_offset, next);
+        assert_eq!(
+            links.items.iter().map(|e| e.from).collect::<Vec<_>>(),
+            expected
+        );
+    }
+    Ok(())
 }
 
 #[test]
