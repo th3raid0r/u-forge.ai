@@ -1,5 +1,7 @@
 //! Ordinary GraphAgent through Rig's real HTTP, hooks and tools. No CPU pilot.
 mod backfill;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod code_mode;
 mod remote;
 mod viewpoint;
 use super::*;

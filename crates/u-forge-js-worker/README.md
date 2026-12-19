@@ -1,21 +1,18 @@
 # Native JavaScript worker
 
-Offline component only. No model, graph, schema editor or desktop calls this
-crate. Run **only fixed synthetic fixtures** with `make test-js-worker`;
-`make lint-js-worker` checks all its targets with warnings denied.
+The [ordinary Assistant host](../u-forge-agent/src/tools/code_mode.rs)
+uses this component on supported installations. Run fixed synthetic fixtures
+with `make test-js-worker` and the full offline tool loop with
+`make test-rig-code-mode`. `make lint-js-worker` checks all worker targets.
 
 ## Contract for the trusted host
 
-Use the [Rig worker protocol](https://docs.rs/rig-js-codemode/0.48.0-rc.2/rig_js_codemode/protocol/index.html).
-The plugin also pulls in Rig and ECS, so this component doesn't import it.
-Bind `Worker::spawn(absolute_packaged_path, limits.timeout)` once per
-`SpawnWorker::spawn` when the single Rig stack is available. Supply the
-adapter's cancellable sleep on the host executor. Forward JSON text to
-`post`, poll `next` (safe to drop mid-wait), and forward `terminate`.
-A start failure or EOF before ready means isolation is unavailable. Preserve
-controller errors separately when mapping closure to Rig's `None`.
-Use ordinary typed tools if unavailable; **never replay a partially executed
-script** as fallback.
+The [Rig worker protocol](https://docs.rs/rig-js-codemode/0.48.0-rc.2/rig_js_codemode/protocol/index.html)
+is driven directly by Rig's Bridge in the agent, not by a second ECS
+application. Keep the spawning thread alive through termination and reap:
+Linux parent-death notification is bound to that thread. A start failure
+or EOF before ready means isolation is unavailable. Use ordinary typed
+tools if unavailable; **never replay a partially executed script** as fallback.
 
 Wait for `ready`, send one `exec`, and pass every worker message through
 Rig's Bridge. A call's ID starts at 1 and increments by one. Reply with the
@@ -79,4 +76,4 @@ The standalone helper adds a C build for QuickJS; five external lock
 entries (rquickjs, core, sys, relative-path and seccompiler), no second Rig.
 Local Linux debug build without debug info: about 3 MiB for the helper;
 not a release package size or a production throughput measurement.
-Packaging, adapter integration and independent review must precede enablement.
+Keep independent review and installed-helper checks as release prerequisites.

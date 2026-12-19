@@ -6,7 +6,7 @@ use rig::tool::{Tool, ToolContext};
 use rig_js_codemode::{
     RUN_JS,
     bridge::{Action, Bridge, Ended, Limits},
-    protocol::{ToolReply, WorkerToHost},
+    protocol::{HostToWorker, ToolReply, WorkerToHost},
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -40,7 +40,7 @@ Use JSON.parse(await tools.read({op:'exact',name:'Mara'})) → {outcome:'missing
 Other read arguments: {op:'node',id} → node or null; {op:'edges',id} → {items:[{from,to,edge_type,from_anchor?,to_anchor?,weight,metadata}],next_offset} or null. \
 IDs are UUID strings. Pass offset on exact/edges for next page. {op:'object_schema',name,schema?} or {op:'edge_schema',name} → definition or null. \
 Only when asked to write: tools.upsert_node and tools.upsert_edge take the ordinary tool arguments, return JSON text {operation_id,node_id,edges,replayed}. \
-Await in order; use node_id for links. Plain links only. No schema edits. Calls throw on refusal. Commits survive failure; never retry writes. \
+Await in order; use node_id for links. Plain links only. No schema edits. Refusals throw and are reported by call number even if caught. Commits survive failure; never retry writes. \
 Return only relevant facts with source IDs (4096 bytes); logs discarded. 5 seconds, 32 calls, 8 writes.";
 
 #[derive(Deserialize, JsonSchema)]
@@ -159,10 +159,13 @@ impl Tool for CodeMode {
 impl CodeMode {
     async fn execute(&self, bridge: Bridge) -> Value {
         let mut committed = Vec::new();
-        let result = self.drive(bridge, &mut committed).await;
+        let mut refused = Vec::new();
+        let result = self.drive(bridge, &mut committed, &mut refused).await;
         match result {
-            Ok(value) => json!({"value":value,"committed":committed}),
-            Err(error) => json!({"error":error,"committed":committed,"retry":false}),
+            Ok(value) => json!({"value":value,"committed":committed,"refused":refused}),
+            Err(error) => {
+                json!({"error":error,"committed":committed,"refused":refused,"retry":false})
+            }
         }
     }
 
@@ -170,6 +173,7 @@ impl CodeMode {
         &self,
         mut bridge: Bridge,
         committed: &mut Vec<MutationOutcome>,
+        refused: &mut Vec<u64>,
     ) -> Result<String, String> {
         let token = &self.tools.cancellation;
         token.check_cancelled().map_err(|_| "cancelled")?;
@@ -187,6 +191,15 @@ impl CodeMode {
             while let Some(action) = actions.pop() {
                 match action {
                     Action::Post(message) => {
+                        // Include Bridge refusals (unknown names) too, without
+                        // copying arguments, raw names or exceptions into history.
+                        if let HostToWorker::ToolReply {
+                            id,
+                            result: ToolReply::Error { .. },
+                        } = &message
+                        {
+                            refused.push(*id);
+                        }
                         let frame = serde_json::to_string(&message).map_err(|_| "invalid reply")?;
                         worker.post(frame).map_err(|e| e.to_string())?;
                     }
