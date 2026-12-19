@@ -1,10 +1,5 @@
-//! Provider factory — builds live provider instances from [`SelectedModel`] values.
-//!
-//! [`ProviderFactory::build`] is the single entry point that replaces the 10
-//! functions in `device_factory.rs` and the per-device constructors in
-//! `hardware/`.  It branches on [`Capability`] and the model's recipe/backend
-//! to return a [`BuiltProvider`] ready for queue registration.
-//!
+//! Convert a [`SelectedModel`] into a queue provider. Prefer
+//! [`ProviderFactory::build_with_connection`] to retain ownership and credentials.
 //! The recipe selects speech contention policy, not a separate device lock.
 
 use std::sync::Arc;
@@ -89,7 +84,7 @@ impl CoordinatedChatProvider {
 
 // ── BuiltProvider ─────────────────────────────────────────────────────────────
 
-/// A live provider instance ready for registration with [`InferenceQueueBuilder`].
+/// A live provider instance ready for registration with [`crate::queue::InferenceQueueBuilder`].
 ///
 /// Produced by [`ProviderFactory::build`].
 pub struct BuiltProvider {
@@ -109,23 +104,9 @@ pub struct BuiltProvider {
 pub struct ProviderFactory;
 
 impl ProviderFactory {
-    /// Construct a provider for `selected` and return it wrapped in a
-    /// [`BuiltProvider`].
-    ///
-    /// # Parameters
-    /// - `selected`       — Model descriptor from [`ModelSelector`].
-    /// - `capability`     — Which inference capability to wire up.
-    /// - `base_url`       — Lemonade Server API base URL (e.g. `http://localhost:13305/api/v1`).
-    /// - `weight`         — Compatibility metadata; not a routing input.
-    /// - `already_loaded` — Compatibility hint only. Retrieval never uses a
-    ///   catalog snapshot to authorize profile reuse.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the server is unreachable, the model fails to load,
-    /// or (for embedding) the dimension probe fails.
-    ///
-    /// [`ModelSelector`]: super::selector::ModelSelector
+    /// Construct a provider for an external API base. The weight is
+    /// compatibility metadata. Catalog residency hints don't authorize
+    /// retrieval profile reuse. Construction need not load a model.
     pub async fn build(
         selected: &SelectedModel,
         capability: Capability,
@@ -250,12 +231,7 @@ impl ProviderFactory {
 
     // ── Internal helpers ──────────────────────────────────────────────────────
 
-    /// Copy `opts` and inject the resolved llamacpp backend.
-    ///
-    /// The selector stores the resolved backend on `SelectedModel.backend`; the
-    /// `ModelLoadOptions` returned by `ModelConfig::load_options_for` does not
-    /// include it.  This merge ensures the `/api/v1/load` call specifies the
-    /// correct backend so the server doesn't auto-select a different one.
+    /// Bind the selector's backend so the server doesn't choose a different one.
     fn merge_backend(opts: &ModelLoadOptions, backend: Option<&str>) -> ModelLoadOptions {
         ModelLoadOptions {
             ctx_size: opts.ctx_size,

@@ -82,14 +82,8 @@ pub struct QueueStats {
 
 // ── InferenceQueue ────────────────────────────────────────────────────────────
 
-/// Shared, capability-based work queue for all AI inference tasks.
-///
-/// Construct via [`InferenceQueueBuilder`] — register your device workers there
-/// and call [`build`](super::builder::InferenceQueueBuilder::build) to spawn the
-/// background Tokio tasks and obtain a queue handle.
-///
-/// The handle is `Clone` and cheap to clone (`Arc` internals) — hand copies to
-/// as many callers as needed.
+/// Cloneable handle for dispatching work by capability. Register providers
+/// through [`super::InferenceQueueBuilder`]. Clones share admission and queues.
 #[derive(Clone)]
 pub struct InferenceQueue {
     pub(super) indexing: crate::config::BackgroundIndexing,
@@ -116,17 +110,7 @@ pub struct InferenceQueue {
 impl InferenceQueue {
     // ── Public API ────────────────────────────────────────────────────────────
 
-    /// Submit a text embedding request and await the result.
-    ///
-    /// Blocks the calling task until a capable device picks up the job and
-    /// returns the embedding vector.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if:
-    /// - No embedding-capable device is registered.
-    /// - The worker task was dropped before completing the job (internal error).
-    /// - The underlying embedding provider returned an error.
+    /// Embed one text. Use [`Self::submit_embed`] to retain a cancellable job.
     #[instrument(skip(self, text), fields(text_len, pending_jobs, duration_us))]
     pub async fn embed(&self, text: impl Into<String>) -> InferenceResult<Vec<f32>> {
         self.submit_embed(text).await
@@ -377,23 +361,8 @@ impl InferenceQueue {
         Ok(vectors)
     }
 
-    /// Submit an audio transcription request and await the result.
-    ///
-    /// The job is dispatched to whichever transcription-capable device
-    /// (NPU whisper or GPU ROCm whisper) becomes free first.
-    ///
-    /// # Arguments
-    ///
-    /// * `audio_bytes` — Contents of a valid audio file (WAV, MP3, OGG, …).
-    /// * `filename`    — Filename hint used to infer the MIME type
-    ///   (e.g. `"session.wav"`).  See [`mime_for_filename`](crate::ai::transcription::mime_for_filename).
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if:
-    /// - No transcription-capable device is registered.
-    /// - The worker task was dropped before completing the job.
-    /// - The underlying provider returned an error (bad audio, server error, …).
+    /// Transcribe audio with a [filename hint](crate::ai::transcription::mime_for_filename).
+    /// Whisper.cpp may return [`InferenceError::FabricBusy`] rather than wait.
     #[instrument(skip(self, audio_bytes), fields(filename, audio_bytes_len))]
     pub async fn transcribe(
         &self,
@@ -437,20 +406,7 @@ impl InferenceQueue {
         )
     }
 
-    /// Submit a text-to-speech synthesis request and await the audio bytes.
-    ///
-    /// # Arguments
-    ///
-    /// * `text`  — Text to synthesise.
-    /// * `voice` — Optional voice override.  Passes `None` to use the
-    ///   provider's configured default voice.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if:
-    /// - No TTS-capable device is registered.
-    /// - The worker task was dropped before completing the job.
-    /// - The underlying TTS provider returned an error.
+    /// Await synthesized audio. `None` uses the provider's configured voice.
     #[instrument(skip(self, text), fields(text_len, voice))]
     pub async fn synthesize(
         &self,
@@ -496,17 +452,7 @@ impl InferenceQueue {
         )
     }
 
-    /// Submit a chat-completion / LLM generation request and await the result.
-    ///
-    /// The job is dispatched to the first available LLM-capable device (GPU
-    /// llamacpp or NPU FLM), whichever becomes free first.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if:
-    /// - No LLM-capable device is registered.
-    /// - The worker task was dropped before completing the job.
-    /// - The underlying chat provider returned an error.
+    /// Await a complete chat response. Worker availability doesn't bypass admission.
     #[instrument(skip(self, request), fields(model, n_messages))]
     pub async fn generate(&self, request: ChatRequest) -> InferenceResult<ChatCompletionResponse> {
         self.submit_generate(request).await
@@ -611,13 +557,6 @@ impl InferenceQueue {
     /// * `top_n`     — If `Some(n)`, only the top-n results are returned.
     ///
     /// Results are returned sorted by descending relevance score.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if:
-    /// - No reranking-capable device is registered.
-    /// - The worker task was dropped before completing the job.
-    /// - The underlying reranker returned an error.
     #[instrument(skip(self, query, documents), fields(n_docs, top_n))]
     pub async fn rerank(
         &self,

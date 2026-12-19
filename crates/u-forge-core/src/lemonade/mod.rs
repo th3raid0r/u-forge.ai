@@ -1,18 +1,6 @@
-//! Extended Lemonade Server integration.
-//!
-//! This module exposes the full Lemonade AI stack:
-//!
-//! | Component                    | Hardware | Model                       |
-//! |------------------------------|----------|-----------------------------|
-//! | [`LemonadeServerCatalog`]    | —        | Discovers all models        |
-//! | [`ModelSelector`]            | —        | Selects models by capability|
-//! | [`ProviderFactory`]          | —        | Builds live providers       |
-//! | [`LemonadeTtsProvider`]      | CPU      | `kokoro-v1`                 |
-//! | [`LemonadeSttProvider`]      | GPU      | `Whisper-Large-v3-Turbo`    |
-//! | [`LemonadeChatProvider`]     | GPU/NPU  | llamacpp / FLM models       |
-//!
-//! Service admission serializes inference across devices. At provider entry,
-//! whispercpp fails fast on contention; generation and other speech wait.
+//! Discover [`LemonadeServerCatalog`] capabilities, select eligible models
+//! with [`ModelSelector`] and construct providers through [`ProviderFactory`].
+//! Device selection alone doesn't establish independent serving capacity.
 
 use std::sync::Arc;
 
@@ -148,15 +136,10 @@ pub async fn resolve_provider_url(
     None
 }
 
-/// Resolve a reachable Lemonade Server base URL.
-///
-/// Resolution order:
-///
-/// 1. `LEMONADE_URL`, normalized to a supported API prefix.
-/// 2. `http://localhost:13305/v1` — probed via `GET /v1/health`.
-/// 3. `http://127.0.0.1:13305/v1` — explicit IPv4 loopback fallback.
-///
-/// Returns `None` when none of the above sources yield a reachable server.
+/// Normalize an explicit `LEMONADE_URL` without probing it. An invalid
+/// override returns `None`, not a connection to a different server.
+/// Only when unset, probe loopback health on port 13305 (localhost then IPv4).
+/// Desktop startup uses [`resolve_runtime_connection`] instead.
 pub async fn resolve_lemonade_url() -> Option<String> {
     if let Ok(url) = std::env::var("LEMONADE_URL") {
         return LemonadeConnection::external(&url)

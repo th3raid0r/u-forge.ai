@@ -10,7 +10,7 @@ use u_forge_core::StorageConfig;
 pub struct ValidateWorld {
     /// New ID: 1–80 lowercase ASCII letters, digits or hyphens.
     ontology: String,
-    /// Map each type label to {name: "add_<label>", properties: {...}}.
+    /// Map each type label to `{name: "add_<label>", properties: {...}}`.
     /// Define links on source properties with relationship: {edgeType, targetType}.
     definitions: BTreeMap<String, Value>,
 }

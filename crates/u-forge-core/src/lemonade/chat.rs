@@ -208,7 +208,7 @@ impl ChatMessage {
     }
 }
 
-/// Full response from `POST /api/v1/chat/completions`.
+/// Non-streaming chat completion response.
 #[derive(Debug, Clone, Deserialize)]
 pub struct ChatCompletionResponse {
     pub id: String,

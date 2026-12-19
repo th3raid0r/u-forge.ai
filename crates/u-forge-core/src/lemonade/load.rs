@@ -1,10 +1,5 @@
-//! Model loading via the Lemonade Server `POST /api/v1/load` endpoint.
-//!
-//! Explicitly loading a model before first use lets callers override server
-//! defaults — most importantly `ctx_size`, which controls how many tokens the
-//! model can process in one request.  Without an explicit load call the server
-//! uses its built-in default (often 2 K or 512 tokens for embedding models),
-//! which is too small for full-node embedding documents.
+//! Explicit model loading. Options apply to the resident profile, not
+//! individual inference requests. A load reply doesn't establish a lease.
 //!
 //! # Usage
 //!
@@ -12,7 +7,7 @@
 //! # use u_forge_core::lemonade::load::{ModelLoadOptions, load_model};
 //! # async fn example() -> anyhow::Result<()> {
 //! let opts = ModelLoadOptions {
-//!     ctx_size: Some(4096),
+//!     ctx_size: Some(2048),
 //!     ..Default::default()
 //! };
 //! load_model("http://localhost:13305/api/v1", "ggml-org/embeddinggemma-300M-GGUF", &opts, &[]).await?;
@@ -29,7 +24,7 @@ use crate::queue::{InferenceError, InferenceResult};
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
-/// Returns `true` when `model_name` uses the FLM (NPU) recipe.
+/// Infer FLM from the name only when the recipe isn't known.
 ///
 /// FLM models do not use `llama-server` internally and will reject
 /// `llamacpp_backend` / `llamacpp_args` parameters.
@@ -83,17 +78,9 @@ pub(super) fn build_llamacpp_args(opts: &ModelLoadOptions) -> Option<String> {
 
 // ── ModelLoadOptions ──────────────────────────────────────────────────────────
 
-/// Options for the `POST /api/v1/load` Lemonade Server endpoint.
-///
-/// All fields are optional; unset fields are omitted from the request body and
-/// the server uses its built-in defaults.  The mandatory `model_name` field is
-/// passed separately to [`load_model`].
-///
-/// Prefer building this from [`ModelConfig::load_options_for`](crate::config::ModelConfig::load_options_for)
-/// so that per-model settings come from `u-forge.toml`.
-///
-/// See the [Lemonade Server API docs](https://github.com/lemonade-sdk/lemonade)
-/// for the full parameter reference.
+/// Per-model load options. Pass the registration separately to [`load_model`].
+/// Start with [`crate::config::ModelConfig::load_options_for`]. The client
+/// can synthesize llama.cpp arguments from context and batch sizes.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct ModelLoadOptions {
     /// Context window size in tokens.
@@ -107,7 +94,7 @@ pub struct ModelLoadOptions {
     ///
     /// Applies only to `llamacpp` recipes.  When `None` the server uses its
     /// built-in default.  Injected into [`llamacpp_args`](Self::llamacpp_args)
-    /// automatically by [`build_llamacpp_args`] unless already present.
+    /// automatically unless the argument is already present.
     #[serde(skip)]
     pub batch_size: Option<usize>,
 
@@ -157,7 +144,7 @@ impl ModelLoadOptions {
 
 // ── Request body ──────────────────────────────────────────────────────────────
 
-/// Serialised request body for `POST /api/v1/load`.
+/// Request body for an explicit model load.
 #[derive(Serialize)]
 pub(super) struct LoadRequest<'a> {
     model_name: &'a str,
@@ -646,18 +633,9 @@ pub(super) async fn load_chat_acknowledged(
 
 // ── Public API ────────────────────────────────────────────────────────────────
 
-/// Explicitly load `model_name` into Lemonade Server with the given options.
-///
-/// Blocks until the server confirms the model is loaded (or returns an error).
-///
-/// Pass the currently-loaded model IDs from the server catalog as
-/// `already_loaded` to skip the round-trip when the model is already running.
-/// Pass an empty slice to always send the load request.
-///
-/// # Errors
-///
-/// Returns an error if the server is unreachable, returns a non-2xx status, or
-/// the `model_name` is not registered in the server's model registry.
+/// Request a model load on an external server. A name in `already_loaded`
+/// skips the operation without checking effective options. Pass an empty
+/// slice to request loading regardless of that hint.
 pub async fn load_model(
     base_url: &str,
     model_name: &str,

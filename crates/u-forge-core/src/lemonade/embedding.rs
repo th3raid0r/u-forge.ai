@@ -66,11 +66,7 @@ impl EmbeddingTrace {
 
 /// Embedding provider backed by [Lemonade Server](https://github.com/lemonade-sdk/lemonade).
 ///
-/// Uses the OpenAI-compatible `POST /api/v1/embeddings` endpoint.  The server
-/// must be running before this provider is constructed; `new` probes the
-/// dimensions by sending a single dummy request.
-///
-/// This provider is fully async — no Tokio threads are ever blocked (fixes BUG-5).
+/// A successful dimensions probe alone does not identify the embedding space.
 #[derive(Clone)]
 pub struct LemonadeProvider {
     trace: Option<EmbeddingTrace>,
@@ -93,15 +89,8 @@ impl LemonadeProvider {
         self
     }
 
-    /// Connect to a Lemonade Server instance and probe the embedding dimensions.
-    ///
-    /// Does **not** call `/api/v1/load` first — the model must already be loaded
-    /// (or auto-loaded by the server on first request).  Use
-    /// [`new_with_load`](Self::new_with_load) to explicitly load the model with
-    /// custom options such as a larger context window.
-    ///
-    /// # Errors
-    /// Returns an error if the server is unreachable or the model is not loaded.
+    /// Probe a resident or automatically loaded model on an external server.
+    /// For an explicit load with custom options, use [`Self::new_with_load`].
     pub async fn new(base_url: &str, model: &str) -> Result<Self> {
         Self::from_connection(Arc::new(LemonadeConnection::external(base_url)?), model).await
     }

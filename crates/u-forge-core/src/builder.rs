@@ -5,17 +5,15 @@ use anyhow::Result;
 use crate::KnowledgeGraph;
 use crate::types::{ObjectId, ObjectMetadata};
 
-/// Fluent builder for constructing [`ObjectMetadata`] with TTRPG-friendly
-/// convenience constructors.
+/// Build metadata without writing to a graph. Use [`Self::custom`] for
+/// labels defined by the active ontology.
 ///
-/// # Example
-/// ```no_run
+/// ```
 /// use u_forge_core::ObjectBuilder;
-/// let obj = ObjectBuilder::character("Gandalf".to_string())
-///     .with_description("A wizard".to_string())
-///     .with_property("race".to_string(), "Maiar".to_string())
-///     .with_tag("wizard".to_string())
+/// let miller = ObjectBuilder::custom("actor".into(), "Mara".into())
+///     .with_property("role".into(), "miller".into())
 ///     .build();
+/// assert_eq!(miller.name, "Mara");
 /// ```
 pub struct ObjectBuilder {
     metadata: ObjectMetadata,

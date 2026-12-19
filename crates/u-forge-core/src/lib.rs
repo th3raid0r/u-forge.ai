@@ -1,17 +1,7 @@
-//! u-forge.ai — Universe Forge
+//! Synchronous world graph with optional inference.
 //!
-//! Local-first TTRPG worldbuilding tool with AI-powered knowledge graphs.
-//!
-//! # Architecture
-//!
-//! The public API centres on [`KnowledgeGraph`], which owns:
-//! * [`KnowledgeGraphStorage`] — SQLite-backed persistence (nodes, edges, chunks, schemas,
-//!   full-text search via FTS5).
-//! * [`SchemaManager`] — runtime schema registration and property validation.
-//!
-//! Embeddings are handled separately by [`LemonadeProvider`] and are *not* coupled to the
-//! storage layer, making it straightforward to use the graph without a running Lemonade
-//! Server (e.g. in tests).  AI capabilities are opt-in via [`InferenceQueue`].
+//! [`KnowledgeGraph`] combines SQLite storage and schema validation. Use
+//! [`queue::InferenceQueue`] separately for embeddings and generation.
 
 #[cfg(test)]
 pub(crate) mod test_helpers;
@@ -103,21 +93,15 @@ pub struct CanvasRows {
     pub positions: HashMap<ObjectId, (f32, f32)>,
 }
 
-/// Central knowledge graph interface.
+/// Edit and query a world without starting a model or async runtime.
 ///
-/// Composes storage and schema management.  Embedding / vector search are
-/// intentionally *not* members of this struct — they are opt-in via
-/// [`InferenceQueue`](queue::InferenceQueue) so that the graph can be used
-/// synchronously in tests and CLI tooling without a running Lemonade Server.
-///
-/// # Example
-/// ```no_run
+/// ```
 /// use u_forge_core::{KnowledgeGraph, ObjectBuilder};
-/// let graph = KnowledgeGraph::new("./data/kg").unwrap();
-/// let id = ObjectBuilder::character("Gandalf".to_string())
-///     .with_description("A wizard of great power".to_string())
-///     .add_to_graph(&graph)
-///     .unwrap();
+/// let directory = tempfile::tempdir()?;
+/// let graph = KnowledgeGraph::new(directory.path())?;
+/// let id = ObjectBuilder::custom("place".into(), "Mill".into()).add_to_graph(&graph)?;
+/// assert_eq!(graph.get_object(id)?.unwrap().name, "Mill");
+/// # Ok::<(), anyhow::Error>(())
 /// ```
 // KnowledgeGraph is Send + Sync: KnowledgeGraphStorage wraps its rusqlite
 // connection in Arc<parking_lot::Mutex<_>>, and SchemaManager owns the same
@@ -420,14 +404,9 @@ impl KnowledgeGraph {
 
     // ── Chunk / text operations ───────────────────────────────────────────────
 
-    /// Attach text to an object, splitting into ≤[`MAX_CHUNK_TOKENS`] pieces at
-    /// word boundaries as needed.
-    ///
-    /// Each piece is stored as a separate [`TextChunk`] row, FTS5-indexed
-    /// automatically via the `chunks_ai` trigger.  Returns the [`ChunkId`] of
-    /// every piece created, in order.  The vast majority of calls produce a
-    /// single-element `Vec`; splitting only occurs when `content` exceeds
-    /// `MAX_CHUNK_TOKENS` (currently 500 tokens ≈ 1 500 characters).
+    /// Trim and split authored text at [`MAX_CHUNK_TOKENS`] per chunk.
+    /// Return IDs in order (none for blank text). Each piece gets its own
+    /// FTS5 entry; vector indexing is separate.
     pub fn add_text_chunk(
         &self,
         object_id: ObjectId,
@@ -535,10 +514,7 @@ impl KnowledgeGraph {
         self.storage.get_chunks_for_node(object_id)
     }
 
-    /// All chunks that have no 768-dim embedding in `chunks_vec` yet.
-    ///
-    /// Use this for incremental embedding passes: only process what's new
-    /// rather than re-embedding the entire graph on each call.
+    /// Chunks without a standard vector. Check lane identity separately.
     pub fn get_unembedded_chunks(&self) -> Result<Vec<TextChunk>> {
         self.storage.get_unembedded_chunks()
     }
@@ -563,11 +539,7 @@ impl KnowledgeGraph {
         self.storage.find_nodes_by_name(object_type, name)
     }
 
-    /// Exact name lookup across **all** object types.
-    ///
-    /// O(log N) via the `idx_nodes_name_only` index — slower than
-    /// [`find_by_name`](Self::find_by_name) but useful when the type is unknown
-    /// (e.g. cross-session edge resolution, BUG-7 fix).
+    /// Exact name lookup across types. A name need not identify one object.
     pub fn find_by_name_only(&self, name: &str) -> Result<Vec<ObjectMetadata>> {
         self.storage.find_nodes_by_name_only(name)
     }
@@ -594,7 +566,7 @@ impl KnowledgeGraph {
         self.storage.search_chunks_fts_scored(query, limit)
     }
 
-    /// Approximate nearest-neighbour search of the compatible standard index.
+    /// Nearest chunks by cosine distance in the compatible standard index.
     pub fn search_chunks_semantic(
         &self,
         space: &EmbeddingSpace,
@@ -616,7 +588,7 @@ impl KnowledgeGraph {
             .upsert_chunk_embedding_hq(space, chunk_id, embedding)
     }
 
-    /// Approximate nearest-neighbour search of the compatible HQ index.
+    /// Nearest chunks by cosine distance in the compatible HQ index.
     pub fn search_chunks_semantic_hq(
         &self,
         space: &EmbeddingSpace,
@@ -636,7 +608,7 @@ impl KnowledgeGraph {
 
     // ── Statistics ────────────────────────────────────────────────────────────
 
-    /// Counts of nodes, edges, chunks, and total tokens.  O(1) via SQL aggregates.
+    /// Counts of nodes, edges, chunks and tokens.
     pub fn get_stats(&self) -> Result<GraphStats> {
         self.storage.get_stats()
     }

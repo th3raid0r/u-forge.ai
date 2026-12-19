@@ -53,11 +53,7 @@ impl std::fmt::Display for KokoroVoice {
     }
 }
 
-/// Text-to-speech via kokoro-v1 running on CPU.
-///
-/// Calls `POST /api/v1/audio/speech` and returns the raw audio bytes.
-/// The response content type is typically `audio/wav`, but inspect the
-/// `Content-Type` header of the raw HTTP response if you need to be certain.
+/// Synthesize speech with Kokoro and return the buffered audio bytes.
 #[derive(Debug, Clone)]
 pub struct LemonadeTtsProvider {
     client: Client<OpenAIConfig>,

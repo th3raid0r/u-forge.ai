@@ -162,7 +162,7 @@ impl GraphSnapshot {
     /// Return the index of the closest node whose AABB (centered on the node,
     /// half-extent `half_size` in each axis) contains `world_pos`.
     ///
-    /// Prefer this over [`node_at_position`] for hit-testing squircle nodes —
+    /// Prefer this over [`Self::node_at_position`] for hit-testing squircle nodes —
     /// the rectangular test matches the visual footprint of a rounded square.
     pub fn node_at_point_aabb(&self, world_pos: Vec2, half_size: f32) -> Option<usize> {
         self.nodes_in_viewport(

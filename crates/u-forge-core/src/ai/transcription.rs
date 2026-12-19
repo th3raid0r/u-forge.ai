@@ -1,9 +1,4 @@
-//! Audio-to-text transcription trait and MIME helper.
-//!
-//! The [`TranscriptionProvider`] trait and [`mime_for_filename`] utility live
-//! here and are dependency-free.  The [`LemonadeTranscriptionProvider`]
-//! implementation lives in [`crate::lemonade::transcription`] and is
-//! re-exported below.
+//! Audio transcription and filename-based MIME selection.
 
 use anyhow::Result;
 use async_trait::async_trait;
