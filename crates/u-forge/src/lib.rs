@@ -1,6 +1,7 @@
 pub mod actions;
 pub mod app_view;
 mod assets;
+mod avatar;
 pub mod chat_history;
 pub mod chat_message;
 pub mod chat_panel;

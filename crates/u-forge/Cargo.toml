@@ -20,10 +20,10 @@ path = "src/ui_driver/main.rs"
 required-features = ["ui-driver"]
 
 [features]
-ui-driver = ["gpui/driver", "dep:image"]
+ui-driver = ["gpui/driver"]
 
 [dependencies]
-image = { version = "0.25.10", default-features = false, features = ["png"], optional = true }
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif"] }
 u-forge-core = { path = "../u-forge-core" }
 u-forge-agent = { path = "../u-forge-agent" }
 u-forge-graph-view = { path = "../u-forge-graph-view" }
