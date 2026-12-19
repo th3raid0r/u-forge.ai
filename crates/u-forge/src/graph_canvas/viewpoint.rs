@@ -2,10 +2,12 @@
 #[cfg(test)]
 mod tests;
 use super::*;
+use crate::UiTheme;
 use gpui::component::{
-    Sizable,
+    Selectable, Sizable,
     button::{Button, ButtonVariants},
-    scroll::ScrollableElement,
+    scroll::{ScrollableElement, Scrollbar, ScrollbarMode},
+    tooltip::Tooltip,
 };
 use u_forge_core::graph::viewpoint::{Basis, Cue};
 use u_forge_graph_view::viewpoint::Viewpoint;
@@ -117,17 +119,54 @@ impl GraphCanvas {
         cx.notify();
     }
 
-    pub(super) fn viewpoint_controls(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn viewpoint_controls(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let panel = self.viewpoint_panel(cx);
+        // A pin still affects the drawing. Keep it identifiable and reversible.
+        let compact = self.lens.pin.and_then(|id| {
+            let snap = self.snapshot.read();
+            let node = &snap.nodes[*snap.id_to_idx.get(&id)?];
+            let theme = UiTheme::get(cx);
+            let detail = format!(
+                "{} · {id}\nEnlarge the graph for Viewpoint controls.",
+                node.name
+            );
+            Some(
+                overlay(theme)
+                    .id("compact-viewpoint")
+                    .tooltip(move |window, cx| Tooltip::new(detail.clone()).build(window, cx))
+                    .p_1()
+                    .child(div().text_color(theme.colors.text_muted).child("Viewpoint"))
+                    .child(
+                        div()
+                            .flex()
+                            .gap_1()
+                            .items_center()
+                            .child(div().min_w_0().truncate().child(node.name.clone()))
+                            .child(off_button(self.focus.clone(), cx)),
+                    ),
+            )
+        });
+        gpui::container_query(move |size, window, _| {
+            let overlay = if panels_fit(size, window) {
+                Some(panel.id("viewpoint-panel"))
+            } else {
+                compact
+            };
+            div().relative().size_full().children(overlay)
+        })
+        .absolute()
+        .top_0()
+        .left_0()
+    }
+
+    fn viewpoint_panel(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let theme = *UiTheme::get(cx);
         let selected = self.selection.read(cx).selected_node_id;
         let snap = self.snapshot.read();
         let lookup = |id| snap.id_to_idx.get(&id).map(|&i| &snap.nodes[i]);
         let pinned = self.lens.pin.and_then(lookup);
         let shortcut = selected.and_then(lookup).filter(|n| actor(n));
-        let mut panel = div()
-            .absolute()
-            .top_1()
-            .left_1()
-            .max_w(gpui::relative(0.96))
+        let mut panel = overlay(&theme)
             .max_h(gpui::relative(0.94))
             .flex()
             .flex_col()
@@ -150,33 +189,48 @@ impl GraphCanvas {
                 cx.stop_propagation();
                 cx.notify();
             }))
-            .occlude()
-            .rounded_md()
-            .bg(rgba(0x11111bf5))
-            .text_color(rgb(0xcdd6f4))
-            .text_xs()
-            .p_1()
+            .p_2()
             .gap_1();
-        let mut bar = div().flex().flex_none().flex_wrap().items_center().gap_1();
-        if let Some(node) = pinned {
-            panel = panel.child(div().flex_none().truncate().child(format!(
-                "Viewpoint · {} · {:.8}",
-                node.name,
-                node.id.to_string()
-            )));
+        let picker = if let Some(node) = pinned {
+            panel = panel.max_w(gpui::relative(0.47)).child(
+                div()
+                    .flex_none()
+                    .text_color(theme.colors.text_muted)
+                    .child("Viewpoint"),
+            );
+            Button::new("viewpoint-change")
+                .link()
+                .role(gpui::accesskit::Role::Button)
+                .dropdown_caret(true)
+                .max_w_full()
+                .h_6()
+                .label(node.name.clone())
+                .accessibility_label(format!("Choose viewpoint: {} · {}", node.name, node.id))
+                .tooltip(format!("Choose viewpoint\n{} · {}", node.name, node.id))
+        } else {
+            Button::new("viewpoint-toggle").label("Viewpoint")
+        }
+        .small()
+        .selected(self.lens.choosing)
+        .toggled(self.lens.choosing)
+        .track_focus(&self.viewpoint_trigger)
+        .on_click(cx.listener(|this, _, window, cx| {
+            this.lens.choosing = !this.lens.choosing;
+            this.viewpoint_trigger.focus(window, cx);
+            cx.notify();
+        }));
+        let mut bar = div()
+            .flex()
+            .flex_none()
+            .flex_wrap()
+            .items_center()
+            .gap_1()
+            .child(picker);
+        if pinned.is_some() {
             bar = bar
                 .child(
-                    Button::new("viewpoint-change")
-                        .xsmall()
-                        .label("Change")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.lens.choosing = !this.lens.choosing;
-                            cx.notify();
-                        })),
-                )
-                .child(
                     Button::new("viewpoint-why")
-                        .xsmall()
+                        .small()
                         .label(if self.lens.inspecting && !self.lens.choosing {
                             "Hide"
                         } else {
@@ -188,67 +242,74 @@ impl GraphCanvas {
                             cx.notify();
                         })),
                 )
-                .child(
-                    Button::new("viewpoint-off")
-                        .xsmall()
-                        .label("Off")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.lens = Lens::default();
-                            cx.notify();
-                        })),
-                );
-        } else {
-            bar = bar.child(
-                Button::new("viewpoint-toggle")
-                    .xsmall()
-                    .label("Viewpoint")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.lens.choosing = !this.lens.choosing;
-                        cx.notify();
-                    })),
-            );
+                .child(off_button(self.viewpoint_trigger.clone(), cx));
         }
         panel = panel.child(bar);
-        if !snap.item_links.is_empty() && !self.lens.choosing && !self.lens.inspecting {
-            panel = panel.child("◇ Item link");
-        }
         if self.lens.choosing {
             let mut actors = snap.nodes.iter().filter(|n| actor(n)).collect::<Vec<_>>();
             actors.sort_by_cached_key(|n| (n.name.to_lowercase(), n.id.to_string()));
+            if actors.is_empty() {
+                return panel.child("No actors in this world.");
+            }
+            panel = panel.child(
+                div()
+                    .flex_none()
+                    .text_color(theme.colors.text_muted)
+                    .child("Double-click an actor on the graph to pin."),
+            );
             if let Some(node) = shortcut {
                 let id = node.id;
                 panel = panel.child(
                     Button::new("viewpoint-selected")
-                        .xsmall()
+                        .small()
                         .label("Use selected actor")
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                        .on_click(cx.listener(move |this, _, window, cx| {
                             this.pin_actor(id, cx);
+                            this.viewpoint_trigger.focus(window, cx);
                         })),
                 );
             }
-            if actors.is_empty() {
-                return panel.child("No actors in this world.");
-            }
             let mut choices = div().id("viewpoint-actors").min_h_0().overflow_y_scroll();
-            for node in actors {
-                let id = node.id;
-                choices = choices.child(
-                    div()
-                        .mb_1()
-                        .child(
-                            Button::new(SharedString::from(format!("viewpoint-{id}")))
-                                .ghost()
-                                .xsmall()
-                                .label(node.name.clone())
-                                .tooltip(format!("Pin {} · {id}", node.name))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.pin_actor(id, cx);
-                                })),
-                        )
-                        .child(div().child(id.to_string())),
-                );
+            for group in actors.chunk_by(|a, b| a.name.eq_ignore_ascii_case(&b.name)) {
+                let duplicate = group.len() > 1;
+                for node in group {
+                    let id = node.id;
+                    choices = choices.child(
+                        Button::new(SharedString::from(format!("viewpoint-{id}")))
+                            .ghost()
+                            .small()
+                            .h_auto()
+                            .w_full()
+                            .py_1()
+                            .selected(self.lens.pin == Some(id))
+                            .accessibility_label(if duplicate {
+                                format!("{} · {id}", node.name)
+                            } else {
+                                node.name.clone()
+                            })
+                            .tooltip(format!("Pin {} · {id}", node.name))
+                            .child(
+                                div()
+                                    .w_full()
+                                    .whitespace_normal()
+                                    .child(div().child(node.name.clone()))
+                                    .when(duplicate, |row| {
+                                        row.child(
+                                            div()
+                                                .text_size(theme.typography.caption)
+                                                .text_color(theme.colors.text_muted)
+                                                .child(id.to_string()),
+                                        )
+                                    }),
+                            )
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.pin_actor(id, cx);
+                                this.viewpoint_trigger.focus(window, cx);
+                            })),
+                    );
+                }
             }
-            return panel.child(
+            return panel.w(px(320.)).max_w(gpui::relative(0.96)).child(
                 choices
                     .track_scroll(&self.lens.choices)
                     .vertical_scrollbar(&self.lens.choices),
@@ -261,46 +322,152 @@ impl GraphCanvas {
         }
         if let Some(view) = &self.lens.view {
             if self.lens.inspecting {
-                panel = panel.child(
-                    div()
-                        .flex_none()
-                        .child("+ Connected  · Public  – Unavailable"),
-                );
                 let subject = selected.unwrap_or(view.id);
+                if subject != view.id
+                    && let Some(node) = view.nodes.get(&subject)
+                {
+                    let detail = format!("{} · {subject}", node.object.name);
+                    panel = panel.child(
+                        div()
+                            .id("viewpoint-subject")
+                            .flex_none()
+                            .truncate()
+                            .text_color(theme.colors.text_muted)
+                            .child(format!("About: {}", node.object.name))
+                            .tooltip(move |window, cx| {
+                                Tooltip::new(detail.clone()).build(window, cx)
+                            }),
+                    );
+                }
                 let mut list = div()
                     .id(SharedString::from(format!("why-{}-{subject}", view.id)))
                     .min_h_0()
                     .overflow_y_scroll();
-                for (cue, content) in explain(view, subject) {
-                    let (marker, color) = match cue.availability {
-                        Availability::Connected => ("+", 0xf9e2af),
-                        Availability::Background => ("·", 0xcdd6f4),
-                        Availability::Unavailable => ("–", 0xa6a6b0),
+                for (index, (cue, content, identities)) in
+                    explain(view, subject).into_iter().enumerate()
+                {
+                    let color = match cue.availability {
+                        Availability::Connected => theme.colors.warning,
+                        Availability::Background => theme.colors.text,
+                        Availability::Unavailable => theme.colors.text_muted,
                     };
                     list = list.child(
                         div()
-                            .mt_1()
-                            .text_color(rgb(color))
-                            .child(div().child(format!("{marker} {}", reason(cue.basis))))
-                            .child(div().pl_2().child(content)),
+                            .mb_2()
+                            .text_color(color)
+                            .child(
+                                div()
+                                    .text_size(theme.typography.chrome)
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .child(reason(cue.basis)),
+                            )
+                            .child(div().child(content))
+                            .id(("viewpoint-evidence", index))
+                            .when_some(identities, |row, ids| {
+                                row.tooltip(move |window, cx| {
+                                    Tooltip::new(ids.clone()).build(window, cx)
+                                })
+                            }),
                     );
                 }
-                panel = panel.w(px(330.)).max_w(gpui::relative(0.47)).child(
-                    list.pr_2()
-                        .track_scroll(&self.lens.reasons)
-                        .vertical_scrollbar(&self.lens.reasons),
+                panel = panel.w(px(330.)).child(
+                    div()
+                        .relative()
+                        .flex()
+                        .flex_col()
+                        .min_h_0()
+                        .child(list.pr_3().track_scroll(&self.lens.reasons))
+                        .child(
+                            Scrollbar::vertical(&self.lens.reasons)
+                                .id("viewpoint-scroll")
+                                .mode(ScrollbarMode::Always),
+                        ),
                 );
             } else {
                 panel = panel
-                    .child("Cap / bold: connected")
-                    .child("Plain: public context")
-                    .child("Grey / crossed: unavailable");
+                    .child(legend_row(Availability::Connected, false, "Connected"))
+                    .child(legend_row(
+                        Availability::Background,
+                        false,
+                        "Public context",
+                    ))
+                    .child(legend_row(Availability::Unavailable, false, "Unavailable"));
             }
         } else if pinned.is_some() {
             panel = panel.child("Reading viewpoint…");
         }
+        if !snap.item_links.is_empty() && !self.lens.inspecting {
+            panel = panel.child(legend_row(
+                Availability::Background,
+                true,
+                "Link to a list item",
+            ));
+        }
         panel
     }
+}
+
+fn overlay(theme: &UiTheme) -> gpui::Div {
+    div()
+        .absolute()
+        .top_1()
+        .left_1()
+        .max_w(gpui::relative(0.96))
+        .occlude()
+        .rounded_md()
+        .bg(theme.colors.input_surface)
+        .text_color(theme.colors.text)
+        .text_size(theme.typography.label)
+}
+
+fn off_button(return_focus: FocusHandle, cx: &mut Context<GraphCanvas>) -> Button {
+    Button::new("viewpoint-off")
+        .small()
+        .label("Off")
+        .on_click(cx.listener(move |this, _, window, cx| {
+            this.lens = Lens::default();
+            return_focus.focus(window, cx);
+            cx.notify();
+        }))
+}
+
+fn legend_row(emphasis: Availability, item: bool, label: &'static str) -> gpui::Div {
+    let sample = canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let center = point(bounds.left(), bounds.center().y);
+            let line = scene::LineCmd {
+                from: Vec2::ZERO,
+                to: Vec2::new(36., 0.),
+                emphasis,
+                item,
+            };
+            paint_edges(window, center, &[line]);
+            if !item {
+                let node = Bounds::new(center + point(px(26.), px(-5.)), size(px(12.), px(12.)));
+                let (color, radius) = match emphasis {
+                    Availability::Unavailable => (0x9395a4, 0.),
+                    _ => (0xcdd6f4, 4.),
+                };
+                window.paint_quad(fill(node, rgb(color)).corner_radii(px(radius)));
+                if emphasis == Availability::Connected {
+                    window.paint_quad(fill(
+                        Bounds::new(node.origin - point(px(0.), px(5.)), size(px(12.), px(3.))),
+                        rgb(0xf9e2af),
+                    ));
+                }
+            }
+        },
+    )
+    .flex_none()
+    .w(px(38.))
+    .h(px(20.));
+    div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .child(sample)
+        .child(div().min_w_0().child(label))
 }
 
 fn reason(basis: Basis) -> &'static str {
@@ -309,43 +476,47 @@ fn reason(basis: Basis) -> &'static str {
         Basis::OwnPrivate => "Own private information",
         Basis::Public => "Public · not necessarily known",
         Basis::Direct => "Direct connection",
-        Basis::Disclosure => "Attributed disclosure",
+        Basis::Disclosure => "Message received",
         Basis::Unmarked => "No visibility declared",
-        Basis::Private => "Private to another",
+        Basis::Private => "Private to someone else",
         Basis::HiddenEndpoint => "Unavailable endpoint or item",
     }
 }
 
-fn explain(view: &Viewpoint, subject: ObjectId) -> Vec<(Cue, String)> {
+fn explain(view: &Viewpoint, subject: ObjectId) -> Vec<(Cue, String, Option<String>)> {
     let Some(node) = view.nodes.get(&subject) else {
         return Vec::new();
     };
-    let mut rows = vec![(node.cue.identity, node.object.name.clone())];
+    let mut rows = Vec::new();
+    // The message already names its sender and explains the connection.
+    if node.cue.identity.basis != Basis::Disclosure {
+        rows.push((node.cue.identity, node.object.name.clone(), None));
+    }
     for key in &node.incident {
         let link = &view.links[key];
-        let endpoint =
-            |id: ObjectId| format!("{} ({:.8})", view.nodes[&id].object.name, id.to_string());
+        let from = &view.nodes[&key.from].object;
+        let to = &view.nodes[&key.to].object;
+        let identities = format!("{} · {}\n{} · {}", from.name, from.id, to.name, to.id);
         if let (Some(cue), Some(speech)) = (link.cue.speech, &link.speech) {
             rows.push((
                 cue,
                 format!(
                     "{} told {}: “{}” {}",
-                    view.nodes[&key.from].object.name,
-                    view.nodes[&key.to].object.name,
+                    from.name,
+                    to.name,
                     speech.message,
                     speech.when.as_deref().unwrap_or("")
                 ),
+                Some(identities.clone()),
             ));
         }
-        let mut text = link
-            .edge
-            .display_line(&endpoint(key.from), &endpoint(key.to));
+        let mut text = link.edge.display_line(&from.name, &to.name);
         for (k, v) in &link.edge.metadata {
             if !link.speech_fields.contains(k) {
                 text.push_str(&format!(" · {k}: {v}"));
             }
         }
-        rows.push((link.cue.row, text));
+        rows.push((link.cue.row, text, Some(identities)));
     }
     for (key, &cue) in &node.cue.properties {
         let value = &node.object.properties[key];
@@ -353,10 +524,10 @@ fn explain(view: &Viewpoint, subject: ObjectId) -> Vec<(Cue, String)> {
             rows.extend(
                 items
                     .iter()
-                    .map(|item| (cue, format!("{key}: {}", readable(item)))),
+                    .map(|item| (cue, format!("{key}: {}", readable(item)), None)),
             );
         } else {
-            rows.push((cue, format!("{key}: {}", readable(value))));
+            rows.push((cue, format!("{key}: {}", readable(value)), None));
         }
     }
     rows

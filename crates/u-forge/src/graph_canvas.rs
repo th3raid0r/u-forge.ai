@@ -30,6 +30,7 @@ const EDGE_BATCH_SIZE: usize = 500;
 
 pub(crate) struct GraphCanvas {
     focus: FocusHandle,
+    viewpoint_trigger: FocusHandle,
     lens: viewpoint::Lens,
     avatars: Entity<crate::avatar::Avatars>,
     pub(crate) snapshot: Arc<RwLock<GraphSnapshot>>,
@@ -80,6 +81,7 @@ impl GraphCanvas {
         });
         Self {
             focus: cx.focus_handle(),
+            viewpoint_trigger: cx.focus_handle(),
             lens: Default::default(),
             avatars,
             snapshot,
@@ -280,6 +282,49 @@ fn color_to_hsla(c: [u8; 4]) -> Hsla {
     ))
 }
 
+// Room for the Viewpoint key and type legend on either side of the selection.
+fn panels_fit(size: gpui::Size<Pixels>, window: &Window) -> bool {
+    let rem = window.rem_size();
+    size.width >= rem * 25. && size.height >= rem * 14.
+}
+
+// The Viewpoint key uses the same strokes and markers as the graph.
+fn paint_edges(window: &mut Window, origin: Point<Pixels>, edges: &[scene::LineCmd]) {
+    for batch in edges.chunk_by(|a, b| a.emphasis == b.emphasis) {
+        let (width, color) = match batch[0].emphasis {
+            Availability::Background => (1., 0x585b70),
+            Availability::Connected => (3., 0xf9e2af),
+            Availability::Unavailable => (1., 0x81818b),
+        };
+        for lines in batch.chunks(EDGE_BATCH_SIZE) {
+            let mut builder = PathBuilder::stroke(px(width));
+            let at = |v: Vec2| origin + point(px(v.x), px(v.y));
+            for edge in lines {
+                builder.move_to(at(edge.from));
+                builder.line_to(at(edge.to));
+                if edge.item {
+                    let center = edge.from.lerp(edge.to, 0.35);
+                    let x = Vec2::X * 4.;
+                    let y = Vec2::Y * 4.;
+                    builder.move_to(at(center - x));
+                    for corner in [center - y, center + x, center + y, center - x] {
+                        builder.line_to(at(corner));
+                    }
+                }
+                if edge.emphasis == Availability::Unavailable {
+                    let mid = (edge.from + edge.to) * 0.5;
+                    let tick = (edge.to - edge.from).normalize_or_zero().perp() * 5.;
+                    builder.move_to(at(mid - tick));
+                    builder.line_to(at(mid + tick));
+                }
+            }
+            if let Ok(path) = builder.build() {
+                window.paint_path(path, rgb(color));
+            }
+        }
+    }
+}
+
 impl Render for GraphCanvas {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let zoom = self.zoom;
@@ -451,43 +496,7 @@ impl Render for GraphCanvas {
                         let ox = f32::from(bounds.origin.x);
                         let oy = f32::from(bounds.origin.y);
 
-                        // ── Edges (batched paths) ────────────────────────────────────
-                        for batch in commands.edges.chunk_by(|a, b| a.emphasis == b.emphasis) {
-                            let (width, color) = match batch[0].emphasis {
-                                Availability::Background => (1., 0x585b70),
-                                Availability::Connected => (3., 0xf9e2af),
-                                Availability::Unavailable => (1., 0x81818b),
-                            };
-                            for lines in batch.chunks(EDGE_BATCH_SIZE) {
-                                let mut builder = PathBuilder::stroke(px(width));
-                                let at = |v: Vec2| point(px(v.x + ox), px(v.y + oy));
-                                for edge in lines {
-                                    builder.move_to(at(edge.from));
-                                    builder.line_to(at(edge.to));
-                                    if edge.item {
-                                        let center = edge.from.lerp(edge.to, 0.35);
-                                        let x = Vec2::X * 4.;
-                                        let y = Vec2::Y * 4.;
-                                        builder.move_to(at(center - x));
-                                        for corner in
-                                            [center - y, center + x, center + y, center - x]
-                                        {
-                                            builder.line_to(at(corner));
-                                        }
-                                    }
-                                    if edge.emphasis == Availability::Unavailable {
-                                        let mid = (edge.from + edge.to) * 0.5;
-                                        let tick =
-                                            (edge.to - edge.from).normalize_or_zero().perp() * 5.;
-                                        builder.move_to(at(mid - tick));
-                                        builder.line_to(at(mid + tick));
-                                    }
-                                }
-                                if let Ok(path) = builder.build() {
-                                    window.paint_path(path, rgb(color));
-                                }
-                            }
-                        }
+                        paint_edges(window, bounds.origin, &commands.edges);
 
                         // ── Nodes (squircles) ────────────────────────────────────────
                         let use_dots = commands.use_dots;
@@ -581,7 +590,13 @@ impl Render for GraphCanvas {
                         }
 
                         // ── Color legend (bottom-right of canvas pane) ───────────────
-                        if !legend_types.is_empty() {
+                        // Match the overlay's outer bounds, including the focus border.
+                        let pane = if focused {
+                            bounds.dilate(px(1.))
+                        } else {
+                            bounds
+                        };
+                        if !legend_types.is_empty() && panels_fit(pane.size, window) {
                             let entry_h = 20.0_f32;
                             let swatch = if legend_icons.is_empty() { 12. } else { 16. };
                             let pad = 8.0_f32;

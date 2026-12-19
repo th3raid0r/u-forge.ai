@@ -169,6 +169,9 @@ fn pin_inspect_switch_unlink_and_clear(cx: &mut gpui::TestAppContext) {
     };
     let lens = view(cx);
     assert_eq!(lens.id, ivo);
+    cx.update(|window, cx| {
+        assert!(canvas.read(cx).viewpoint_trigger.is_focused(window));
+    });
     assert_eq!(lens.nodes[&mill].cue.identity.basis, Basis::Direct);
     assert_eq!(lens.nodes[&yard].cue.identity.basis, Basis::Public);
     assert_eq!(camera, canvas.read_with(cx, |c, _| (c.camera, c.zoom)));
@@ -188,7 +191,7 @@ fn pin_inspect_switch_unlink_and_clear(cx: &mut gpui::TestAppContext) {
         assert!(
             inspection
                 .iter()
-                .any(|(cue, line)| cue.basis == basis && line.contains(text))
+                .any(|(cue, line, _)| cue.basis == basis && line.contains(text))
         );
     }
     let snap = snapshot.read();
@@ -226,7 +229,7 @@ fn pin_inspect_switch_unlink_and_clear(cx: &mut gpui::TestAppContext) {
     drop(snap);
     selection.update(cx, |s, cx| s.select_by_id(Some(stranger), cx));
     cx.run_until_parked();
-    click_control(cx, "Change");
+    click_control(cx, &format!("Choose viewpoint: Ivo · {ivo}"));
     click_control(cx, "Use selected actor");
     assert_eq!(view(cx).id, stranger);
     assert_eq!(view(cx).nodes[&mara].cue.identity.basis, Basis::Public);
@@ -266,7 +269,7 @@ fn pin_inspect_switch_unlink_and_clear(cx: &mut gpui::TestAppContext) {
     assert!(
         explain(&view(cx), mara)
             .iter()
-            .any(|(cue, text)| cue.basis == Basis::Public && text.contains("baker"))
+            .any(|(cue, text, _)| cue.basis == Basis::Public && text.contains("baker"))
     );
     let mut schema = super::super::viewpoint_fixture::starter_schema().unwrap();
     schema
@@ -287,7 +290,7 @@ fn pin_inspect_switch_unlink_and_clear(cx: &mut gpui::TestAppContext) {
     assert!(
         explain(&view(cx), mara)
             .iter()
-            .any(|(cue, text)| cue.basis == Basis::Private && text.contains("baker"))
+            .any(|(cue, text, _)| cue.basis == Basis::Private && text.contains("baker"))
     );
     graph.delete_object(ivo).unwrap();
     refresh(cx);
