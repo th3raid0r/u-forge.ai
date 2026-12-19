@@ -29,7 +29,9 @@ const LIMITS: Limits = Limits {
 };
 static WORKERS: Semaphore = Semaphore::const_new(2);
 const READ: &str = "read";
-const NAMES: [&str; 3] = [
+const EDIT: &str = "edit";
+const NAMES: [&str; 4] = [
+    EDIT,
     READ,
     validation::UPSERT_NODE_NAME,
     validation::UPSERT_EDGE_NAME,
@@ -40,7 +42,12 @@ Use JSON.parse(await tools.read({op:'exact',name:'Mara'})) → {outcome:'missing
 Other read arguments: {op:'node',id} → node or null; {op:'edges',id} → {items:[{from,to,edge_type,from_anchor?,to_anchor?,weight,metadata}],next_offset} or null. \
 IDs are UUID strings. Pass offset on exact/edges for next page. {op:'object_schema',name,schema?} or {op:'edge_schema',name} → definition or null. \
 Only when asked to write: tools.upsert_node and tools.upsert_edge take the ordinary tool arguments, return JSON text {operation_id,node_id,edges,replayed}. \
-Await in order; use node_id for links. Plain links only. No schema edits. Refusals throw and are reported by call number even if caught. Commits survive failure; never retry writes. \
+Await in order; use node_id for links. upsert_edge is plain only. \
+For precise edits use tools.edit, same receipt. Copy version from node or edge read. \
+{op:'patch',id,version,path,value} replaces an existing JSON Pointer relative to properties; {op:'replace',id,version,properties} replaces all properties. \
+Relationship edge={from,to,edge_type}, each endpoint {id,anchor:null or {collection,key}}. \
+{op:'link',edge,weight?,metadata?} creates only; {op:'update',edge,version,weight?,metadata?}; {op:'unlink',edge,version}; {op:'move',edge,version,to,metadata?} changes target endpoint. \
+Metadata is a complete string map; omitted preserves it, required to move disclosures. No schema edits. Refusals throw and are reported by call number even if caught. Commits survive failure; never retry writes. \
 Return only relevant facts with source IDs (4096 bytes); logs discarded. 5 seconds, 32 calls, 8 writes.";
 
 #[derive(Deserialize, JsonSchema)]
@@ -72,6 +79,13 @@ pub(super) enum Read {
     EdgeSchema {
         name: String,
     },
+}
+
+#[derive(Serialize)]
+struct Versioned<T> {
+    #[serde(flatten)]
+    fact: T,
+    version: [u8; 32],
 }
 
 // Do not advertise a path merely because it exists. Ready follows sandbox setup.
@@ -243,16 +257,40 @@ impl CodeMode {
                         .find_exact(&name, offset)
                         .map_err(|_| "lookup failed")?,
                 ),
-                Read::Node { id: key } => encode(
-                    &graph
+                Read::Node { id: key } => {
+                    let Some(fact) = graph
                         .get_object(id(&key)?)
-                        .map_err(|_| "node read failed")?,
-                ),
-                Read::Edges { id: key, offset } => encode(
-                    &graph
+                        .map_err(|_| "node read failed")?
+                    else {
+                        return encode(&Value::Null);
+                    };
+                    // Reject oversized raw facts before canonicalizing for the version.
+                    encode(&fact)?;
+                    let version = fact.revision_digest().map_err(|_| "node version failed")?;
+                    encode(&Versioned { fact, version })
+                }
+                Read::Edges { id: key, offset } => {
+                    let Some(page) = graph
                         .incident_edges(id(&key)?, offset)
-                        .map_err(|_| "edge read failed")?,
-                ),
+                        .map_err(|_| "edge read failed")?
+                    else {
+                        return encode(&Value::Null);
+                    };
+                    encode(&page)?;
+                    let items = page
+                        .items
+                        .into_iter()
+                        .map(|fact| {
+                            let version =
+                                fact.revision_digest().map_err(|_| "edge version failed")?;
+                            Ok(Versioned { fact, version })
+                        })
+                        .collect::<Result<Vec<_>, &'static str>>()?;
+                    encode(&u_forge_core::graph::read::Page {
+                        items,
+                        next_offset: page.next_offset,
+                    })
+                }
                 Read::ObjectSchema { name, schema } => encode(
                     &ontology
                         .object(&name, schema.as_deref())
@@ -262,8 +300,11 @@ impl CodeMode {
             };
         }
         // Bound the authoritative outcome list before issuing a slot. Each
-        // upsert yields one UUID and at most one plain key with this label.
+        // move yields at most two directed keys. Bound the serialized selectors
+        // (including escaping), not the unrelated property/metadata payload.
         if committed.len() >= 8
+            || (name == EDIT
+                && (encode(&args["edge"])?.len() > 512 || encode(&args["to"])?.len() > 192))
             || args["edge_type"]
                 .as_str()
                 .is_some_and(|label| label.len() > 128)
@@ -271,6 +312,11 @@ impl CodeMode {
             return Err("write limit exceeded");
         }
         let outcome = match name {
+            EDIT => {
+                self.nodes
+                    .edit(validation::decode_edit(args).ok_or("invalid edit")?)
+                    .await
+            }
             validation::UPSERT_NODE_NAME => {
                 self.nodes
                     .upsert(args.try_into().map_err(|_| "invalid node")?)

@@ -83,6 +83,20 @@ schema_accessors!(viewpoint_schema, viewpoint_validator, ViewpointArgs);
 schema_accessors!(code_schema, code_validator, super::code_mode::Program);
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 schema_accessors!(read_schema, read_validator, super::code_mode::Read);
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+schema_accessors!(
+    edit_schema,
+    edit_validator,
+    super::mutation::precise::ExactEdit
+);
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub(super) fn decode_edit(value: serde_json::Value) -> Option<super::mutation::precise::ExactEdit> {
+    if !edit_validator().is_valid(&value) {
+        return None;
+    }
+    serde_json::from_value(value).ok()
+}
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub(crate) static CODE_MODE: ToolSpec = ToolSpec {
