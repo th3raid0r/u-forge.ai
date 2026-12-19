@@ -52,6 +52,16 @@ scene, not desktop pixels or server decorations. Verify compositor effects,
 native input, focus and IME separately. Keep using `make ui-driver` for
 interactive display-free commands.
 
+## Check a local avatar
+
+Run `make test-ui-avatar`. The isolated workspace starts with a generated
+gold diamond on blue for Mara. Compare `avatar.png` and `narrow.png`:
+Mara's node and square Details preview should match, while both Ivos and the
+legend keep the actor silhouette. At 800 × 700 the local-only note and format
+limits should fit below the controls. In `reset.png` the silhouette returns
+to both places. The native file dialog is exercised separately with simulated GPUI
+responses in the `avatar_picker` test.
+
 ## Inspect the World Canvas from an actor’s viewpoint
 
 Run `make test-ui-viewpoint` to seed the fresh Sine Nomine proposal in the

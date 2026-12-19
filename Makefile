@@ -79,6 +79,7 @@ help:
 	@printf '%s\n' '  make ui-driver                 Drive the headless desktop over stdin'
 	@printf '%s\n' '  make test-ui-driver            Check controls and capture desktop PNGs'
 	@printf '%s\n' '  make test-ui-wayland           Open a native Wayland window and capture its chrome'
+	@printf '%s\n' '  make test-ui-avatar            Capture local canvas avatar and reset'
 	@printf '%s\n' '  make test-ui-viewpoint         Capture pinned canvas evidence and unlink'
 	@printf '%s\n' '  make test-ui-saved-chat        Capture a reopened Assistant encounter'
 	@printf '%s\n' '  make test-ui-streaming-chat    Capture Assistant selection during streaming'
@@ -116,7 +117,7 @@ help:
 	@printf '%s\n' '  make test-isolated-retirement    Test exact retirement and snapshot lifetime offline'
 
 UI_DRIVER := --locked -p u-forge --features ui-driver --bin ui-driver
-.PHONY: ui-driver test-ui-driver test-ui-wayland test-ui-viewpoint test-ui-saved-chat test-ui-streaming-chat lint-ui-driver
+.PHONY: ui-driver test-ui-driver test-ui-wayland test-ui-avatar test-ui-viewpoint test-ui-saved-chat test-ui-streaming-chat lint-ui-driver
 ui-driver:
 	@$(CI_OFFLINE_ENV) $(CARGO) run -q $(UI_DRIVER)
 
@@ -125,6 +126,9 @@ test-ui-driver:
 
 test-ui-wayland:
 	@$(CI_OFFLINE_ENV) $(CARGO) run -q $(UI_DRIVER) -- --wayland
+
+test-ui-avatar:
+	@$(CI_OFFLINE_ENV) $(CARGO) run -q $(UI_DRIVER) -- --avatar
 
 test-ui-viewpoint:
 	@$(CI_OFFLINE_ENV) $(CARGO) run -q $(UI_DRIVER) -- --viewpoint

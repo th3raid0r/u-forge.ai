@@ -1082,13 +1082,23 @@ fn open_panel(
     id: ObjectId,
     cx: &mut TestAppContext,
 ) -> (Entity<NodeEditorPanel>, &mut VisualTestContext) {
+    let avatars = cx.new(|_| Default::default());
+    open_panel_with_avatars(graph, id, avatars, cx)
+}
+
+fn open_panel_with_avatars(
+    graph: Arc<KnowledgeGraph>,
+    id: ObjectId,
+    avatars: Entity<crate::avatar::Avatars>,
+    cx: &mut TestAppContext,
+) -> (Entity<NodeEditorPanel>, &mut VisualTestContext) {
     let snapshot = Arc::new(RwLock::new(
         u_forge_graph_view::build_snapshot(&graph).unwrap(),
     ));
     cx.update(UiTheme::init);
     let panel = cx.new(|cx| {
         let selection = cx.new(|_| SelectionModel::new(snapshot.clone()));
-        let mut panel = NodeEditorPanel::new(snapshot, selection, graph, cx);
+        let mut panel = NodeEditorPanel::new(snapshot, selection, graph, avatars, cx);
         panel.open_or_focus_tab(id, cx);
         panel
     });
@@ -1096,6 +1106,111 @@ fn open_panel(
         cx.add_window_view(|window, cx| gpui::component::Root::new(panel.clone(), window, cx));
     cx.run_until_parked();
     (panel, cx)
+}
+
+#[gpui::test]
+fn avatar_picker_keeps_drafts_and_targets_only_the_original_saved_tab(cx: &mut TestAppContext) {
+    use gpui::{base::test_support::snapshots, px, size};
+
+    let temp = TempDir::new().unwrap();
+    let graph = Arc::new(KnowledgeGraph::new(temp.path()).unwrap());
+    let add = |name: &str| {
+        graph
+            .add_object(ObjectMetadata::new("Service".into(), name.into()))
+            .unwrap()
+    };
+    let (id, other) = (add("Store"), add("Cache"));
+    let avatars = cx.new(|cx| crate::avatar::Avatars::open(temp.path(), cx));
+    let source = temp.path().join("example.png");
+    image::RgbImage::new(18, 10).save(&source).unwrap();
+    let (panel, cx) = open_panel_with_avatars(graph.clone(), id, avatars.clone(), cx);
+    let viewport = size(px(260.), px(900.));
+    cx.simulate_resize(viewport);
+    cx.update(|_, cx| UiTheme::set_sizes(cx, 22., 20.));
+    panel.update(cx, |panel, cx| {
+        let tab = &mut panel.tabs[0];
+        tab.edited_values.insert("name".into(), json!("Shop"));
+        tab.recompute_dirty();
+        cx.notify();
+    });
+    cx.run_until_parked();
+
+    // At this scale the third Kit tab is beyond the visible strip.
+    let position = cx.update(|window, _| {
+        snapshots(window)
+            .into_iter()
+            .find(|el| el.label() == Some("Properties"))
+            .unwrap()
+            .bounds()
+            .center()
+    });
+    cx.simulate_event(gpui::ScrollEvent {
+        position,
+        delta: gpui::ScrollDelta::Lines(gpui::point(0., -100.)),
+        touch_phase: gpui::TouchPhase::Moved,
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    click_control(cx, "Avatar");
+    panel.read_with(cx, |p, _| {
+        assert!(p.tabs[0].active_subtab == field_spec::SubTab::Avatar)
+    });
+    let choose = "Choose avatar…";
+    let reset = "Reset avatar to schema icon";
+    click_control(cx, choose);
+    panel.update(cx, |panel, cx| panel.open_or_focus_tab(other, cx));
+    cx.simulate_path_prompt_response(|_| Some(vec![source.clone()]));
+    cx.run_until_parked();
+    avatars.read_with(cx, |store, _| assert!(store.images.is_empty()));
+    panel.update(cx, |panel, cx| panel.open_or_focus_tab(id, cx));
+    cx.run_until_parked();
+    click_control(cx, choose);
+    cx.simulate_path_prompt_response(|options| {
+        assert!(options.files && !options.directories && !options.multiple);
+        Some(vec![source.clone()])
+    });
+    cx.run_until_parked();
+    let image = avatars.read_with(cx, |store, _| store.images[&id].clone());
+    cx.update(|window, _| {
+        for name in [choose, reset] {
+            let button = snapshots(window)
+                .into_iter()
+                .find(|el| el.label() == Some(name))
+                .unwrap();
+            let b = button.bounds();
+            assert!(
+                button.visible()
+                    && b.left() >= px(0.)
+                    && b.right() <= viewport.width
+                    && b.bottom() <= viewport.height,
+                "{name}: {b:?}"
+            );
+        }
+    });
+    std::fs::write(&source, b"invalid").unwrap();
+    for response in [None, Some(vec![source])] {
+        let invalid = response.is_some();
+        click_control(cx, choose);
+        cx.simulate_path_prompt_response(|_| response);
+        cx.run_until_parked();
+        avatars.read_with(cx, |store, _| {
+            assert_eq!(store.error.is_some(), invalid);
+            assert!(Arc::ptr_eq(&image, &store.images[&id]));
+            assert!(!store.images.contains_key(&other));
+        });
+    }
+    assert_eq!(graph.get_object(id).unwrap().unwrap().name, "Store");
+    panel.update(cx, |panel, cx| {
+        assert!(panel.tabs[0].dirty);
+        assert_eq!(panel.tabs[0].edited_values["name"], "Shop");
+        assert_eq!(panel.save_active_tab(cx).saved_ids, [id]);
+    });
+    cx.run_until_parked();
+    assert_eq!(graph.get_object(id).unwrap().unwrap().name, "Shop");
+    click_control(cx, reset);
+    avatars.read_with(cx, |store, _| assert!(store.images.is_empty()));
+    panel.read_with(cx, |panel, _| assert!(!panel.has_dirty_tabs()));
 }
 
 #[gpui::test]

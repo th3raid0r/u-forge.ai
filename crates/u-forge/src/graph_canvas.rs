@@ -31,6 +31,7 @@ const EDGE_BATCH_SIZE: usize = 500;
 pub(crate) struct GraphCanvas {
     focus: FocusHandle,
     lens: viewpoint::Lens,
+    avatars: Entity<crate::avatar::Avatars>,
     pub(crate) snapshot: Arc<RwLock<GraphSnapshot>>,
     graph: Arc<KnowledgeGraph>,
     selection: Entity<SelectionModel>,
@@ -60,8 +61,10 @@ impl GraphCanvas {
         snapshot: Arc<RwLock<GraphSnapshot>>,
         graph: Arc<KnowledgeGraph>,
         selection: Entity<SelectionModel>,
+        avatars: Entity<crate::avatar::Avatars>,
         cx: &mut Context<Self>,
     ) -> Self {
+        cx.observe(&avatars, |_, _, cx| cx.notify()).detach();
         // When the selection model changes, repaint and pan to the new selection
         // (unless the change originated from a canvas click — suppress_pan flag).
         let sel_sub = cx.observe(&selection, |this: &mut GraphCanvas, sel, cx| {
@@ -78,6 +81,7 @@ impl GraphCanvas {
         Self {
             focus: cx.focus_handle(),
             lens: Default::default(),
+            avatars,
             snapshot,
             graph,
             selection,
@@ -281,6 +285,7 @@ impl Render for GraphCanvas {
         let zoom = self.zoom;
         let camera = self.camera;
         let snapshot = self.snapshot.clone();
+        let avatars = self.avatars.clone();
         let selected_node_id = self.selection.read(cx).selected_node_id;
         let canvas_bounds_arc = self.canvas_bounds.clone();
         let focused = self.focus.contains_focused(window, cx);
@@ -415,7 +420,7 @@ impl Render for GraphCanvas {
             }))
             .child(
                 canvas(
-                    move |bounds, window, _cx| {
+                    move |bounds, window, cx| {
                         canvas_bounds_arc.set(bounds);
                         let canvas_size =
                             Vec2::new(f32::from(bounds.size.width), f32::from(bounds.size.height));
@@ -430,6 +435,7 @@ impl Render for GraphCanvas {
                             selected_idx,
                             font_scale,
                             lens.as_deref(),
+                            &avatars.read(cx).images,
                         );
                         Some((
                             commands,
@@ -509,12 +515,24 @@ impl Render for GraphCanvas {
                             }
                             window.paint_quad(fill(node_bounds, rgb(col)).corner_radii(radius));
                             if let Some(icon) = &node.icon {
-                                paint_icon(
-                                    window,
-                                    point(px(icon.center.x + ox), px(icon.center.y + oy)),
-                                    icon.side,
-                                    &icon.artwork,
-                                );
+                                let center = point(px(icon.center.x + ox), px(icon.center.y + oy));
+                                match &icon.artwork {
+                                    scene::Artwork::Schema(shape) => {
+                                        paint_icon(window, center, icon.side, shape)
+                                    }
+                                    scene::Artwork::Avatar(image) => {
+                                        let side = px(icon.side);
+                                        let bounds = Bounds::centered_at(center, size(side, side));
+                                        let _ = window.paint_image(
+                                            bounds,
+                                            bounds,
+                                            (side * 0.2).into(),
+                                            image.clone(),
+                                            0,
+                                            false,
+                                        );
+                                    }
+                                }
                             }
                             // A cap above the node stays separate from the white selection ring.
                             if node.emphasis == Availability::Connected {

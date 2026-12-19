@@ -56,6 +56,10 @@ fn main() -> Result<()> {
         .env("TMPDIR", home.path())
         .current_dir(&artifacts);
     match env::args().nth(1).as_deref() {
+        Some("--avatar") => {
+            child.arg("--avatar");
+            smoke::avatar(child, &artifacts)?;
+        }
         Some("--viewpoint") => {
             child.arg("--viewpoint");
             smoke::viewpoint(child, &artifacts)?;
@@ -115,8 +119,20 @@ fn open_workspace(
 ) -> Result<Opening> {
     let config = Arc::new(AppConfig::load_user(&packaged_defaults_dir()?)?);
     let mut prepared = prepare_app(&config, &StartupTimeline::default())?;
-    if scenario == Some("--viewpoint") {
-        viewpoint::seed(&prepared.graph)?;
+    if matches!(scenario, Some("--viewpoint" | "--avatar")) {
+        let [mara, ..] = viewpoint::seed(&prepared.graph)?;
+        if scenario == Some("--avatar") {
+            let directory = config.storage.db_path.join("workspace-avatars");
+            std::fs::create_dir_all(&directory)?;
+            image::RgbaImage::from_fn(128, 128, |x, y| {
+                if x.abs_diff(64) + y.abs_diff(64) < 46 {
+                    image::Rgba([255, 202, 60, 255])
+                } else {
+                    image::Rgba([15, 88, 143, 255])
+                }
+            })
+            .save(directory.join(format!("{mara}.png")))?;
+        }
         prepared.snapshot = u_forge_graph_view::build_snapshot(&prepared.graph)?;
     }
     if scenario == Some("--saved-chat") {

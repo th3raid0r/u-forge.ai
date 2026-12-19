@@ -23,7 +23,13 @@ pub(super) struct NodeCmd {
 pub(super) struct IconCmd {
     pub(super) center: Vec2,
     pub(super) side: f32,
-    pub(super) artwork: Arc<u_forge_graph_view::NodeIcon>,
+    pub(super) artwork: Artwork,
+}
+
+#[derive(Debug, Clone)]
+pub(super) enum Artwork {
+    Schema(Arc<u_forge_graph_view::NodeIcon>),
+    Avatar(Arc<gpui::RenderImage>),
 }
 
 /// An edge primitive (straight line) in screen space.
@@ -68,6 +74,7 @@ pub(super) fn prepare_scene(
     selected_idx: Option<usize>,
     font_scale: f32,
     lens: Option<&Viewpoint>,
+    avatars: &crate::avatar::Images,
 ) -> PreparedScene {
     let (world_min, world_max) = viewport.world_rect();
     let lod = viewport.lod_level();
@@ -162,16 +169,21 @@ pub(super) fn prepare_scene(
         let show_label = !out.use_dots && screen_radius > 10.;
         // Keep the original dot and small-node paths cheap. At normal
         // zoom use the whole face; above it reserve a row for the name.
-        let icon = node
-            .icon
-            .as_ref()
-            .filter(|_| lod == LodLevel::Full)
+        let icon = (lod == LodLevel::Full)
+            .then(|| {
+                avatars
+                    .get(&node.id)
+                    .cloned()
+                    .map(Artwork::Avatar)
+                    .or_else(|| node.icon.clone().map(Artwork::Schema))
+            })
+            .flatten()
             .map(|artwork| {
                 let (offset, side) = if show_label { (-0.37, 1.) } else { (0., 1.6) };
                 IconCmd {
                     center: screen_pos + Vec2::Y * (offset * screen_radius),
                     side: side * screen_radius,
-                    artwork: artwork.clone(),
+                    artwork,
                 }
             });
         let has_icon = icon.is_some();
@@ -236,7 +248,7 @@ mod tests {
     use u_forge_graph_view::build_snapshot;
 
     #[test]
-    fn package_icons_share_geometry_and_leave_room_for_labels() -> anyhow::Result<()> {
+    fn avatar_and_package_icons_share_geometry_and_leave_room_for_labels() -> anyhow::Result<()> {
         use u_forge_core::{ObjectMetadata, queue::CancellationToken};
         let temp = TempDir::new()?;
         let graph = KnowledgeGraph::new(temp.path())?;
@@ -271,14 +283,37 @@ mod tests {
                 &snap.legend_icons[&node.object_type]
             ));
         }
+        let avatar = Arc::new(gpui::RenderImage::new([image::Frame::new(
+            image::RgbaImage::new(8, 8),
+        )]));
+        let avatars = crate::avatar::Images::from([(positions[0].0, avatar.clone())]);
         let at = |zoom| {
             let viewport = Viewport::new(Vec2::new(120., 0.), Vec2::splat(800.), zoom).unwrap();
-            prepare_scene(&snap, &viewport, None, 1., None)
+            prepare_scene(&snap, &viewport, None, 1., None, &avatars)
         };
         assert!(at(0.2).nodes.iter().all(|n| n.icon.is_none()));
         let normal = at(1.);
         assert_eq!(normal.nodes.len(), 9);
         assert!(normal.labels.is_empty());
+        for (index, (id, x, _)) in positions.iter().take(2).enumerate() {
+            let viewport = Viewport::new(Vec2::new(120., 0.), Vec2::splat(800.), 1.)?;
+            let center = viewport.world_to_screen(Vec2::new(*x, 0.));
+            let icon = normal
+                .nodes
+                .iter()
+                .find(|n| n.center == center)
+                .unwrap()
+                .icon
+                .as_ref()
+                .unwrap();
+            match &icon.artwork {
+                Artwork::Avatar(image) => assert!(index == 0 && Arc::ptr_eq(image, &avatar)),
+                Artwork::Schema(shape) => {
+                    assert!(index == 1 && Arc::ptr_eq(shape, &snap.legend_icons["actor"]))
+                }
+            }
+            assert_eq!(snap.nodes[snap.id_to_idx[id]].object_type, "actor");
+        }
         for node in normal.nodes {
             assert_eq!(node.icon.unwrap().center, node.center);
         }
@@ -310,7 +345,7 @@ mod tests {
         }
         let snapshot = build_snapshot(&graph).unwrap();
         let viewport = Viewport::new(Vec2::ZERO, Vec2::splat(200.0), 2.0).unwrap();
-        let scene = prepare_scene(&snapshot, &viewport, None, 1.0, None);
+        let scene = prepare_scene(&snapshot, &viewport, None, 1.0, None, &Default::default());
         // The circle crosses the right clip boundary. Both endpoints of
         // the second edge are outside, even though it crosses the viewport.
         assert_eq!(scene.nodes.len(), 1);
@@ -333,13 +368,13 @@ mod tests {
             NODE_RADIUS * 1.5,
         );
         assert_eq!(hit, Some(snapshot.id_to_idx[&near]));
-        let selected = prepare_scene(&snapshot, &viewport, hit, 1.0, None);
+        let selected = prepare_scene(&snapshot, &viewport, hit, 1.0, None, &Default::default());
         assert!(selected.nodes[0].selected);
         assert_ne!(selected.nodes[0].color, node.color);
 
         let zoomed_out = |zoom| {
             let vp = Viewport::new(Vec2::ZERO, Vec2::splat(200.0), zoom).unwrap();
-            prepare_scene(&snapshot, &vp, None, 1.0, None)
+            prepare_scene(&snapshot, &vp, None, 1.0, None, &Default::default())
         };
         let normal = zoomed_out(1.0);
         assert_eq!(normal.edges.len(), 2);

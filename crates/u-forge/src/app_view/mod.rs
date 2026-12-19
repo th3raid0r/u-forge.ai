@@ -1173,10 +1173,17 @@ impl AppView {
             let _phase = startup.phase("selection_model_construct");
             cx.new(|_cx| SelectionModel::new(snapshot_arc.clone()))
         };
+        let avatars = cx.new(|cx| crate::avatar::Avatars::open(&app_config.storage.db_path, cx));
         let graph_canvas = {
             let _phase = startup.phase("graph_canvas_construct");
             cx.new(|cx| {
-                GraphCanvas::new(snapshot_arc.clone(), graph.clone(), selection.clone(), cx)
+                GraphCanvas::new(
+                    snapshot_arc.clone(),
+                    graph.clone(),
+                    selection.clone(),
+                    avatars.clone(),
+                    cx,
+                )
             })
         };
         let node_panel = {
@@ -1219,7 +1226,13 @@ impl AppView {
         let node_editor = {
             let _phase = startup.phase("node_editor_construct");
             cx.new(|cx| {
-                NodeEditorPanel::new(snapshot_arc.clone(), selection.clone(), graph.clone(), cx)
+                NodeEditorPanel::new(
+                    snapshot_arc.clone(),
+                    selection.clone(),
+                    graph.clone(),
+                    avatars,
+                    cx,
+                )
             })
         };
         // A correction, revert or discard invalidates the previous failure

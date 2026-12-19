@@ -159,6 +159,8 @@ type EnumField = (
 pub(crate) struct NodeEditorPanel {
     pub(crate) focus: FocusHandle,
     pub(crate) tabs: Vec<EditorTab>,
+    avatars: Entity<crate::avatar::Avatars>,
+    avatar_browse: crate::path_picker::BrowseRequest,
     pub(crate) active_tab: Option<usize>,
     /// Keeps the active tab visible when tabs are opened, selected, or moved.
     tab_bar_scroll: ScrollHandle,
@@ -189,8 +191,10 @@ impl NodeEditorPanel {
         snapshot: Arc<RwLock<GraphSnapshot>>,
         selection: Entity<SelectionModel>,
         graph: Arc<KnowledgeGraph>,
+        avatars: Entity<crate::avatar::Avatars>,
         cx: &mut Context<Self>,
     ) -> Self {
+        cx.observe(&avatars, |_, _, cx| cx.notify()).detach();
         let sub = cx.observe(&selection, |this: &mut Self, sel, cx| {
             let selected_id = sel.read(cx).selected_node_id;
             if let Some(node_id) = selected_id {
@@ -202,6 +206,8 @@ impl NodeEditorPanel {
         Self {
             focus: cx.focus_handle(),
             tabs: Vec::new(),
+            avatars,
+            avatar_browse: Default::default(),
             active_tab: None,
             tab_bar_scroll: ScrollHandle::new(),
             tab_context_menu: None,
