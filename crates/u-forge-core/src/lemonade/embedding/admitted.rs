@@ -668,7 +668,30 @@ impl Target {
                 // logical outcomes separate when retiring recovery metadata.
                 let confirmed = &mut confirmed;
                 async move {
-                    match self.read_terminal(kind, body, pin, terminal).await {
+                    let client = LemonadeHttpClient::from_connection(self.connection.clone());
+                    let post = match kind {
+                        ExchangeRoute::Load => client.post_model_load_response(body).await,
+                        _ => client.post_json_response(kind.path(), body).await,
+                    };
+                    let (response, _) = match post {
+                        Ok(response) => response,
+                        Err(error) => {
+                            // A failed connect sent no request. Do not fence another lane
+                            // for work Lemonade could not have received. A lost response
+                            // after dispatch remains uncertain.
+                            let unsent = error
+                                .downcast_ref::<reqwest::Error>()
+                                .is_some_and(reqwest::Error::is_connect);
+                            let failure =
+                                InferenceError::classify_timeout(error, kind.timeout_class());
+                            if unsent {
+                                *confirmed = true;
+                                return WireOutcome::TrustedCompletion(Err(failure));
+                            }
+                            return WireOutcome::Uncertain(failure);
+                        }
+                    };
+                    match Self::read_terminal(kind, response, pin, terminal).await {
                         Ok(result) => {
                             *confirmed = true;
                             WireOutcome::TrustedCompletion(Ok(result))
@@ -698,18 +721,11 @@ impl Target {
     }
 
     async fn read_terminal<T>(
-        &self,
         kind: ExchangeRoute,
-        request: &(impl Serialize + Sync),
+        response: reqwest::Response,
         pin: BackendPin,
         terminal: impl FnOnce(Value) -> anyhow::Result<T>,
     ) -> InferenceResult<T> {
-        let client = LemonadeHttpClient::from_connection(self.connection.clone());
-        let (response, _) = match kind {
-            ExchangeRoute::Load => client.post_model_load_response(request).await,
-            _ => client.post_json_response(kind.path(), request).await,
-        }
-        .map_err(|error| InferenceError::classify_timeout(error, kind.timeout_class()))?;
         let status = response.status();
         let bytes = response
             .bytes()

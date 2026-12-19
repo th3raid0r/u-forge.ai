@@ -318,6 +318,29 @@ async fn http_body_drains_across_standard_hq_and_replacement_queue() {
 }
 
 #[tokio::test]
+async fn failed_connection_does_not_fence_the_next_embedding() {
+    let _isolated = SHARED_OWNER_TEST.lock().await;
+    let unavailable = Fixture::new().await;
+    let old = unavailable.queue("old");
+    drop(unavailable);
+    assert!(matches!(
+        old.submit_embed("offline").await,
+        Err(InferenceError::ProviderFailed { .. })
+    ));
+    let replacement = Fixture::new().await;
+    let queue = replacement.queue("replacement");
+    let next = queue.submit_embed("available");
+    respond(
+        replacement
+            .embedding("replacement", &["available".into()])
+            .await,
+        vectors("replacement", &[(0, 3.0)]),
+    )
+    .await;
+    assert_eq!(next.await.unwrap(), vec![3.0]);
+}
+
+#[tokio::test]
 async fn truncated_http_success_installs_exact_fence_for_fresh_connections() {
     let _isolated = SHARED_OWNER_TEST.lock().await;
     let old = Fixture::new().await;
