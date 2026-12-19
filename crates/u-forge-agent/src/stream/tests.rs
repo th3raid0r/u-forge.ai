@@ -39,16 +39,16 @@ async fn irreducible_context_is_not_a_provider_failure() {
 }
 
 #[tokio::test]
-async fn generation_reserve_is_checked_before_the_first_provider_request() {
+async fn oversized_ceiling_still_stops_when_no_generation_space_remains() {
     let mut params = AgentParams {
         max_tokens: Some(32_768),
         ..Default::default()
     };
-    params.budget.context_tokens = 32_768;
+    params.budget.context_tokens = 128;
     let result = run_request("http://127.0.0.1:1/v1", params).await;
     assert!(
         matches!(result, Err(ChatRunError::ContextOverflow { diagnostics, reason })
-        if diagnostics.model_calls == 0 && reason.contains("32768 response tokens"))
+        if diagnostics.model_calls == 0 && reason.contains("1 response token exceeds"))
     );
 }
 

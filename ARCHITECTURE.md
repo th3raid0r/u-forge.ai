@@ -167,8 +167,13 @@ operation ID alone isn't durable deduplication.
 
 [Fit each agent call](crates/u-forge-agent/src/budget/working_set.rs), not the
 cumulative conversation. Count the preamble, all schema records, definitions,
-history, prompt, framing and requested generation against the selected model's
-reconciled window. With no known window, leave sizing to Lemonade. Below 90%
+history, prompt, framing and generation against the selected model's reconciled
+window. A generation ceiling at least as large as the window means “as much as
+fits”: plan for a response the size of the 10% headroom, then give it any spare
+space below pressure. Otherwise plan for the configured generation. After
+compaction, cap generation at the remaining space and send exactly that reserve
+on this Rig call, including tool continuations. With no known window, leave
+sizing to Lemonade. Below 90%
 send the full working set. At or above 90%, try to get back below it; only the
 hard window can stop dispatch. Legacy schema and cumulative caps are read for
 compatibility but not enforced or written as agent settings.

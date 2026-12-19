@@ -147,8 +147,36 @@ fn archived_text(message: &Message) -> bool {
 }
 
 impl ContextHook {
+    // A whole-window ceiling means "as much as fits", not "discard all
+    // input". Leave a headroom-sized share for output during compaction;
+    // after fitting, give generation the spare space below pressure.
+    fn fitting_reserve(&self, context: usize) -> usize {
+        if self.generation_ceiling >= context && context != usize::MAX {
+            (context / 10).max(1)
+        } else {
+            self.generation_ceiling
+        }
+    }
+
+    pub(super) fn generation_reserve(&self, context: usize, input: usize) -> usize {
+        if context == usize::MAX || self.generation_ceiling == 0 {
+            return self.generation_ceiling;
+        }
+        let desired = if self.generation_ceiling >= context {
+            pressure(context)
+                .saturating_sub(1)
+                .saturating_sub(input)
+                .max(self.fitting_reserve(context))
+        } else {
+            self.generation_ceiling
+        };
+        // Never send zero to mean unlimited. Admission rejects a request
+        // without space for even one generated token.
+        desired.min(context.saturating_sub(input).max(1))
+    }
+
     pub(super) fn fit(&self, prompt: &Message, history: &[Message], context: usize) -> Fit {
-        let reserve = self.response_reserve;
+        let reserve = self.fitting_reserve(context);
         let target = pressure(context).saturating_sub(1).saturating_sub(reserve);
         let limit = context.saturating_sub(reserve);
         let prompt_json = serialize_message(prompt);
@@ -341,8 +369,12 @@ impl ContextHook {
             };
         }
         tracing::debug!(
-            before = original.tokens.saturating_add(reserve),
-            after = estimate.tokens.saturating_add(reserve),
+            before = original
+                .tokens
+                .saturating_add(self.generation_reserve(context, original.tokens)),
+            after = estimate
+                .tokens
+                .saturating_add(self.generation_reserve(context, estimate.tokens)),
             context,
             omitted,
             projected_read,

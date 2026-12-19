@@ -258,7 +258,7 @@ impl AvailableModel {
         self
     }
 
-    fn agent_params(&self) -> AgentParams {
+    pub(crate) fn agent_params(&self) -> AgentParams {
         AgentParams {
             temperature: self.sampling.temperature.map(f64::from),
             max_tokens: self

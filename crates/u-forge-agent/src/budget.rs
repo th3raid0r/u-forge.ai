@@ -491,7 +491,7 @@ pub(crate) struct ContextHook {
     preamble: String,
     current_request: String,
     definitions: TokenEstimate,
-    response_reserve: usize,
+    generation_ceiling: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -516,8 +516,9 @@ fn admit_completion(
     reserve: usize,
 ) -> Result<(), String> {
     if request_tokens > state.limits.context_tokens.saturating_sub(reserve) {
+        let unit = if reserve == 1 { "token" } else { "tokens" };
         return Err(format!(
-            "Agent stopped before model call {turn}: the estimated {request_tokens}-token input plus {reserve} response tokens exceeds the active model's {}-token context window. Shorten the request or select a larger context.",
+            "Agent stopped before model call {turn}: the estimated {request_tokens}-token input plus {reserve} response {unit} exceeds the active model's {}-token context window. Shorten the request or select a larger context.",
             state.limits.context_tokens
         ));
     }
@@ -549,7 +550,7 @@ impl ContextHook {
             preamble,
             current_request: current_request.into(),
             definitions,
-            response_reserve: usize::try_from(params.max_tokens.unwrap_or_default())
+            generation_ceiling: usize::try_from(params.max_tokens.unwrap_or_default())
                 .unwrap_or(usize::MAX),
         }
     }
@@ -711,16 +712,17 @@ impl ContextHook {
         let fitted = self.fit(event.prompt, event.history, context_tokens);
         let mut state = self.lock();
         state.diagnostics.estimation_fallback |= fitted.estimate.used_fallback;
-        if let Err(reason) = admit_completion(
-            &mut state,
-            fitted.estimate.tokens,
-            event.turn,
-            self.response_reserve,
-        ) {
+        let reserve = self.generation_reserve(context_tokens, fitted.estimate.tokens);
+        if let Err(reason) =
+            admit_completion(&mut state, fitted.estimate.tokens, event.turn, reserve)
+        {
             Self::set_termination(&mut state, BudgetTermination::Budget(reason.clone()));
             return CompletionCallAction::stop(reason);
         }
         let mut patch = RequestPatch::new().preamble(fitted.preamble);
+        if reserve > 0 {
+            patch = patch.max_tokens(reserve as u64);
+        }
         if let Some(history) = fitted.history {
             patch = patch.history(history);
         }
@@ -1351,7 +1353,7 @@ mod tests {
         assert!(full.estimate.tokens < 899);
         for occupancy in [899, 900, 901] {
             let mut budget = controller(Some(schema()), 1000);
-            budget.response_reserve = occupancy - full.estimate.tokens;
+            budget.generation_ceiling = occupancy - full.estimate.tokens;
             for _ in 0..3 {
                 let CompletionCallAction::Patch(patch) =
                     budget.completion_call(request_event(&prompt, &history))
@@ -1366,10 +1368,37 @@ mod tests {
                     assert_eq!(patch.history.as_deref(), Some(&history[2..]));
                     assert!(preamble.contains(HISTORY_OMISSION_NOTICE));
                     let cost = request_tokens(&preamble, &prompt, &history[2..], 10);
-                    assert!(cost.tokens + budget.response_reserve < 900);
+                    assert!(cost.tokens + budget.generation_ceiling < 900);
                 }
             }
             assert_eq!(budget.diagnostics().model_calls, 3);
+        }
+    }
+
+    #[test]
+    fn generation_ceiling_tracks_measured_input_without_capping_explicit_or_automatic_limits() {
+        let prompt = Message::user("now");
+        let history = [Message::user("earlier"), Message::assistant("answer")];
+        for (context, ceiling) in [(32_768, 32_768), (32_768, 8192), (usize::MAX, 262_144)] {
+            let mut budget = controller(Some(schema()), context);
+            budget.generation_ceiling = ceiling;
+            for messages in [&history[..], &[]] {
+                let CompletionCallAction::Patch(patch) =
+                    budget.completion_call(request_event(&prompt, messages))
+                else {
+                    panic!("ordinary request stopped");
+                };
+                assert!(patch.history.is_none());
+                let text = patch.preamble.unwrap();
+                assert!(text.contains("魔法"));
+                let input = request_tokens(&text, &prompt, messages, 10).tokens;
+                let expected = if ceiling == context {
+                    context - context / 10 - 1 - input
+                } else {
+                    ceiling
+                };
+                assert_eq!(patch.max_tokens, Some(expected as u64));
+            }
         }
     }
 
@@ -1400,14 +1429,24 @@ mod tests {
         let mut budget = controller(Some(schema()), 4096);
         let minimum = compose_preamble("system", "guidance", &omission_notice(3, 1));
         let floor = request_tokens(&minimum, &prompt, &[], 10).tokens;
-        budget.response_reserve = 4096 - floor;
+        budget.generation_ceiling = 4096 - floor;
         let CompletionCallAction::Patch(patch) =
             budget.completion_call(request_event(&prompt, &[]))
         else {
             panic!("notice fits exactly")
         };
         assert_eq!(patch.preamble.as_deref(), Some(minimum.as_str()));
-        budget.response_reserve += 1;
+        budget.generation_ceiling += 1;
+        let CompletionCallAction::Patch(patch) =
+            budget.completion_call(request_event(&prompt, &[]))
+        else {
+            panic!("reduce the ceiling by one token to fit the notice")
+        };
+        assert_eq!(patch.max_tokens, Some((4096 - floor) as u64));
+        assert_eq!(patch.preamble.as_deref(), Some(minimum.as_str()));
+
+        let mut budget = controller(Some(schema()), floor);
+        budget.generation_ceiling = 1;
         assert!(matches!(
             budget.completion_call(request_event(&prompt, &[])),
             CompletionCallAction::Stop(_)
