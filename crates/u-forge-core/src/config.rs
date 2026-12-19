@@ -1504,6 +1504,35 @@ impl AppConfig {
         UserPaths::discover().ok().map(|paths| paths.config_file)
     }
 
+    fn edit_profile(
+        &self,
+        patch: impl FnOnce(&Path, &mut toml_edit::DocumentMut) -> Result<()>,
+    ) -> Result<PathBuf> {
+        let (path, ()) = self.edit_profile_with_projection(patch, |_| Ok(()))?;
+        Ok(path)
+    }
+
+    /// Project the exact bytes to publish before replacing the locked profile.
+    /// Narrow edits need not decode unrelated application settings.
+    fn edit_profile_with_projection<T>(
+        &self,
+        patch: impl FnOnce(&Path, &mut toml_edit::DocumentMut) -> Result<()>,
+        project: impl FnOnce(&str) -> Result<T>,
+    ) -> Result<(PathBuf, T)> {
+        let path = self
+            .source_path
+            .clone()
+            .or_else(Self::per_user_config_path)
+            .context("cannot determine a configuration path")?;
+        let _lock = lock_profile(&path)?;
+        let mut document = read_profile_or_empty(&path)?.parse::<toml_edit::DocumentMut>()?;
+        patch(&path, &mut document)?;
+        let text = document.to_string();
+        let projected = project(&text)?;
+        atomic_write(&path, text.as_bytes())?;
+        Ok((path, projected))
+    }
+
     /// Both Setup and Settings depend on the saved inference choices. Check
     /// them under the writer lock using startup defaults and legacy migration,
     /// without rejecting unrelated sections in a narrow Setup edit.
@@ -1553,61 +1582,42 @@ impl AppConfig {
         chat_pin: Option<&str>,
         reasoning_control: ReasoningControl,
     ) -> Result<PathBuf> {
-        use toml_edit::{DocumentMut, Item, Table, value};
+        use toml_edit::{Item, Table, value};
 
-        let path = self
-            .source_path
-            .clone()
-            .or_else(Self::per_user_config_path)
-            .ok_or_else(|| anyhow::anyhow!("cannot determine a configuration path"))?;
-        let _lock = lock_profile(&path)?;
-        let text = read_profile_or_empty(&path)?;
-        let mut document = if text.trim().is_empty() {
-            DocumentMut::new()
-        } else {
-            text.parse::<DocumentMut>()?
-        };
-        self.check_inference_baseline(&path, &document)?;
-        if self.inactive_backend.is_some() {
-            let mut next = self.clone();
-            next.embedding.high_quality_embedding = high_quality_embedding;
-            next.chat.preferred_device = preferred_device;
-            next.chat.reasoning_control = reasoning_control;
+        self.edit_profile(|path, document| {
+            self.check_inference_baseline(path, document)?;
+            if self.inactive_backend.is_some() {
+                let mut next = self.clone();
+                next.embedding.high_quality_embedding = high_quality_embedding;
+                next.chat.preferred_device = preferred_device;
+                next.chat.reasoning_control = reasoning_control;
+                if let Some(pin) = chat_pin {
+                    next.chat.active_device_config_mut().model = Some(pin.to_owned());
+                }
+                return self.patch_profiles(document, &next.backend_profiles());
+            }
+            for section in ["embedding", "chat"] {
+                if document.get(section).is_none() {
+                    document[section] = Item::Table(Table::new());
+                }
+            }
+            document["embedding"]["high_quality_embedding"] = value(high_quality_embedding);
+            let device = preferred_device.config_key();
+            document["chat"]["preferred_device"] = value(device);
+            document["chat"]["reasoning_control"] = value(match reasoning_control {
+                ReasoningControl::Request => "request",
+                ReasoningControl::Reload => "reload",
+            });
+            // An automatic provisioning target is not a model preference.
             if let Some(pin) = chat_pin {
-                next.chat.active_device_config_mut().model = Some(pin.to_owned());
+                let section = if device == "auto" { "gpu" } else { device };
+                if document["chat"].is_table() && document["chat"].get(section).is_none() {
+                    document["chat"][section] = Item::Table(Table::new());
+                }
+                document["chat"][section]["model"] = value(pin);
             }
-            self.patch_profiles(&mut document, &next.backend_profiles())?;
-            atomic_write(&path, document.to_string().as_bytes())?;
-            return Ok(path);
-        }
-        for section in ["embedding", "chat"] {
-            if document.get(section).is_none() {
-                document[section] = Item::Table(Table::new());
-            }
-        }
-        document["embedding"]["high_quality_embedding"] = value(high_quality_embedding);
-        let device = preferred_device.config_key();
-        document["chat"]["preferred_device"] = value(device);
-        document["chat"]["reasoning_control"] = value(match reasoning_control {
-            ReasoningControl::Request => "request",
-            ReasoningControl::Reload => "reload",
-        });
-        // An automatic provisioning target is not a model preference.
-        if let Some(pin) = chat_pin {
-            let section = if device == "auto" { "gpu" } else { device };
-            if document["chat"].is_table() && document["chat"].get(section).is_none() {
-                document["chat"][section] = Item::Table(Table::new());
-            }
-            document["chat"][section]["model"] = value(pin);
-        }
-
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        let temp = path.with_extension(format!("tmp-{}", uuid::Uuid::new_v4()));
-        std::fs::write(&temp, document.to_string())?;
-        std::fs::rename(temp, &path)?;
-        Ok(path)
+            Ok(())
+        })
     }
 
     /// Persist user-facing UI choices while preserving comments and unrelated
@@ -1619,38 +1629,21 @@ impl AppConfig {
         show_advanced_controls: bool,
         window_controls_left: bool,
     ) -> Result<PathBuf> {
-        use toml_edit::{DocumentMut, Item, Table, value};
+        use toml_edit::{Item, Table, value};
 
-        let path = self
-            .source_path
-            .clone()
-            .or_else(Self::per_user_config_path)
-            .ok_or_else(|| anyhow::anyhow!("cannot determine a configuration path"))?;
-        let _lock = lock_profile(&path)?;
-        let text = read_profile_or_empty(&path)?;
-        let mut document = if text.trim().is_empty() {
-            DocumentMut::new()
-        } else {
-            text.parse::<DocumentMut>()?
-        };
-        if !document.contains_key("ui") {
-            document["ui"] = Item::Table(Table::new());
-        }
-        let ui = document["ui"]
-            .as_table_like_mut()
-            .context("invalid ui section")?;
-        ui.insert("font_size", value(font_size as f64));
-        ui.insert("interface_size", value(interface_size as f64));
-        ui.insert("show_advanced_controls", value(show_advanced_controls));
-        ui.insert("window_controls_left", value(window_controls_left));
-
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        let temp = path.with_extension(format!("tmp-{}", uuid::Uuid::new_v4()));
-        std::fs::write(&temp, document.to_string())?;
-        std::fs::rename(temp, &path)?;
-        Ok(path)
+        self.edit_profile(|_, document| {
+            if !document.contains_key("ui") {
+                document["ui"] = Item::Table(Table::new());
+            }
+            let ui = document["ui"]
+                .as_table_like_mut()
+                .context("invalid ui section")?;
+            ui.insert("font_size", value(font_size as f64));
+            ui.insert("interface_size", value(interface_size as f64));
+            ui.insert("show_advanced_controls", value(show_advanced_controls));
+            ui.insert("window_controls_left", value(window_controls_left));
+            Ok(())
+        })
     }
 
     /// Persist retrieval controls revealed by the advanced Settings view.
@@ -1660,46 +1653,29 @@ impl AppConfig {
         semantic_limit: usize,
         rerank: bool,
     ) -> Result<PathBuf> {
-        use toml_edit::{DocumentMut, Item, Table, value};
+        use toml_edit::{Item, Table, value};
 
-        let path = self
-            .source_path
-            .clone()
-            .or_else(Self::per_user_config_path)
-            .ok_or_else(|| anyhow::anyhow!("cannot determine a configuration path"))?;
-        let _lock = lock_profile(&path)?;
-        let text = read_profile_or_empty(&path)?;
-        let mut document = if text.trim().is_empty() {
-            DocumentMut::new()
-        } else {
-            text.parse::<DocumentMut>()?
-        };
-        let paired = self.inactive_backend.is_some() || document.contains_key("backend");
-        if paired {
-            self.check_inference_baseline(&path, &document)?;
-            let mut profiles = self.backend_profiles();
-            profiles.get_mut(profiles.active).chat.rerank = rerank;
-            self.patch_profiles(&mut document, &profiles)?;
-        }
-        if !document.contains_key("chat") {
-            document["chat"] = Item::Table(Table::new());
-        }
-        let chat = document["chat"]
-            .as_table_like_mut()
-            .context("invalid chat section")?;
-        chat.insert("fts_limit", value(fts_limit as i64));
-        chat.insert("semantic_limit", value(semantic_limit as i64));
-        if !paired {
-            chat.insert("rerank", value(rerank));
-        }
-
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        let temp = path.with_extension(format!("tmp-{}", uuid::Uuid::new_v4()));
-        std::fs::write(&temp, document.to_string())?;
-        std::fs::rename(temp, &path)?;
-        Ok(path)
+        self.edit_profile(|path, document| {
+            let paired = self.inactive_backend.is_some() || document.contains_key("backend");
+            if paired {
+                self.check_inference_baseline(path, document)?;
+                let mut profiles = self.backend_profiles();
+                profiles.get_mut(profiles.active).chat.rerank = rerank;
+                self.patch_profiles(document, &profiles)?;
+            }
+            if !document.contains_key("chat") {
+                document["chat"] = Item::Table(Table::new());
+            }
+            let chat = document["chat"]
+                .as_table_like_mut()
+                .context("invalid chat section")?;
+            chat.insert("fts_limit", value(fts_limit as i64));
+            chat.insert("semantic_limit", value(semantic_limit as i64));
+            if !paired {
+                chat.insert("rerank", value(rerank));
+            }
+            Ok(())
+        })
     }
 
     /// Persist the complete typed settings model while retaining comments and
@@ -1709,21 +1685,19 @@ impl AppConfig {
     /// merged recursively, so application-owned values are updated without
     /// flattening the file into a generated configuration dump.
     pub fn persist_settings(&self, settings: &AppConfig) -> Result<PathBuf> {
+        self.edit_profile(|path, document| {
+            self.check_inference_baseline(path, document)?;
+            self.patch_settings(document, settings)
+        })
+    }
+
+    fn patch_settings(
+        &self,
+        document: &mut toml_edit::DocumentMut,
+        settings: &AppConfig,
+    ) -> Result<()> {
         use toml_edit::{DocumentMut, Item};
 
-        let path = self
-            .source_path
-            .clone()
-            .or_else(Self::per_user_config_path)
-            .ok_or_else(|| anyhow::anyhow!("cannot determine a configuration path"))?;
-        let _lock = lock_profile(&path)?;
-        let existing = read_profile_or_empty(&path)?;
-        let mut document = if existing.trim().is_empty() {
-            DocumentMut::new()
-        } else {
-            existing.parse::<DocumentMut>()?
-        };
-        self.check_inference_baseline(&path, &document)?;
         if let Some(chat) = document.get_mut("chat").and_then(Item::as_table_like_mut) {
             if settings.chat.routing_preference.is_none() {
                 chat.remove("routing_preference");
@@ -1761,7 +1735,7 @@ impl AppConfig {
                 bail!("Use persist_backend_profiles to change the mode or inactive profile.");
             }
             backend_file::take_backend(&mut desired);
-            self.patch_profiles(&mut document, &settings.backend_profiles())?;
+            self.patch_profiles(document, &settings.backend_profiles())?;
         }
         for section in [
             "lemonade",
@@ -1807,14 +1781,7 @@ impl AppConfig {
             agent.remove("cumulative_request_tokens");
             agent.remove("cumulative_tool_output_tokens");
         }
-
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        let temp = path.with_extension(format!("tmp-{}", uuid::Uuid::new_v4()));
-        std::fs::write(&temp, document.to_string())?;
-        std::fs::rename(temp, &path)?;
-        Ok(path)
+        Ok(())
     }
 }
 
@@ -2121,6 +2088,27 @@ mod tests {
                 .unwrap()
                 .contains("custom")
         );
+    }
+
+    #[test]
+    fn ui_save_keeps_newer_inference_edits_that_block_a_stale_settings_save() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("custom.toml");
+        std::fs::write(&path, "[chat.gpu]\nmodel = 'original'\n")?;
+        let stale = AppConfig::load(&path)?;
+        let newer = "[chat.gpu]\nmodel = 'new' # keep pin\n\n[other]\ncustom = 42\n";
+        std::fs::write(&path, newer)?;
+
+        assert_eq!(stale.persist_ui_settings(16.0, 1.0, true, false)?, path);
+        let saved = std::fs::read_to_string(&path)?;
+        assert!(saved.starts_with(newer));
+        let document: toml::Value = toml::from_str(&saved)?;
+        assert_eq!(document["ui"]["font_size"].as_float(), Some(16.0));
+
+        let error = stale.persist_settings(&stale).unwrap_err();
+        assert!(error.to_string().contains("Inference preferences changed"));
+        assert_eq!(std::fs::read_to_string(&path)?, saved);
+        Ok(())
     }
 
     #[test]
