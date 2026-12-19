@@ -20,6 +20,32 @@ use crate::ui::{
 pub const APPLICATION_NAME: &str = "u-forge.ai";
 pub const APPLICATION_ID: &str = "ai.u-forge.u-forge";
 
+/// The desktop and the native screenshot smoke must negotiate the same chrome.
+pub fn main_window_options(cx: &mut App) -> gpui::WindowOptions {
+    use gpui::{Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size};
+    #[cfg(target_os = "linux")]
+    use gpui::{WindowBackgroundAppearance, WindowDecorations};
+
+    let bounds = Bounds::centered(None, size(px(1200.), px(800.)), cx);
+    let mut window_options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        titlebar: Some(TitlebarOptions {
+            title: Some(APPLICATION_NAME.into()),
+            ..Default::default()
+        }),
+        app_id: Some(APPLICATION_ID.to_owned()),
+        ..Default::default()
+    };
+    #[cfg(target_os = "linux")]
+    {
+        // Ask the compositor for application chrome, then honor the mode
+        // that it actually negotiates via Window::window_decorations().
+        window_options.window_decorations = Some(WindowDecorations::Client);
+        window_options.window_background = WindowBackgroundAppearance::Transparent;
+    }
+    window_options
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum WindowChromeAction {
     Minimize,

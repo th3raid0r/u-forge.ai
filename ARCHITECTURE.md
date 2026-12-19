@@ -1137,7 +1137,7 @@ and server-decorated Linux; GNOME X11 is unsupported.
 | `tracing` / `tracing-subscriber` | 0.1.44 / 0.3.23 | Structured logging |
 | `rig` | 0.41.0 | LLM agent framework facade (`u-forge-agent`) |
 | `gpui-kit` | =1.0.0 | Sole direct UI dependency (alias `gpui`); Base, Component and offline assets 1.0.0. Dev builds enable Kit `test-support`. |
-| `gpui`, `gpui_platform` | 0.3.0 | Zed’s UI framework and native platform selection (Wayland and X11 on Linux) |
+| `gpui`, `gpui_platform` | 0.3.0 | Zed’s UI framework and native platform selection (Wayland and X11 on Linux); [local test-only Wayland capture patch](crates/gpui-patched/README.md) |
 | `glam` | 0.33.3 | Vector math (`u-forge-graph-view`, `u-forge`) |
 | `rstar` | 0.13.0 | R-tree spatial index (`u-forge-graph-view`) |
 | `tempfile` | 3.27.0 | Test isolation (dev/test) |

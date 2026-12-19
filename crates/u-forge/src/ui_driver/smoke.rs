@@ -14,6 +14,8 @@ enum Check {
     Button(&'static str, Option<(&'static str, bool)>),
     Resize(u32, u32),
     Capture,
+    NativeWindow,
+    NativeCapture,
     DockWidth(u32),
 }
 
@@ -49,6 +51,31 @@ pub(super) fn run(command: Command, artifacts: &Path) -> Result<()> {
     ];
     execute(command, artifacts, steps)?;
     println!("Passed: setup closed, Search toggled, Saved disabled at both sizes");
+    Ok(())
+}
+
+pub(super) fn wayland(command: Command, artifacts: &Path) -> Result<()> {
+    use Check::*;
+    execute(
+        command,
+        artifacts,
+        [
+            ("wait 350", Success),
+            ("windows", NativeWindow),
+            ("find id:world-setup-primary", Button("Next", None)),
+            ("screenshot setup.png", NativeCapture),
+            ("click id:close within=dialog-close", Success),
+            ("wait 250", Success),
+            ("find id:world-setup-primary", Gone),
+            ("screenshot workspace.png", NativeCapture),
+        ],
+    )?;
+    ensure!(
+        std::fs::read(artifacts.join("setup.png"))?
+            != std::fs::read(artifacts.join("workspace.png"))?,
+        "native capture did not change after closing setup"
+    );
+    println!("Passed: captured the native Wayland window before and after closing setup");
     Ok(())
 }
 
@@ -253,17 +280,32 @@ fn execute<const N: usize>(
             }
             Resize(width, height) => viewport = (width, height),
             Gone => ensure!(reply["count"] == 0, "setup still open: {reply}"),
-            Capture => {
+            NativeWindow => {
+                let window = &reply["windows"][0];
+                ensure!(
+                    window["visible"] == true,
+                    "no visible Wayland window: {reply}"
+                );
+                let dimension = |key: &str| -> Result<u32> {
+                    Ok(window[key].as_f64().context("missing window size")?.round() as u32)
+                };
+                viewport = (dimension("width")?, dimension("height")?);
+            }
+            Capture | NativeCapture => {
                 let file = line.trim_start_matches("screenshot ");
                 let bytes = std::fs::read(artifacts.join(file))?;
                 let image = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png)?
                     .into_rgba8();
+                let scale = reply["scale"]
+                    .as_f64()
+                    .context("missing screenshot scale")?;
+                let physical = |size| (f64::from(size) * scale).round() as u32;
                 ensure!(
                     reply["path"] == file
-                        && reply["scale"] == 2.0
+                        && (matches!(check, NativeCapture) || scale == 2.0)
                         && reply["width"] == image.width()
                         && reply["height"] == image.height()
-                        && image.dimensions() == (viewport.0 * 2, viewport.1 * 2),
+                        && image.dimensions() == (physical(viewport.0), physical(viewport.1)),
                     "wrong capture size: {reply}"
                 );
                 ensure!(

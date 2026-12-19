@@ -1,4 +1,6 @@
-# Headless desktop checks
+# Desktop UI checks
+
+## Headless desktop checks
 
 From a checkout with the [Linux build prerequisites](../BUILD.md#prerequisites), run:
 
@@ -26,6 +28,29 @@ checks one JSON response per command and a clean exit on EOF. It verifies:
 Inspect the images for wrapping, clipping and contrast. Don't compare hashes:
 fonts, graphics drivers and temporary paths can differ. The directory is kept
 for inspection; delete it when finished. Don't commit generated PNGs.
+
+## Check Wayland window decorations
+
+Run `make test-ui-wayland` from a Linux Wayland session. **This opens a
+visible window** on the selected display and may take focus. The debug host
+passes only the resolved Wayland socket to its isolated profile and starts
+Kit's native stdin driver with a fixed command sequence. A relative
+`WAYLAND_DISPLAY` needs `XDG_RUNTIME_DIR`; an absolute socket path also works.
+There is no fallback to X11 or the headless renderer.
+
+Open `setup.png` and `workspace.png` in the printed artifacts directory.
+The check verifies a visible window, the setup control disappearing after a
+click, and distinct nonblank PNGs at the window's reported scale. At 125%,
+a 1200×800 window should yield 1500×1000 images. Inspect the top edge:
+
+- With client decorations, look for a centered title, window controls and
+  an unobstructed menu underneath. Check the outer margins when untiled.
+- With server decorations, the app must not draw a second title bar.
+
+The [GPUI patch](../crates/gpui-patched/README.md) renders only the app's
+scene, not desktop pixels or server decorations. Verify compositor effects,
+native input, focus and IME separately. Keep using `make ui-driver` for
+interactive display-free commands.
 
 ## Inspect the World Canvas from an actor’s viewpoint
 
@@ -153,10 +178,10 @@ local UI tool, not a filesystem sandbox: use only synthetic data and commands.
 
 The `ui-driver` Cargo feature is off by default. `make lint-ui-driver` checks
 its gated target. The Kit `Session` integration is confined to
-[`ui_driver/main.rs`](../crates/u-forge/src/ui_driver/main.rs); `workspace()`
+[`ui_driver/main.rs`](../crates/u-forge/src/ui_driver/main.rs); `open_workspace()`
 prepares the isolated graph before constructing `AppView`. Only the saved-chat
 scenario seeds history.
 
-This verifies rendered content and simulated input, not native behavior. Check
+The headless checks verify rendered content and simulated input. Check
 compositor scaling, window chrome, focus, real keyboard/pointer input and IME
 composition separately on a desktop.
