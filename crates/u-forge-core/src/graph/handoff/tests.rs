@@ -5,7 +5,7 @@ use serde_json::json;
 fn package() -> &'static Path {
     Path::new(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../docs/drafts/sine-nomine/proposal/package"
+        "/../../defaults/example_data/eel-gate/ontology"
     ))
 }
 

@@ -249,23 +249,11 @@ another frame.
 
 ---
 
-## Text rendering performance — the ShapePlan root cause
+## Text rendering performance
 
-**Background — what `tracing` spans reveal and don't reveal:**
-
-`ChatMessageView::render` is instrumented with a `trace_span!("chat_message::render", role, text_len, collapsed)` and `chat_panel::list_item` wraps the list render closure. These spans measure element-tree *construction* only — a few microseconds. GPUI's actual text-shaping cost happens later in `prepaint`, which runs after `render()` returns. The 500 ms scroll hitch will not appear inside these spans; it appears as *wall-clock silence* between successive span events. Enable with `RUST_LOG=u_forge=trace`.
-
-**How the hitch was diagnosed:**
-
-1. `tracing` spans confirmed `render()` is fast (~10 µs); the 550 ms gap between consecutive `list_item` close events pointed squarely at GPUI's post-render pipeline.
-2. `samply record cargo run -p u-forge` + `RUST_LOG=off` during a scroll-in of a large message produced a flamegraph: **89 % of samples in `gpui::text_system::shape_text`**, **77 % in `rustybuzz::hb::ot_map::hb_ot_map_builder_t::compile` → `find_language_feature`**.
-3. Root cause: `cosmic-text 0.14.2` calls `rustybuzz::ShapePlan::new(...)` for every word on every cold-cache text shape. Creating a `ShapePlan` parses the font's OpenType layout tables — several ms per call. GPUI CE evicted off-screen layouts, so all lines re-shaped simultaneously on scroll-back.
-
-The [upstream caches](../ARCHITECTURE.md#linux-text-shaping) now cover this
-case. Measure [first reveal and scroll-back](#cold-chat-scroll-check)
-separately: the latter may reuse layouts held for hit testing.
-
-**Rules that follow from this:**
+Measure [first reveal and scroll-back](#cold-chat-scroll-check) separately:
+upstream caches and layouts retained for hit testing can hide first-use costs.
+Shaping can happen in prepaint after the render span ends.
 
 - `render()` spans are useful for measuring re-render *frequency* (catching unnecessary `cx.notify()` calls), not shaping cost. Use `samply` for the latter.
 - **Never hand a multi-kilobyte `SharedString` to a div child unless the message is likely to stay in view.** The collapse-by-default on `Thinking` blocks exists partly for this reason — a collapsed block renders only a header line, so only that line shapes on scroll-in instead of hundreds.

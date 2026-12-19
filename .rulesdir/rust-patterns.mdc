@@ -108,7 +108,7 @@ Always use `params![]` for parameterised inserts.
 - **`ON DELETE CASCADE` on `edges` and `chunks`** — node deletion becomes a
   single statement; the DB removes dependents. O(log N), not O(N).
 - **Edge uniqueness:** use `EdgeKey`, including both optional
-  [embedded selectors](../docs/edge-anchor-design.md). Legacy triple deletes
+  [embedded selectors](schema-system.mdc#anchors). Legacy triple deletes
   target only unanchored rows. Never deduplicate by owner IDs and type alone.
 - **Complex fields as JSON text**: tags, properties, metadata. UUIDs as
   hyphenated TEXT (not BLOB). Datetimes as RFC 3339 TEXT. Easy to inspect with

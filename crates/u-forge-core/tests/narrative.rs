@@ -12,24 +12,28 @@ use u_forge_core::{
     schema::package::Candidate,
 };
 
-fn proposal() -> &'static Path {
+fn starter() -> &'static Path {
     Path::new(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../docs/drafts/sine-nomine/proposal/schemas"
+        "/../../defaults/example_data/eel-gate/ontology"
     ))
 }
 
 fn candidate() -> Result<Candidate> {
-    let mut c = Candidate::initial("sine-nomine");
-    for path in SchemaIngestion::list_schema_files(proposal())? {
-        let v: Value = serde_json::from_slice(&fs::read(path)?)?;
-        c.definitions.insert(v["name"].as_str().unwrap().into(), v);
-    }
-    Ok(c)
+    let chain = u_forge_core::schema::package::load_chain(starter(), "sine-nomine", 1)?;
+    Ok(chain[0].source().clone())
 }
 
 fn schema() -> Result<SchemaDefinition> {
-    SchemaIngestion::load_schemas_from_directory(proposal(), "imported_schemas", "1")
+    // Exercise the loose loader without maintaining a second copy of the starter.
+    let loose = TempDir::new()?;
+    for (label, declaration) in candidate()?.definitions {
+        fs::write(
+            loose.path().join(format!("{label}.schema.json")),
+            serde_json::to_vec(&declaration)?,
+        )?;
+    }
+    SchemaIngestion::load_import_directory(loose.path())
 }
 
 fn world() -> Result<(TempDir, KnowledgeGraph)> {
@@ -58,15 +62,8 @@ fn fresh_source_matches_loose_and_defines_identity() -> Result<()> {
     let loose = schema()?;
     let c = candidate()?;
     let release = c.clone().validate(None)?;
-    let chain = u_forge_core::schema::package::load_chain(
-        &proposal().join("../package"),
-        "sine-nomine",
-        1,
-    )?;
-    let packaged = &chain[0];
-    assert_eq!(packaged.source().definitions, c.definitions);
     for label in c.definitions.keys() {
-        assert!(packaged.resolve_icon(label).key.is_some(), "{label}");
+        assert!(release.resolve_icon(label).key.is_some(), "{label}");
     }
     let roundtrip: Candidate = serde_json::from_slice(&serde_json::to_vec(release.source())?)?;
     assert_eq!(release.identity(), roundtrip.validate(None)?.identity());
@@ -123,7 +120,7 @@ fn desktop_import_keeps_the_icon_not_a_package_installation() -> Result<()> {
     let files = TempDir::new()?;
     let name = "sine-nomine.v1.ontology.json";
     let package = files.path().join(name);
-    fs::copy(proposal().join("../package").join(name), &package)?;
+    fs::copy(starter().join(name), &package)?;
     let load = || SchemaIngestion::load_import_directory(files.path());
     let schema = load()?;
     assert_eq!(schema.object_types.len(), 8);
@@ -155,7 +152,7 @@ fn desktop_import_keeps_the_icon_not_a_package_installation() -> Result<()> {
             .canvas_icon()
     };
     assert_eq!(icon(), Some(bust));
-    let loose = SchemaIngestion::load_import_directory(proposal())?;
+    let loose = self::schema()?;
     let preview = graph.preview_imported_schemas(loose)?;
     let previous = graph.activate_schemas(&preview, &CancellationToken::new())?;
     assert_eq!(icon(), None);

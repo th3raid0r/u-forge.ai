@@ -1092,8 +1092,8 @@ fn graph_refresh_resolves_icons_after_rebinding_and_restore(cx: &mut TestAppCont
     use u_forge_core::{ObjectTypeSchema, SchemaDefinition, SchemaIngestion};
     let fixture = Fixture::new();
     let graph = &fixture.graph;
-    let proposal = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../docs/drafts/sine-nomine/proposal");
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../defaults/example_data/eel-gate/ontology");
     let mut other = SchemaDefinition::new("other".into(), "1".into(), String::new());
     other.add_object_type(
         "actor".into(),
@@ -1101,12 +1101,11 @@ fn graph_refresh_resolves_icons_after_rebinding_and_restore(cx: &mut TestAppCont
     );
     graph.get_schema_manager().save_schema(&other).unwrap();
     let token = CancellationToken::new();
-    let activate = |folder: &str| {
-        let schema = SchemaIngestion::load_import_directory(&proposal.join(folder)).unwrap();
+    let activate = |schema| {
         let preview = graph.preview_imported_schemas(schema).unwrap();
         graph.activate_schemas(&preview, &token).unwrap()
     };
-    activate("package");
+    activate(SchemaIngestion::load_import_directory(&dir).unwrap());
     let add = |kind: &str, schema: &str| {
         graph
             .add_object(ObjectMetadata::new(kind.into(), schema.into()).with_schema(schema.into()))
@@ -1133,7 +1132,8 @@ fn graph_refresh_resolves_icons_after_rebinding_and_restore(cx: &mut TestAppCont
         });
     };
     check(cx, true, true);
-    let previous = activate("schemas");
+    let release = u_forge_core::schema::package::load_chain(&dir, "sine-nomine", 1).unwrap();
+    let previous = activate(release[0].definition().clone());
     check(cx, false, false);
     let restore = graph.preview_previous_schemas(&previous).unwrap();
     graph.activate_schemas(&restore, &token).unwrap();

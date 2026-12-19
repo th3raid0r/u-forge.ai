@@ -13,7 +13,7 @@ fn speech_is_not_the_source_fact() -> Result<()> {
     for cli in [false, true] {
         let tmp = tempdir()?;
         let root = tmp.path().join("yard");
-        let (creator, rev) = proposal(&root)?;
+        let (creator, rev) = starter_world(&root)?;
         creator.finish();
         let launch = || Client::launch(&root, cli, None);
         let mut c = launch();
@@ -164,7 +164,7 @@ fn speech_is_not_the_source_fact() -> Result<()> {
 fn plume_yard_parallel_completions_and_local_exception() -> Result<()> {
     let tmp = tempdir()?;
     let root = tmp.path().join("plume");
-    let (mut c, rev) = proposal(&root)?;
+    let (mut c, rev) = starter_world(&root)?;
     let rua = insert(
         &mut c,
         &rev,
@@ -280,7 +280,7 @@ fn plume_yard_same_words_different_selectors() -> Result<()> {
     for swapped in [false, true] {
         let tmp = tempdir()?;
         let root = tmp.path().join("yard");
-        let (mut c, rev) = proposal(&root)?;
+        let (mut c, rev) = starter_world(&root)?;
         let yard = insert(
             &mut c,
             &rev,
@@ -363,12 +363,13 @@ fn plume_yard_same_words_different_selectors() -> Result<()> {
     Ok(())
 }
 
-fn proposal(root: &Path) -> Result<(Client, Value)> {
-    let mut definitions = serde_json::Map::new();
-    for file in std::fs::read_dir("../../docs/drafts/sine-nomine/proposal/schemas")? {
-        let schema: Value = serde_json::from_slice(&std::fs::read(file?.path())?)?;
-        definitions.insert(schema["name"].as_str().unwrap().into(), schema);
-    }
+fn starter_world(root: &Path) -> Result<(Client, Value)> {
+    let chain = u_forge_core::schema::package::load_chain(
+        Path::new("../../defaults/example_data/eel-gate/ontology"),
+        "sine-nomine",
+        1,
+    )?;
+    let definitions = &chain[0].source().definitions;
     assert_eq!(definitions.len(), 8);
     let mut client = Client::create(root);
     let package = client.ok(
@@ -386,7 +387,7 @@ fn proposal(root: &Path) -> Result<(Client, Value)> {
 fn discover_and_draft_narrative_declarations() -> Result<()> {
     let tmp = tempdir()?;
     let root = tmp.path().join("scratch");
-    let (mut client, revision) = proposal(&root)?;
+    let (mut client, revision) = starter_world(&root)?;
     let actor = client.ok("describe", json!({"object_type":"actor"}));
     for direction in ["incoming_rules", "outgoing_rules"] {
         assert!(

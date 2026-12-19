@@ -252,7 +252,7 @@ mod tests {
         use u_forge_core::{ObjectMetadata, queue::CancellationToken};
         let temp = TempDir::new()?;
         let graph = KnowledgeGraph::new(temp.path())?;
-        let schema = super::super::viewpoint_fixture::proposal()?;
+        let schema = super::super::viewpoint_fixture::starter_schema()?;
         graph.activate_schemas(
             &graph.preview_imported_schemas(schema)?,
             &CancellationToken::new(),

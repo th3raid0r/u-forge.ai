@@ -49,7 +49,7 @@ to build search data; ID lookups and graph traversal work immediately.
 
 ## Send a campaign
 
-Start the server with **an existing package-backed workspace** and an unused
+Start the server with **a workspace with the exact Sine Nomine v1 package** and an unused
 output path outside it:
 
 ```text
@@ -69,10 +69,10 @@ new destination for a new export. Never retry by deleting an existing path.
 
 ## Format: u-forge.world 1 and 2
 
-The four example files are normative. A directory wins over a single JSON
-document and portable SQLite for [inspection, diffs and streaming](drafts/sine-nomine/proposal/handoff-comparison.md).
-There is **no archive layer**. Neither extraction nor network resolution is
-part of the reader. The ontology stays at version 1. The writer emits format
+The [four example files](../defaults/example_data/eel-gate/) keep records
+individually inspectable and diffable without coupling readers to SQLite.
+`make compare-handoff` compares containers, not the reader's peak memory.
+The ontology stays at version 1. The writer emits format
 **1** unchanged for worlds without local visibility choices. If any node has
 a choice, it emits format **2** with `property-visibility` appended to
 `requires`. Only nodes with choices carry `visibility_overrides`, a nonempty
@@ -82,14 +82,16 @@ features. Older readers reject the world rather than losing the choices.
 These are closed profiles: reject unknown versions, features, extra or missing
 fields and files. A changed contract needs a new version, not silent defaults.
 
-| Source | Portable representation |
-|---|---|
-| Active ontology | [Exact initial release](../defaults/example_data/eel-gate/ontology/sine-nomine.v1.ontology.json), including assets, under `ontology/`. The chain has one entry. Require the package marker and equal compiled definitions in the sole `imported_schemas` namespace. Reject loose schemas, other packages and extra namespaces. |
-| [Nodes](../defaults/example_data/eel-gate/nodes.jsonl) | `id` (lowercase hyphenated UUID), `object_type`, `name`, `schema_name` (explicit namespace or null for unbound), `properties`, `created_at`, `updated_at`. No second name in properties. No matching by type or display name. |
-| Properties | Native schema-validated JSON. Keep array order, absent fields, zero, false, nested keys, retirement and fictional coordinates. No coercion, defaults or flattening. Preserve rules, exceptions, calendars, events and authored history as ordinary nodes. No inferred history. |
-| [Edges](../defaults/example_data/eel-gate/edges.jsonl) | `from`, optional `from_anchor`, `edge_type`, `to`, optional `to_anchor` form the entire directed key. Also preserve finite f32 `weight` (zero must be positive; SQLite can lose the sign), string map `metadata` and `created_at`. Only edges express relationships; the proposal declares no property projections. |
-| [Selectors](edge-anchor-design.md) | Omit for plain owners. Otherwise `{"collection":"objectives","key":"toll"}` selects one declared, owner-local item, never an index. A retained link may address a retired item. Enforce exact endpoint pairs and outgoing cardinality. |
-| Local only | Fresh workspace ID, rule revision and empty retry ledger. No source authority, physical rows, canvas layout, indexes, vectors, UI state, chats, credentials, local configuration, binaries, attachments or implicit document/PDF copies. Authored text and citations are not scrubbed. |
+Require the exact [initial release](../defaults/example_data/eel-gate/ontology/)
+and assets, verified marker and matching definitions in the sole
+`imported_schemas` namespace. Preserve node UUIDs, names, explicit or null
+bindings, typed properties, timestamps, and every [directed key](../ARCHITECTURE.md#editing-facts),
+including retired selectors, string metadata and finite f32 weights (reject
+negative zero). No coercion, inferred history or name matching.
+
+Import creates a new workspace identity, revision and empty retry ledger.
+It omits physical rows, layout, derived indexes, chats, attachments, credentials
+and configuration. Authored text and citations remain intact.
 
 Sort nodes by UUID bytes. Sort edges lexicographically by the five key
 components above; absent selector first, then collection and key. Strings
@@ -125,11 +127,5 @@ own canonical pretty encoding. No volatile envelope fields or source token.
   Existing paths (even empty directories) are never replaced. A process crash
   before rename can leave a private `.handoff-*` directory; inspect before
   cleanup. This is atomic visibility, not a power-loss backup guarantee.
-- A desktop adapter can use the same [core API](../crates/u-forge-core/src/graph/handoff.rs)
-  with a host file chooser and a new workspace. Do not route this through
-  desktop JSONL, project the canvas, or expose arbitrary paths to an agent.
 
-Run `make test-handoff` offline. The [stdio test](../crates/u-forge-author/tests/stdio/handoff.rs)
-imports a disposable copy of Eel Gate, removes the bundle, reopens the workspace
-and checks both Witness recordings by ID. The re-export must match the shipped
-manifest, rules and fact streams byte for byte.
+Run `make test-handoff` for an offline import, reopen and byte-for-byte export.

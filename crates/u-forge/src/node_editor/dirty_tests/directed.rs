@@ -5,19 +5,6 @@ use gpui::{
 };
 use u_forge_core::{EdgeAnchor, EdgeKey, EdgeType, SchemaIngestion};
 
-fn proposal() -> (TempDir, Arc<KnowledgeGraph>) {
-    let temp = TempDir::new().unwrap();
-    let g = Arc::new(KnowledgeGraph::new(temp.path()).unwrap());
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../docs/drafts/sine-nomine/proposal/schemas");
-    let schema =
-        SchemaIngestion::load_schemas_from_directory(path, "imported_schemas", "1").unwrap();
-    let preview = g.preview_imported_schemas(schema).unwrap();
-    g.activate_schemas(&preview, &CancellationToken::new())
-        .unwrap();
-    (temp, g)
-}
-
 fn shipped() -> (TempDir, Arc<KnowledgeGraph>) {
     let temp = TempDir::new().unwrap();
     let graph = Arc::new(KnowledgeGraph::new(temp.path()).unwrap());
@@ -25,7 +12,10 @@ fn shipped() -> (TempDir, Arc<KnowledgeGraph>) {
         .join("../../defaults/example_data/eel-gate/ontology");
     let schema = SchemaIngestion::load_import_directory(&path).unwrap();
     assert_eq!(schema.edge_types.len(), 25);
-    graph.get_schema_manager().save_schema(&schema).unwrap();
+    let preview = graph.preview_imported_schemas(schema).unwrap();
+    graph
+        .activate_schemas(&preview, &CancellationToken::new())
+        .unwrap();
     (temp, graph)
 }
 
@@ -104,7 +94,7 @@ fn show_properties(panel: &Entity<NodeEditorPanel>, cx: &mut VisualTestContext, 
 
 #[gpui::test]
 fn page_navigation_does_not_cover_visibility(cx: &mut TestAppContext) {
-    let (_temp, graph) = proposal();
+    let (_temp, graph) = shipped();
     let id = add(&graph, "actor", "Mara", json!({}));
     let (panel, cx) = open_panel(graph, id, cx);
     show_properties(&panel, cx, 220.);
@@ -138,7 +128,7 @@ fn page_navigation_does_not_cover_visibility(cx: &mut TestAppContext) {
 #[gpui::test]
 fn unkeyed_stats_are_visible_before_whole_list_publication(cx: &mut TestAppContext) {
     use u_forge_core::graph::viewpoint::ContextRecord;
-    let (_temp, graph) = proposal();
+    let (_temp, graph) = shipped();
     let stats = json!([{"name":"Agility","value":7},{"name":"Hidden mana","value":42}]);
     let id = add(&graph, "actor", "Mara", json!({"stats":stats}));
     let observer = add(&graph, "actor", "Rae", json!({}));
@@ -177,7 +167,7 @@ fn unkeyed_stats_are_visible_before_whole_list_publication(cx: &mut TestAppConte
 #[gpui::test]
 fn reverted_absent_number_does_not_block_visibility_only_save(cx: &mut TestAppContext) {
     use u_forge_core::graph::viewpoint::ContextRecord;
-    let (_temp, graph) = proposal();
+    let (_temp, graph) = shipped();
     let props = json!({"role":"miller","traits":["watchful"]});
     let id = add(&graph, "actor", "Mara", props.clone());
     let observer = add(&graph, "actor", "Rae", json!({}));
@@ -221,7 +211,7 @@ fn reverted_absent_number_does_not_block_visibility_only_save(cx: &mut TestAppCo
 
 #[gpui::test]
 fn whole_list_visibility_stays_in_the_draft_until_save(cx: &mut TestAppContext) {
-    let (_temp, graph) = proposal();
+    let (_temp, graph) = shipped();
     let values = json!({"traits":["watchful"], "secrets":[
         {"id":"a","fact":"Door"}, {"id":"b","fact":"Password"}
     ]});
@@ -298,7 +288,7 @@ fn whole_list_visibility_includes_later_secrets_but_disclosure_stays_keyed(
 ) {
     use u_forge_core::graph::viewpoint::ContextRecord;
 
-    let (_temp, graph) = proposal();
+    let (_temp, graph) = shipped();
     let owner = add(
         &graph,
         "actor",
@@ -353,7 +343,7 @@ fn whole_list_visibility_includes_later_secrets_but_disclosure_stays_keyed(
 #[gpui::test]
 fn explicit_private_survives_a_change_to_the_schema_default(cx: &mut TestAppContext) {
     use u_forge_core::graph::viewpoint::ContextRecord;
-    let (_temp, graph) = proposal();
+    let (_temp, graph) = shipped();
     let props = json!({"traits":["watchful"]});
     let owner = add(&graph, "actor", "Mara", props.clone());
     let peer = add(&graph, "actor", "Peer", props);
@@ -400,7 +390,7 @@ fn explicit_private_survives_a_change_to_the_schema_default(cx: &mut TestAppCont
 
 #[gpui::test]
 fn incoming_disclosure_and_item_navigation_share_one_draft(cx: &mut TestAppContext) {
-    let (_temp, g) = proposal();
+    let (_temp, g) = shipped();
     let mara = add(
         &g,
         "actor",
@@ -723,7 +713,7 @@ fn retarget_one_completion_by_key_after_reorder_and_reject_collision(cx: &mut Te
 
 #[gpui::test]
 fn opening_a_staged_key_does_not_focus_a_sibling_form(cx: &mut TestAppContext) {
-    let (_temp, g) = proposal();
+    let (_temp, g) = shipped();
     let actor = add(
         &g,
         "actor",
@@ -783,7 +773,7 @@ fn opening_a_staged_key_does_not_focus_a_sibling_form(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn single_target_self_link_keyboard_conflict_retains_input(cx: &mut TestAppContext) {
-    let (_temp, g) = proposal();
+    let (_temp, g) = shipped();
     let a = add(&g, "event", "Scene", json!({}));
     let b = add(&g, "event", "Scene", json!({}));
     let edge =
@@ -856,18 +846,13 @@ fn single_target_self_link_keyboard_conflict_retains_input(cx: &mut TestAppConte
 fn two_pickers_use_saved_peer_facts_and_enum_and_follow_keys_through_remote_reorder(
     cx: &mut TestAppContext,
 ) {
-    use u_forge_core::schema::package::Candidate;
+    use u_forge_core::schema::package::load_chain;
     let temp = TempDir::new().unwrap();
     let g = Arc::new(KnowledgeGraph::new(temp.path()).unwrap());
-    let mut candidate = Candidate::initial("sine-nomine");
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../docs/drafts/sine-nomine/proposal/schemas");
-    for path in SchemaIngestion::list_schema_files(path).unwrap() {
-        let v: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-        candidate
-            .definitions
-            .insert(v["name"].as_str().unwrap().into(), v);
-    }
+        .join("../../defaults/example_data/eel-gate/ontology");
+    let chain = load_chain(&path, "sine-nomine", 1).unwrap();
+    let mut candidate = chain[0].source().clone();
     let actor = candidate.definitions.get_mut("actor").unwrap();
     actor["properties"]["rumors"]["visibility"] = json!("public");
     actor["properties"]["unclassified"] = json!({"type":"string"});
@@ -995,7 +980,7 @@ fn two_pickers_use_saved_peer_facts_and_enum_and_follow_keys_through_remote_reor
 
 #[gpui::test]
 fn inactive_unsupported_and_untouched_exact_rows_survive_unrelated_save(cx: &mut TestAppContext) {
-    let (_temp, g) = proposal();
+    let (_temp, g) = shipped();
     let a = add(
         &g,
         "actor",

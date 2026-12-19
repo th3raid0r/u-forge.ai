@@ -1,203 +1,141 @@
 ---
-description: Schema system usage and invariants
+description: World definitions, validation, directed relationships and viewpoint
 ---
 
-# Schema System
+# World schemas
 
-Schemas are authoritative contracts, not hints inferred from data. The graph
-facade, import pipeline, editor, and agent tools all preserve the loaded object
-types, property definitions, required fields, edge types, and allowed endpoint
-sets.
-
-## Implementation boundaries
-
-- `crates/u-forge-core/src/schema/definition.rs` owns
-  `SchemaDefinition`, object/property/edge schemas, and validation types.
-- `crates/u-forge-core/src/schema/manager.rs` persists schemas and publishes
-  immutable snapshots indexed by `schema/ontology.rs`.
-- `crates/u-forge-core/src/schema/ingestion.rs` reads `.schema.json` files,
-  strips the external `add_` action prefix, and derives edge schemas from
-  properties that declare `relationship` metadata.
-- `KnowledgeGraph::ontology()` is the synchronous selection boundary. Use
-  `object(label, schema_name.as_deref())` for existing metadata. An explicit
-  binding never falls back. Unbound objects and edges use the first defining
-  namespace: `imported_schemas`, `default`, then other names in lexical order.
-- Capture one view per draft, import or Assistant run. Request-bounded
-  selection belongs to `u-forge-agent::budget`: keep all alternative bindings
-  of a label in one record, not a union of properties. The graph revalidates
-  writes against the current view.
-
-`SchemaManager::save_schema` is synchronous. Some higher-level validation and
-registration methods remain async because they load persisted schema state;
-do not make callers await the synchronous save path.
+A world chooses its vocabulary. [Sine Nomine](../docs/sine-nomine.md)
+supplies the starter's actors, places and rules. Core enforces declarations,
+not the truth of a claim or the outcome of a game.
 
 ## Schema file contract
 
-The default [Sine Nomine package](../defaults/example_data/eel-gate/ontology/)
-ships with the [Eel Gate handoff](../docs/world-handoff.md). Custom loose
-sets use `.schema.json` files with the MCP-shaped external `name` and per-property
-`required` flag:
+For **File → Import Schema**, select a directory of loose definitions (one
+object type per JSON file) or a single [initial package](../docs/ontology-packages.md#type-icons)
+in its own directory. Every JSON file counts. A malformed definition rejects
+the import. Review the [activation preview](../ARCHITECTURE.md#changing-the-rules)
+before applying.
 
 ```json
 {
-  "name": "add_npc",
-  "description": "Add an NPC",
+  "name": "add_beacon",
   "properties": {
-    "name": { "type": "string", "required": true },
-    "role": {
-      "type": "string",
-      "required": true,
-      "validation": { "allowed_values": ["merchant", "guard"] }
-    },
-    "currentLocation": {
-      "type": "string",
-      "relationship": {
-        "edgeType": "located_in",
-        "targetType": "location"
-      }
-    }
+    "name": {"type":"string", "required":true, "visibility":"public"},
+    "signal": {"type":"enum", "validation":{"allowed_values":["bell","flare"]}}
   }
 }
 ```
 
-The internal object type is `npc`. Relationship metadata makes the owning
-object type an allowed source and `targetType` an allowed target; no unrelated
-“common edge” registry is added implicitly. Legacy declarations sharing a label
-contribute to independent source and target sets, not exact directed pairs.
-See [legacy relationship compatibility](../docs/legacy-relationships.md).
+The loader strips `add_` from the declared name, not the filename. This type
+is `beacon`. The node name lives outside the property map; nested names are
+ordinary fields. `additionalProperties` is accepted for compatibility but
+cannot open the schema. Never infer types or widen declarations from data.
 
-Every property is an object with a required string `type`, optional string
-`description`, optional boolean `required`, and optional `validation` and
-`relationship` objects. Supported property kinds and their type-specific fields
-are:
-
-- `string`, `text`, `number`, and `boolean` need no additional type fields;
-- `array` accepts an `items` property definition and converts it recursively.
-  Pre-v0.1.1 files may omit `items` as an explicit compatibility shorthand for
-  `{ "type": "string" }`; new schemas should declare it. Item type shapes are
-  recursive, including object fields, references, and enums; item-level
-  requiredness, validation constraints, and relationship metadata are rejected
-  because the persisted array type cannot represent them;
-- `object` requires a recursive `properties` object;
-- `reference` requires a non-empty `targetType` string;
-- `enum` requires `validation.allowed_values`.
-
-`validation` accepts only `min_length`, `max_length`, `min_value`, `max_value`,
-`pattern`, and `allowed_values`. Length, regex, and allowed-value rules apply to
-string-like properties; numeric ranges apply to numbers. The legacy top-level
-`enum` string array remains accepted for shipped and external compatibility and
-normalizes to `validation.allowed_values`. If both forms are present, they must
-be identical.
-
-`relationship` accepts a required non-empty `edgeType` plus optional
-`targetType` and `description` strings. The explicit `idField` object on an
-optional string instead requires a target, outgoing `cardinality` (`one` or
-`many`) and `inverseLabel`. Its optional `evidenceField` must name a separate
-optional string for explicit resolution. All declarations of this label in
-the namespace must opt in together. See the [example and review
-workflow](../docs/legacy-relationships.md#opt-in-through-a-candidate-revision).
-Root-level `anchors` declares keyed arrays of objects. `anchoredEdges`
-declares exact directed pairs with a source or target collection (or both).
-These rules never widen ordinary relationship sets. See
-[embedded edge anchors](../docs/edge-anchor-design.md) for syntax and history.
-### Exact narrative relationships
-
-The optional root `edgeRules` map is keyed by relationship label. Each source
-type contributes exact `endpoints` tuples (`targetType`, optional
-`sourceCollection` and `targetCollection`). Omitted collections mean plain
-nodes; present ones must name anchors. All sources of a label must agree on
-description, display-only `inverseLabel`, `properties`, `cardinality`,
-`visibility` and `disclosure`. Do not mix this label with relationship
-properties, ID fields or `anchoredEdges` in the same namespace.
-
-Edge fields use the string/text/enum subset, with requiredness and validation.
-Write them to `Edge.metadata`, never to an object property. A payload change
-does not change the directed key. Use a baseline-backed GraphEdit to replace or
-clear fields. Outgoing `cardinality: "one"` counts targets across all permitted
-types and selectors per full source endpoint and label; the default is many.
-Discover pairs in `ontology.edge(label).definition.rule` (grouped by source),
-and fields in `definition.properties`; empty legacy sets are not wildcards
-for these rules.
-
-Top-level properties (including name) and whole rules can declare
-`visibility: "public"` or `"private"`. Unmarked facts are omitted from
-viewpoint queries, not from GM reads. A private rule from a private keyed
-collection to a plain recipient may map `disclosure.message` and optionally
-`disclosure.when` to distinct metadata fields. The message must be required;
-blank speech is invalid. See the [Actor example](../docs/drafts/sine-nomine/proposal/schemas/actor.schema.json).
-
-### File loading
-
-At the file root, `name` and
-`properties` are required; `description` and the legacy boolean
-`additionalProperties` field are accepted. `additionalProperties` does not
-widen the graph contract: undeclared persisted properties remain invalid.
-
-Schema loading is fail-closed. Unknown fields or kinds, malformed recursive
-definitions, invalid regular expressions, incompatible constraints, and
-ambiguous enum forms reject the directory import with file and property
-context; no valid-looking subset is silently loaded.
+- Each field needs `type`. Use `string`, `text`, `number`, `boolean`, `enum`,
+  `reference` (nonempty `targetType`), `object` (recursive `properties`) or
+  `array` (recursive `items`; omission means strings). A reference is text,
+  not a resolved link or a JSON Schema `$ref`.
+- Set `required` on the field. In `validation`, numeric bounds are `min_value`
+  and `max_value`. String lengths (`min_length`, `max_length`) count **UTF-8
+  bytes**; `pattern` uses Rust regex semantics. Enums require `allowed_values`.
+  A legacy field-level `enum` list must agree if both are present. Array items
+  can be enums but cannot carry independent validation, requiredness or
+  relationships. Fields inside an object item can have their own constraints.
+- Keep the [typed dialect](../crates/u-forge-core/src/schema/ingestion.rs)
+  between external input and the validator. Never give file JSON to a schema
+  resolver. Changes to accepted values need an explicit compatibility decision.
 
 ## Validation boundaries
 
-One pure recursive normalizer governs property types, nested requiredness,
-length/range/regex/allowed-value rules, and deterministic structured issues.
-Definition lookup stays in `EffectiveOntology`; callers select policy rather than
-forking validation logic:
+Graph writes enforce the selected definition without coercion. Editor and
+Assistant preflight can normalize numeric and boolean strings; unknown fields
+are errors. Use the draft's binding with `preflight_properties` and consume
+all issues. Warning-only validation isn't permission to persist.
+[JSONL import](json-data-formats.mdc) has a separate drop policy. Without a
+persisted schema, core permits open data, **not** undeclared anchors.
 
-- strict graph mutation permits no coercion and treats unknown fields as errors;
-- editor and agent preflight coerce compatible numeric/boolean strings and
-  treat unknown fields as errors;
-- strict import uses the same coercion and rule evaluation, drops unknown
-  fields through an explicit policy, and records every drop as a diagnostic;
-- the general warning-oriented validation API retains unknown fields as
-  warnings.
+## Exact narrative relationships
 
-Use `SchemaManager::preflight_properties` with the node's binding for edits.
-The unbound helper `validate_and_coerce_properties` mutates successful primitive
-coercions in place and returns missing required fields, unknown types or
-properties, type mismatches, invalid enum values, and validation-rule failures.
-Callers must consume the issues; invoking the helper and discarding them
-defeats the schema boundary.
+Declare `edgeRules` on the **source** type. Compare `event` and `actor`
+in the [starter package](../defaults/example_data/eel-gate/ontology/sine-nomine.v1.ontology.json). Each `endpoints` entry is one legal combination of `targetType`
+and optional `sourceCollection` and `targetCollection`. Omission means the node
+itself. Both endpoints must resolve in the selected rule's namespace.
 
-When one or more schemas are persisted, the JSONL importer is stricter than the
-general warning-oriented validation API:
+All sources of a label must agree on description, display-only `inverseLabel`,
+`properties`, `cardinality`, `visibility` and `disclosure`. Don't mix the label
+with other declaration styles. Edge fields are string, text or enum entries in
+`metadata`; validate required fields even on an empty payload. `one` permits
+zero or one outgoing link per **full source endpoint and label**, across all
+target types and selectors. The default is `many`. Neither creates an inverse.
 
-- unknown object/edge types, missing required properties, and invalid endpoint
-  pairs skip the record;
-- undeclared properties are dropped;
-- coercible values are normalized;
-- skipped records and dropped fields are counted and written to the import
-  diagnostics sidecar.
+### Anchors
 
-Never derive a schema from the records being imported, register an observed
-unknown type, preserve undeclared fields, or choose an endpoint outside the
-declared source/target sets. Accepted shape changes require an explicit schema
-edit and schema import.
+`anchors` names an array of objects, its required string key and optionally a
+boolean retirement field. For example, `"anchors":{"objectives":{"key":"id",
+"retired":"retired"}}` lets an Event select one objective using
+`"to_anchor":{"collection":"objectives","key":"seal"}`. The literal key
+must be nonblank and unique within that owner's collection, retired items
+included. Reordering, renaming and editing text preserve identity, not history.
 
-When no schema is persisted, `DataIngestion` retains a compatibility path:
-it maps legacy kinds through `ObjectBuilder`, accepts custom types, and stores
-open properties. This is a schema-presence check, not a node-count check.
-`import_data_only` delegates to that importer without loading or requiring
-schemas itself. Core callers that need strict validation must persist a schema
-first. The desktop prevents entry to the compatibility path by requiring a
-non-default persisted schema before enabling data import.
+Retire an item to keep references readable and removable while blocking new
+or changed links. To remove or rekey it, explicitly unlink **all** references;
+the same edit can do both. Hard removal leaves no tombstone. Don't recycle a
+key for a different intention. Activation must not reinterpret a referenced key.
 
-## Persistence and UI import
+### Compatibility declarations
 
-The desktop app does not auto-import the starter on startup. **File →
-Import Schema…** loads the selected directory into the `imported_schemas`
-namespace. Desktop setup and replacement use
-`SchemaIngestion::load_import_directory` (loose files or the
-[standalone initial package](../docs/ontology-packages.md#type-icons)),
-`KnowledgeGraph::preview_imported_schemas` and, only on explicit approval,
-`activate_schemas` or the atomic starter activation in
-`ingest::pipeline::create_world`. Incompatible facts block activation. Never delete the
-placeholder as a separate step. See the [revision and return contract](../ARCHITECTURE.md#schema-system-srcschema).
-Import the schema set before importing its JSONL data.
+A property's `relationship` annotation doesn't turn its value into an edge.
+For one `edgeType`, legacy sources and explicit `targetType` values form
+**independent sets**: A → B and C → D also allow A → D and C → B. Only an
+empty set leaves that end unrestricted. `anchoredEdges` instead lists exact
+source-side combinations with at least one collection. It can coexist with
+plain legacy links without widening their sets.
 
-## Naming constraint
+To opt a text field into an ID picker, preview a revision like this
+(`properties` fragment):
 
-The `add_` prefix is an external MCP action convention in the JSON `name`
-field, not the filename. Internal graph types omit it. Keep prefix stripping
-at the schema ingestion boundary.
+```json
+{
+  "currentLocation": {"type":"string", "relationship":{
+    "edgeType":"located_in", "targetType":"location",
+    "idField":{"cardinality":"one", "inverseLabel":"hosts", "evidenceField":"originalLocationEvidence"}
+  }},
+  "originalLocationEvidence": {"type":"string"}
+}
+```
+
+Opt in every declaration of that label together, once per source type. Each
+pair is exact. Use optional strings for input and evidence. Activation leaves
+text untouched. In Details choose the ID, then confirm it in Properties even
+if the names match. Resolving text requires an unused `evidenceField`: Save
+archives `text` and `originalEdges`, removes the input and commits the link
+atomically. To defer, leave both untouched. The archive can still match an
+old name in search; follow the directed link for the current destination.
+
+## Viewpoint
+
+**Availability in the fiction is not access control.** The canvas keeps all GM
+rows and hit targets. Ordinary graph reads, searches, edits and exports can
+include secrets. Only the projected `viewpoint` records are suitable answers
+to a viewpoint query. Address the viewpoint and optional subject by UUID.
+Without a subject, a personal query covers the immediate neighborhood. Core
+also supports a public baseline without a viewpoint.
+
+1. A local override wins over the declared default on a bound top-level field.
+   Public means available background; private means available to its owner;
+   unmarked is withheld. Name visibility gates the entire identity. Availability
+   applies to **all** nested values, including future and retired list items.
+2. A visible relationship requires both identities and any selected collections
+   to be available. A private row also requires the viewpoint to be its source.
+   Only then does direct connection matter. Membership doesn't transmit knowledge.
+3. A private rule from a private anchored collection to a plain recipient can
+   declare `disclosure.message` (required, nonblank) and optional `when` on
+   distinct metadata fields. The exact recipient gets attributed speech from a
+   publicly named sender, not the selector, private note or other metadata.
+   [Example](../docs/sine-nomine.md#tell-one-person).
+
+In **Details → Properties**, choose Public, Private or Use schema default,
+then save the tab. An explicit choice survives clearing a value and even a
+matching default. Reset it before renaming or dropping the field. Clear Schema
+leaves choices inactive; Reset can remove one even without a value. Making a
+collection private again doesn't retract speech.

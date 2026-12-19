@@ -268,7 +268,7 @@ fn pin_inspect_switch_unlink_and_clear(cx: &mut gpui::TestAppContext) {
             .iter()
             .any(|(cue, text)| cue.basis == Basis::Public && text.contains("baker"))
     );
-    let mut schema = super::super::viewpoint_fixture::proposal().unwrap();
+    let mut schema = super::super::viewpoint_fixture::starter_schema().unwrap();
     schema
         .object_types
         .get_mut("actor")
