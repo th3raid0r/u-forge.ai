@@ -70,9 +70,10 @@ fn keyboard_and_narrow_item_errors_keep_the_draft(cx: &mut TestAppContext) {
             .find(|s| s.text().contains("supports"))
             .unwrap();
         assert!(
-            link.text().contains(&edge.to.to_string())
-                && link.text().contains("Ivo")
-                && link.text().contains("rumors [a]"),
+            !link.text().contains(&edge.to.to_string())
+                && link.text().contains("Ivo · actor")
+                && link.text().contains("rumors: Door")
+                && link.text().contains("secrets: Same · Door"),
             "{link:?}"
         );
         inside(link.bounds());

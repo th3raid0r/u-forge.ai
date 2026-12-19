@@ -63,10 +63,14 @@ impl Render for NodeEditorPanel {
             .track_focus(&self.focus)
             .overflow_hidden()
             .bg(rgb(0x1e1e2e))
-            .border_b_1()
-            .border_color(rgb(0x313244))
-            .when(panel_focused, |panel| {
-                panel.border_1().border_color(rgba(0xb4befeff))
+            // Reserve the focus border even while unfocused. At narrow widths
+            // two pixels can rewrap a label and move the trigger between
+            // mouse-down (focus) and mouse-up (open).
+            .border_1()
+            .border_color(if panel_focused {
+                rgba(0xb4befeff)
+            } else {
+                rgb(0x313244)
             });
 
         if self.tabs.is_empty() {
@@ -319,7 +323,7 @@ impl Render for NodeEditorPanel {
             (outer, detail_tab_height)
         };
         if tab.relationship.is_some() {
-            return outer.child(self.relationship_panel(active_idx, cx));
+            return outer.child(self.relationship_panel(active_idx, window, cx));
         }
         let outer = outer.when_some(tab.relationship_notice.as_ref(), |outer, notice| {
             outer.child(
@@ -1024,7 +1028,7 @@ impl NodeEditorPanel {
                 )),
         );
 
-        section = section.child(self.directed_rows(active_idx, incident, cx));
+        section = section.child(self.directed_rows(active_idx, incident, window, cx));
         // ── Edge rows ─────────────────────────────────────────────────────
         let snapshot = self.snapshot.read();
         if has_edges {
@@ -1106,6 +1110,7 @@ impl NodeEditorPanel {
             .on_click(cx.listener(|this, _, _, cx| this.add_edge_row(cx)));
         // Shrink to content width instead of stretching to fill the column.
         add_btn.style().align_self = Some(gpui::AlignItems::Start);
+        let tab = &self.tabs[active_idx];
         let ontology = tab.baseline.ontology();
         if ontology.is_empty()
             || ontology

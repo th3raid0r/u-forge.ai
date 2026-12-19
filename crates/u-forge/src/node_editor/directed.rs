@@ -6,7 +6,11 @@ use gpui::{
     component::{Sizable, button::Button},
 };
 use u_forge_core::{EdgeAnchor, EdgeKey, EdgeType, schema::Outgoing};
+mod picker;
+mod summary;
 mod view;
+use picker::{Choice, Picker};
+pub(super) use summary::Names;
 
 pub(super) fn exact(edit: &GraphEdit, label: &str) -> bool {
     edit.ontology()
@@ -21,6 +25,12 @@ struct Route {
     peer_type: String,
     local: Option<String>,
     remote: Option<String>,
+}
+
+#[derive(Default)]
+pub(super) struct Browser {
+    add: Option<Picker<Route>>,
+    filter: Option<(Entity<TextFieldView>, Subscription)>,
 }
 
 impl EditorTab {
@@ -62,7 +72,7 @@ impl EditorTab {
                 }
             }
         }
-        choices.sort_by_cached_key(|r| (r.incoming, r.caption(self)));
+        choices.sort_by_cached_key(|r| (r.incoming, r.caption(self), r.peer_type.clone()));
         choices
     }
 
@@ -122,8 +132,30 @@ impl Route {
         label.replace('_', " ")
     }
 
+    fn choice(&self, tab: &EditorTab) -> Choice<Self> {
+        let direction = if self.incoming {
+            "Incoming"
+        } else {
+            "Outgoing"
+        };
+        Choice {
+            value: self.clone(),
+            title: format!(
+                "{} {} · {}",
+                if self.incoming { "←" } else { "→" },
+                self.peer_type,
+                self.caption(tab)
+            ),
+            search: format!(
+                "{direction} {} {}",
+                self.label,
+                self.label.replace('_', " ")
+            ),
+        }
+    }
+
     fn caption(&self, tab: &EditorTab) -> String {
-        let mut caption = format!("{} · {}", self.display_label(tab), self.peer_type);
+        let mut caption = self.display_label(tab);
         if let Some(name) = &self.local {
             caption.push_str(&format!(" · here: {name}"))
         }
@@ -164,9 +196,10 @@ pub(super) struct Form {
     local: Option<Box<EdgeAnchor>>,
     remote: Option<Box<EdgeAnchor>>,
     fields: Vec<Field>,
-    search: Entity<TextFieldView>,
-    _search: Subscription,
-    origin: String,
+    owners: Option<Picker<ObjectId>>,
+    endpoints: Option<Picker<Route>>,
+    local_items: Option<Picker<EdgeAnchor>>,
+    remote_items: Option<Picker<EdgeAnchor>>,
     error: Option<String>,
     review: Option<Edge>,
     focus: FocusHandle,
@@ -181,7 +214,6 @@ impl Form {
         route: Route,
         original: Option<Edge>,
         peer: Option<ObjectMetadata>,
-        origin: String,
         graph: &KnowledgeGraph,
         cx: &mut Context<NodeEditorPanel>,
     ) -> Self {
@@ -235,8 +267,6 @@ impl Form {
             });
         }
         fields.sort_by_key(|f| (!f.required, f.name.clone()));
-        let search = cx.new(|cx| TextFieldView::new(false, "Search by name or ID", cx));
-        let sub = cx.subscribe(&search, |_, _, _: &TextChanged, cx| cx.notify());
         let (local, remote) = original
             .as_ref()
             .map(|e| {
@@ -254,9 +284,10 @@ impl Form {
             local,
             remote,
             fields,
-            search,
-            _search: sub,
-            origin,
+            owners: None,
+            endpoints: None,
+            local_items: None,
+            remote_items: None,
             error,
             review: None,
             focus: cx.focus_handle(),
@@ -395,8 +426,8 @@ impl NodeEditorPanel {
         {
             let tab = &self.tabs[owner];
             self.tabs[index].relationship_notice = Some(format!(
-                "Stage or cancel the open relationship in {} [{}] before opening this one.",
-                tab.name, tab.node_id
+                "Stage or cancel the open relationship in {} before opening this one.",
+                tab.name
             ));
             cx.notify();
             return;
@@ -426,7 +457,7 @@ impl NodeEditorPanel {
         } else {
             route
         };
-        let form = Form::open(tab, route, existing, peer, origin.clone(), &self.graph, cx);
+        let form = Form::open(tab, route, existing, peer, &self.graph, cx);
         window.focus(&form.focus, cx);
         tab.return_focus = (owner == index).then_some((origin, trigger));
         tab.relationship = Some(form);

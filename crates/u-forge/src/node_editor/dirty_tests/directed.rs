@@ -18,6 +18,17 @@ fn proposal() -> (TempDir, Arc<KnowledgeGraph>) {
     (temp, g)
 }
 
+fn shipped() -> (TempDir, Arc<KnowledgeGraph>) {
+    let temp = TempDir::new().unwrap();
+    let graph = Arc::new(KnowledgeGraph::new(temp.path()).unwrap());
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../defaults/example_data/eel-gate/ontology");
+    let schema = SchemaIngestion::load_import_directory(&path).unwrap();
+    assert_eq!(schema.edge_types.len(), 25);
+    graph.get_schema_manager().save_schema(&schema).unwrap();
+    (temp, graph)
+}
+
 fn add(g: &KnowledgeGraph, kind: &str, name: &str, props: serde_json::Value) -> ObjectId {
     let mut obj = ObjectMetadata::new(kind.into(), name.into());
     obj.properties = props;
@@ -30,8 +41,13 @@ fn put(g: &KnowledgeGraph, edge: Edge) {
     g.commit_edit(&edit, &CancellationToken::new()).unwrap();
 }
 
-fn choose(cx: &mut VisualTestContext, name: &str, id: ObjectId) {
-    click_control(cx, &format!("Choose {name} [{id}]"));
+fn pick(cx: &mut VisualTestContext, label: &str, query: &str) {
+    click_control(cx, label);
+    cx.simulate_input(query);
+    cx.run_until_parked();
+    assert_eq!(candidates(cx).len(), 1, "{label}: {query}");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
 }
 
 fn relationships(cx: &mut VisualTestContext) {
@@ -398,17 +414,15 @@ fn incoming_disclosure_and_item_navigation_share_one_draft(cx: &mut TestAppConte
     add(&g, "actor", "Mara", json!({}));
     let (panel, cx) = open_panel(g.clone(), ivo, cx);
     relationships(cx);
-    click_control(cx, "Incoming was told by · actor · there: secrets");
-    type_field(cx, "relationship-search", &mara.to_string());
-    choose(cx, "Mara", mara);
-    cx.update(|w, _| {
-        assert!(
-            !snapshots(w)
-                .iter()
-                .any(|s| s.label() == Some("From secrets old"))
-        )
-    });
-    click_control(cx, "From secrets entrance");
+    pick(cx, "Add relationship", "Incoming was told by actor secrets");
+    pick(cx, "Choose owner", &mara.to_string());
+    click_control(cx, "From secrets");
+    let options = candidates(cx);
+    assert_eq!(options.len(), 2);
+    assert!(options.iter().all(|s| !s.contains("Forgotten")));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    pick(cx, "From secrets", "#entrance");
     assert!(contains(cx, "third floorboard"));
     click_control(cx, "Stage");
     assert!(contains(cx, "message is required"));
@@ -442,7 +456,7 @@ fn incoming_disclosure_and_item_navigation_share_one_draft(cx: &mut TestAppConte
             .into_iter()
             .find_map(|s| {
                 s.label()
-                    .filter(|l| l.starts_with("Open ") && l.contains("entrance"))
+                    .filter(|l| l.starts_with("Open ") && l.contains("third floorboard"))
                     .map(str::to_owned)
             })
             .unwrap()
@@ -454,7 +468,7 @@ fn incoming_disclosure_and_item_navigation_share_one_draft(cx: &mut TestAppConte
     type_field(cx, "relationship-when", "Discard me");
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
-    open_edge(cx, "shared_with");
+    open_edge(cx, "shared with");
     assert!(!contains(cx, "Discard me"));
     type_field(cx, "relationship-when", "During the siege");
     click_control(cx, "Stage");
@@ -476,7 +490,7 @@ fn incoming_disclosure_and_item_navigation_share_one_draft(cx: &mut TestAppConte
     panel.update(cx, |p, cx| p.activate_tab(1, cx));
     cx.run_until_parked();
     click_control(cx, "Relationships");
-    open_edge(cx, "shared_with");
+    open_edge(cx, "shared with");
     assert!(contains(cx, "third floorboard"));
     assert!(contains(cx, "During the siege"));
     type_field(cx, "relationship-when", "Later");
@@ -488,8 +502,134 @@ fn incoming_disclosure_and_item_navigation_share_one_draft(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+fn many_connections_filter_before_editing_the_exact_link(cx: &mut TestAppContext) {
+    let (_temp, graph) = shipped();
+    let actor = add(
+        &graph,
+        "actor",
+        "Mara",
+        json!({"secrets":[
+            {"id":"key","fact":"Hidden gate"}
+        ]}),
+    );
+    for recipient in ["Ivo", "Hana", "Milo", "Sharon", "Zara"] {
+        let to = add(&graph, "actor", recipient, json!({}));
+        put(
+            &graph,
+            Edge::new(actor, to, EdgeType::new("shared_with"))
+                .with_from_anchor(EdgeAnchor::new("secrets", "key"))
+                .with_metadata("message".into(), format!("Told {recipient}")),
+        );
+    }
+    let (panel, cx) = open_panel(graph, actor, cx);
+    relationships(cx);
+    type_field(cx, "filter-relationships", "zara");
+    assert!(!contains(cx, "Hana"));
+    assert!(contains(cx, "Hidden gate"));
+    open_edge(cx, "Zara");
+    assert!(contains(cx, "Told Zara"));
+    click_control(cx, "Cancel");
+    panel.read_with(cx, |p, _| assert!(!p.has_dirty_tabs()));
+}
+
+#[gpui::test]
+fn shipped_actor_picker_keeps_duplicate_names_and_facts_distinct_at_scale(cx: &mut TestAppContext) {
+    let (_temp, g) = shipped();
+    let name = "Mara of the extraordinarily long and winding western river road";
+    let secret = "shared-prefix-1234567890-abcdef";
+    let mara = add(
+        &g,
+        "actor",
+        name,
+        json!({"secrets":[
+            {"id":format!("{secret}-a"), "fact":"Hidden gate"},
+            {"id":format!("{secret}-b"), "fact":"Hidden gate"}
+        ]}),
+    );
+    add(&g, "actor", name, json!({}));
+    let ivo = add(&g, "actor", "Ivo", json!({}));
+    let (panel, cx) = open_panel(g.clone(), ivo, cx);
+    relationships(cx);
+    cx.update(|w, cx| {
+        UiTheme::set_sizes(cx, 24., 22.);
+        w.set_rem_size(px(22.));
+    });
+    cx.simulate_resize(size(px(260.), px(1200.)));
+    cx.run_until_parked();
+    let inside = |cx: &mut VisualTestContext, labels: &[&str]| {
+        cx.update(|w, _| {
+            let nodes = snapshots(w);
+            for &label in labels {
+                let node = nodes
+                    .iter()
+                    .find(|s| s.label() == Some(label))
+                    .unwrap_or_else(|| panic!("missing {label}"));
+                let b = node.bounds();
+                assert!(
+                    node.visible()
+                        && b.left() >= px(0.)
+                        && b.right() <= px(260.)
+                        && b.size.width > px(0.),
+                    "{label}: {b:?}"
+                );
+            }
+            for text in texts(w).iter().filter(|s| s.visible()) {
+                assert!(
+                    !text.text().contains(&mara.to_string()) && !text.text().contains(secret),
+                    "{text:?}"
+                );
+            }
+        });
+    };
+    assert!(contains(cx, "No relationships yet"));
+    assert!(!contains(cx, "was told by"));
+    inside(cx, &["Add relationship"]);
+    click_control(cx, "Add relationship");
+    cx.simulate_keystrokes("down up escape");
+    cx.run_until_parked();
+    panel.read_with(cx, |p, _| assert!(!p.has_dirty_tabs()));
+    pick(cx, "Add relationship", "incoming shared_with actor");
+    click_control(cx, "Choose owner");
+    cx.simulate_input("Mara");
+    cx.run_until_parked();
+    let titles = candidates(cx);
+    assert_eq!(titles.len(), 2);
+    assert_ne!(titles[0], titles[1]);
+    inside(cx, &[&titles[0], &titles[1]]);
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    pick(cx, "Choose owner", &mara.to_string());
+    click_control(cx, "From secrets");
+    cx.run_until_parked();
+    assert_eq!(candidates(cx), ["#1 · Hidden gate", "#2 · Hidden gate"]);
+    // With an empty query Select starts without a cursor.
+    cx.simulate_keystrokes("down down enter");
+    cx.run_until_parked();
+    inside(
+        cx,
+        &[
+            "Cancel",
+            "Copy IDs",
+            "Stage",
+            "From secrets",
+            "Choose owner",
+        ],
+    );
+    type_field(cx, "relationship-message", "Behind the mill");
+    click_control(cx, "Stage");
+    save(&panel, cx);
+    let edges = g.get_relationships(ivo).unwrap();
+    assert_eq!(edges.len(), 1);
+    assert_eq!(edges[0].from, mara);
+    assert_eq!(
+        edges[0].from_anchor.as_ref().unwrap().key,
+        format!("{secret}-b")
+    );
+}
+
+#[gpui::test]
 fn retarget_one_completion_by_key_after_reorder_and_reject_collision(cx: &mut TestAppContext) {
-    let (_temp, g) = proposal();
+    let (_temp, g) = shipped();
     let actor = add(
         &g,
         "actor",
@@ -510,11 +650,20 @@ fn retarget_one_completion_by_key_after_reorder_and_reject_collision(cx: &mut Te
     let before = g.get_relationships(actor).unwrap();
     let (panel, cx) = open_panel(g.clone(), actor, cx);
     relationships(cx);
-    open_edge(cx, "objectives [a]");
-    click_control(cx, "To objectives b");
+    open_edge(cx, "objectives: #1");
+    click_control(cx, "Copy IDs");
+    cx.update(|_, cx| {
+        let ids = cx.read_from_clipboard().unwrap().text().unwrap();
+        assert!(
+            ids.contains(&event.to_string())
+                && ids.contains(&actor.to_string())
+                && ids.contains("objectives [a]")
+        );
+    });
+    pick(cx, "To objectives", "#b");
     click_control(cx, "Stage");
     assert!(contains(cx, "already exists"));
-    click_control(cx, "To objectives c");
+    pick(cx, "To objectives", "#c");
     click_control(cx, "Stage");
     assert!(contains(cx, "Result a"));
     assert_eq!(g.get_relationships(actor).unwrap(), before);
@@ -544,11 +693,24 @@ fn retarget_one_completion_by_key_after_reorder_and_reject_collision(cx: &mut Te
             |e| e.to_anchor.as_ref().unwrap().key == "b" && e.metadata["outcome"] == "Result b"
         )
     );
-    open_edge(cx, "objectives [b]");
+    open_edge(cx, "objectives: #2");
     click_control(cx, "Unlink");
     assert_eq!(g.get_relationships(actor).unwrap().len(), 2);
     save(&panel, cx);
     assert_eq!(g.get_relationships(actor).unwrap().len(), 1);
+    panel.update(cx, |p, cx| {
+        p.close_tab(0, cx);
+        p.open_or_focus_tab(actor, cx);
+    });
+    cx.run_until_parked();
+    relationships(cx);
+    open_edge(cx, "objectives: #3");
+    assert!(contains(cx, "Result a"));
+    panel.read_with(cx, |p, _| {
+        let saved = p.tabs[0].baseline.original().unwrap().edges();
+        assert_eq!(saved.len(), 1);
+        assert!(saved.contains_key(&EdgeKey::from(&completion("c"))));
+    });
     assert_eq!(
         g.get_object(actor).unwrap().unwrap().properties["objectives"]
             .as_array()
@@ -578,10 +740,10 @@ fn opening_a_staged_key_does_not_focus_a_sibling_form(cx: &mut TestAppContext) {
     }
     let (panel, cx) = open_panel(g.clone(), actor, cx);
     relationships(cx);
-    open_edge(cx, "objectives [a]");
+    open_edge(cx, "First");
     type_field(cx, "relationship-outcome", "Staged first");
     click_control(cx, "Stage");
-    open_edge(cx, "objectives [b]");
+    open_edge(cx, "Second");
     type_field(cx, "relationship-outcome", "Typing second");
     panel.update(cx, |p, cx| {
         p.open_or_focus_tab(event, cx);
@@ -589,7 +751,7 @@ fn opening_a_staged_key_does_not_focus_a_sibling_form(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     click_control(cx, "Relationships");
-    open_edge(cx, "objectives [a]");
+    open_edge(cx, "First");
     panel.read_with(cx, |p, _| assert_eq!(p.active_tab, Some(1)));
     assert!(contains(
         cx,
@@ -597,14 +759,14 @@ fn opening_a_staged_key_does_not_focus_a_sibling_form(cx: &mut TestAppContext) {
     ));
     panel.update(cx, |p, cx| p.activate_tab(0, cx));
     cx.run_until_parked();
-    assert!(contains(cx, "objectives [b]"));
+    assert!(contains(cx, "Second"));
     assert!(contains(cx, "Typing second"));
     click_control(cx, "Stage");
     panel.update(cx, |p, cx| p.activate_tab(1, cx));
     cx.run_until_parked();
-    open_edge(cx, "objectives [a]");
+    open_edge(cx, "First");
     panel.read_with(cx, |p, _| assert_eq!(p.active_tab, Some(0)));
-    assert!(contains(cx, "objectives [a]"));
+    assert!(contains(cx, "First"));
     assert!(contains(cx, "Staged first"));
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
@@ -665,8 +827,7 @@ fn single_target_self_link_keyboard_conflict_retains_input(cx: &mut TestAppConte
         keystroke: gpui::Keystroke::parse("enter").unwrap(),
     });
     cx.run_until_parked();
-    type_field(cx, "relationship-search", &a.to_string());
-    choose(cx, "Scene", a);
+    pick(cx, "Choose owner", &a.to_string());
     click_control(cx, "Stage");
     click_control(cx, "Confirm replacement");
     save(&panel, cx);
@@ -751,19 +912,18 @@ fn two_pickers_use_saved_peer_facts_and_enum_and_follow_keys_through_remote_reor
     });
     cx.run_until_parked();
     click_control(cx, "Relationships");
-    click_control(
+    pick(
         cx,
-        "Incoming compares · actor · here: objectives · there: rumors",
+        "Add relationship",
+        "Incoming compares actor objectives rumors",
     );
-    type_field(cx, "relationship-search", &empty.to_string());
-    choose(cx, "Empty", empty);
+    pick(cx, "Choose owner", &empty.to_string());
     assert!(contains(cx, "No active rumors item"));
     click_control(cx, "Stage");
     assert!(g.get_relationships(target).unwrap().is_empty());
-    type_field(cx, "relationship-search", &source.to_string());
-    choose(cx, "Witness", source);
-    click_control(cx, "From rumors same");
-    click_control(cx, "To objectives same");
+    pick(cx, "Choose owner", &source.to_string());
+    pick(cx, "From rumors", "#same");
+    pick(cx, "To objectives", "#same");
     assert!(contains(cx, "Saved report"));
     assert!(!contains(cx, "Unsaved report"));
     click_control(cx, "for");
@@ -805,7 +965,9 @@ fn two_pickers_use_saved_peer_facts_and_enum_and_follow_keys_through_remote_reor
             .into_iter()
             .find_map(|s| {
                 s.label()
-                    .filter(|l| l.starts_with("Open rumors [same]") && l.contains("compares"))
+                    .filter(|l| {
+                        l.starts_with("Open ") && l.contains("rumors:") && l.contains("compares")
+                    })
                     .map(str::to_owned)
             })
             .unwrap()
