@@ -751,75 +751,48 @@ pub struct ChatDeviceConfig {
     pub stop: Option<Vec<String>>,
 }
 
-/// Limits applied to one multi-turn graph-agent request.
-///
-/// These values live below `[chat.agent]` so provider sampling and agent-loop
-/// safety remain independently configurable. Model-specific context limits are
-/// reconciled at activation time by [`AgentBudgetConfig::reconcile`].
+/// Repeat policy is independent of model context and the tool-round limit.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
+#[serde(from = "StoredAgentConfig")]
 pub struct AgentBudgetConfig {
-    /// Legacy schema-summary cap retained for configuration compatibility.
-    ///
-    /// Schema records are now admitted against the active model context rather
-    /// than an independent static ceiling.
-    #[serde(
-        default = "AgentBudgetConfig::default_schema_summary_tokens",
-        skip_serializing
-    )]
-    pub schema_summary_tokens: usize,
-
-    /// Legacy cumulative request cap retained only for configuration compatibility.
-    ///
-    /// Per-request cumulative caps proved too aggressive for multi-turn agents.
-    /// The value is accepted from older TOML files but is no longer enforced or
-    /// written by the settings persistence path.
-    #[serde(default, skip_serializing)]
-    pub cumulative_request_tokens: Option<usize>,
-
-    /// Legacy cumulative tool-output cap retained only for configuration
-    /// compatibility. Individual tool results are now bounded against the active
-    /// model window instead.
-    #[serde(default, skip_serializing)]
-    pub cumulative_tool_output_tokens: Option<usize>,
-
-    /// Number of unchanged repeats allowed for one canonical tool call.
-    #[serde(default = "AgentBudgetConfig::default_repeated_call_limit")]
     pub repeated_call_limit: usize,
 }
 
-impl AgentBudgetConfig {
-    fn default_schema_summary_tokens() -> usize {
-        768
-    }
+// Validate old files without carrying obsolete controls into runtime settings.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StoredAgentConfig {
+    #[serde(rename = "schema_summary_tokens")]
+    _schema: Option<usize>,
+    #[serde(rename = "cumulative_request_tokens")]
+    _requests: Option<usize>,
+    #[serde(rename = "cumulative_tool_output_tokens")]
+    _outputs: Option<usize>,
+    #[serde(default = "AgentBudgetConfig::default_repeated_call_limit")]
+    repeated_call_limit: usize,
+}
 
+impl From<StoredAgentConfig> for AgentBudgetConfig {
+    fn from(value: StoredAgentConfig) -> Self {
+        Self {
+            repeated_call_limit: value.repeated_call_limit,
+        }
+    }
+}
+
+impl AgentBudgetConfig {
     fn default_repeated_call_limit() -> usize {
         1
     }
 
     /// Reconcile configured agent limits with the active model context.
-    pub fn reconcile(
-        &self,
-        context: usize,
-        _max_tool_turns: usize,
-    ) -> anyhow::Result<EffectiveAgentBudget> {
+    pub fn reconcile(&self, context: usize) -> anyhow::Result<EffectiveAgentBudget> {
         if context < 2 {
             anyhow::bail!("effective model context is too small for an agent request");
         }
-        let mut diagnostics = Vec::new();
-
-        if self.cumulative_request_tokens.is_some() || self.cumulative_tool_output_tokens.is_some()
-        {
-            diagnostics.push(
-                "legacy cumulative agent token caps are ignored; each model call is fitted to the active context window"
-                    .to_string(),
-            );
-        }
-
         Ok(EffectiveAgentBudget {
             context_tokens: context,
             repeated_call_limit: self.repeated_call_limit,
-            diagnostics,
         })
     }
 }
@@ -827,9 +800,6 @@ impl AgentBudgetConfig {
 impl Default for AgentBudgetConfig {
     fn default() -> Self {
         Self {
-            schema_summary_tokens: Self::default_schema_summary_tokens(),
-            cumulative_request_tokens: None,
-            cumulative_tool_output_tokens: None,
             repeated_call_limit: Self::default_repeated_call_limit(),
         }
     }
@@ -840,13 +810,12 @@ impl Default for AgentBudgetConfig {
 pub struct EffectiveAgentBudget {
     pub context_tokens: usize,
     pub repeated_call_limit: usize,
-    pub diagnostics: Vec<String>,
 }
 
 impl Default for EffectiveAgentBudget {
     fn default() -> Self {
         AgentBudgetConfig::default()
-            .reconcile(usize::MAX, 5)
+            .reconcile(usize::MAX)
             .expect("default agent budget is valid")
     }
 }
@@ -940,11 +909,7 @@ pub struct ChatConfig {
     #[serde(default = "ChatConfig::default_hq_semantic_boost")]
     pub hq_semantic_boost: f32,
 
-    /// Maximum tool-call round-trips the agent may make per user message.
-    ///
-    /// Each "turn" is one LLM call that may invoke tools; the agent loop
-    /// stops after this many turns even if the model wants to call more.
-    /// Defaults to 5.
+    /// Maximum model calls per Assistant message, including the final answer.
     #[serde(default = "ChatConfig::default_max_tool_turns")]
     pub max_tool_turns: usize,
 }
@@ -1015,8 +980,8 @@ impl ChatConfig {
         3.0
     }
 
-    fn default_max_tool_turns() -> usize {
-        5
+    pub const fn default_max_tool_turns() -> usize {
+        24
     }
 }
 
@@ -1735,6 +1700,7 @@ impl AppConfig {
             .and_then(|chat| chat.get_mut("agent"))
             .and_then(Item::as_table_mut)
         {
+            agent.remove("schema_summary_tokens");
             agent.remove("cumulative_request_tokens");
             agent.remove("cumulative_tool_output_tokens");
         }
@@ -1843,6 +1809,29 @@ mod tests {
     use tempfile::NamedTempFile;
 
     #[test]
+    fn tool_turns_default_matches_template_and_preserves_saved_five() -> Result<()> {
+        let template: toml::Value =
+            toml::from_str(include_str!("../../../defaults/config/u-forge.toml"))?;
+        let turns = ChatConfig::default().max_tool_turns;
+        assert_eq!(turns, 24);
+        assert_eq!(
+            template["chat"]["max_tool_turns"].as_integer(),
+            Some(turns as i64)
+        );
+
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("custom.toml");
+        std::fs::write(&path, "[chat]\n")?;
+        let config = AppConfig::load(&path)?;
+        assert_eq!(config.chat.max_tool_turns, turns);
+        let mut draft = config.clone();
+        draft.chat.max_tool_turns = 5;
+        config.persist_settings(&draft)?;
+        assert_eq!(AppConfig::load(&path)?.chat.max_tool_turns, 5);
+        Ok(())
+    }
+
+    #[test]
     fn packaged_template_uses_conservative_consumer_defaults() {
         let config: AppConfig =
             toml::from_str(include_str!("../../../defaults/config/u-forge.toml")).unwrap();
@@ -1875,37 +1864,9 @@ mod tests {
     #[test]
     fn default_agent_budget_has_no_application_context_ceiling() {
         let chat = ChatConfig::default();
-        let effective = chat
-            .agent
-            .reconcile(usize::MAX, chat.max_tool_turns)
-            .unwrap();
-
+        let effective = chat.agent.reconcile(usize::MAX).unwrap();
         assert_eq!(effective.context_tokens, usize::MAX);
-        assert!(
-            effective.diagnostics.is_empty(),
-            "default agent budgets should be valid without adjustment: {:?}",
-            effective.diagnostics
-        );
-    }
-
-    #[test]
-    fn legacy_agent_caps_do_not_limit_the_active_context() {
-        let configured = AgentBudgetConfig {
-            schema_summary_tokens: 10_000,
-            cumulative_request_tokens: None,
-            cumulative_tool_output_tokens: None,
-            repeated_call_limit: 2,
-        };
-        let effective = configured.reconcile(4_096, 3).unwrap();
-        assert_eq!(effective.context_tokens, 4_096);
-        assert_eq!(effective.repeated_call_limit, 2);
-        assert!(effective.diagnostics.is_empty());
-
-        let invalid = AgentBudgetConfig {
-            schema_summary_tokens: 31,
-            ..AgentBudgetConfig::default()
-        };
-        assert!(invalid.reconcile(4_096, 5).is_ok());
+        assert!(chat.agent.reconcile(1).is_err());
     }
 
     #[test]
@@ -1918,17 +1879,14 @@ mod tests {
         )
         .unwrap();
         let config = AppConfig::load(file.path()).unwrap();
-        assert_eq!(config.chat.agent.schema_summary_tokens, 321);
-        assert_eq!(config.chat.agent.cumulative_request_tokens, Some(4_321));
-        assert_eq!(config.chat.agent.cumulative_tool_output_tokens, Some(654));
-        assert_eq!(config.chat.agent.repeated_call_limit, 3);
-        let effective = config.chat.agent.reconcile(4_096, 5).unwrap();
-        assert!(
-            effective
-                .diagnostics
-                .iter()
-                .any(|diagnostic| diagnostic.contains("ignored"))
+        let effective = config.chat.agent.reconcile(4096).unwrap();
+        assert_eq!(effective.context_tokens, 4096);
+        assert_eq!(effective.repeated_call_limit, 3);
+        assert_eq!(
+            toml::to_string(&config.chat.agent).unwrap().trim(),
+            "repeated_call_limit = 3"
         );
+        assert!(toml::from_str::<AgentBudgetConfig>("unknown = 1").is_err());
     }
 
     #[tokio::test]
@@ -2542,7 +2500,7 @@ model = "also-keep"
         let path = temp.path().join("config.toml");
         std::fs::write(
             &path,
-            "# retained header\ncustom_key = 42\n\n[chat]\nfts_limit = 7 # retained scalar comment\n\n[chat.agent]\ncumulative_request_tokens = 1234\ncumulative_tool_output_tokens = 567\n",
+            "# retained header\ncustom_key = 42\n\n[chat]\nfts_limit = 7 # retained scalar comment\n\n[chat.agent]\nschema_summary_tokens = 31\ncumulative_request_tokens = 1234\ncumulative_tool_output_tokens = 567\n",
         )
         .unwrap();
         // Start from the actual migrated lanes, not the missing-file defaults.
@@ -2567,6 +2525,7 @@ model = "also-keep"
         assert!(text.contains("font_size = 18.0"));
         assert!(text.contains("high_quality_embedding = true"));
         assert!(text.contains("max_loaded_models = 4"));
+        assert!(!text.contains("schema_summary_tokens"));
         assert!(!text.contains("cumulative_request_tokens"));
         assert!(!text.contains("cumulative_tool_output_tokens"));
     }

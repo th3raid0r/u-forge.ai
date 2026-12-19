@@ -231,9 +231,10 @@ session type, or compositor names; server-decorated windows must not receive a
 second title bar or changed workspace bounds.
 
 Component Root owns WindowBorder, platform insets and tiling-aware resize
-regions. Never nest another frame or write the inset from AppView. Keep
-`window_chrome.rs` for compositor controls until an upstream title bar
-supports the capability, placement and focus contract covered by its tests:
+regions. Never nest another frame or write the inset from AppView. Use
+Component `TitleBar` for gestures. Its system button layout cannot express the
+saved side, so `window_chrome.rs` uses `.window_controls(false)` and places
+Component Buttons with native hit areas. Preserve the tested contract:
 
 - compositor-reported capabilities determine which native controls render;
 - drag, double-click maximize, and native context menu live on empty title-bar

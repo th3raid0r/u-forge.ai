@@ -10,4 +10,5 @@ gpui_platform_linux = { path = "crates/gpui-patched/gpui_platform_linux-0.3.0" }
 gpui_renderer_wgpu = { path = "crates/gpui-patched/gpui_renderer_wgpu-0.3.0" }
 
 [workspace.dependencies]
+criterion = "0.8.2"
 jsonschema = { version = "0.49.9", default-features = false }

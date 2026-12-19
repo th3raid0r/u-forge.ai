@@ -749,7 +749,7 @@ async fn actual_agent_turn_budget_prevents_native_continuation() {
     f.child().await.vector().await;
     let outcome = watch(run.completion).await;
     assert!(
-        matches!(&outcome, Err(ChatRunError::Agent(error)) if error.contains("turn")),
+        matches!(&outcome, Err(ChatRunError::Agent(error)) if error == "Native search reached its turn limit (1)."),
         "{outcome:?}"
     );
     f.settle_bulk(bulk).await;

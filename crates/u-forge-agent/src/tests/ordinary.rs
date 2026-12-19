@@ -7,10 +7,11 @@ use crate::AgentRunRequest;
 use serde_json::Value;
 use std::time::Duration;
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::AsyncWriteExt,
     net::{TcpListener, TcpStream},
     time::timeout,
 };
+use u_forge_core::lemonade::model_fixture::read_request;
 use u_forge_core::{
     ReasoningPolicy,
     lemonade::{
@@ -46,28 +47,6 @@ async fn receive(listener: &TcpListener, path: &str) -> (TcpStream, Value) {
     })
     .await;
     read_request(socket, path).await
-}
-
-async fn read_request(mut socket: TcpStream, path: &str) -> (TcpStream, Value) {
-    let mut bytes = Vec::new();
-    loop {
-        assert_ne!(socket.read_buf(&mut bytes).await.unwrap(), 0);
-        if let Some(end) = bytes.windows(4).position(|line| line == b"\r\n\r\n") {
-            let headers = String::from_utf8_lossy(&bytes[..end]).to_lowercase();
-            assert_eq!(headers.split_whitespace().nth(1).unwrap(), path);
-            let length = headers
-                .lines()
-                .find_map(|line| line.strip_prefix("content-length: "))
-                .map(|size| size.parse::<usize>().unwrap())
-                .unwrap_or_default();
-            if length == 0 {
-                return (socket, Value::Null);
-            }
-            if bytes.len() >= end + 4 + length {
-                return (socket, serde_json::from_slice(&bytes[end + 4..]).unwrap());
-            }
-        }
-    }
 }
 
 async fn reply(socket: &mut TcpStream, kind: &str, body: &str, remaining: usize) {
@@ -138,6 +117,90 @@ fn start_bound(
         None,
         binding,
     )
+}
+
+#[tokio::test]
+async fn tool_turns_count_model_calls_including_the_final_answer() {
+    for limit in [None, Some(5), Some(7)] {
+        timeout(WAIT, async {
+            let (graph, _temp, guardian, _, _) = graph_with_edge_contract();
+            let queries = ["amber", "bronze", "coral", "diamond", "emerald", "flint"];
+            for query in queries {
+                graph
+                    .add_text_chunk(
+                        guardian,
+                        format!("Guardian keeps {query}."),
+                        u_forge_core::ChunkType::Description,
+                    )
+                    .unwrap();
+            }
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}/v1", listener.local_addr().unwrap());
+            let queue = Arc::new(InferenceQueueBuilder::new().build());
+            let agent = GraphAgent::new(&url, graph, queue, None, "system").unwrap();
+            let mut params = AgentParams::default();
+            assert_eq!(
+                params.max_tool_turns,
+                u_forge_core::ChatConfig::default().max_tool_turns
+            );
+            if let Some(limit) = limit {
+                params.max_tool_turns = limit;
+            }
+            let mut run = Arc::new(agent).start_run(AgentRunRequest {
+                model_id: "model".into(),
+                prompt: "Find the stones".into(),
+                history: vec![],
+                reasoning: ReasoningPolicy::Default,
+                params,
+                context: ChatRunContext {
+                    profile: None,
+                    cancellation: Default::default(),
+                },
+            });
+
+            for (round, query) in queries
+                .iter()
+                .take(limit.unwrap_or(queries.len()))
+                .enumerate()
+            {
+                let (mut socket, _) = receive(&listener, "/v1/chat/completions").await;
+                let mut tool = call(0, "search_fts", json!({"query":query}));
+                tool["id"] = json!(format!("search-{round}"));
+                let body = delta(json!({"role":"assistant","tool_calls":[tool]}), Value::Null)
+                    + &delta(json!({}), json!("tool_calls"))
+                    + "data: [DONE]\n\n";
+                reply(&mut socket, "text/event-stream", &body, 0).await;
+                assert!(matches!(
+                    run.events.recv().await,
+                    Some(ChatEvent::ToolCallStart { .. })
+                ));
+                let Some(ChatEvent::ToolResult { content, .. }) = run.events.recv().await else {
+                    panic!("missing search result for {query}");
+                };
+                assert!(
+                    content.contains(&format!("Guardian keeps {query}.")),
+                    "{content}"
+                );
+            }
+            if limit == Some(5) {
+                assert!(matches!(
+                    run.completion.await,
+                    Err(ChatRunError::TurnLimit { max_turns: 5 })
+                ));
+            } else {
+                let (mut socket, _) = receive(&listener, "/v1/chat/completions").await;
+                let body = delta(
+                    json!({"role":"assistant","content":"Found six."}),
+                    Value::Null,
+                ) + &delta(json!({}), json!("stop"))
+                    + "data: [DONE]\n\n";
+                reply(&mut socket, "text/event-stream", &body, 0).await;
+                assert_eq!(run.completion.await.unwrap().as_deref(), Some("Found six."));
+            }
+        })
+        .await
+        .unwrap();
+    }
 }
 
 #[tokio::test]

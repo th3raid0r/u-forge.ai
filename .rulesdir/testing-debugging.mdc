@@ -6,8 +6,10 @@ description: Test selection, isolation and live provider guards
 
 ## Canonical suites
 
-[BUILD.md](../BUILD.md#verification) defines `make test` (owned runtime) and
-`make test-ci` (graph-only). Don't replace the owned fixture with a container,
+Use the [verification stages](development-workflow.mdc#verification-by-stage)
+to choose when to run each [suite](../BUILD.md#verification). For focused
+live coverage, use `make test TEST_FILTER=substring`, not graph-only
+`make test-ci`. Don't replace the owned fixture with a container,
 external URL, local executable override or provisioning skip. The full suite
 prebuilds tests, exports the private connection in `require` mode and shuts
 down its process group. Linux CI still checks [owned shutdown](../crates/u-forge-core/tests/owned_shutdown.rs)

@@ -237,7 +237,7 @@ impl From<&SelectedModel> for AvailableModel {
             reasoning_capable: sel.reasoning_capable,
             sampling: ChatDeviceConfig::default(),
             effective_limits: None,
-            max_tool_turns: 5,
+            max_tool_turns: u_forge_core::ChatConfig::default_max_tool_turns(),
             agent_budget: EffectiveAgentBudget::default(),
         }
     }
@@ -258,7 +258,7 @@ impl AvailableModel {
         self
     }
 
-    fn agent_params(&self) -> AgentParams {
+    pub(crate) fn agent_params(&self) -> AgentParams {
         AgentParams {
             temperature: self.sampling.temperature.map(f64::from),
             max_tokens: self
@@ -503,7 +503,6 @@ impl ChatPanel {
             agent_budget: EffectiveAgentBudget {
                 context_tokens: CONTEXT,
                 repeated_call_limit: 0,
-                diagnostics: vec![],
             },
         }];
         self.selected_model_idx = 0;
@@ -2338,7 +2337,7 @@ mod tests {
             }),
             max_tool_turns: 7,
             agent_budget: u_forge_core::AgentBudgetConfig::default()
-                .reconcile(4096, 7)
+                .reconcile(4096)
                 .unwrap(),
         };
         let params = model.agent_params();

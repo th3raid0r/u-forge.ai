@@ -1060,12 +1060,8 @@ impl Render for AppView {
         let action_handler: WindowChromeActionHandler =
             Rc::new(|action, window, _cx| match action {
                 WindowChromeAction::Minimize => window.minimize_window(),
-                WindowChromeAction::ToggleMaximize | WindowChromeAction::DoubleClick => {
-                    window.zoom_window();
-                }
+                WindowChromeAction::ToggleMaximize => window.zoom_window(),
                 WindowChromeAction::Close => window.remove_window(),
-                WindowChromeAction::Move => window.start_window_move(),
-                WindowChromeAction::ShowMenu(position) => window.show_window_menu(position),
             });
         let title_bar = WindowTitleBar::new(
             WindowControlSide::from_left_preference(self.window_controls_left),
