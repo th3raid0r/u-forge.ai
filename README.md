@@ -26,21 +26,24 @@ question. You wrote enough of a world to work one out.
 
 ## Run on Linux
 
-**[Back up an existing world](docs/graph-checkpoint.md) before running
-another build.** Startup can upgrade the database before the window opens.
+> [!CAUTION]
+> **Start a new world for the v0.2.0 beta.** Migration of existing worlds and
+> custom schemas is unsupported. [Back up your world](docs/graph-checkpoint.md)
+> and leave the original untouched. Startup can upgrade the database before
+> the window opens. Test old data only on a disposable copy in a separate profile.
 
-**[Build from source](BUILD.md)** for the v0.2.0 work shown here, including
-Eel Gate and Viewpoint. The packaged alpha may differ.
-
-For a prebuilt x86_64 Linux alpha, get the [AppImage](COMPAT.md) and its
-`.sha256` file from [Releases](https://github.com/th3raid0r/u-forge.ai/releases/latest).
-In a directory containing just that release, verify before running:
+Get the **v0.2.0-beta.1** [Linux x86_64 AppImage](COMPAT.md) and its `.sha256`
+file from [GitHub Releases](https://github.com/th3raid0r/u-forge.ai/releases)
+or [build from source](BUILD.md). In the download directory, run:
 
 ```bash
-sha256sum --check u-forge-*-x86_64.AppImage.sha256 &&
-  chmod +x u-forge-*-x86_64.AppImage &&
-  ./u-forge-*-x86_64.AppImage
+app=u-forge-0.2.0-beta.1-x86_64.AppImage
+sha256sum --check "$app.sha256" && chmod +x "$app" && "./$app"
 ```
+
+**Feature freeze:** the [v0.2.0 beta](https://github.com/th3raid0r/u-forge.ai/issues/294)
+is for bug fixes and small corrections. [Tell us what broke](https://github.com/th3raid0r/u-forge.ai/issues/new)
+with your Linux distribution, what you tried and what happened.
 
 ## Start a world
 
