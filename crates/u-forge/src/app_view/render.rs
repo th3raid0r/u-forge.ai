@@ -907,7 +907,9 @@ impl Render for AppView {
                                 format!("{node_count} items · {edge_count} relationships"),
                             )
                             .tone(StatusTone::Muted)
-                            .tooltip("World Canvas item and relationship counts"),
+                            .tooltip(format!(
+                                "World Canvas: {node_count} items · {edge_count} relationships"
+                            )),
                         );
                         if let Some(msg) = self.keyword_status {
                             center = center.child(
@@ -967,27 +969,25 @@ impl Render for AppView {
                                     .tooltip(perf),
                             );
                         }
-                        center = center.child(
-                            StatusItem::new(
-                                "status-inference",
-                                if inference_ready {
-                                    "AI ready"
-                                } else {
-                                    "AI unavailable"
-                                },
-                            )
-                            .tone(if inference_ready {
-                                StatusTone::Success
+                        let readiness = StatusItem::new(
+                            "status-inference",
+                            if inference_ready {
+                                "AI ready"
                             } else {
-                                StatusTone::Muted
-                            })
-                            .tooltip(if inference_ready {
-                                "Local AI capabilities are ready"
-                            } else {
-                                "Worldbuilding remains available without local AI"
-                            }),
-                        );
-                        center
+                                "AI unavailable"
+                            },
+                        )
+                        .tone(if inference_ready {
+                            StatusTone::Success
+                        } else {
+                            StatusTone::Muted
+                        })
+                        .tooltip(if inference_ready {
+                            "Local AI capabilities are ready"
+                        } else {
+                            "Worldbuilding remains available without local AI"
+                        });
+                        center.child(div().flex_none().child(readiness))
                     }),
             )
             .when_some(self.menu.as_ref(), |root, menu| {

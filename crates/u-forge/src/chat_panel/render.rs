@@ -267,7 +267,6 @@ impl Render for ChatPanel {
         let profile_reloading = self.profile_reload_state.is_reloading();
         let controls_locked = self.controls_locked();
         let profile_reload_error = self.profile_reload_state.error().map(ToString::to_string);
-        let connect_error = self.connect_error.clone();
 
         let reasoning_capable = self
             .available_models
@@ -622,14 +621,19 @@ impl Render for ChatPanel {
                                     .child(send_button),
                             ),
                     )
-                    .when_some(connect_error, |el, err| {
-                        el.child(
-                            div()
+                    .when_some(self.composer_notice.as_ref(), |el, notice| {
+                        el.child(match notice {
+                            ComposerNotice::Profile(text) => div()
+                                .id("profile-note")
+                                .text_sm()
+                                .text_color(theme.colors.text_muted)
+                                .child(text.clone()),
+                            ComposerNotice::Error(err) => div()
                                 .id("connect-error")
                                 .text_base()
-                                .text_color(rgba(0xf38ba8ff))
-                                .child(err),
-                        )
+                                .text_color(theme.colors.danger)
+                                .child(err.clone()),
+                        })
                     })
                     .when(profile_reloading, |el| {
                         el.child(

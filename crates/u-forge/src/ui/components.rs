@@ -83,7 +83,7 @@ impl RenderOnce for StatusItem {
             .truncate()
             .text_size(theme.typography.chrome)
             .text_color(color)
-            .child(Label::new(self.label));
+            .child(Label::new(self.label).min_w_0().truncate());
         if let Some(tooltip) = self.tooltip {
             item = item.tooltip({
                 let text = tooltip;

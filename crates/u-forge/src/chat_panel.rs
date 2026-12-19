@@ -96,6 +96,11 @@ struct QueuedSend {
     cancellation: CancellationToken,
 }
 
+enum ComposerNotice {
+    Profile(String),
+    Error(String),
+}
+
 pub(crate) struct ChatPanel {
     focus: FocusHandle,
     zoomed: bool,
@@ -166,8 +171,7 @@ pub(crate) struct ChatPanel {
     pub(crate) managed_demand: bool,
     /// Exact registration, independent of whether its weights are ready.
     pub(crate) demand_target: Option<ChatProfile>,
-    /// Brief error string shown under the button when the last connect attempt failed.
-    connect_error: Option<String>,
+    composer_notice: Option<ComposerNotice>,
     /// Rig agent with graph search tools (None until Lemonade + graph are wired up).
     /// When present, messages are routed through the agent loop instead of direct streaming.
     agent: Option<Arc<GraphAgent>>,
@@ -429,7 +433,7 @@ impl ChatPanel {
             profile_pending: false,
             managed_demand: false,
             demand_target: None,
-            connect_error: None,
+            composer_notice: None,
             agent: None,
             workspace: None,
             capabilities_loading: false,
@@ -510,8 +514,9 @@ impl ChatPanel {
         }];
         self.selected_model_idx = 0;
         self.connecting = false;
-        self.connect_error =
-            Some("Verified CPU profile · direct chat only (no tools or thinking).".into());
+        self.composer_notice = Some(ComposerNotice::Profile(
+            "Verified CPU profile · direct chat only (no tools or thinking).".into(),
+        ));
     }
 
     fn has_provider(&self) -> bool {
@@ -549,24 +554,21 @@ impl ChatPanel {
         let Some(model) = self.available_models.get(self.selected_model_idx) else {
             return;
         };
-        let tool_capable = model.tool_capable;
-        let limits = model.effective_limits.clone();
-        self.connect_error = (!tool_capable).then(|| {
-            "Selected model does not advertise tool calling; using direct chat.".to_string()
-        });
-        if let Some(limits) = limits {
+        let mut notes = Vec::new();
+        if !model.tool_capable {
+            notes.push("Selected model does not advertise tool calling; using direct chat.".into());
+        }
+        if let Some(limits) = &model.effective_limits {
             if let Some(provider) = &mut self.chat_provider {
                 provider.default_max_tokens =
                     limits.direct_generation.min(u32::MAX as usize) as u32;
             }
             if !limits.diagnostics.is_empty() {
-                let diagnostics = limits.diagnostics.join("; ");
-                self.connect_error = Some(match self.connect_error.take() {
-                    Some(existing) => format!("{existing} {diagnostics}"),
-                    None => diagnostics,
-                });
+                notes.push(limits.diagnostics.join("; "));
             }
         }
+        self.composer_notice =
+            (!notes.is_empty()).then(|| ComposerNotice::Profile(notes.join(" ")));
     }
 
     fn selected_runtime_profile(&self) -> Option<LemonadeRuntimeProfile> {
@@ -773,13 +775,13 @@ impl ChatPanel {
     pub(crate) fn set_connecting(&mut self, b: bool) {
         self.connecting = b;
         if b {
-            self.connect_error = None;
+            self.composer_notice = None;
         }
     }
 
     pub(crate) fn set_connect_failed(&mut self, msg: &str) {
         self.connecting = false;
-        self.connect_error = Some(msg.to_string());
+        self.composer_notice = Some(ComposerNotice::Error(msg.to_string()));
     }
 
     fn reset_transcript(&self, cx: &mut App) {
@@ -911,10 +913,10 @@ impl ChatPanel {
         // Activation can still select a tool model. Refuse before replacing
         // any rows, without a terminal event that would save over the session.
         if user.mutation_run.is_none() && self.may_dispatch_agent() {
-            self.connect_error = Some(
+            self.composer_notice = Some(ComposerNotice::Error(
                 "No original edit binding. Send a new message instead of retrying this turn."
                     .into(),
-            );
+            ));
             cx.notify();
             return;
         }
