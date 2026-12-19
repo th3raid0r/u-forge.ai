@@ -325,7 +325,7 @@ mod tests {
         }));
         click_control(cx, "Browse for a path");
         cx.simulate_path_prompt_response(|options| {
-            assert!(options.directories && !options.files);
+            assert!(options.directories && !options.files && !options.multiple);
             Some(vec![schema.clone()])
         });
         cx.run_until_parked();
@@ -370,7 +370,21 @@ mod tests {
             setup.read_with(cx, |form, cx| form.data_file.read(cx).value(cx).to_string()),
             "missing-data"
         );
+        click_control(cx, "Browse for a path");
+        cx.simulate_path_prompt_response(|options| {
+            assert!(options.files && !options.directories && !options.multiple);
+            Some(vec!["selected.jsonl".into()])
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            setup.read_with(cx, |form, cx| form.data_file.read(cx).value(cx).to_string()),
+            "selected.jsonl"
+        );
+        assert!(requests.try_recv().is_err());
+        click_control(cx, "Browse for a path");
         click_control(cx, "Start without initial data");
+        cx.simulate_path_prompt_response(|_| Some(vec!["late.jsonl".into()]));
+        cx.run_until_parked();
         assert!(requests.try_recv().is_err());
         click_control(cx, "Create");
         let request = requests.try_recv().unwrap();

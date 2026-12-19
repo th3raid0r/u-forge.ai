@@ -242,6 +242,16 @@ mod tests {
             Some(vec!["new".into()])
         });
         cx.run_until_parked();
+        for response in [None, Some(vec![])] {
+            click_control(cx, "Browse for a path");
+            cx.simulate_path_prompt_response(|_| response);
+            cx.run_until_parked();
+            assert_eq!(
+                picker.read_with(cx, |p, cx| p.path_field.read(cx).value(cx).to_string()),
+                "new"
+            );
+            assert!(confirmed.try_recv().is_err());
+        }
         cx.update(|window, cx| {
             picker
                 .read(cx)
