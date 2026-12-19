@@ -13,7 +13,7 @@ use super::{
     EmbeddedLemonade,
     listener::{loopback_listener, owns_accepted_socket},
     process_artifact::{
-        FileStamp, LEMOND_2026_50_10_SHA256, ProcessSnapshot, digest_file, digest_reader,
+        FileStamp, LEMOND_2026_51_5_SHA256, ProcessSnapshot, digest_file, digest_reader,
         process_snapshot,
     },
 };
@@ -63,7 +63,7 @@ impl OwnedNative {
                 "Lemonade router is not in the launcher's private process group"
             );
             check_environment(pid, false)?;
-            let exe = check_exe(pid, &router, LEMOND_2026_50_10_SHA256)
+            let exe = check_exe(pid, &router, LEMOND_2026_51_5_SHA256)
                 .context("unverified executing Lemonade router artifact for staged chat")?;
             ensure!(
                 router

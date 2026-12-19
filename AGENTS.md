@@ -16,8 +16,8 @@ contracts. Compiler and API churn is porting work, not a regression. Hold back
 only for a reproducible regression you cannot patch. Record the reproduction,
 fixes tried and a concrete condition for retrying on the GitHub issue.
 
-Stay within the assignment, run the required checks and get explicit approval
-before publishing upstream.
+Stay within the assignment, follow the [verification stages](.rulesdir/development-workflow.mdc#verification-by-stage)
+and get explicit approval before publishing upstream.
 
 ## Project skills
 

@@ -1,6 +1,6 @@
 # Owned CPU EmbeddingGemma: each repetition runs the concrete single route
 # and matched generic_single worker control. Confirm sensors/cache first.
-runtime_version = "2026.50.10"
+runtime_version = "2026.51.5"
 hardware = "AMD Ryzen AI Max+ 395"
 fabric = "unified"
 power_profile = "performance"

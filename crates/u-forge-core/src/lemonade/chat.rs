@@ -177,6 +177,23 @@ pub struct AgentBudgetDiagnostics {
 
 // ── Public types ──────────────────────────────────────────────────────────────
 
+/// Appended to the fitted system preamble whenever conversation turns are omitted.
+pub const HISTORY_OMISSION_NOTICE: &str = "[Conversation context: earlier messages were omitted to make room in the active context. This is part of a longer conversation. Ask before assuming missing details.]";
+
+/// Both the Rig fitter and the staged owner protect explicit references,
+/// decisions and outcomes. Only whole turns of plain text may be omitted.
+pub fn disposable_history_text(text: &str) -> bool {
+    !text
+        .split(|ch: char| !ch.is_ascii_hexdigit() && ch != '-')
+        .any(|word| word.len() >= 32 && crate::ObjectId::parse_str(word).is_ok())
+        && !text.to_lowercase().split_whitespace().any(|word| {
+            matches!(
+                word.trim_matches(|c: char| !c.is_alphabetic()),
+                "decision" | "decided" | "agreed" | "approved" | "committed" | "error" | "failed"
+            )
+        })
+}
+
 /// A single message in a chat conversation, following the OpenAI `messages` format.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatMessage {

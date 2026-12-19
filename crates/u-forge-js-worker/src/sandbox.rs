@@ -38,7 +38,11 @@ fn isolate() -> Result<Context> {
     runtime.set_memory_limit(8 << 20);
     runtime.set_max_stack_size(512 << 10);
     let context = Context::full(&runtime)?;
-    // SAFETY: retire any descriptors opened during engine initialization.
+    // Workspace builds enable serde_json/preserve_order. Its IndexMap uses
+    // RandomState, which seeds from OS entropy on first use per thread.
+    // Seed this single worker thread before seccomp denies entropy access.
+    let _ = std::hash::RandomState::new();
+    // SAFETY: retire any descriptors opened during initialization.
     unsafe {
         ensure!(libc::syscall(libc::SYS_close_range, 2u32, u32::MAX, 0) == 0);
         let bounds = libc::rlimit {

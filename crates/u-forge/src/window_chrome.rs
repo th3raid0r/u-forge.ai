@@ -4,12 +4,15 @@
 //! supported, then select this chrome only from GPUI's negotiated [`Decorations`]
 //! value. Desktop-name environment variables are deliberately absent.
 
-use gpui::component::tooltip::Tooltip;
+use gpui::component::{
+    TitleBar,
+    button::{Button, ButtonVariants},
+};
 use std::rc::Rc;
 
 use gpui::{
-    App, Decorations, FocusHandle, IntoElement, KeyDownEvent, MouseButton, Pixels, Point,
-    RenderOnce, Window, WindowControlArea, WindowControls, div, prelude::*,
+    App, Decorations, FocusHandle, IntoElement, MouseButton, RenderOnce, Window, WindowControlArea,
+    WindowControls, div, prelude::*,
 };
 
 use crate::ui::{
@@ -51,9 +54,6 @@ pub enum WindowChromeAction {
     Minimize,
     ToggleMaximize,
     Close,
-    Move,
-    DoubleClick,
-    ShowMenu(Point<Pixels>),
 }
 
 pub type WindowChromeActionHandler =
@@ -96,209 +96,131 @@ impl WindowTitleBar {
     }
 }
 
-struct WindowControlButtonSpec {
-    id: &'static str,
-    icon: IconName,
-    label: &'static str,
-    area: WindowControlArea,
-    focus: FocusHandle,
-    action: WindowChromeAction,
-}
-
-fn window_control_button(
-    spec: WindowControlButtonSpec,
-    active: bool,
-    handler: WindowChromeActionHandler,
-    theme: UiTheme,
-) -> impl IntoElement {
-    let focus_on_press = spec.focus.clone();
-    let click_handler = handler.clone();
-    let key_handler = handler;
-    let color = if active {
-        theme.colors.text
-    } else {
-        theme.colors.text_muted
-    };
-
-    div()
-        .id(spec.id)
-        .debug_selector(move || spec.id.to_owned())
-        .window_control_area(spec.area)
-        .track_focus(&spec.focus)
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .size(theme.metrics.title_bar_height)
-        .cursor_pointer()
-        .text_color(color)
-        .hover(move |style| style.bg(theme.colors.selected))
-        .active(move |style| style.bg(theme.colors.border))
-        .focus_visible(move |style| style.border_1().border_color(theme.colors.focus))
-        .tooltip({
-            let text = spec.label;
-            move |window, cx| Tooltip::new(text).build(window, cx)
-        })
-        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-            focus_on_press.focus(window, cx);
-            cx.stop_propagation();
-        })
-        .on_click(move |event, window, cx| {
-            if !event.is_right_click() {
-                click_handler(spec.action, window, cx);
-            }
-            cx.stop_propagation();
-        })
-        .on_key_down(move |event: &KeyDownEvent, window, cx| {
-            if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                key_handler(spec.action, window, cx);
-                cx.stop_propagation();
-            }
-        })
-        .child(Icon::new(spec.icon, IconSize::Medium, color))
-}
-
 impl RenderOnce for WindowTitleBar {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = *UiTheme::get(cx);
-        let on_action = self.on_action.clone();
-        let show_window_menu = self.controls.window_menu;
-        let control_count =
-            usize::from(self.controls.minimize) + usize::from(self.controls.maximize) + 1;
-        let side_width = theme.metrics.title_bar_height * control_count as f32;
-        let mut controls = div()
-            .id("window-controls")
-            .flex()
-            .when(self.side == WindowControlSide::Left, |controls| {
-                controls.flex_row_reverse()
-            })
-            .flex_none()
-            .h_full()
-            .w(side_width);
+        let height = theme.metrics.title_bar_height;
+        let (background, foreground) = if self.active {
+            (theme.colors.title_bar_surface, theme.colors.text)
+        } else {
+            (
+                theme.colors.title_bar_surface_inactive,
+                theme.colors.text_muted,
+            )
+        };
 
-        if self.controls.minimize {
-            controls = controls.child(window_control_button(
-                WindowControlButtonSpec {
-                    id: "window-minimize",
-                    icon: IconName::WindowMinimize,
-                    label: "Minimize window",
-                    area: WindowControlArea::Min,
-                    focus: self.focus.minimize,
-                    action: WindowChromeAction::Minimize,
-                },
-                self.active,
-                self.on_action.clone(),
-                theme,
-            ));
-        }
-        if self.controls.maximize {
-            controls = controls.child(window_control_button(
-                WindowControlButtonSpec {
-                    id: "window-maximize",
-                    icon: if self.maximized {
-                        IconName::WindowRestore
-                    } else {
-                        IconName::WindowMaximize
-                    },
-                    label: if self.maximized {
+        // Component's built-in cluster follows the system layout, not the saved
+        // side. Keep native hit areas and press focus around its named Buttons.
+        let button = |action: WindowChromeAction| {
+            let (id, label, icon, area, focus) = match action {
+                WindowChromeAction::Minimize => (
+                    "window-minimize",
+                    "Minimize window",
+                    IconName::WindowMinimize,
+                    WindowControlArea::Min,
+                    &self.focus.minimize,
+                ),
+                WindowChromeAction::ToggleMaximize => (
+                    "window-maximize",
+                    if self.maximized {
                         "Restore window"
                     } else {
                         "Maximize window"
                     },
-                    area: WindowControlArea::Max,
-                    focus: self.focus.maximize,
-                    action: WindowChromeAction::ToggleMaximize,
-                },
-                self.active,
-                self.on_action.clone(),
-                theme,
-            ));
-        }
-        controls = controls.child(window_control_button(
-            WindowControlButtonSpec {
-                id: "window-close",
-                icon: IconName::WindowClose,
-                label: "Close window",
-                area: WindowControlArea::Close,
-                focus: self.focus.close,
-                action: WindowChromeAction::Close,
-            },
-            self.active,
-            self.on_action.clone(),
-            theme,
-        ));
-
-        let (left_side, right_side) = match self.side {
-            WindowControlSide::Left => (
-                controls.into_any_element(),
-                div().flex_none().h_full().w(side_width).into_any_element(),
-            ),
-            WindowControlSide::Right => (
-                div().flex_none().h_full().w(side_width).into_any_element(),
-                controls.into_any_element(),
-            ),
-        };
-        let background = if self.active {
-            theme.colors.title_bar_surface
-        } else {
-            theme.colors.title_bar_surface_inactive
-        };
-
-        div()
-            .id("window-title-bar")
-            .debug_selector(|| "window-title-bar".to_owned())
-            .window_control_area(WindowControlArea::Drag)
-            .relative()
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_between()
-            .w_full()
-            .h(theme.metrics.title_bar_height)
-            .bg(background)
-            .border_b_1()
-            .border_color(theme.colors.border_subtle)
-            .text_size(theme.typography.chrome)
-            .text_color(if self.active {
-                theme.colors.text
-            } else {
-                theme.colors.text_muted
-            })
-            .on_mouse_down(MouseButton::Left, move |event, window, cx| {
-                on_action(
-                    if event.click_count >= 2 {
-                        WindowChromeAction::DoubleClick
+                    if self.maximized {
+                        IconName::WindowRestore
                     } else {
-                        WindowChromeAction::Move
+                        IconName::WindowMaximize
                     },
-                    window,
-                    cx,
-                );
-            })
-            .when(show_window_menu, |title_bar| {
-                title_bar.on_mouse_down(MouseButton::Right, {
-                    let on_action = self.on_action.clone();
-                    move |event, window, cx| {
-                        on_action(WindowChromeAction::ShowMenu(event.position), window, cx);
-                    }
+                    WindowControlArea::Max,
+                    &self.focus.maximize,
+                ),
+                WindowChromeAction::Close => (
+                    "window-close",
+                    "Close window",
+                    IconName::WindowClose,
+                    WindowControlArea::Close,
+                    &self.focus.close,
+                ),
+            };
+            let on_action = self.on_action.clone();
+            let focus_on_press = focus.clone();
+            div()
+                .debug_selector(move || id.to_owned())
+                .window_control_area(area)
+                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                    focus_on_press.focus(window, cx);
+                    cx.stop_propagation();
                 })
+                .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                .child(
+                    Button::new(id)
+                        .ghost()
+                        .size(height)
+                        .p_0()
+                        .track_focus(focus)
+                        .tab_stop(false)
+                        .tooltip(label)
+                        .child(Icon::new(icon, IconSize::Medium, foreground))
+                        .on_click(move |event, window, cx| {
+                            if !event.is_right_click() {
+                                on_action(action, window, cx);
+                            }
+                            cx.stop_propagation();
+                        }),
+                )
+        };
+        let controls = div()
+            .id("window-controls")
+            .flex()
+            .when(self.side == WindowControlSide::Left, |row| {
+                row.flex_row_reverse()
             })
-            .child(left_side)
+            .when(self.controls.minimize, |row| {
+                row.child(button(WindowChromeAction::Minimize))
+            })
+            .when(self.controls.maximize, |row| {
+                row.child(button(WindowChromeAction::ToggleMaximize))
+            })
+            .child(button(WindowChromeAction::Close));
+
+        TitleBar::new()
+            .window_controls(false)
+            .pl_0()
+            .h(height)
+            .bg(background)
+            .border_b_0()
+            .text_color(foreground)
             .child(
                 div()
-                    .id("window-title")
-                    .debug_selector(|| "window-title".to_owned())
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .right_0()
-                    .bottom_0()
+                    .id("window-title-bar")
+                    .debug_selector(|| "window-title-bar".to_owned())
+                    .size_full()
+                    .relative()
                     .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(APPLICATION_NAME),
+                    .when(self.side == WindowControlSide::Right, |bar| {
+                        bar.justify_end()
+                    })
+                    .border_b_1()
+                    .border_color(theme.colors.border_subtle)
+                    // TitleBar offers the menu on all Linux client decorations.
+                    .when(!self.controls.window_menu, |bar| {
+                        bar.on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                    })
+                    .child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .size_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(theme.typography.chrome)
+                            .child(APPLICATION_NAME),
+                    )
+                    .child(controls),
             )
-            .child(right_side)
     }
 }
 
@@ -445,21 +367,47 @@ mod tests {
         assert!(!DecorationMode::Server.show_title_bar(true));
     }
 
+    fn open(
+        cx: &mut TestAppContext,
+        side: WindowControlSide,
+        controls: WindowControls,
+    ) -> (gpui::Entity<ChromeHarness>, &mut gpui::VisualTestContext) {
+        cx.update(UiTheme::init);
+        let harness = cx.new(|cx| ChromeHarness::new(side, controls, cx));
+        let (_, cx) = cx
+            .add_window_view(|window, cx| gpui::component::Root::new(harness.clone(), window, cx));
+        let handle = cx.update(|window, _| window.window_handle());
+        cx.simulate_window_decorations_change(
+            handle,
+            Decorations::Client {
+                tiling: Tiling::default(),
+            },
+        );
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        (harness, cx)
+    }
+
     #[gpui::test]
     fn pointer_controls_emit_native_actions_without_triggering_drag(cx: &mut TestAppContext) {
-        cx.update(UiTheme::init);
-        let (harness, cx) = cx.add_window_view(|_, cx| {
-            ChromeHarness::new(WindowControlSide::Right, all_controls(), cx)
-        });
-        cx.update(|window, app| {
-            harness.update(app, |_, cx| cx.notify());
-            window.refresh();
-        });
-        cx.run_until_parked();
-
-        for id in ["window-minimize", "window-maximize", "window-close"] {
-            let bounds = cx.debug_bounds(id).expect("control should be rendered");
-            cx.simulate_click(bounds.center(), Modifiers::none());
+        let (harness, cx) = open(cx, WindowControlSide::Right, all_controls());
+        for (id, label) in [
+            ("window-minimize", "Minimize window"),
+            ("window-maximize", "Maximize window"),
+            ("window-close", "Close window"),
+        ] {
+            cx.update(|window, _| {
+                let button = gpui::base::test_support::find(window, &[], &id.into()).unwrap();
+                assert_eq!(button.role(), Some(gpui::Role::Button));
+                assert_eq!(button.label(), Some(label));
+            });
+            let at = cx.debug_bounds(id).unwrap().center();
+            cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+            cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+            cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+            let drift = gpui::point(at.x + px(1.), at.y);
+            cx.simulate_mouse_move(drift, MouseButton::Left, Modifiers::none());
+            cx.simulate_mouse_up(drift, MouseButton::Left, Modifiers::none());
         }
 
         assert_eq!(
@@ -472,18 +420,27 @@ mod tests {
         );
     }
 
+    // Like Component's TitleBar tests, exercise the native boundary: GPUI's
+    // test window leaves start_window_move, zoom and show_window_menu unimplemented.
     #[gpui::test]
-    fn title_bar_emits_drag_double_click_and_native_menu_actions(cx: &mut TestAppContext) {
-        cx.update(UiTheme::init);
-        let (harness, cx) = cx.add_window_view(|_, cx| {
-            ChromeHarness::new(WindowControlSide::Right, all_controls(), cx)
-        });
-        cx.update(|window, _| window.refresh());
-        cx.run_until_parked();
-        let position = cx.debug_bounds("window-title-bar").unwrap().center();
+    #[should_panic(expected = "not implemented")]
+    fn dragging_the_title_starts_a_native_move(cx: &mut TestAppContext) {
+        let (_, cx) = open(cx, WindowControlSide::Right, all_controls());
+        let at = cx.debug_bounds("window-title-bar").unwrap().center();
+        cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(
+            gpui::point(at.x + px(2.), at.y),
+            MouseButton::Left,
+            Modifiers::none(),
+        );
+    }
 
-        cx.simulate_mouse_down(position, MouseButton::Left, Modifiers::none());
-        cx.simulate_mouse_up(position, MouseButton::Left, Modifiers::none());
+    #[cfg(target_os = "linux")]
+    #[gpui::test]
+    #[should_panic(expected = "not implemented")]
+    fn double_clicking_the_title_zooms(cx: &mut TestAppContext) {
+        let (_, cx) = open(cx, WindowControlSide::Right, all_controls());
+        let position = cx.debug_bounds("window-title-bar").unwrap().center();
         cx.simulate_event(MouseDownEvent {
             position,
             modifiers: Modifiers::none(),
@@ -497,36 +454,45 @@ mod tests {
             button: MouseButton::Left,
             click_count: 2,
         });
-        cx.simulate_mouse_down(position, MouseButton::Right, Modifiers::none());
-        cx.simulate_mouse_up(position, MouseButton::Right, Modifiers::none());
+    }
 
-        let actions = harness.read_with(cx, |harness, _| harness.actions.borrow().clone());
-        assert_eq!(actions[0], WindowChromeAction::Move);
-        assert_eq!(actions[1], WindowChromeAction::DoubleClick);
-        assert!(matches!(actions[2], WindowChromeAction::ShowMenu(_)));
+    #[cfg(target_os = "linux")]
+    #[gpui::test]
+    #[should_panic(expected = "not implemented")]
+    fn right_clicking_the_title_opens_the_native_menu(cx: &mut TestAppContext) {
+        let (_, cx) = open(cx, WindowControlSide::Right, all_controls());
+        let position = cx.debug_bounds("window-title-bar").unwrap().center();
+        cx.simulate_mouse_down(position, MouseButton::Right, Modifiers::none());
     }
 
     #[gpui::test]
     fn controls_support_keyboard_activation_but_are_not_workspace_tab_stops(
         cx: &mut TestAppContext,
     ) {
-        cx.update(UiTheme::init);
-        let (harness, cx) = cx.add_window_view(|_, cx| {
-            ChromeHarness::new(WindowControlSide::Right, all_controls(), cx)
-        });
-        cx.update(|window, _| window.refresh());
-        cx.run_until_parked();
-
+        let (harness, cx) = open(cx, WindowControlSide::Right, all_controls());
         cx.update(|window, app| {
             window.focus_next(app);
             assert!(window.focused(app).is_none());
-            harness.read(app).focus.minimize.clone().focus(window, app);
         });
-        cx.simulate_keystrokes("enter");
-        cx.update(|window, app| harness.read(app).focus.maximize.clone().focus(window, app));
-        cx.simulate_keystrokes("space");
-        cx.update(|window, app| harness.read(app).focus.close.clone().focus(window, app));
-        cx.simulate_keystrokes("enter");
+        let focus = harness.read_with(cx, |harness, _| harness.focus.clone());
+        for (handle, key) in [
+            (&focus.minimize, "enter"),
+            (&focus.maximize, "space"),
+            (&focus.close, "enter"),
+        ] {
+            cx.update(|window, app| {
+                handle.focus(window, app);
+                window.draw(app).clear(app);
+            });
+            // GPUI activates focused Buttons on release, not on key down.
+            let keystroke = gpui::Keystroke::parse(key).unwrap();
+            cx.simulate_event(gpui::KeyDownEvent {
+                keystroke: keystroke.clone(),
+                is_held: false,
+                prefer_character_input: false,
+            });
+            cx.simulate_event(gpui::KeyUpEvent { keystroke });
+        }
 
         assert_eq!(
             harness.read_with(cx, |harness, _| harness.actions.borrow().clone()),
@@ -537,6 +503,7 @@ mod tests {
             ]
         );
 
+        cx.update(|window, app| focus.minimize.focus(window, app));
         let close = cx.debug_bounds("window-close").unwrap();
         cx.simulate_click(close.center(), Modifiers::none());
         cx.update(|window, app| assert!(harness.read(app).focus.close.is_focused(window)));
@@ -544,17 +511,16 @@ mod tests {
 
     #[gpui::test]
     fn control_side_capabilities_and_interface_scale_drive_layout(cx: &mut TestAppContext) {
-        cx.update(UiTheme::init);
-        cx.update(|app| UiTheme::set_interface_size(app, 16.0));
         let controls = WindowControls {
             minimize: false,
             maximize: true,
             ..all_controls()
         };
-        let (harness, cx) = cx.add_window_view(move |_, cx| {
-            ChromeHarness::new(WindowControlSide::Left, controls, cx)
+        let (harness, cx) = open(cx, WindowControlSide::Left, controls);
+        cx.update(|window, app| {
+            UiTheme::set_interface_size(app, 16.0);
+            window.refresh();
         });
-        cx.update(|window, _| window.refresh());
         cx.run_until_parked();
 
         assert!(cx.debug_bounds("window-minimize").is_none());
@@ -578,6 +544,7 @@ mod tests {
 
         harness.update(cx, |harness, cx| {
             harness.side = WindowControlSide::Right;
+            harness.maximized = true;
             harness.controls.window_menu = false;
             cx.notify();
         });
@@ -588,7 +555,11 @@ mod tests {
         assert!(right_close.center().x > title.center().x);
         assert!(right_maximize.center().x < right_close.center().x);
 
-        harness.update(cx, |harness, _| harness.actions.borrow_mut().clear());
+        cx.update(|window, _| {
+            let restore =
+                gpui::base::test_support::find(window, &[], &"window-maximize".into()).unwrap();
+            assert_eq!(restore.label(), Some("Restore window"));
+        });
         let title_position = title.center();
         cx.simulate_mouse_down(title_position, MouseButton::Right, Modifiers::none());
         cx.simulate_mouse_up(title_position, MouseButton::Right, Modifiers::none());

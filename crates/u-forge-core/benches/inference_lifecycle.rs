@@ -5,6 +5,7 @@
 //! ms band; keep fixed bounded backoff. These scenarios measure neither
 //! hardware contention nor physical overlap.
 
+use std::hint::black_box;
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
@@ -13,7 +14,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 use async_trait::async_trait;
-use criterion::{BatchSize, Criterion, black_box, criterion_group, criterion_main};
+use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
 use u_forge_core::lemonade::{BuiltProvider, Capability, ProviderSlot};
 use u_forge_core::{
     EmbeddingModelInfo, EmbeddingProvider, EmbeddingProviderType,

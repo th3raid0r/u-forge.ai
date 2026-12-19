@@ -2,7 +2,7 @@
 # Provision only an ephemeral local fixture from explicitly supplied caches.
 set -euo pipefail
 
-: "${UFORGE_CHAT_PROOF_ROUTER_ARCHIVE:?set the cached Lemonade 2026.50.10 archive}"
+: "${UFORGE_CHAT_PROOF_ROUTER_ARCHIVE:?set the cached Lemonade 2026.51.5 archive}"
 : "${UFORGE_CHAT_PROOF_CPU_ARCHIVE:?set the cached upstream llama.cpp b12973 CPU archive}"
 : "${UFORGE_CHAT_PROOF_GGUF:?set the cached Gemma-4-E4B-it Q4_K_M GGUF}"
 tmp_base=${UFORGE_CHAT_PROOF_TMPDIR:-${XDG_CACHE_HOME:-$HOME/.cache}}
@@ -24,7 +24,7 @@ root=$(realpath -- "$root")
 # shared cache path. Copy where an archive cannot be reflinked.
 cp --reflink=auto -L -- "$UFORGE_CHAT_PROOF_ROUTER_ARCHIVE" "$root/router.tar.gz"
 cp --reflink=auto -L -- "$UFORGE_CHAT_PROOF_CPU_ARCHIVE" "$root/cpu.tar.gz"
-check_hash 56deab304c058da23d435bb090baa3ea5af731d76d72b9e68b3798479e357909 "$root/router.tar.gz"
+check_hash aacdf5e1cc4e4ec963013eedc5525fdf762cf9f06ed5ee983c5831ecd8c50898 "$root/router.tar.gz"
 check_hash ab43171d0d7abe93d89c5eb87f4e0979ed1f576a151e60ffda3562d6fd347b04 "$root/cpu.tar.gz"
 mkdir -p "$root/router" "$root/cache/bin/llamacpp/cpu" "$root/cache/local" "$root/xdg" "$root/xdg-data"
 tar --no-same-owner -xzf "$root/router.tar.gz" -C "$root/router" --strip-components=1

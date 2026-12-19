@@ -7,7 +7,7 @@ use std::{
     process::Command,
 };
 
-const LEMONADE_VERSION: &str = "2026.50.10";
+const LEMONADE_VERSION: &str = "2026.51.5";
 const INSTALL_REVISION: &str = "ubuntu-x64-minimal-v1";
 const PATCH_REVISION: &str = "gemma4-reasoning-stock-backends-v1";
 const CHECKSUM_FILE: &str = "../../packaging/lemonade-embeddable.sha256";
