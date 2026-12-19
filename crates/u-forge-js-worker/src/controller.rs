@@ -82,17 +82,17 @@ impl Worker {
             })
             .map_err(|_| Unavailable)?;
         let finished = stop.clone();
-        let pump = thread::Builder::new()
-            .spawn(move || {
-                let reason = exchange(stdin, stdout, commands, &events_tx)
-                    .err()
-                    .unwrap_or(Gone);
-                let _ = finished.try_send(reason);
-            })
-            .map_err(|_| {
-                let _ = stop.try_send(Unavailable);
-                Unavailable
-            })?;
+        let pump = thread::Builder::new().spawn(move || {
+            let reason = exchange(stdin, stdout, commands, &events_tx)
+                .err()
+                .unwrap_or(Gone);
+            let _ = finished.try_send(reason);
+        });
+        let Ok(pump) = pump else {
+            let _ = stop.try_send(Unavailable);
+            let _ = monitor.join();
+            return Err(Unavailable);
+        };
         Ok(Self {
             input,
             events,
@@ -111,6 +111,9 @@ impl Worker {
         }
         if Instant::now() >= self.deadline {
             return Err(self.finish(Timeout));
+        }
+        if let Some(reason) = self.terminal {
+            return Err(reason);
         }
         if matches!(serde_json::from_str(&message), Ok(CommandKind::Terminate)) {
             self.terminate();
