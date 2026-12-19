@@ -1,7 +1,6 @@
 //! Keyed collections are part of the owning tab, not independent graph edits.
 use super::*;
 mod editor;
-use crate::ui::theme::UiTheme;
 pub(super) use editor::ItemForm;
 use editor::{Action, Control};
 use gpui::{
@@ -78,12 +77,6 @@ impl EditorTab {
             );
             let focus = trigger(owner, &item, window, cx);
             if let Some(open) = form.filter(|f| f.item == item) {
-                card = card.child(
-                    Label::new(id.to_owned())
-                        .w_full()
-                        .whitespace_normal()
-                        .text_color(UiTheme::get(cx).colors.text_muted),
-                );
                 let cancel = item.clone();
                 let target = focus.clone();
                 card = card.on_key_down(cx.listener(
@@ -110,15 +103,28 @@ impl EditorTab {
                     let mut ordered = links.to_vec();
                     ordered.sort_by_cached_key(|key| occasion(key, &snapshot));
                     for key in ordered {
-                        let caption = self.edge_summary(key, &snapshot, &names);
-                        card = card.child(Label::new(caption.clone()).w_full().whitespace_normal());
-                        if let Some(link) = self.item_link(&incident[key], &item, &snapshot, cx) {
-                            card = card.child(link.accessibility_label(format!("Open {caption}")));
-                        }
+                        card = card.child(
+                            self.item_link(&incident[key], &item, &snapshot, &names, cx)
+                                .unwrap_or_else(|| {
+                                    Label::new(self.edge_summary(key, &snapshot, &names))
+                                        .w_full()
+                                        .whitespace_normal()
+                                        .into_any_element()
+                                }),
+                        );
                     }
                 }
                 let mut actions = div().flex().flex_wrap().gap_1();
                 let button = |label, action| item_button(owner, &item, label, action, &focus, cx);
+                let key = id.to_owned();
+                actions = actions.child(
+                    Button::new(format!("copy-{collection}-{id}"))
+                        .xsmall()
+                        .label("Copy item key")
+                        .on_click(move |_, _, cx| {
+                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(key.clone()))
+                        }),
+                );
                 if open.controls.is_none() {
                     actions = actions
                         .child(button("Collapse", Action::Done).track_focus(&focus))

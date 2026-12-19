@@ -14,7 +14,9 @@ pub(super) fn short(text: &str) -> String {
     title
 }
 
-fn distinguish<'a>(entries: impl Iterator<Item = (String, &'a mut String)>) {
+pub(in crate::node_editor) fn distinguish<'a>(
+    entries: impl Iterator<Item = (String, &'a mut String)>,
+) {
     let mut groups = HashMap::<String, Vec<_>>::new();
     for (key, title) in entries {
         groups
@@ -84,21 +86,24 @@ pub(super) fn facts(rows: Option<&Value>, def: &AnchorDefinition, collection: &s
                 })
                 .collect::<Vec<_>>();
             values.sort_by_key(|(key, _)| (!matches!(key.as_str(), "title" | "name"), *key));
-            let title = short(
-                &values
-                    .iter()
-                    .map(|(_, v)| v.as_str())
-                    .collect::<Vec<_>>()
-                    .join(" · "),
-            );
+            // Keep counters and flags in the full preview, not as bare
+            // numbers in an item's name. Distinguish equal titles below.
+            let description = values
+                .iter()
+                .map(|(k, v)| format!("{k}: {v}"))
+                .collect::<Vec<_>>()
+                .join(" · ");
+            let text = values
+                .iter()
+                .filter(|(k, _)| row[*k].is_string())
+                .map(|(_, v)| v.as_str())
+                .collect::<Vec<_>>()
+                .join(" · ");
+            let title = short(if text.is_empty() { &description } else { &text });
             Some(Fact {
                 anchor: EdgeAnchor::new(collection, key),
                 retired: def.retired.as_ref().is_some_and(|r| row[r] == true),
-                description: values
-                    .iter()
-                    .map(|(k, v)| format!("{k}: {v}"))
-                    .collect::<Vec<_>>()
-                    .join(" · "),
+                description,
                 title: if title.is_empty() {
                     "Untitled".into()
                 } else {
@@ -140,7 +145,7 @@ impl EditorTab {
         )
     }
 
-    fn item_summary(
+    pub(super) fn item_summary(
         &self,
         id: ObjectId,
         anchor: &EdgeAnchor,

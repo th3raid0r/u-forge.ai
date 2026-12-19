@@ -28,6 +28,17 @@ fixes tried and a concrete condition for retrying on the GitHub issue.
 Stay within the assignment, follow the [verification stages](.rulesdir/development-workflow.mdc#verification-by-stage)
 and get explicit approval before publishing upstream.
 
+## Verification reports
+
+Report what you checked and what happened. Omit checks you deliberately
+excluded as out of scope; don't call them “unverified” or list them as
+limitations. If a check matters to the verdict, run it. If blocked, name
+the specific obstacle and the behavior it prevented you from checking.
+
+For Linux desktop work, follow the GPUI driver skill below. If the verdict
+depends on Wayland, run the native check and exercise the relevant behavior
+on Wayland rather than appending a caveat to headless results.
+
 ## Project skills
 
 - `/skill:gpui-driver` — [Check the desktop on Wayland and run headless scenarios](.agents/skills/gpui-driver/SKILL.md)

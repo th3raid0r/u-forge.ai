@@ -90,8 +90,7 @@ pub(super) fn avatar(command: Command, artifacts: &Path) -> Result<()> {
             ("frame 3", Success),
             ("click label:Mara", Success),
             ("frame 3", Success),
-            ("click label:Avatar", Success),
-            ("frame 3", Success),
+            ("find id:avatar-choose", Button("Choose avatar…", None)),
             ("screenshot avatar.png", Capture),
             ("resize 800 700", Resize(800, 700)),
             ("frame 3", Success),
@@ -103,7 +102,7 @@ pub(super) fn avatar(command: Command, artifacts: &Path) -> Result<()> {
     )?;
     // The narrow viewport is 1600 × 1400 physical pixels at 2×.
     let narrow = image::open(artifacts.join("narrow.png"))?.into_rgba8();
-    for (x, y) in [(1086, 411), (665, 920)] {
+    for (x, y) in [(1086, 411), (642, 1170)] {
         let [r, g, b, _] = narrow.get_pixel(x, y).0;
         ensure!(
             r > 230 && g > 175 && b < 90,

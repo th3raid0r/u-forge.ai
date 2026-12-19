@@ -493,6 +493,44 @@ fn incoming_disclosure_and_item_navigation_share_one_draft(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+fn linked_name_opens_the_exact_peer_without_replacing_the_source(cx: &mut TestAppContext) {
+    let (_temp, graph) = shipped();
+    let event = add(&graph, "event", "Council", json!({}));
+    let mut actors = [
+        add(&graph, "actor", "Mara", json!({})),
+        add(&graph, "actor", "Mara", json!({})),
+    ];
+    actors.sort_by_key(ToString::to_string);
+    put(
+        &graph,
+        Edge::new(event, actors[1], EdgeType::new("involves")),
+    );
+    let (panel, cx) = open_panel(graph, event, cx);
+    relationships(cx);
+    let link = "Open #2 · Mara · actor in Details";
+    click_control(cx, link);
+    panel.update(cx, |p, cx| {
+        assert_eq!(p.tabs.len(), 2);
+        assert_eq!(p.tabs[p.active_tab.unwrap()].node_id, actors[1]);
+        assert_eq!(p.tabs[0].node_id, event);
+        assert!(!p.has_dirty_tabs());
+        p.activate_tab(0, cx);
+    });
+    cx.run_until_parked();
+    open_edge(cx, "involves");
+    click_control(cx, link);
+    panel.update(cx, |p, cx| {
+        assert_eq!(p.tabs.len(), 2);
+        assert_eq!(p.active_tab, Some(1));
+        assert!(p.tabs[0].relationship.is_some());
+        p.activate_tab(0, cx);
+    });
+    cx.run_until_parked();
+    click_control(cx, "Cancel");
+    panel.read_with(cx, |p, _| assert!(!p.has_dirty_tabs()));
+}
+
+#[gpui::test]
 fn many_connections_filter_before_editing_the_exact_link(cx: &mut TestAppContext) {
     let (_temp, graph) = shipped();
     let actor = add(

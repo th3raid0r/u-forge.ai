@@ -236,6 +236,28 @@ impl NodeEditorPanel {
         }
     }
 
+    /// Following a link must leave the source tab (even a clean preview)
+    /// available for the return trip. Reuse existing drafts by identity.
+    fn follow_link(&mut self, id: ObjectId, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        let index = if let Some(index) = self.tabs.iter().position(|tab| tab.node_id == id) {
+            index
+        } else {
+            let Ok(edit) = self.graph.begin_patch(id) else {
+                if let Some(index) = self.active_tab {
+                    self.tabs[index].relationship_notice =
+                        Some("Cannot open the linked item. It may have been removed.".into());
+                    cx.notify();
+                }
+                return;
+            };
+            self.tabs
+                .push(Self::make_tab(edit, &self.build_node_name_map(), cx));
+            self.tabs.len() - 1
+        };
+        self.activate_tab(index, cx);
+        window.focus(&self.focus, cx);
+    }
+
     pub(crate) fn open_new_draft(&mut self, meta: ObjectMetadata, cx: &mut Context<Self>) {
         self.open_edit(self.graph.begin_create(meta), cx);
     }
@@ -743,6 +765,8 @@ impl EditorTab {
         let mut fresh = NodeEditorPanel::make_tab(edit, names, cx);
         fresh.pinned = self.pinned;
         fresh.active_subtab = self.active_subtab;
+        fresh.browser.filter = self.browser.filter.take();
+        fresh.browser.scroll = self.browser.scroll.clone();
         fresh.current_page = self.current_page;
         *self = fresh;
     }

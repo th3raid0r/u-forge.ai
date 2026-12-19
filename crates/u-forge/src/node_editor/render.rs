@@ -1,6 +1,7 @@
 use gpui::component::{
     Disableable, Selectable, Sizable,
     button::{Button, ButtonVariants},
+    scroll::ScrollableElement,
     tab::{Tab, TabBar},
     tooltip::Tooltip,
 };
@@ -18,10 +19,7 @@ use crate::ui::theme::UiTheme;
 use u_forge_core::{ObjectId, PropertyType, schema::Visibility};
 
 use super::field_spec::SubTab;
-use super::{
-    CloseDirtyTabRequested, NodeEditorPanel,
-    field_spec::{COLUMN_W, EDGE_SECTION_HEADER_H},
-};
+use super::{CloseDirtyTabRequested, NodeEditorPanel, field_spec::COLUMN_W};
 
 impl Render for NodeEditorPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -322,9 +320,6 @@ impl Render for NodeEditorPanel {
         } else {
             (outer, detail_tab_height)
         };
-        if tab.relationship.is_some() {
-            return outer.child(self.relationship_panel(active_idx, window, cx));
-        }
         let outer = outer.when_some(tab.relationship_notice.as_ref(), |outer, notice| {
             outer.child(
                 gpui::component::label::Label::new(notice.clone())
@@ -332,28 +327,25 @@ impl Render for NodeEditorPanel {
                     .whitespace_normal(),
             )
         });
+        if tab.relationship.is_some() {
+            return outer.child(self.relationship_panel(active_idx, window, cx));
+        }
         let active_subtab = tab.active_subtab;
 
-        // Keep local appearance separate from paginated graph edits.
         let saved = tab.baseline.original().is_some();
         let subtab_bar = div().flex_none().min_h(theme.metrics.control_height).child(
             TabBar::new("subtab-bar")
                 .selected_index(active_subtab as usize)
-                .menu(saved)
                 .children(
                     ["Properties", "Relationships"]
                         .map(|name| Tab::new().label(name).aria_label(name)),
                 )
-                .when(saved, |bar| {
-                    bar.child(Tab::new().label("Avatar").aria_label("Avatar"))
-                })
                 .on_click(cx.listener(|this, index: &usize, _, cx| {
                     if let Some(i) = this.active_tab
                         && let Some(tab) = this.tabs.get_mut(i)
                     {
                         tab.active_subtab = match *index {
                             1 => SubTab::Edges,
-                            2 => SubTab::Avatar,
                             _ => SubTab::Properties,
                         };
                     }
@@ -362,22 +354,6 @@ impl Render for NodeEditorPanel {
                     cx.notify();
                 })),
         );
-
-        if active_subtab == SubTab::Avatar && saved {
-            return outer
-                .child(subtab_bar)
-                .child(
-                    div()
-                        .id("avatar-area")
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .child(self.avatar_row(tab.node_id, &tab.object_type, cx)),
-                )
-                .when_some(self.tab_context_menu.as_ref(), |root, menu| {
-                    root.child(menu.layer(window))
-                });
-        }
 
         let incident = self.incident(active_idx);
         let specs = tab.field_specs();
@@ -692,6 +668,10 @@ impl Render for NodeEditorPanel {
 
                 col = col.child(field_div);
             }
+            // Keep the first page's field order and hit targets unchanged.
+            if saved && current_page_idx == 0 && ci == 0 && active_subtab == SubTab::Properties {
+                col = col.child(self.avatar_row(tab.node_id, &tab.object_type, cx));
+            }
 
             columns_div = columns_div.child(col);
         }
@@ -908,7 +888,7 @@ impl NodeEditorPanel {
         let image = store.images.get(&id);
         let busy = store.busy;
         let error = store.error.filter(|(owner, _)| *owner == id);
-        let side = theme.metrics.control_height * 2.;
+        let side = theme.metrics.control_height * 1.25;
         let preview = if let Some(image) = image {
             gpui::img(image.clone())
                 .size(side)
@@ -927,8 +907,9 @@ impl NodeEditorPanel {
             .into_any_element()
         };
         let choose = Button::new("avatar-choose")
+            .small()
             .label("Choose avatar…")
-            .tooltip("Local canvas only · PNG, JPEG or GIF (first frame)")
+            .tooltip("PNG, JPEG or GIF (first frame) · Up to 16 MiB and 4096 × 4096")
             .disabled(busy)
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.avatar_browse.choose(
@@ -962,8 +943,6 @@ impl NodeEditorPanel {
             .flex()
             .flex_col()
             .gap_1()
-            .px_3()
-            .pt_2()
             .child(
                 div()
                     .flex()
@@ -975,6 +954,7 @@ impl NodeEditorPanel {
                     .when(image.is_some(), |row| {
                         row.child(
                             Button::new("avatar-reset")
+                                .small()
                                 .ghost()
                                 .label("Reset")
                                 .accessibility_label("Reset avatar to schema icon")
@@ -989,12 +969,8 @@ impl NodeEditorPanel {
                     }),
             )
             .child(
-                Label::new("Updates the local canvas now without saving property edits.")
-                    .w_full()
-                    .whitespace_normal(),
-            )
-            .child(
-                Label::new("PNG, JPEG or GIF (first frame) · Up to 16 MiB and 4096 × 4096")
+                Label::new("Changes the local canvas immediately.")
+                    .text_sm()
                     .w_full()
                     .whitespace_normal()
                     .text_color(theme.colors.text_muted),
@@ -1106,10 +1082,6 @@ impl NodeEditorPanel {
 // ── Edge section rendering (split out for readability) ───────────────────────
 
 impl NodeEditorPanel {
-    /// Build the "EDGES" section.
-    ///
-    /// When `primary` is `true` (Edges sub-tab active), the section expands to
-    /// fill the remaining panel height.
     fn render_edges_section(
         &mut self,
         active_idx: usize,
@@ -1128,6 +1100,8 @@ impl NodeEditorPanel {
 
         let mut section = div()
             .id("edges-section")
+            .track_scroll(&tab.browser.scroll)
+            .pt_2()
             .min_h_0()
             .overflow_y_scroll()
             .flex()
@@ -1139,27 +1113,6 @@ impl NodeEditorPanel {
         section.style().flex_shrink = Some(1.0);
         section.style().flex_basis = Some(relative(0.).into());
 
-        // Section header
-        section = section.child(
-            div()
-                .id("edges-header")
-                .flex()
-                .items_center()
-                .h(px(EDGE_SECTION_HEADER_H))
-                .border_b_1()
-                .border_color(rgb(0x313244))
-                .text_base()
-                .text_color(rgba(0xa6adc8ff))
-                .child(format!(
-                    "EDGES{}",
-                    if has_edges {
-                        format!(" ({})", edge_count)
-                    } else {
-                        String::new()
-                    }
-                )),
-        );
-
         section = section.child(self.directed_rows(active_idx, incident, window, cx));
         // ── Edge rows ─────────────────────────────────────────────────────
         let snapshot = self.snapshot.read();
@@ -1170,8 +1123,8 @@ impl NodeEditorPanel {
             let tab = &self.tabs[active_idx];
             let edge = &tab.edited_edges[ei];
 
-            if let Some(inverse) = tab.inverse_field(edge, &snapshot) {
-                section = section.child(div().h(theme.metrics.control_height).child(inverse));
+            if let Some(inverse) = tab.inverse_field(edge, &snapshot, &self.object_fields, cx) {
+                section = section.child(inverse);
                 continue;
             }
             let to_btn = div().flex_1().min_w_0().child(self.object_fields.select(
@@ -1189,8 +1142,8 @@ impl NodeEditorPanel {
                 if let Some(entity) = tab.edge_type_entities.get(ei) {
                     div()
                         .id(SharedString::from(format!("edge-type-{}", ei)))
-                        .min_w(px(80.0))
-                        .max_w(px(140.0))
+                        .w(gpui::rems(9.))
+                        .min_w_0()
                         .child(entity.clone())
                 } else {
                     div()
@@ -1230,6 +1183,17 @@ impl NodeEditorPanel {
                 .child(type_field)
                 .child(arrow)
                 .child(to_btn)
+                .when_some(
+                    edge.to.filter(|id| snapshot.id_to_idx.contains_key(id)),
+                    |row, id| {
+                        let open = format!("Open {} in Details", self.object_fields.title(id));
+                        row.child(
+                            Self::entity_link(id, "Open".into(), cx)
+                                .accessibility_label(open.clone())
+                                .tooltip(open),
+                        )
+                    },
+                )
                 .child(delete_btn);
 
             section = section.child(row);
@@ -1252,6 +1216,8 @@ impl NodeEditorPanel {
             section = section.child(add_btn);
         }
 
-        section.into_any_element()
+        section
+            .vertical_scrollbar(&tab.browser.scroll)
+            .into_any_element()
     }
 }

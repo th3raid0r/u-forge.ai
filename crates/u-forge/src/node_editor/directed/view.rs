@@ -1,5 +1,10 @@
 use super::*;
-use gpui::{AnyElement, component::label::Label, div, px};
+use crate::ui::theme::UiTheme;
+use gpui::{
+    AnyElement,
+    component::{button::ButtonVariants, label::Label, scroll::ScrollableElement},
+    div, px,
+};
 use summary::Fact;
 
 impl Form {
@@ -43,7 +48,7 @@ fn copy_ids(ids: String) -> Button {
     Button::new(format!("copy-{ids}"))
         .xsmall()
         .label("Copy IDs")
-        .tooltip(ids.clone())
+        .tooltip("Copy relationship IDs to the clipboard")
         .on_click(move |_, _, cx| {
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(ids.clone()))
         })
@@ -92,22 +97,78 @@ impl EditorTab {
         edge: &Edge,
         item: &EdgeAnchor,
         snapshot: &GraphSnapshot,
+        names: &Names,
         cx: &mut Context<NodeEditorPanel>,
-    ) -> Option<Button> {
+    ) -> Option<AnyElement> {
         let key = EdgeKey::from(edge);
         let route = self.route_for(&self.routes(), edge, snapshot, Some(item))?;
-        Some(self.opener(
-            route,
-            Some(edge.clone()),
-            format!(
-                "Open {} [{}] · {}",
-                item.collection,
-                item.key,
-                items::occasion(&key, snapshot)
-            ),
-            "Open relationship",
-            cx,
-        ))
+        let origin = format!(
+            "Open {} [{}] · {}",
+            item.collection,
+            item.key,
+            items::occasion(&key, snapshot)
+        );
+        let caption = self.edge_summary(&key, snapshot, names);
+        let description = self.relationship_description(&route, edge, snapshot, names, cx);
+        Some(
+            div()
+                .id(origin.clone())
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(description)
+                .child(
+                    self.opener(route, Some(edge.clone()), origin, "Open relationship", cx)
+                        .accessibility_label(format!("Open {caption}")),
+                )
+                .into_any_element(),
+        )
+    }
+
+    // Read from the current tab's perspective. The editor and accessible
+    // action name still spell out the stored source → relationship → target.
+    fn relationship_description(
+        &self,
+        route: &Route,
+        edge: &Edge,
+        snapshot: &GraphSnapshot,
+        names: &Names,
+        cx: &Context<NodeEditorPanel>,
+    ) -> gpui::Div {
+        let (peer, here, there) = if route.incoming {
+            (edge.from, &edge.to_anchor, &edge.from_anchor)
+        } else {
+            (edge.to, &edge.from_anchor, &edge.to_anchor)
+        };
+        let mut description = div().min_w_0().flex().flex_col().child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_x_2()
+                .child(route.display_label(self))
+                .child(NodeEditorPanel::entity_link(
+                    peer,
+                    names.get(peer).to_owned(),
+                    cx,
+                )),
+        );
+        for (id, anchor, side, kind) in [
+            (self.node_id, here, "This", &self.object_type),
+            (peer, there, "Other", &route.peer_type),
+        ] {
+            if let Some(anchor) = anchor {
+                let title = self
+                    .item_summary(id, anchor, snapshot)
+                    .unwrap_or_else(|| "Missing item".into());
+                description = description.child(
+                    line(format!("{side} {kind} · {}: {title}", anchor.collection))
+                        .text_sm()
+                        .text_color(UiTheme::get(cx).colors.text_muted),
+                );
+            }
+        }
+        description
     }
 
     fn route_for(
@@ -162,14 +223,18 @@ impl NodeEditorPanel {
             .filter(|(k, _)| k.is_anchored() || exact(&tab.baseline, k.edge_type.as_str()))
             .collect::<Vec<_>>();
         existing.sort_by_cached_key(|(k, _)| items::occasion(k, &snapshot));
+        let mut tools = div().flex().flex_wrap().items_center().gap_2();
         let query = if existing.len() > 3 {
             let (input, _) = tab.browser.filter.get_or_insert_with(|| {
                 let input = cx.new(|cx| TextFieldView::new(false, "Filter relationships", cx));
                 let change = cx.subscribe(&input, |_, _, _: &TextChanged, cx| cx.notify());
                 (input, change)
             });
-            rows = rows.child(
+            tools = tools.child(
                 div()
+                    .flex_1()
+                    .flex_basis(gpui::rems(11.))
+                    .min_w_0()
                     .debug_selector(|| "filter-relationships".to_string())
                     .child(input.clone()),
             );
@@ -178,68 +243,9 @@ impl NodeEditorPanel {
             tab.browser.filter = None;
             String::new()
         };
-        let mut links = div()
-            .id("directed-links")
-            .flex()
-            .flex_col()
-            .min_w_0()
-            .gap_1()
-            .flex_none()
-            .when(existing.len() > 3, |list| {
-                list.max_h(px(300.)).overflow_y_scroll()
-            });
-        let mut count = 0;
-        for (key, edge) in existing {
-            let sentence = items::occasion(&key, &snapshot);
-            let route = tab.route_for(&choices, &edge, &snapshot, None);
-            let direction = match &route {
-                Some(r) if r.incoming => "Incoming",
-                Some(_) => "Outgoing",
-                None => "retained",
-            };
-            let caption = tab.edge_summary(&key, &snapshot, &names);
-            if !format!("{direction} {caption} {sentence}")
-                .to_lowercase()
-                .contains(&query)
-            {
-                continue;
-            }
-            count += 1;
-            let mut row = div()
-                .flex()
-                .flex_col()
-                .flex_none()
-                .min_w_0()
-                .gap_1()
-                .child(line(format!("{direction} · {caption}")));
-            if let Some(route) = route {
-                row = row.child(
-                    tab.opener(
-                        route,
-                        Some(edge),
-                        format!("Edit {sentence}"),
-                        "Edit relationship",
-                        cx,
-                    )
-                    .accessibility_label(format!("Edit {caption}")),
-                );
-            } else {
-                row = row.child(copy_ids(sentence));
-            }
-            links = links.child(row);
-        }
-        if count > 0 {
-            rows = rows.child(links);
-        } else if !choices.is_empty() {
-            rows = rows.child(line(if query.is_empty() {
-                "No relationships yet"
-            } else {
-                "No matching relationships"
-            }));
-        }
         if !choices.is_empty() {
             let routes = choices.iter().map(|route| route.choice(tab)).collect();
-            rows = rows.child(Picker::render(
+            let add = Picker::render(
                 &mut tab.browser.add,
                 "Add relationship",
                 routes,
@@ -258,7 +264,81 @@ impl NodeEditorPanel {
                         );
                     }
                 },
-            ));
+            );
+            tools = tools.child(
+                div()
+                    .flex_1()
+                    .flex_basis(gpui::rems(11.))
+                    .min_w_0()
+                    .child(add.with_size(gpui::component::Size::Medium)),
+            );
+        }
+        rows = rows.child(tools);
+        let mut links = div()
+            .id("directed-links")
+            .flex()
+            .flex_col()
+            .min_w_0()
+            .flex_none();
+        let mut count = 0;
+        for (key, edge) in existing {
+            let sentence = items::occasion(&key, &snapshot);
+            let route = tab.route_for(&choices, &edge, &snapshot, None);
+            let direction = match &route {
+                Some(r) if r.incoming => "Incoming",
+                Some(_) => "Outgoing",
+                None => "retained",
+            };
+            let caption = tab.edge_summary(&key, &snapshot, &names);
+            if !query.is_empty() {
+                let verb = route
+                    .as_ref()
+                    .map(|r| r.display_label(tab))
+                    .unwrap_or_default();
+                if !format!("{direction} {caption} {verb} {sentence}")
+                    .to_lowercase()
+                    .contains(&query)
+                {
+                    continue;
+                }
+            }
+            count += 1;
+            let mut row = div()
+                .id(format!("relationship-{sentence}"))
+                .flex()
+                .items_center()
+                .gap_2()
+                .py_1()
+                .flex_none()
+                .min_w_0();
+            if let Some(route) = route {
+                let description =
+                    tab.relationship_description(&route, &edge, &snapshot, &names, cx);
+                row = row.child(description.flex_1()).child(
+                    tab.opener(route, Some(edge), format!("Edit {sentence}"), "Edit", cx)
+                        .small()
+                        .accessibility_label(format!("Edit {caption}")),
+                );
+            } else {
+                row = row
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(line(format!("{direction} · {caption}"))),
+                    )
+                    .child(copy_ids(sentence));
+            }
+            links = links.child(row);
+        }
+        if count > 0 {
+            rows = rows.child(links);
+        } else if !choices.is_empty() {
+            rows = rows.child(line(if query.is_empty() {
+                "No relationships yet"
+            } else {
+                "No matching relationships"
+            }));
         }
         rows.into_any_element()
     }
@@ -315,10 +395,12 @@ impl NodeEditorPanel {
                 } else {
                     panel.graph.get_object(id).ok().flatten()
                 };
-                f.error = f.peer.is_none().then(|| "Owner no longer available".into());
+                f.error = f.peer.is_none().then(|| "Item no longer available".into());
                 f.review = None;
             },
         )
+        .placeholder(format!("Choose {kind}"))
+        .into_any_element()
     }
 
     pub(in crate::node_editor) fn relationship_panel(
@@ -359,7 +441,6 @@ impl NodeEditorPanel {
             .min_w_0()
             .min_h_0()
             .flex_1()
-            .overflow_y_scroll()
             .track_focus(&form.focus)
             .on_key_down(
                 cx.listener(move |panel, event: &gpui::KeyDownEvent, window, cx| {
@@ -370,15 +451,18 @@ impl NodeEditorPanel {
                 }),
             );
         let local = names.get(tab.node_id);
-        let peer = form
-            .peer
-            .as_ref()
-            .map(|p| names.get(p.id).to_owned())
-            .unwrap_or_else(|| format!("Choose {}", route.peer_type));
-        let (from, to) = if route.incoming {
-            (peer.as_str(), local)
+        let peer = if let Some(peer) = &form.peer {
+            Self::entity_link(peer.id, names.get(peer.id).to_owned(), cx).into_any_element()
         } else {
-            (local, peer.as_str())
+            div()
+                .child(format!("Choose {}", route.peer_type))
+                .into_any_element()
+        };
+        let local = div().child(local.to_owned()).into_any_element();
+        let (from, to) = if route.incoming {
+            (peer, local)
+        } else {
+            (local, peer)
         };
         let mut body = div()
             .flex()
@@ -388,14 +472,25 @@ impl NodeEditorPanel {
             .min_w_0()
             .p_2()
             .gap_1()
-            .child(line(format!("Stage in {local}")))
-            .child(line(format!(
-                "From {from} → {} → To {to}",
-                route.label.replace('_', " ")
-            )));
-        let mut actions = div().flex().flex_wrap().gap_1();
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_x_1()
+                    .child(from)
+                    .child(format!("→ {} →", route.label.replace('_', " ")))
+                    .child(to),
+            );
+        let mut actions = div()
+            .flex()
+            .flex_none()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .p_2();
         let action = |name: &'static str, action: Finish| {
-            Button::new(name).xsmall().label(name).on_click(cx.listener(
+            Button::new(name).small().label(name).on_click(cx.listener(
                 move |panel, _, window, cx| panel.finish_relationship(index, action, window, cx),
             ))
         };
@@ -426,8 +521,8 @@ impl NodeEditorPanel {
                 "Stage"
             },
             Finish::Stage,
-        );
-        body = body.child(actions);
+        )
+        .primary();
         if alternatives.len() > 1 {
             body = body.child(Picker::render(
                 &mut form.endpoints,
@@ -457,10 +552,14 @@ impl NodeEditorPanel {
             ));
         }
         body = body
-            .child(line(format!(
-                "Choose {} · other tabs use saved values only",
-                route.peer_type
-            )))
+            .child(
+                line(format!(
+                    "{} · uses saved values from other tabs",
+                    if route.incoming { "From" } else { "To" }
+                ))
+                .text_sm()
+                .text_color(UiTheme::get(cx).colors.text_muted),
+            )
             .child(owners);
         let mut previews = Vec::new();
         for local in [!route.incoming, route.incoming] {
@@ -500,9 +599,9 @@ impl NodeEditorPanel {
             for fact in facts {
                 let selected = chosen.as_deref() == Some(&fact.anchor);
                 if selected {
-                    let status = if fact.retired { "Retired" } else { "Selected" };
+                    let status = if fact.retired { "Retired · " } else { "" };
                     previews.push(line(format!(
-                        "{side} · {collection} · {status}\n{}",
+                        "{side} · {collection} · {status}{}",
                         fact.description
                     )));
                 }
@@ -566,10 +665,34 @@ impl NodeEditorPanel {
             }
         }
         if let Some(error) = &form.error {
-            body = body.child(line(error));
+            body = body.child(line(error).text_color(UiTheme::get(cx).colors.danger));
         }
-        body = body.child(stage);
-        root.child(body).into_any_element()
+        let help = if form.original.is_some() {
+            "Stage or unlink, then save."
+        } else {
+            "Stage, then save this tab."
+        };
+        actions = actions
+            .child(
+                div().flex_1().min_w(gpui::rems(8.)).child(
+                    line(help)
+                        .text_sm()
+                        .text_color(UiTheme::get(cx).colors.text_muted),
+                ),
+            )
+            .child(stage);
+        root.child(
+            div()
+                .id("relationship-fields")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .track_scroll(&form.scroll)
+                .child(body.pr_3())
+                .vertical_scrollbar(&form.scroll),
+        )
+        .child(actions)
+        .into_any_element()
     }
 }
 

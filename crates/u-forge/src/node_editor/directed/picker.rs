@@ -2,7 +2,7 @@
 //! values cross into the draft; titles are never parsed back into keys.
 use super::*;
 use gpui::component::select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState};
-use gpui::{AnyElement, DismissEvent, SharedString};
+use gpui::{DismissEvent, SharedString};
 
 #[derive(Clone, PartialEq)]
 pub(super) struct Choice<T> {
@@ -62,7 +62,7 @@ impl<T: Clone + PartialEq + 'static> Picker<T> {
             &mut Window,
             &mut Context<NodeEditorPanel>,
         ) + 'static,
-    ) -> AnyElement {
+    ) -> Select<SearchableVec<Choice<T>>> {
         let picker = slot.get_or_insert_with(|| {
             let state = cx.new(|cx| {
                 SelectState::new(SearchableVec::<Choice<T>>::new(vec![]), None, window, cx)
@@ -107,6 +107,5 @@ impl<T: Clone + PartialEq + 'static> Picker<T> {
             .placeholder(label.to_owned())
             .w_full()
             .min_w_0()
-            .into_any_element()
     }
 }

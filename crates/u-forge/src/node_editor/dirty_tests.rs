@@ -55,7 +55,13 @@ fn narrow_evidence_link_distinguishes_duplicates_and_only_stages_confirmation(
     cx.simulate_accessibility_activation();
     cx.run_until_parked();
     click_control(cx, "Choose location by ID (located_in)");
-    click_control(cx, &format!("{name} · location [{target}]"));
+    let ordinal = if target.to_string() < windport.id.to_string() {
+        1
+    } else {
+        2
+    };
+    let identity = format!("#{ordinal} · {name} · location");
+    click_control(cx, &identity);
     let assert_staged = |cx: &mut VisualTestContext, expected| {
         panel.read_with(cx, |p, _| {
             let tab = &p.tabs[0];
@@ -72,7 +78,6 @@ fn narrow_evidence_link_distinguishes_duplicates_and_only_stages_confirmation(
         assert_eq!(graph.get_relationships(before.id).unwrap(), old);
     };
     assert_staged(cx, None);
-    let identity = format!("{name} [{target}]");
     let confirm = format!("Confirm and archive original on Save: {identity}");
     let undo = format!("Undo confirmation: {identity}");
     for (action, expected) in [(&confirm, Some(target)), (&undo, None)] {
@@ -176,13 +181,10 @@ fn warden_id_field_moves_in_one_save_and_reopens_offline(cx: &mut TestAppContext
     cx.run_until_parked();
     click_control(cx, "Choose location by ID (located_in)");
     assert_eq!(candidates(cx).len(), 2);
-    click_control(cx, &format!("{VAULT} · location [{}]", vault.id));
-    let confirm = format!(
-        "Confirm and archive original on Save: {VAULT} [{}]",
-        vault.id
-    );
+    click_control(cx, &format!("{VAULT} · location"));
+    let confirm = format!("Confirm and archive original on Save: {VAULT} · location");
     click_control(cx, &confirm);
-    click_control(cx, &format!("Undo confirmation: {VAULT} [{}]", vault.id));
+    click_control(cx, &format!("Undo confirmation: {VAULT} · location"));
     assert!(panel.read_with(cx, |p, _| p.tabs[0].baseline.confirmations().is_empty()));
     click_control(cx, &confirm);
     panel.update(cx, |panel, cx| {
@@ -385,10 +387,7 @@ fn relationship_picker_tracks_ids_across_filter_refresh_removal_and_tabs(cx: &mu
     } else {
         (b, a)
     };
-    assert_eq!(
-        titles,
-        [removed, chosen].map(|id| format!("Echo · Bell [{id}]"))
-    );
+    assert_eq!(titles, ["#1 · Echo · Bell", "#2 · Echo · Bell"]);
     cx.simulate_keystrokes("down");
     let mut renamed = graph.get_object(chosen).unwrap().unwrap();
     renamed.name = "Alpha".into();
@@ -406,21 +405,20 @@ fn relationship_picker_tracks_ids_across_filter_refresh_removal_and_tabs(cx: &mu
     click_control(cx, "Relationship 1 target");
     cx.simulate_input(&removed.to_string());
     cx.run_until_parked();
-    assert_eq!(candidates(cx), [format!("Echo · Bell [{removed}]")]);
+    assert_eq!(candidates(cx), ["Echo · Bell"]);
     graph.delete_object(removed).unwrap();
     add("Bell", "Echo");
     refresh_objects(&panel, cx);
-    click_control(cx, &format!("Echo · Bell [{removed}]"));
+    click_control(cx, "Echo · Bell");
     panel.read_with(cx, |p, _| {
         assert_eq!(p.tabs[0].edited_edges[0].to, Some(chosen))
     });
 
     click_control(cx, "Relationship 1 target");
-    assert!(
-        candidates(cx)
-            .iter()
-            .all(|title| !title.contains(&removed.to_string()))
-    );
+    cx.simulate_input(&removed.to_string());
+    cx.run_until_parked();
+    assert!(candidates(cx).is_empty());
+    cx.simulate_keystrokes("ctrl-a");
     cx.simulate_input("Echo");
     panel.update(cx, |p, cx| {
         p.open_or_focus_tab(other, cx);
@@ -438,7 +436,7 @@ fn relationship_picker_tracks_ids_across_filter_refresh_removal_and_tabs(cx: &mu
     });
     cx.run_until_parked();
     click_control(cx, "Relationship 1 target");
-    click_control(cx, &format!("Alpha · Bell [{chosen}]"));
+    click_control(cx, "Alpha · Bell");
     panel.update(cx, |p, cx| {
         assert_eq!(p.save_active_tab(cx).saved_ids, [oath])
     });
@@ -465,7 +463,7 @@ fn defer_resolution_after_removing_confirmed_target(cx: &mut TestAppContext) {
     click_control(cx, "Choose location by ID (located_in)");
     let first = candidates(cx).remove(0);
     click_control(cx, &first);
-    let target = first.replace(" · location", "");
+    let target = first;
     click_control(
         cx,
         &format!("Confirm and archive original on Save: {target}"),
@@ -506,7 +504,7 @@ fn oath_id_picker_and_atomic_rejected_replacement_keep_draft(cx: &mut TestAppCon
     let door = add("Door");
     let (panel, cx) = open_panel(graph.clone(), oath, cx);
     click_control(cx, "Choose Bell by ID (binds)");
-    let title = format!("Bell · Bell [{bell}]");
+    let title = String::from("Bell · Bell");
     assert_eq!(candidates(cx), std::slice::from_ref(&title));
     click_control(cx, &title);
     panel.update(cx, |panel, cx| {
@@ -1135,26 +1133,8 @@ fn avatar_picker_keeps_drafts_and_targets_only_the_original_saved_tab(cx: &mut T
     });
     cx.run_until_parked();
 
-    // At this scale the third Kit tab is beyond the visible strip.
-    let position = cx.update(|window, _| {
-        snapshots(window)
-            .into_iter()
-            .find(|el| el.label() == Some("Properties"))
-            .unwrap()
-            .bounds()
-            .center()
-    });
-    cx.simulate_event(gpui::ScrollEvent {
-        position,
-        delta: gpui::ScrollDelta::Lines(gpui::point(0., -100.)),
-        touch_phase: gpui::TouchPhase::Moved,
-        ..Default::default()
-    });
-    cx.run_until_parked();
-    cx.update(|window, cx| window.draw(cx).clear(cx));
-    click_control(cx, "Avatar");
     panel.read_with(cx, |p, _| {
-        assert!(p.tabs[0].active_subtab == field_spec::SubTab::Avatar)
+        assert!(p.tabs[0].active_subtab == field_spec::SubTab::Properties)
     });
     let choose = "Choose avatar…";
     let reset = "Reset avatar to schema icon";
