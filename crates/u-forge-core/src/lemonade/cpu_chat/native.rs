@@ -274,15 +274,11 @@ fn snapshot_inputs(
     let path = root.path().canonicalize()?;
     let runtime = path.join("runtime");
     let data = path.join("cache");
-    let resources = data.join("resources");
+    // lemond resolves packaged resources beside the executable, not under
+    // its portable data root. Keep the isolated launch independent of /usr/share.
+    let resources = runtime.join("resources");
     let cpu = data.join("bin/llamacpp/cpu");
-    for dir in [
-        &runtime,
-        &resources,
-        &cpu,
-        &data.join("local"),
-        &data.join("models"),
-    ] {
+    for dir in [&resources, &cpu, &data.join("local"), &data.join("models")] {
         fs::create_dir_all(dir)?;
     }
     let router = runtime.join("lemond");
@@ -435,6 +431,18 @@ mod tests {
         fs::write(&config_path, &profile).unwrap();
         let config = AppConfig::load(&config_path).unwrap();
         let chat = CpuChat::launch(&config, token.clone()).await.unwrap();
+        let snapshot = chat.inner.launcher.data_root().parent().unwrap();
+        // An installed Lemonade can otherwise mask a missing private package.
+        let resources = snapshot.join("runtime/resources");
+        for name in ["defaults.json", "backend_versions.json"] {
+            let metadata = fs::symlink_metadata(resources.join(name)).unwrap();
+            assert!(metadata.is_file());
+            assert_eq!(metadata.permissions().mode() & 0o777, 0o400);
+        }
+        assert_eq!(
+            fs::read(resources.join("server_models.json")).unwrap(),
+            b"{}"
+        );
         let mut status = chat.changes().unwrap();
         assert_eq!(
             status.borrow().effective().unwrap().mode,
