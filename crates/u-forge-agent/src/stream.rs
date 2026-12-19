@@ -226,8 +226,26 @@ fn agent_error(
             None => (),
         }
     }
+    // The streaming driver may surface a typed report rather than the
+    // original provider error (including for denied continuation requests).
+    use rig::error::ErrorKind;
     match error {
         PromptError::Provider(_) => ChatRunError::Provider(error.to_string()),
+        PromptError::Report(ref report)
+            if matches!(
+                report.kind,
+                ErrorKind::Http
+                    | ErrorKind::Json
+                    | ErrorKind::Url
+                    | ErrorKind::Request
+                    | ErrorKind::Response
+                    | ErrorKind::Provider
+                    | ErrorKind::ProviderResponse
+                    | ErrorKind::Timeout
+            ) =>
+        {
+            ChatRunError::Provider(error.to_string())
+        }
         _ => ChatRunError::Agent(error.to_string()),
     }
 }
@@ -276,8 +294,10 @@ pub(crate) async fn drive_turns(
                 })
                 .await?;
             }
-            MultiTurnStreamItem::FinalResponse(response) => {
-                let usage = response.usage();
+            // Emit reported usage per model call. Missing earlier calls
+            // must not turn a partial sum into a purported run total.
+            MultiTurnStreamItem::CompletionCall(call) => {
+                let usage = call.usage;
                 if usage.total_tokens.unwrap_or_default() > 0 {
                     sink.send(ChatEvent::Usage(ChatUsage {
                         prompt_tokens: usage.input_tokens.unwrap_or_default().min(u32::MAX as u64)
@@ -291,9 +311,11 @@ pub(crate) async fn drive_turns(
                     }))
                     .await?;
                 }
+            }
+            MultiTurnStreamItem::FinalResponse(response) => {
                 sink.send(ChatEvent::AgentDiagnostics(budget.diagnostics()))
                     .await?;
-                return Ok(Some(response.output().to_string()));
+                return Ok(Some(response.output()));
             }
             _ => (),
         }

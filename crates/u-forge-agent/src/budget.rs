@@ -695,7 +695,7 @@ impl ContextHook {
     fn completion_call(
         &self,
         prompt: &Message,
-        history: &[Message],
+        history: &[impl std::borrow::Borrow<Message>],
         turn: usize,
     ) -> CompletionCallAction {
         let context_tokens = {
@@ -735,12 +735,7 @@ impl AgentHook for ContextHook {
         _context: &HookContext,
         event: CompletionCallEvent<'_>,
     ) -> CompletionCallAction {
-        let history = event
-            .history
-            .iter()
-            .map(|m| (**m).clone())
-            .collect::<Vec<_>>();
-        self.completion_call(event.prompt, &history, event.turn)
+        self.completion_call(event.prompt, event.history, event.turn)
     }
 
     async fn on_dispatch(&self, _: &HookContext, event: DispatchEvent<'_>) -> DispatchAction {
@@ -866,6 +861,13 @@ mod tests {
         schema.try_into().unwrap()
     }
 
+    fn patched_history(patch: &RequestPatch) -> Option<Vec<Message>> {
+        patch
+            .history
+            .as_ref()
+            .map(|h| h.iter().map(|m| (**m).clone()).collect())
+    }
+
     fn controller(schema: Option<EffectiveOntology>, context_tokens: usize) -> ContextHook {
         ContextHook::new(
             &crate::AgentParams {
@@ -938,7 +940,9 @@ mod tests {
         let run = || agent.prepare_budget("Service", &AgentParams::default());
         let render = |budget: &ContextHook| {
             let prompt = Message::user("Service");
-            let CompletionCallAction::Patch(patch) = budget.completion_call(&prompt, &[], 1) else {
+            let CompletionCallAction::Patch(patch) =
+                budget.completion_call(&prompt, &[] as &[Message], 1)
+            else {
                 panic!("expected a fitted request");
             };
             patch.preamble.unwrap()
@@ -1034,13 +1038,7 @@ mod tests {
                 panic!("expected a fitted request")
             };
             let retained = (expected_start != 0).then_some(&history[expected_start..]);
-            assert_eq!(
-                patch
-                    .history
-                    .map(|h| h.iter().map(|m| (**m).clone()).collect::<Vec<_>>())
-                    .as_deref(),
-                retained
-            );
+            assert_eq!(patched_history(&patch).as_deref(), retained);
             let preamble = patch.preamble.unwrap();
             assert!(preamble.contains(SCHEMA_HEADER));
             assert_eq!(
@@ -1315,13 +1313,7 @@ mod tests {
             panic!("expected a fitted tool transaction");
         };
         assert_eq!(patch.preamble.as_deref(), Some(required_preamble.as_str()));
-        assert_eq!(
-            patch
-                .history
-                .map(|h| h.iter().map(|m| (**m).clone()).collect::<Vec<_>>())
-                .as_deref(),
-            Some(&history[2..])
-        );
+        assert_eq!(patched_history(&patch).as_deref(), Some(&history[2..]));
         assert_eq!(budget.diagnostics().request_tokens, context);
 
         let budget = controller(None, context - 1);
@@ -1358,20 +1350,14 @@ mod tests {
                 else {
                     panic!("valid even on repeated model calls");
                 };
-                let preamble = patch.preamble.unwrap();
+                let preamble = patch.preamble.as_deref().unwrap();
                 if occupancy < 900 {
                     assert!(patch.history.is_none());
                     assert_eq!(preamble, full.preamble);
                 } else {
-                    assert_eq!(
-                        patch
-                            .history
-                            .map(|h| h.iter().map(|m| (**m).clone()).collect::<Vec<_>>())
-                            .as_deref(),
-                        Some(&history[2..])
-                    );
+                    assert_eq!(patched_history(&patch).as_deref(), Some(&history[2..]));
                     assert!(preamble.contains(HISTORY_OMISSION_NOTICE));
-                    let cost = request_tokens(&preamble, &prompt, &history[2..], 10);
+                    let cost = request_tokens(preamble, &prompt, &history[2..], 10);
                     assert!(cost.tokens + budget.response_reserve < 900);
                 }
             }
@@ -1393,7 +1379,7 @@ mod tests {
         );
         let prompt = Message::user(text);
         assert!(matches!(
-            budget.completion_call(&prompt, &[], 1),
+            budget.completion_call(&prompt, &[] as &[Message], 1),
             CompletionCallAction::Patch(_)
         ));
         assert!(budget.diagnostics().estimation_fallback);
@@ -1407,13 +1393,15 @@ mod tests {
         let minimum = compose_preamble("system", "guidance", &omission_notice(3, 1));
         let floor = request_tokens(&minimum, &prompt, &[], 10).tokens;
         budget.response_reserve = 4096 - floor;
-        let CompletionCallAction::Patch(patch) = budget.completion_call(&prompt, &[], 1) else {
+        let CompletionCallAction::Patch(patch) =
+            budget.completion_call(&prompt, &[] as &[Message], 1)
+        else {
             panic!("notice fits exactly")
         };
         assert_eq!(patch.preamble.as_deref(), Some(minimum.as_str()));
         budget.response_reserve += 1;
         assert!(matches!(
-            budget.completion_call(&prompt, &[], 1),
+            budget.completion_call(&prompt, &[] as &[Message], 1),
             CompletionCallAction::Stop(_)
         ));
         assert!(matches!(
@@ -1522,13 +1510,7 @@ mod tests {
             else {
                 panic!("protected set fits")
             };
-            assert_eq!(
-                patch
-                    .history
-                    .map(|h| h.iter().map(|m| (**m).clone()).collect::<Vec<_>>())
-                    .as_deref(),
-                Some(&history[2..])
-            );
+            assert_eq!(patched_history(&patch).as_deref(), Some(&history[2..]));
         }
         let budget = controller(None, floor - 1);
         assert!(matches!(

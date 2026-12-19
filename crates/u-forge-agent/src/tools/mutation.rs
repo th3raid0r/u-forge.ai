@@ -16,7 +16,14 @@ use u_forge_core::{MutationReceipt, MutationRequest};
 use super::{ToolError, validation};
 
 fn no_write(error: impl std::fmt::Display) -> ToolError {
-    ToolError(format!("No write: {error:#}"))
+    ToolError::Diagnostic(format!("No write: {error:#}"))
+}
+
+fn rejected(error: ToolError) -> ToolError {
+    match error {
+        ToolError::Input(message) => ToolError::Input(format!("No write: {message}")),
+        ToolError::Diagnostic(_) => no_write(error),
+    }
 }
 
 fn issue(
@@ -168,7 +175,7 @@ pub(crate) fn preflight_node_properties(
     let ontology = graph.ontology();
     if ontology.object(&metadata.object_type, None).is_none() {
         let valid = ontology.object_names().collect::<Vec<_>>().join(", ");
-        return Err(ToolError(format!(
+        return Err(ToolError::Input(format!(
             "Unknown object_type \"{}\". Valid types: {valid}",
             metadata.object_type
         )));
@@ -177,7 +184,7 @@ pub(crate) fn preflight_node_properties(
     let properties = metadata
         .properties
         .as_object_mut()
-        .ok_or_else(|| ToolError("Object properties must be a JSON object".into()))?;
+        .ok_or_else(|| ToolError::Input("Object properties must be a JSON object".into()))?;
     let property_issues = ontology.preflight_properties(
         &metadata.object_type,
         metadata.schema_name.as_deref(),
@@ -192,7 +199,7 @@ pub(crate) fn preflight_node_properties(
         .map(ToString::to_string)
         .collect::<Vec<_>>()
         .join("; ");
-    Err(ToolError(format!(
+    Err(ToolError::Input(format!(
         "Node properties do not satisfy the loaded schema: {details}"
     )))
 }
@@ -203,6 +210,10 @@ impl Tool for UpsertNodeTool {
     type Error = ToolError;
     type Args = serde_json::Value;
     type Output = String;
+
+    fn map_error(&self, error: Self::Error) -> rig::tool::ToolExecutionError {
+        error.into_rig()
+    }
 
     fn description(&self) -> String {
         validation::find(Self::NAME)
@@ -237,7 +248,7 @@ impl TryFrom<serde_json::Value> for NodeWrite {
     fn try_from(raw: serde_json::Value) -> Result<Self, ToolError> {
         validation::decode(UpsertNodeTool::NAME, raw)
             .map(Self)
-            .map_err(no_write)
+            .map_err(rejected)
     }
 }
 
@@ -266,7 +277,7 @@ impl UpsertNodeTool {
         }
         let mut edit = if let Some(id) = &args.node_id {
             let id = ObjectId::parse_str(id)
-                .map_err(|e| ToolError(format!("No write: Invalid node_id UUID: {e}")))?;
+                .map_err(|e| ToolError::Input(format!("No write: Invalid node_id UUID: {e}")))?;
             self.graph.begin_patch(id).map_err(no_write)?
         } else {
             self.graph.begin_create(ObjectMetadata::new(
@@ -301,7 +312,7 @@ impl UpsertNodeTool {
 
         // Validate and normalize before persistence so the tool can return
         // actionable nested/rule diagnostics without relying on the final guard.
-        preflight_node_properties(&self.graph, meta).map_err(no_write)?;
+        preflight_node_properties(&self.graph, meta).map_err(rejected)?;
         let mut receipt = self
             .graph
             .commit_mutation(&request, &edit, &self.cancellation)
@@ -408,9 +419,9 @@ pub(crate) fn resolve_node(graph: &KnowledgeGraph, input: &str) -> Result<Object
     // Fall back to name lookup.
     let matches = graph
         .find_by_name_only(input)
-        .map_err(|e| ToolError(format!("Name lookup failed: {e:#}")))?;
+        .map_err(|e| ToolError::Diagnostic(format!("Name lookup failed: {e:#}")))?;
     match matches.len() {
-        0 => Err(ToolError(format!(
+        0 => Err(ToolError::Input(format!(
             "No node found matching \"{input}\". Check the name or provide a UUID."
         ))),
         1 => Ok(matches[0].id),
@@ -433,7 +444,7 @@ pub(crate) fn resolve_node(graph: &KnowledgeGraph, input: &str) -> Result<Object
                         .map(|candidate| format!("    • {} [{}]", candidate.name, candidate.id)),
                 );
             }
-            Err(ToolError(format!(
+            Err(ToolError::Input(format!(
                 "\"{input}\" matched {n} nodes, grouped by object type:\n{}\nProvide one complete UUID in the source or target field to disambiguate.",
                 lines.join("\n")
             )))
@@ -455,25 +466,25 @@ pub(crate) fn preflight_edge_contract(
         } else {
             valid.join(", ")
         };
-        return Err(ToolError(format!(
+        return Err(ToolError::Input(format!(
             "Unknown edge_type \"{edge_type}\". Valid edge types: {choices}"
         )));
     }
 
     let source = graph
         .get_object(source_id)
-        .map_err(|error| ToolError(format!("Failed to load source node: {error:#}")))?
-        .ok_or_else(|| ToolError(format!("Source node {source_id} no longer exists")))?;
+        .map_err(|error| ToolError::Diagnostic(format!("Failed to load source node: {error:#}")))?
+        .ok_or_else(|| ToolError::Input(format!("Source node {source_id} no longer exists")))?;
     let target = graph
         .get_object(target_id)
-        .map_err(|error| ToolError(format!("Failed to load target node: {error:#}")))?
-        .ok_or_else(|| ToolError(format!("Target node {target_id} no longer exists")))?;
+        .map_err(|error| ToolError::Diagnostic(format!("Failed to load target node: {error:#}")))?
+        .ok_or_else(|| ToolError::Input(format!("Target node {target_id} no longer exists")))?;
     let candidate =
         u_forge_core::Edge::new(source_id, target_id, u_forge_core::EdgeType::new(edge_type));
     schema_manager
         .validate_edge_cached_strict(&candidate, &source, &target)
         .map_err(|error| {
-            ToolError(format!(
+            ToolError::Input(format!(
                 "Edge type \"{edge_type}\" does not permit endpoint pair {} -> {}: {error:#}",
                 source.object_type, target.object_type
             ))
@@ -488,6 +499,10 @@ impl Tool for UpsertEdgeTool {
     type Error = ToolError;
     type Args = serde_json::Value;
     type Output = String;
+
+    fn map_error(&self, error: Self::Error) -> rig::tool::ToolExecutionError {
+        error.into_rig()
+    }
 
     fn description(&self) -> String {
         validation::find(Self::NAME)
@@ -522,7 +537,7 @@ impl TryFrom<serde_json::Value> for EdgeWrite {
     fn try_from(raw: serde_json::Value) -> Result<Self, ToolError> {
         validation::decode(UpsertEdgeTool::NAME, raw)
             .map(Self)
-            .map_err(no_write)
+            .map_err(rejected)
     }
 }
 
@@ -541,8 +556,8 @@ impl UpsertEdgeTool {
         if let Some(saved) = self.graph.lookup_mutation(&request).map_err(no_write)? {
             return Ok(replay(&self.graph, &self.queue, saved, ""));
         }
-        let source_id = resolve_node(&self.graph, &args.source).map_err(no_write)?;
-        let target_id = resolve_node(&self.graph, &args.target).map_err(no_write)?;
+        let source_id = resolve_node(&self.graph, &args.source).map_err(rejected)?;
+        let target_id = resolve_node(&self.graph, &args.target).map_err(rejected)?;
         for (input, id) in [(&args.source, source_id), (&args.target, target_id)] {
             if ObjectId::parse_str(input).is_err() {
                 request.expect_name(input, id);
@@ -554,7 +569,7 @@ impl UpsertEdgeTool {
         }
         let (source, target) =
             preflight_edge_contract(&self.graph, source_id, target_id, &args.edge_type)
-                .map_err(no_write)?;
+                .map_err(rejected)?;
 
         let weight = args.weight.unwrap_or(1.0);
         let mut edge =

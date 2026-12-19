@@ -4,15 +4,17 @@ use u_forge_core::lemonade::chat::AgentChat;
 
 // Neither the URI nor provider headers are forwarded. Core owns admission,
 // credentials, cancellation and settlement on every continuation.
-pub(crate) fn chat_body(req: http::Request<http::RequestBody>) -> http::Result<serde_json::Value> {
+pub(crate) fn chat_body(
+    req: http::Request<http::RequestBody>,
+) -> anyhow::Result<serde_json::Value> {
     if req.method() != http::Method::POST || req.uri().path() != "/v1/chat/completions" {
-        return Err(http::Error::Permanent("not chat".into()));
+        anyhow::bail!("expected a chat POST");
     }
     let http::RequestBody::Bytes(bytes) = req.into_body() else {
-        return Err(http::Error::Permanent("not JSON".into()));
+        anyhow::bail!("expected a JSON chat body");
     };
 
-    serde_json::from_slice(&bytes).map_err(|e| http::Error::Permanent(e.into()))
+    Ok(serde_json::from_slice(&bytes)?)
 }
 pub(crate) struct AgentHttp(pub(crate) AgentChat);
 impl http::HttpClientExt for AgentHttp {
@@ -23,7 +25,7 @@ impl http::HttpClientExt for AgentHttp {
     {
         let chat = self.0.clone();
         async move {
-            let body = chat_body(req)?;
+            let body = chat_body(req).map_err(|e| http::Error::Permanent(e.into()))?;
             let stream = chat
                 .stream(body)
                 .map_ok(http::Bytes::from)

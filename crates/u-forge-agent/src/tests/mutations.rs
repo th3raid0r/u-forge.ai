@@ -128,6 +128,18 @@ async fn host_never_mints_a_grant_or_accepts_delivery_or_ontology_input() -> any
         )
         .is_err()
     );
+    let mut ctx = ToolContext::new();
+    assert!(nodes.call(&mut ctx, create.clone()).await.is_err());
+    assert!(edges.call(&mut ctx, link.clone()).await.is_err());
+    let private = nodes.map_error(crate::ToolError::Diagnostic(
+        "private storage detail".into(),
+    ));
+    assert!(
+        !private
+            .model_output()
+            .render()
+            .contains("private storage detail")
+    );
     for writable in [None, Some(false), Some(true)] {
         let (nodes, edges) = if let Some(writable) = writable {
             let token = CancellationToken::new();

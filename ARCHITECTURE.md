@@ -155,7 +155,15 @@ with the user row before sending. Retry reuses it across restart; an unbound
 historical row cannot authorize fresh writes. An explicit UUID never falls
 back to a name. A new message starts a new turn.
 
-Rig dispatch is sequential. Validated mutations share a zero-based slot
+Rig owns Chat Completions encoding, sequential tool dispatch, call/result
+pairing, continuation and stream parsing. Its HTTP adapter accepts only a
+chat POST body. Core owns the actual destination, credentials, admission and
+wire settlement on every turn. Usage events count individual completions;
+a missing report isn't zero usage. The opt-in staged CPU route uses the same
+codec, but bridges settled turns through a single-use search capability so
+that only its owner can lend the slot to a child or resume the answer.
+
+Validated mutations share a zero-based slot
 sequence independent of reads and provider IDs. World, turn and slot identify
 the delivery. Check receipts before live resolution and again under the writer
 reservation. Commit intent digest and outcome with the edit. Reusing a slot
