@@ -181,8 +181,7 @@ pub(crate) struct ChatPanel {
     /// Tokio runtime for async chat calls.
     tokio_rt: Arc<tokio::runtime::Runtime>,
     /// Subscription for the Enter-submit event from the input field.
-    #[allow(dead_code)]
-    submit_sub: gpui::Subscription,
+    _submit_sub: gpui::Subscription,
     /// Virtualized list state for the message area (only renders visible items).
     list_state: ListState,
     // Virtualized rows cannot hear mouse-down-out when a new selection starts.
@@ -436,7 +435,7 @@ impl ChatPanel {
             queued_send: None,
             system_prompt,
             tokio_rt,
-            submit_sub,
+            _submit_sub: submit_sub,
             list_state: ListState::new(msg_count, ListAlignment::Bottom, px(200.0)),
             selection_row: None,
             history_list_state: ListState::new(session_list.len(), ListAlignment::Top, px(200.0)),

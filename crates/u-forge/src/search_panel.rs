@@ -243,8 +243,7 @@ pub(crate) struct SearchPanel {
     native_cpu_standard: bool,
     app_config: Arc<AppConfig>,
     tokio_rt: Arc<tokio::runtime::Runtime>,
-    #[allow(dead_code)]
-    submit_sub: gpui::Subscription,
+    _submit_sub: gpui::Subscription,
 }
 
 #[derive(Clone)]
@@ -292,7 +291,7 @@ impl SearchPanel {
             native_cpu_standard: false,
             app_config,
             tokio_rt,
-            submit_sub,
+            _submit_sub: submit_sub,
         }
     }
 
