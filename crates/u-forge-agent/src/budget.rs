@@ -1417,7 +1417,6 @@ mod tests {
             limits: EffectiveAgentBudget {
                 context_tokens: 200,
                 repeated_call_limit: 1,
-                diagnostics: Vec::new(),
             },
             diagnostics: AgentBudgetDiagnostics::default(),
             termination: None,

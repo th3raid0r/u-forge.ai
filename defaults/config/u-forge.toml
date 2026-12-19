@@ -58,7 +58,6 @@ default_gpu_runtime = "vendor"
 # routing_preference = "performance"  # default; or "power_saver"
 preferred_device = "auto"
 system_prompt = "You are a knowledgeable assistant for a TTRPG worldbuilding tool. Answer questions accurately based on the provided knowledge graph context. Be concise and informative."
-max_history_turns = 10
 alpha = 0.5                     # 0.0 = FTS5-only, 1.0 = semantic-only
 search_limit = 3
 hq_semantic_boost = 3           # HQ semantic rank weight relative to Standard
@@ -70,7 +69,6 @@ semantic_limit = 20
 rerank = true
 
 [chat.agent]
-schema_summary_tokens = 768          # bounded whole-record schema prompt
 repeated_call_limit = 1              # unchanged repeats allowed per canonical call
 
 [chat.gpu]
