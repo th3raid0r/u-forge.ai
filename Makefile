@@ -200,6 +200,9 @@ test-ci:
 test-backend-settings test-native-cpu-turn-seam test-isolated-retirement: TEST_THREADS ?= 1
 .PHONY: test-backend-settings
 test-backend-settings:
+ifndef TEST_FILTER
+	$(call run_tests,portable cache,$(CI_OFFLINE_ENV) $(CARGO) test --offline --locked -p u-forge-core --lib -- lemonade::embedded::tests::owned_restart lemonade::embedded::tests::private_root_seeds --test-threads=$(TEST_THREADS))
+endif
 	$(call run_tests,backend settings,$(CI_OFFLINE_ENV) $(CARGO) test --offline --locked -p u-forge --lib -- $(if $(TEST_FILTER),$(TEST_FILTER),settings_view:: setup_panel:: startup_tests:: app_view::lemonade::provisioning:: app_view::cpu_routing::tests::opted_profile) --test-threads=$(TEST_THREADS))
 
 .PHONY: test-flm-preparation

@@ -1689,6 +1689,53 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn owned_restart_refreshes_packaged_resources_but_keeps_portable_cache() {
+        use std::fs;
+
+        let package = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let binary = fake_binary(package.path(), false, false, None);
+        let cache = data.path();
+        let resources = package.path().join("resources");
+        fs::create_dir(&resources).unwrap();
+        fs::create_dir(cache.join("resources")).unwrap();
+        fs::create_dir(cache.join("models")).unwrap();
+        fs::create_dir(cache.join("backends")).unwrap();
+        // v0.1.1 wrote a populated config, not today's sparse overrides.
+        let config = serde_json::json!({
+            "models_dir": cache.join("models"), "host":"127.0.0.1", "no_broadcast":true,
+            "max_loaded_models":3, "telemetry":{"enabled":false}
+        })
+        .to_string();
+        let files = [
+            ("config.json", config.as_str()),
+            (
+                "user_models.json",
+                r#"{"Saved-GGUF":{"recipe":"llamacpp"}}"#,
+            ),
+            ("models/Saved.gguf", "cached weights"),
+            ("backends/installed", "cached backend"),
+        ];
+        for (path, contents) in files {
+            fs::write(cache.join(path), contents).unwrap();
+        }
+        let catalog = "resources/server_models.json";
+        fs::write(cache.join(catalog), r#"{"old":{}}"#).unwrap();
+        let updated = r#"{"Picked-GGUF":{"recipe":"llamacpp"}}"#;
+        fs::write(package.path().join(catalog), updated).unwrap();
+
+        for _ in 0..2 {
+            let embedded = launch_fixture(binary.clone(), &data, PORT_START..=PORT_END).await;
+            embedded.shutdown().await;
+            assert_eq!(fs::read_to_string(cache.join(catalog)).unwrap(), updated);
+            for (path, contents) in files {
+                assert_eq!(fs::read_to_string(cache.join(path)).unwrap(), contents);
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn owned_process_retries_ports_becomes_ready_and_shuts_down() {
         let Some((occupied_port, launch_port)) = two_available_ports() else {
             eprintln!("SKIP: two embedded test ports are not available");
