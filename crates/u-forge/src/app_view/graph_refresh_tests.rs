@@ -759,6 +759,13 @@ fn root_traversal_skips_clipped_docks_and_contains_dialogs(cx: &mut TestAppConte
                 .any(|el| el.role() == Some(gpui::Role::Dialog))
         );
     });
+
+    // At first launch there's no caller, but shortcuts must work without a click.
+    cx.update(|window, cx| window.blur(cx));
+    view.update(cx, |app, cx| app.open_world_setup(cx));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("escape ctrl-,");
+    assert!(view.read_with(cx, |app, _| app.application_tab));
 }
 
 #[gpui::test]

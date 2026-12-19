@@ -51,30 +51,19 @@ impl EventEmitter<WorldSetupClosed> for WorldSetupModal {}
 
 impl WorldSetupModal {
     pub(crate) fn new(schema_dir: &str, data_file: &str, cx: &mut Context<Self>) -> Self {
-        let schema_dir = cx.new(|cx| {
-            let mut field = TextFieldView::new(false, "", cx);
-            field.set_content(schema_dir, cx);
-            field
-        });
-        let data_file = cx.new(|cx| {
-            let mut field = TextFieldView::new(false, "", cx);
-            field.set_content(data_file, cx);
-            field
-        });
-        let mut subscriptions = Vec::new();
-        subscriptions.push(cx.subscribe(&schema_dir, |_this, _, _: &TextChanged, cx| {
-            cx.notify();
-        }));
-        subscriptions.push(cx.subscribe(&data_file, |_this, _, _: &TextChanged, cx| {
-            cx.notify();
-        }));
+        let schema_dir = cx.new(|cx| TextFieldView::new_path(schema_dir, cx));
+        let data_file = cx.new(|cx| TextFieldView::new_path(data_file, cx));
+        let subscriptions = [&schema_dir, &data_file]
+            .into_iter()
+            .map(|field| cx.subscribe(field, |this, _, _: &TextChanged, cx| this.path_changed(cx)))
+            .collect();
         Self {
             page: WorldSetupPage::Schema,
             schema_dir,
             data_file,
             dialog: FormDialog::default(),
             focused_page: None,
-            status: "Choose the schema that defines your world.".to_string(),
+            status: String::new(),
             busy: false,
             browse: BrowseRequest::default(),
             _subscriptions: subscriptions,
@@ -108,6 +97,13 @@ impl WorldSetupModal {
         cx.notify();
     }
 
+    fn path_changed(&mut self, cx: &mut Context<Self>) {
+        if !self.busy {
+            self.status.clear();
+        }
+        cx.notify();
+    }
+
     fn browse(&mut self, cx: &mut Context<Self>) {
         let (mode, field) = match self.page {
             WorldSetupPage::Schema => (PickerMode::Directory, &self.schema_dir),
@@ -123,9 +119,7 @@ impl WorldSetupModal {
             Ok(_) => {
                 self.browse.invalidate();
                 self.page = WorldSetupPage::Data;
-                self.status =
-                    "Use the Eel Gate manifest, choose a JSONL file, or start with rules only."
-                        .to_string();
+                self.status.clear();
             }
             Err(error) => self.status = format!("Schema validation failed: {error}"),
         }
@@ -182,26 +176,40 @@ impl WorldSetupModal {
             field.focus_handle(cx).focus(window, cx);
         }
 
-        let mut body = div().flex().flex_col().gap_3().child(label).child(path_row(
-            field.clone(),
-            cx.listener(|this, _, _, cx| this.browse(cx)),
-        ));
+        let empty = field.read(cx).value(cx).trim().is_empty();
+        let help = if !self.status.is_empty() {
+            self.status.as_str()
+        } else if schema_page {
+            "The schema defines the kinds of items and relationships in your world."
+        } else if empty {
+            "Your world will start with rules but no items."
+        } else {
+            "Use the Eel Gate manifest or a JSONL file.\nLeave blank to start with rules only."
+        };
+        let mut hint = div()
+            .flex()
+            .items_center()
+            .gap_3()
+            .child(div().flex_1().min_w_0().text_sm().child(help.to_owned()));
         let mut footer = DialogFooter::new();
         if !schema_page {
-            body = body.child(
+            hint = hint.child(
                 Button::new("world-setup-skip-data")
-                    .label("Start without initial data")
-                    .on_click(cx.listener(|this, _, _, cx| {
+                    .label("Clear file path")
+                    .disabled(empty)
+                    .on_click(cx.listener(|this, _, window, cx| {
                         this.browse.invalidate();
                         this.data_file
                             .update(cx, |field, cx| field.set_content("", cx));
+                        this.data_file.focus_handle(cx).focus(window, cx);
+                        this.path_changed(cx);
                     })),
             );
             footer = footer.child(Button::new("world-setup-back").label("Back").on_click(
                 cx.listener(|this, _, _, cx| {
                     this.browse.invalidate();
                     this.page = WorldSetupPage::Schema;
-                    this.status = "Choose the schema that defines your world.".to_string();
+                    this.status.clear();
                     cx.notify();
                 }),
             ));
@@ -216,7 +224,18 @@ impl WorldSetupModal {
         dialog
             .title(title)
             .w(px(600.))
-            .child(body.child(div().text_sm().child(self.status.clone())))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(label)
+                    .child(path_row(
+                        field.clone(),
+                        cx.listener(|this, _, _, cx| this.browse(cx)),
+                    ))
+                    .child(hint),
+            )
             .footer(
                 footer.child(
                     Button::new("world-setup-primary")
@@ -295,6 +314,7 @@ mod tests {
             Some(vec![schema.clone()])
         });
         cx.run_until_parked();
+        assert!(setup.read_with(cx, |form, _| form.status.is_empty()));
         click_control(cx, "Next");
         check_page(cx, WorldSetupPage::Data);
         for key in ["tab", "shift-tab"] {
@@ -322,6 +342,13 @@ mod tests {
         assert!(setup.read_with(cx, |form, _| {
             form.status.starts_with("Initial data file does not exist")
         }));
+        click_control(cx, "Clear file path");
+        check_page(cx, WorldSetupPage::Data);
+        assert!(setup.read_with(cx, |form, cx| {
+            form.status.is_empty() && form.data_file.read(cx).value(cx).is_empty()
+        }));
+        assert!(requests.try_recv().is_err());
+        cx.simulate_input("missing-data");
         click_control(cx, "Browse for a path");
         click_control(cx, "Back");
         check_page(cx, WorldSetupPage::Schema);
@@ -348,7 +375,7 @@ mod tests {
         );
         assert!(requests.try_recv().is_err());
         click_control(cx, "Browse for a path");
-        click_control(cx, "Start without initial data");
+        click_control(cx, "Clear file path");
         cx.simulate_path_prompt_response(|_| Some(vec!["late.jsonl".into()]));
         cx.run_until_parked();
         assert!(requests.try_recv().is_err());

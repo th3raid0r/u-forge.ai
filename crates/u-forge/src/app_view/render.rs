@@ -1,5 +1,5 @@
 use gpui::component::{
-    Disableable, Selectable, Sizable,
+    Disableable, Selectable, Sizable, WindowExt,
     button::{Button, ButtonVariants},
     resizable::resize_handle,
     status_bar::StatusBar,
@@ -1002,8 +1002,12 @@ impl Render for AppView {
                 root.child(self.confirmation.as_ref().unwrap().clone())
             })
             // ── Fresh-world schema/data setup ───────────────────────────────
-            .when(self.world_setup.is_some(), |root| {
-                root.child(self.world_setup.as_ref().unwrap().clone())
+            .when_some(self.world_setup.as_ref(), |root, setup| {
+                // First launch has no opener for Root to restore on Escape or Create.
+                if window.focused(cx).is_none() && !window.has_active_dialog(cx) {
+                    self.workspace_actions.focus(window, cx);
+                }
+                root.child(setup.clone())
             })
             // ── Startup first-paint milestone ────────────────────────────────
             .when(app_first_paint_pending, |root| {

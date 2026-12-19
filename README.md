@@ -29,7 +29,7 @@ released build may differ. [Build from source](BUILD.md) for these features.
 
 1. In **Create your world**, keep both paths and click **Next**, then **Create**.
    This opens [Eel Gate](defaults/example_data/eel-gate/) with 16 items and
-   31 relationships. Choose **Start without initial data** for just the
+   31 relationships. Choose **Clear file path**, then **Create** for just the
    [Sine Nomine rules](docs/sine-nomine.md), or [supply your own](.rulesdir/schema-system.mdc).
 2. Select **Siv** in World. Open **Relationships** in Details, then choose
    **Viewpoint → Use selected actor** on the canvas. Zoom in to see the

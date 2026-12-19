@@ -32,6 +32,7 @@ pub(crate) struct TextFieldView {
     // Panels and their drafts can be created without a window. Only stage
     // silent assignments until the next mount; never mirror edits here.
     pending: Option<SharedString>,
+    reveal_end_on_load: bool,
     editor: Option<Editor>,
     focus: FocusHandle,
     events: Option<Subscription>,
@@ -51,11 +52,19 @@ impl TextFieldView {
             placeholder: placeholder.to_owned().into(),
             submit_on_enter: false,
             pending: None,
+            reveal_end_on_load: false,
             editor: None,
             focus: cx.focus_handle(),
             events: None,
             menu: None,
         }
+    }
+
+    pub(crate) fn new_path(path: &str, cx: &mut Context<Self>) -> Self {
+        let mut field = Self::new(false, "", cx);
+        field.reveal_end_on_load = true;
+        field.set_content(path, cx);
+        field
     }
 
     pub(crate) fn value(&self, cx: &App) -> SharedString {
@@ -137,7 +146,13 @@ impl TextFieldView {
         let editor = self.editor.as_ref().unwrap();
         if let Some(value) = self.pending.take() {
             match editor {
-                Editor::Line(s) => s.update(cx, |s, cx| s.set_value(value, window, cx)),
+                Editor::Line(s) => s.update(cx, |s, cx| {
+                    s.set_value(value, window, cx);
+                    if self.reveal_end_on_load {
+                        // Base clamps after layout. Show the filename, not the common prefix.
+                        s.set_scroll_offset(gpui::point(gpui::Pixels::MIN, gpui::px(0.)), cx);
+                    }
+                }),
                 Editor::Area(s) => s.update(cx, |s, cx| s.set_value(value, window, cx)),
             }
         }
