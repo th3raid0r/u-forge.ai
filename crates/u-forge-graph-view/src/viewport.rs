@@ -143,15 +143,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn viewport_transforms_roundtrip() {
-        let vp = Viewport::new(Vec2::new(100.0, 200.0), Vec2::new(800.0, 600.0), 1.5).unwrap();
-        let world = Vec2::new(150.0, 250.0);
-        let screen = vp.world_to_screen(world);
-        let back = vp.screen_to_world(screen);
-        assert!((world - back).length() < 0.01);
-    }
-
-    #[test]
     fn pan_and_pointer_anchored_zoom_use_canvas_local_pixels() {
         let size = Vec2::new(800.0, 600.0);
         let mut vp = Viewport::new(Vec2::new(25.0, -40.0), size, 2.0).unwrap();

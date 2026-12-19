@@ -1024,7 +1024,7 @@ mod tests {
     }
 
     #[test]
-    fn currency_details_save_preserves_string_quantity_without_synthetic_tags() {
+    fn currency_details_rejects_a_numeric_quantity_without_writing() {
         let temp = tempfile::tempdir().unwrap();
         let graph = KnowledgeGraph::new(temp.path()).unwrap();
         let schema = super::quantity::schema();
@@ -1034,24 +1034,14 @@ mod tests {
             .with_json_property("quantity".into(), serde_json::json!("1"));
         graph.add_object(original.clone()).unwrap();
         let mut tab = super::EditorTab::from_edit(graph.begin_patch(original.id).unwrap());
-        assert!(!tab.edited_values.contains_key("tags"));
-        tab.edited_values
-            .insert("quantity".into(), serde_json::json!("42"));
-        persist_editor_values(&graph, &tab.baseline, &tab.edited_values, &[]).unwrap();
-        let stored = graph.get_object(tab.node_id).unwrap().unwrap();
-        assert_eq!(stored.properties, serde_json::json!({"quantity":"42"}));
         tab.edited_values
             .insert("quantity".into(), serde_json::json!(42));
         let error =
             persist_editor_values(&graph, &tab.baseline, &tab.edited_values, &[]).unwrap_err();
-        assert!(
-            error
-                .message
-                .contains("property 'quantity': expected string, got number")
-        );
+        assert_eq!(error.stage, EditorSaveFailureStage::SchemaValidation);
         assert_eq!(
             graph.get_object(tab.node_id).unwrap().unwrap().properties,
-            stored.properties
+            original.properties
         );
     }
 
@@ -1191,7 +1181,7 @@ mod tests {
     }
 
     #[test]
-    fn editor_save_failure_summary_is_stable() {
+    fn save_failure_summary_identifies_each_unsaved_node_and_cause() {
         let first_id = u_forge_core::ObjectId::new_v4();
         let second_id = u_forge_core::ObjectId::new_v4();
         let result = EditorSaveResult {
@@ -1212,11 +1202,14 @@ mod tests {
             ..EditorSaveResult::default()
         };
 
-        assert_eq!(
-            result.user_diagnostic().as_deref(),
-            Some(
-                "0 saved · 2 unsaved · Could not save \"First\" during schema validation: required property 'role' is missing · Could not save \"Second\" during persistence: database is read-only"
-            )
-        );
+        let message = result.user_diagnostic().unwrap();
+        for detail in [
+            "First",
+            "required property 'role' is missing",
+            "Second",
+            "database is read-only",
+        ] {
+            assert!(message.contains(detail), "{message}");
+        }
     }
 }

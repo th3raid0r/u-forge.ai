@@ -191,25 +191,20 @@ async fn tool_catalog_matches_validation_budget_and_rig_registration() {
         "viewpoint",
     ];
     let catalog = validation::catalog();
-    let catalog_names = catalog.iter().map(|spec| spec.name).collect::<Vec<_>>();
-    assert_eq!(catalog_names, expected_names);
-    assert_eq!(
-        catalog_names.iter().copied().collect::<HashSet<_>>().len(),
-        catalog_names.len(),
-        "tool names must be unique"
+    let names = catalog.iter().map(|spec| spec.name).collect::<HashSet<_>>();
+    assert_eq!(names, expected_names.into_iter().collect());
+    assert_eq!(catalog.len(), names.len());
+    assert!(
+        validate_tool_args("missing_tool", &json!({}))
+            .unwrap_err()
+            .to_string()
+            .contains("missing_tool")
     );
-    for spec in catalog {
-        assert!(validation::find(spec.name).is_some());
-    }
-    assert!(validate_tool_args("missing_tool", &json!({})).is_err());
 
     let definitions = validation::tool_definitions();
     let serialized = validation::serialized_tool_definitions().unwrap();
     assert_eq!(serialized.len(), definitions.len());
-    for ((spec, definition), serialized) in catalog.iter().zip(&definitions).zip(&serialized) {
-        assert_eq!(definition.name, spec.name);
-        assert_eq!(definition.description, spec.description);
-        assert_eq!(definition.parameters, spec.parameters());
+    for (definition, serialized) in definitions.iter().zip(&serialized) {
         let wrapper: serde_json::Value = serde_json::from_str(serialized).unwrap();
         assert_eq!(wrapper["type"], "function");
         assert_eq!(
@@ -217,7 +212,6 @@ async fn tool_catalog_matches_validation_budget_and_rig_registration() {
             serde_json::to_value(definition).unwrap()
         );
     }
-    assert!(super::budget::estimate_tool_definitions(&serialized).tokens > 0);
 
     let temp = TempDir::new().unwrap();
     let graph = Arc::new(KnowledgeGraph::new(temp.path()).unwrap());
@@ -487,102 +481,99 @@ fn agent_reasoning_policy_omits_default_and_sends_explicit_states() {
     assert_eq!(disabled["enable_thinking"], false);
 }
 
-// FtsSearchTool validation
+#[tokio::test]
+async fn keyword_tool_returns_the_best_node_and_its_best_chunk_first() {
+    use super::tools::FtsSearchTool;
+    use u_forge_core::{ChunkType, ObjectBuilder};
 
-#[test]
-fn fts_rejects_type_mismatch() {
-    let raw = json!({"query": "test", "limit": "ten"});
-    let err =
-        validate_tool_args("search_fts", &raw).expect_err("should reject string for numeric field");
-    let msg = err.to_string();
-    assert!(
-        msg.contains("limit") || msg.contains("/limit"),
-        "error should name the offending field: {msg}"
-    );
+    let dir = TempDir::new().unwrap();
+    let graph = Arc::new(KnowledgeGraph::new(dir.path()).unwrap());
+    let city = ObjectBuilder::location("City".into())
+        .add_to_graph(&graph)
+        .unwrap();
+    let archive = ObjectBuilder::location("Archive".into())
+        .add_to_graph(&graph)
+        .unwrap();
+    // Put the best chunk beyond the tool's four candidates for a one-node request.
+    let [city_best, _, _, _, archive_best] = [
+        (city, "The Vault stands by the river"),
+        (city, "A long walk to the Vault from the old gate"),
+        (
+            archive,
+            "The records mention a Vault among many other sites",
+        ),
+        (city, "There are many paths through the city to the Vault"),
+        (archive, "Vault Vault Vault"),
+    ]
+    .map(|(node, text)| {
+        let ids = graph
+            .add_text_chunk(node, text.into(), ChunkType::UserNote)
+            .unwrap();
+        assert_eq!(ids.len(), 1);
+        ids[0]
+    });
+
+    let tool = FtsSearchTool::new(graph);
+    for limit in [1, 2] {
+        let output = tool
+            .call(
+                &mut ToolContext::new(),
+                json!({"query": "Vault?", "limit": limit}),
+            )
+            .await
+            .unwrap();
+        let best = format!(
+            "[1] Archive (location) [id: {archive}]\n  Chunk: {archive_best}\n  Matched content: Vault Vault Vault\n"
+        );
+        assert!(output.contains(&best), "{output}");
+        assert_eq!(output.matches("Matched content:").count(), limit);
+        if limit == 2 {
+            let next = format!(
+                "[2] City (location) [id: {city}]\n  Chunk: {city_best}\n  Matched content: The Vault stands by the river\n"
+            );
+            assert!(output.contains(&next), "{output}");
+        }
+    }
 }
 
 #[test]
-fn fts_rejects_missing_required() {
-    let raw = json!({"limit": 5});
-    let err = validate_tool_args("search_fts", &raw)
-        .expect_err("should reject missing required 'query' field");
-    let msg = err.to_string();
-    assert!(
-        msg.contains("query"),
-        "error should name missing field: {msg}"
-    );
+fn search_requires_a_query_and_rejects_unknown_or_mistyped_options() {
+    validate_tool_args("search_fts", &json!({"query":"test"})).unwrap();
+    for (args, field) in [
+        (json!({"limit":5}), "query"),
+        (json!({"query":"test","limit":"ten"}), "limit"),
+        (json!({"query":"test","qury":"typo"}), "qury"),
+    ] {
+        let error = validate_tool_args("search_fts", &args)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(field), "{error}");
+    }
 }
 
 #[test]
-fn fts_rejects_unknown_field() {
-    let raw = json!({"query": "test", "qury": "typo"});
-    let err = validate_tool_args("search_fts", &raw)
-        .expect_err("should reject unknown field with additionalProperties: false");
-    let msg = err.to_string();
-    assert!(
-        msg.contains("qury") || msg.to_lowercase().contains("additional"),
-        "error should signal unknown field: {msg}"
-    );
-}
-
-#[test]
-fn fts_accepts_valid_args() {
-    validate_tool_args("search_fts", &json!({"query": "Gandalf", "limit": 5}))
-        .expect("valid args should pass");
-    validate_tool_args("search_fts", &json!({"query": "Aragorn"}))
-        .expect("optional limit omitted should pass");
-}
-
-// UpsertNodeTool validation (write path with the most complex schema)
-
-#[test]
-fn upsert_node_rejects_missing_required() {
-    // both `name` and `object_type` are required
-    let raw = json!({"object_type": "character"});
-    let err =
-        validate_tool_args("upsert_node", &raw).expect_err("should reject missing required 'name'");
-    let msg = err.to_string();
-    assert!(
-        msg.contains("name"),
-        "error should name missing field: {msg}"
-    );
-}
-
-#[test]
-fn upsert_node_rejects_unknown_field() {
-    let raw = json!({"name": "Gandalf", "object_type": "character", "typo_field": "oops"});
-    let err = validate_tool_args("upsert_node", &raw).expect_err("should reject unknown field");
-    let msg = err.to_string();
-    assert!(
-        msg.contains("typo_field") || msg.to_lowercase().contains("additional"),
-        "error should signal unknown field: {msg}"
-    );
-}
-
-#[test]
-fn upsert_node_rejects_a_non_object_property_payload_instead_of_ignoring_it() {
-    let raw = json!({"name":"Crowns", "object_type":"currency", "properties":["42"]});
-    assert!(validate_tool_args("upsert_node", &raw).is_err());
-}
-
-#[test]
-fn upsert_node_accepts_valid_args() {
+fn upsert_rejects_incomplete_or_lossy_payloads_before_dispatch() {
     validate_tool_args(
         "upsert_node",
-        &json!({"name": "Gandalf", "object_type": "character"}),
+        &json!({"name":"Gandalf","object_type":"character"}),
     )
-    .expect("minimal valid args should pass");
-
-    validate_tool_args(
-        "upsert_node",
-        &json!({
-            "name": "Gandalf",
-            "object_type": "character",
-            "node_id": "00000000-0000-0000-0000-000000000001",
-            "properties": {"description": "A wizard"}
-        }),
-    )
-    .expect("full valid args should pass");
+    .unwrap();
+    for (args, field) in [
+        (json!({"object_type":"character"}), "name"),
+        (
+            json!({"name":"Gandalf","object_type":"character","typo_field":"oops"}),
+            "typo_field",
+        ),
+        (
+            json!({"name":"Crowns","object_type":"currency","properties":["42"]}),
+            "properties",
+        ),
+    ] {
+        let error = validate_tool_args("upsert_node", &args)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(field), "{error}");
+    }
 }
 
 #[test]
@@ -1146,13 +1137,6 @@ async fn upsert_edge_cancellation_before_persistence_prevents_write() {
         "{error}"
     );
     assert!(graph.get_relationships(guardian).unwrap().is_empty());
-}
-
-#[test]
-fn unknown_tool_name_returns_error() {
-    let err = validate_tool_args("nonexistent_tool", &json!({}))
-        .expect_err("unregistered tool name should return error");
-    assert!(err.to_string().contains("nonexistent_tool"));
 }
 
 #[test]

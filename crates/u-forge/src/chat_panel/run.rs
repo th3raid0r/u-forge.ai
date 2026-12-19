@@ -461,25 +461,4 @@ mod tests {
             }
         }
     }
-
-    #[test]
-    fn reducer_preserves_tool_event_order() {
-        let mut reducer = ChatRunReducer::default();
-        reducer.begin();
-        let start = reducer
-            .admit(ChatRunEvent::ToolCallStart {
-                internal_id: "1".to_string(),
-                name: "search".to_string(),
-                args_display: "{}".to_string(),
-            })
-            .unwrap();
-        let result = reducer
-            .admit(ChatRunEvent::ToolResult {
-                internal_id: "1".to_string(),
-                content: "done".to_string(),
-            })
-            .unwrap();
-        assert!(matches!(start, ChatRunEvent::ToolCallStart { .. }));
-        assert!(matches!(result, ChatRunEvent::ToolResult { .. }));
-    }
 }

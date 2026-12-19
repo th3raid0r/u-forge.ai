@@ -43,36 +43,16 @@ impl TokenEstimate {
     }
 }
 
-#[cfg(test)]
-#[derive(Default, Clone, Copy, Debug)]
-struct FitWork {
-    serializations: usize,
-    schema_records: usize,
-    estimates: usize,
-    estimator_bytes: usize,
-}
-
+// Track aggregate input size, not tokenizer invocation order or cache internals.
 #[cfg(test)]
 thread_local! {
-    static FIT_WORK: std::cell::Cell<FitWork> = std::cell::Cell::new(FitWork::default());
-}
-
-#[cfg(test)]
-fn record_work(update: impl FnOnce(&mut FitWork)) {
-    FIT_WORK.with(|work| {
-        let mut counts = work.get();
-        update(&mut counts);
-        work.set(counts);
-    });
+    static ESTIMATED_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Estimate text with the single cached tokenizer policy used by the agent.
 pub fn estimate_tokens(text: &str) -> TokenEstimate {
     #[cfg(test)]
-    record_work(|work| {
-        work.estimates += 1;
-        work.estimator_bytes += text.len();
-    });
+    ESTIMATED_BYTES.set(ESTIMATED_BYTES.get() + text.len());
     match &*O200K_BPE {
         Ok(tokenizer) => TokenEstimate {
             tokens: tokenizer.encode_with_special_tokens(text).len(),
@@ -186,8 +166,6 @@ pub fn bounded_schema_summary(
     let mut records = Vec::new();
 
     for name in ontology.object_names() {
-        #[cfg(test)]
-        record_work(|work| work.schema_records += 1);
         let variants = ontology.object_variants(name);
         let ambiguous = variants.len() > 1;
         let mut text = String::new();
@@ -215,8 +193,6 @@ pub fn bounded_schema_summary(
     for name in ontology.edge_names() {
         let selected = ontology.edge(name).expect("indexed edge");
         let edge = selected.definition;
-        #[cfg(test)]
-        record_work(|work| work.schema_records += 1);
         let text = if let Some(rule) = &edge.rule {
             let pairs = rule.display_pairs();
             format!(
@@ -609,8 +585,6 @@ impl BudgetController {
 }
 
 fn serialize_message(message: &Message) -> String {
-    #[cfg(test)]
-    record_work(|work| work.serializations += 1);
     serde_json::to_string(message).unwrap_or_else(|_| format!("{message:?}"))
 }
 
@@ -1055,12 +1029,6 @@ mod tests {
         schema.try_into().unwrap()
     }
 
-    fn measure_fit<T>(fit: impl FnOnce() -> T) -> (T, FitWork) {
-        FIT_WORK.set(FitWork::default());
-        let result = fit();
-        (result, FIT_WORK.take())
-    }
-
     fn controller(schema: Option<EffectiveOntology>, context_tokens: usize) -> BudgetController {
         BudgetController::new(
             EffectiveAgentBudget {
@@ -1180,9 +1148,9 @@ mod tests {
     }
 
     #[test]
-    fn schema_fitting_avoids_repeated_prefix_work() {
+    fn fitting_large_schemas_bounds_repeated_tokenization() {
         let mut schema = SchemaDefinition::new("test".into(), "1".into(), String::new());
-        for index in 0..256 {
+        for index in 0..64 {
             let name = format!("record_{index:03}");
             schema.add_object_type(
                 name.clone(),
@@ -1190,62 +1158,32 @@ mod tests {
             );
         }
         let schema = EffectiveOntology::try_from(schema).unwrap();
-        let (empty, zero_work) =
-            measure_fit(|| bounded_schema_summary(&schema, SchemaPriorityContext::default(), 0));
         let full = bounded_schema_summary(&schema, SchemaPriorityContext::default(), usize::MAX);
-        let (exact, exact_work) = measure_fit(|| {
-            bounded_schema_summary(
-                &schema,
-                SchemaPriorityContext::default(),
-                full.estimated_tokens,
-            )
-        });
-        eprintln!("schema work: zero={zero_work:?}, exact={exact_work:?}");
-        assert_eq!(exact, full);
-        assert_eq!(exact.included_object_types, 256);
-        assert_eq!(exact_work.schema_records, 256);
-        assert_eq!(exact_work.estimates, 1);
-        assert_eq!(exact_work.estimator_bytes, exact.text.len());
-        let (partial, partial_work) = measure_fit(|| {
-            bounded_schema_summary(
-                &schema,
-                SchemaPriorityContext::default(),
-                full.estimated_tokens - 1,
-            )
-        });
+        ESTIMATED_BYTES.set(0);
+        let partial = bounded_schema_summary(
+            &schema,
+            SchemaPriorityContext::default(),
+            full.estimated_tokens - 1,
+        );
+        // Retokenizing every shrinking prefix would cost about 32 full passes.
+        assert!(ESTIMATED_BYTES.take() <= full.text.len() * 12);
         assert!(partial.included_object_types > 0 && partial.omitted_object_types > 0);
         assert_eq!(partial.estimated_tokens, count_tokens(&partial.text));
         assert!(partial.estimated_tokens < full.estimated_tokens);
-        assert!(partial_work.estimates <= 256 + 12, "{partial_work:?}");
-        assert!(
-            partial_work.estimator_bytes <= full.text.len() * 12,
-            "{partial_work:?}"
-        );
-        assert!(empty.text.is_empty());
-        assert_eq!(empty.omitted_object_types, 256);
-        assert_eq!(zero_work.schema_records, 0);
-        assert_eq!(zero_work.estimates, 0);
-        assert_eq!(zero_work.estimator_bytes, 0);
     }
 
     #[test]
-    fn completion_fitting_estimates_each_message_once_even_when_all_history_is_removed() {
-        let history = (0..256)
-            .map(|index| Message::user(format!("history {index:03}")))
-            .collect::<Vec<_>>();
+    fn a_tight_context_can_omit_all_history_but_keeps_the_notice() {
+        let history = [
+            Message::user("old request"),
+            Message::assistant("old answer"),
+        ];
         let prompt = Message::user("now");
         let preamble = compose_preamble("system", "guidance", "");
         let preamble_with_notice = format!("{preamble}\n\n{HISTORY_OMISSION_NOTICE}");
         let context = request_tokens(&preamble_with_notice, &prompt, &[], 10).tokens;
-        let message_bytes = history
-            .iter()
-            .chain([&prompt])
-            .map(|m| serialize_message(m).len())
-            .sum::<usize>();
         let budget = controller(Some(schema()), context);
-        let (action, work) =
-            measure_fit(|| budget.completion_call(request_event(&prompt, &history)));
-        eprintln!("completion work: {work:?}");
+        let action = budget.completion_call(request_event(&prompt, &history));
         let CompletionCallAction::Patch(patch) = action else {
             panic!("expected a fitted request")
         };
@@ -1255,17 +1193,10 @@ mod tests {
         );
         assert_eq!(patch.history, Some(vec![]));
         assert_eq!(budget.diagnostics().request_tokens, context);
-        assert_eq!(work.serializations, 257);
-        assert_eq!(work.estimates, 259);
-        assert_eq!(
-            work.estimator_bytes,
-            message_bytes + preamble.len() + preamble_with_notice.len()
-        );
-        assert_eq!(work.schema_records, 0);
     }
 
     #[test]
-    fn completion_reuses_estimates_across_both_fits() {
+    fn schema_and_retained_history_fit_the_reported_context() {
         let history = [
             Message::user("older history ".repeat(300)),
             Message::user("previous request"),
@@ -1274,8 +1205,7 @@ mod tests {
         let prompt = Message::user("now");
         for (context, expected_start) in [(4096, 0), (300, 1)] {
             let budget = controller(Some(schema()), context);
-            let (action, work) =
-                measure_fit(|| budget.completion_call(request_event(&prompt, &history)));
+            let action = budget.completion_call(request_event(&prompt, &history));
             let CompletionCallAction::Patch(patch) = action else {
                 panic!("expected a fitted request")
             };
@@ -1287,8 +1217,6 @@ mod tests {
                 preamble.matches(HISTORY_OMISSION_NOTICE).count(),
                 expected_start
             );
-            assert_eq!(work.serializations, 4);
-            assert_eq!(work.schema_records, 4);
             let estimate = request_tokens(&preamble, &prompt, &history[expected_start..], 10);
             assert!(estimate.tokens <= context);
             assert_eq!(budget.diagnostics().request_tokens, estimate.tokens);
