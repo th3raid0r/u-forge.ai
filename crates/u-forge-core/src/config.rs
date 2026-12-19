@@ -2102,7 +2102,8 @@ mod tests {
         assert_eq!(stale.persist_ui_settings(16.0, 1.0, true, false)?, path);
         let saved = std::fs::read_to_string(&path)?;
         assert!(saved.starts_with(newer));
-        assert_eq!(AppConfig::load(&path)?.ui.font_size, 16.0);
+        let document: toml::Value = toml::from_str(&saved)?;
+        assert_eq!(document["ui"]["font_size"].as_float(), Some(16.0));
 
         let error = stale.persist_settings(&stale).unwrap_err();
         assert!(error.to_string().contains("Inference preferences changed"));
