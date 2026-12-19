@@ -79,6 +79,29 @@ schema_accessors!(upsert_edge_schema, upsert_edge_validator, UpsertEdgeArgs);
 
 schema_accessors!(viewpoint_schema, viewpoint_validator, ViewpointArgs);
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+schema_accessors!(code_schema, code_validator, super::code_mode::Program);
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+schema_accessors!(read_schema, read_validator, super::code_mode::Read);
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub(crate) static CODE_MODE: ToolSpec = ToolSpec {
+    name: rig_js_codemode::RUN_JS,
+    description: super::code_mode::DESCRIPTION,
+    // Reads alone are not progress. A commit changes the outcome (operation ID).
+    mutates_graph: false,
+    schema: code_schema,
+    validator: code_validator,
+};
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub(super) fn decode_read(value: serde_json::Value) -> Option<super::code_mode::Read> {
+    if !read_validator().is_valid(&value) {
+        return None;
+    }
+    serde_json::from_value(value).ok()
+}
+
 static TOOL_CATALOG: [ToolSpec; 6] = [
     ToolSpec {
         name: HYBRID_NAME,
@@ -129,6 +152,10 @@ pub(crate) fn catalog() -> &'static [ToolSpec] {
 }
 
 pub(crate) fn find(tool_name: &str) -> Option<&'static ToolSpec> {
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    if tool_name == CODE_MODE.name {
+        return Some(&CODE_MODE);
+    }
     catalog().iter().find(|spec| spec.name == tool_name)
 }
 
