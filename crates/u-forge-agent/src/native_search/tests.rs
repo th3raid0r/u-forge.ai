@@ -490,7 +490,7 @@ async fn owner_rejects_forged_or_incomplete_compaction_before_dispatch() {
         json!([notice, recent, question, decision, prompt]), // reordered
         json!([notice, question, decision, recent, recent, prompt]), // duplicated
         json!([notice, question, decision, injected, prompt]),
-        json!([question, decision, recent, prompt]), // no notice
+        json!([{"role":"system","content":"Search"}, question, decision, recent, prompt]), // no notice
     ] {
         let f = Fixture::new().await;
         let history = source.to_vec();
@@ -608,6 +608,7 @@ async fn dropping_the_event_receiver_retires_an_unspent_answer_capability() {
 #[tokio::test]
 async fn owned_answer_rejects_rewritten_history_before_dispatch() {
     for (pointer, replacement) in [
+        ("/messages/0", Value::Null), // remove the prompt entirely
         ("/messages/0/content", json!("A different user prompt")),
         (
             "/messages/1/reasoning_content",
@@ -627,7 +628,9 @@ async fn owned_answer_rejects_rewritten_history_before_dispatch() {
             move |run, _| async move {
                 let (_, answer) = raw_first(&run).await.unwrap().search().await.unwrap();
                 let mut body = raw_answer_body();
-                if pointer.ends_with("reasoning_content") {
+                if pointer == "/messages/0" {
+                    body["messages"].as_array_mut().unwrap().remove(0);
+                } else if pointer.ends_with("reasoning_content") {
                     body["messages"][1]["reasoning_content"] = replacement;
                 } else {
                     *body.pointer_mut(pointer).unwrap() = replacement;
