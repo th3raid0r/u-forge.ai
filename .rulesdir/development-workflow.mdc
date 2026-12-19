@@ -14,9 +14,23 @@ architecture and subsystem docs.
 Get the assigned work's scope and acceptance criteria from its GitHub issue,
 latest decisions, and linked PRs. A triage or design issue is not authorization
 to implement. The harness owns assignment, dispatch, and workflow transitions;
-workers do not manage a queue. The implementation worker runs the relevant
-local Make checks from [BUILD.md](../BUILD.md) and records results and gaps
-against the verified PR head. There is no separate local-checker phase.
+workers do not manage a queue.
+
+## Verification by stage
+
+- **Implementation:** Run focused [Make checks](../BUILD.md#verification)
+  for the affected behavior. For inference-sensitive changes, include targeted
+  [live proof](testing-debugging.mdc#live-test-rules) with the owned fixture
+  where applicable. Graph-only results aren't live proof. Record the head SHA,
+  commands, results, skips and gaps on the PR.
+- **Independent review:** Inspect the source and evidence without routinely
+  rerunning checks. After corrections, verify the affected behavior at the new
+  head and have the changes reviewed again.
+- **Final PR:** [Hosted CI](#hosted-ci-gate) owns the broad checks once.
+- **Before release:** Run unfiltered `make test` with the owned runtime on
+  the integrated `main` release candidate. Record the revision and results
+  with the release evidence. Keep release-specific, [pin](../BUILD.md#lemonade-pin-review)
+  and hardware checks; don't defer those to the full suite.
 
 ## Review and merge signals
 
@@ -37,8 +51,11 @@ same head and base before starting build work. Pushes, relabels, and manual
 reruns do not start another build. A failed or stale run is not evidence for
 a merge; surface it to the maintainer instead of trying to rearm the gate.
 
-Hosted CI runs the Make format, workspace, strict lint, and
-[graph-only test gates](testing-debugging.mdc#canonical-suites). It sets
+Hosted CI runs `make fmt-check`, `make check`, `make clippy` and
+[graph-only](testing-debugging.mdc#canonical-suites) `make test-ci`. It sets
 `UFORGE_SKIP_EMBEDDED_LEMONADE=1` for the whole job so earlier Cargo steps
-cannot provision the runtime. Local full verification uses the owned runtime
-instead.
+cannot provision the runtime.
+
+Confirm review, green required checks for the exact head, mergeability and
+merge authorization, then merge promptly without replaying the gate locally.
+Investigate conflicts or material drift; never bypass a failed check.

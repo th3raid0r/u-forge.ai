@@ -40,14 +40,11 @@ selection and paths](.rulesdir/environment-config.mdc).
 
 ## Verification
 
-```bash
-make fmt-check
-make check
-make clippy
-make test
-```
+Follow the [verification stages](.rulesdir/development-workflow.mdc#verification-by-stage)
+to choose focused PR checks, hosted gates or the full release-candidate suite.
 
-`make check` includes the inference benchmark example, benches and workspace Clippy;
+`make fmt-check` verifies formatting. `make check` includes the inference
+benchmark example, benches and workspace Clippy;
 `make clippy` denies warnings. `make test` is the full local suite. It requires
 x86_64 GNU/Linux and a cached or downloadable pinned runtime. The runner owns
 one private Lemonade process tree and stops it afterward. Don't substitute
@@ -56,8 +53,7 @@ an external service. It shares the user's model/backend cache.
 `make test-ci` is the graph-only gate. It disables provisioning, strips
 external credentials and skips the Lemonade namespace and selected live tests,
 **including some offline coverage**. Neither it nor a filtered run replaces
-`make test`. See [test selection and fixtures](.rulesdir/testing-debugging.mdc)
-and [PR gates](.rulesdir/development-workflow.mdc).
+`make test`. See [test selection and fixtures](.rulesdir/testing-debugging.mdc).
 
 Use `TEST_THREADS=8` to bound independent tests, `TEST_THREADS=1` for unsplit
 serial execution, `V=1` for full output. `make test TEST_FILTER=whispercpp`
@@ -107,7 +103,7 @@ not a successful inference call.
    `BASELINE`. Keep only consumed facts, never raw manifests or diagnostics.
    Review [catalog evidence](docs/logical-catalog.md#refresh-chat-evidence)
    and [router attestation](docs/embedding-attestation.md). Repeat both checks,
-   relevant hardware proofs and `make test`.
+   relevant hardware proofs and targeted live tests for the accepted pin.
 
 ### Private CPU proofs
 
