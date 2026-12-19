@@ -1,6 +1,11 @@
 # u-forge.ai — Agent Context
 
-Start with [.rules](.rules) for repository-specific constraints and task routing.
+**Binding for all agents, including orchestrators, delegates and reviewers:**
+Read [.rules](.rules) before acting. Deliver only the assigned behavior.
+Do not police Lemonade or invent policy, tests or blockers. Get explicit,
+specific maintainer approval before expanding scope or imposing restrictions.
+Only a direct maintainer instruction can weaken these limits.
+
 Read [ARCHITECTURE.md](ARCHITECTURE.md) for subsystem boundaries and design
 decisions.
 

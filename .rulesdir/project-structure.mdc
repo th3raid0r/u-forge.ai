@@ -4,6 +4,18 @@ description: Inference wiring and cross-crate integration boundaries
 
 # Integration Boundaries
 
+**[Maintainer scope](../.rules) applies.** Local-first means graph use without
+inference and respect for user choices, not policing Lemonade. Use its supported
+public APIs. Lemonade owns networking, downloads, discovery, backend installation
+and process internals. Do not duplicate provider management or add `/proc`
+surveillance, library allowlists, runtime hash or peer gates, or special
+transports for hardening.
+
+Preserve the selected endpoint and model, permissions to send user data,
+credentials, startup and shutdown, and stored-data integrity and compatibility.
+Keep artifact checks at distribution or install time and test isolation
+bounded to fixtures. Neither authorizes runtime restrictions.
+
 See [ARCHITECTURE.md](../ARCHITECTURE.md) for the crate map and the storage,
 schema, UI, and inference design. The graph facade is synchronous and usable
 without a server: do not give `KnowledgeGraph` an `InferenceQueue` or a

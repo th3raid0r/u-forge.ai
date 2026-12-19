@@ -4,6 +4,12 @@ description: u-forge.ai issue tracker and PR gates
 
 # Repository Workflow
 
+**[Maintainer scope](../.rules) binds every role.** Pass the same limits to
+delegates. Report unrelated observations without taking them on. Verify the
+requested behavior; do not add tests for invented policy. Reviewers must
+reject unauthorized scope and must not block approval or rollout on invented
+conditions, such as requiring a Lemonade library allowlist.
+
 [GitHub Issues](https://github.com/th3raid0r/u-forge.ai/issues) is the source of
 truth for work, audit findings, and unresolved design decisions. Keep scope,
 acceptance criteria, and decisions on the issue; put implementation evidence
