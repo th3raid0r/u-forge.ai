@@ -339,9 +339,18 @@ pub(super) fn streaming_chat(command: Command, artifacts: &Path) -> Result<()> {
         ("key ctrl-c", Success),
         ("stream-reader-after", Success),
         ("screenshot reader-after.png", Capture),
+        // Scrolling back to the end must resume following subsequent text.
+        ("scroll 1000 400 0 -4000", Success),
+        ("frame 3", Success),
+        ("stream-bottom", Success),
+        ("stream-bells", Success),
+        ("frame 3", Success),
+        ("stream-bottom", Success),
     ];
     execute(command, artifacts, steps)?;
-    println!("Passed: original selection painted and copied, reader held through two more deltas");
+    println!(
+        "Passed: original selection painted and copied, reader held through two deltas and resumed following"
+    );
     Ok(())
 }
 

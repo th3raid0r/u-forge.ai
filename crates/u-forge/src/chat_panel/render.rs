@@ -4,6 +4,7 @@
 use super::*;
 use gpui::assets::IconName as Glyph;
 use gpui::base::ElementExt as _;
+use gpui::base::TestSupportExt as _;
 use gpui::component::{
     Disableable, Sizable,
     button::{Button, ButtonVariants},
@@ -104,7 +105,7 @@ impl ChatPanel {
     /// Build message rows at the parent render site so actions need no per-message subscriptions.
     fn build_message_list(&self, cx: &mut Context<Self>) -> impl IntoElement + Styled + use<> {
         let list_entity = cx.entity().clone();
-        list(self.list_state.clone(), move |ix, _window, cx: &mut App| {
+        let render_row = move |ix: usize, _window: &mut Window, cx: &mut App| {
             let _span = tracing::trace_span!("chat_panel::list_item", ix).entered();
             let panel = list_entity.read(cx);
             let Some(msg) = panel.messages.get(ix).cloned() else {
@@ -244,8 +245,14 @@ impl ChatPanel {
                     }
                 });
             }
-            row.into_any_element()
-        })
+            row.test_support().into_any_element()
+        };
+        MessageScroller::new("assistant-transcript", self.transcript.clone(), render_row)
+            .jump_button(false)
+            .scrollbar(false)
+            // Message rows already supply their own spacing.
+            .with_list_style(gpui::StyleRefinement::default().p_0())
+            .with_row_style(gpui::StyleRefinement::default().p_0())
     }
 }
 
@@ -556,7 +563,7 @@ impl Render for ChatPanel {
                 msg_area.style().flex_grow = Some(1.0);
                 msg_area.style().flex_shrink = Some(1.0);
                 msg_area.style().flex_basis = Some(relative(0.).into());
-                msg_area
+                msg_area.test_support()
             })
             // ── Input area ───────────────────────────────────────────────────
             .child(
