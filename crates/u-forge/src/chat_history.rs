@@ -47,8 +47,6 @@ CREATE INDEX IF NOT EXISTS idx_messages_session ON chat_messages(session_id, ord
 pub(crate) struct ChatSessionSummary {
     pub id: String,
     pub title: String,
-    #[allow(dead_code)]
-    pub updated_at: String,
 }
 
 /// Message role — typed counterpart to the `role` column in `chat_messages`.
@@ -160,14 +158,13 @@ impl ChatHistoryStore {
     /// List all sessions, most-recently-updated first.
     pub fn list_sessions(&self) -> Result<Vec<ChatSessionSummary>> {
         let conn = self.conn.lock();
-        let mut stmt = conn
-            .prepare("SELECT id, title, updated_at FROM chat_sessions ORDER BY updated_at DESC")?;
+        let mut stmt =
+            conn.prepare("SELECT id, title FROM chat_sessions ORDER BY updated_at DESC")?;
         let rows = stmt
             .query_map([], |row| {
                 Ok(ChatSessionSummary {
                     id: row.get(0)?,
                     title: row.get(1)?,
-                    updated_at: row.get(2)?,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -351,6 +348,32 @@ mod tests {
         assert_eq!(sessions.len(), 1);
         assert_eq!(sessions[0].id, session_id);
         assert_eq!(sessions[0].title, "The old observatory");
+    }
+
+    #[test]
+    fn reopened_history_lists_the_last_saved_session_first() {
+        let temp_dir = TempDir::new().unwrap();
+        let store = ChatHistoryStore::open(temp_dir.path()).unwrap();
+        let first = store.create_session("First").unwrap();
+        let second = store.create_session("Second").unwrap();
+        // Separate the save from both creation times without relying on clock resolution.
+        store
+            .conn
+            .lock()
+            .execute(
+                "UPDATE chat_sessions SET updated_at = '2000-01-01T00:00:00Z'",
+                [],
+            )
+            .unwrap();
+        store.save_session(&second, "Updated", &[]).unwrap();
+        drop(store);
+
+        let reopened = ChatHistoryStore::open(temp_dir.path()).unwrap();
+        let sessions = reopened.list_sessions().unwrap();
+        assert_eq!(sessions.len(), 2);
+        assert_eq!(sessions[0].id, second);
+        assert_eq!(sessions[0].title, "Updated");
+        assert_eq!(sessions[1].id, first);
     }
 
     #[test]

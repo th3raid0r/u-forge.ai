@@ -166,9 +166,7 @@ pub(crate) struct NodeEditorPanel {
     tab_bar_scroll: ScrollHandle,
     /// One popup at a time: tab actions or a property visibility choice.
     tab_context_menu: Option<crate::ui::popup::Popup>,
-    #[allow(dead_code)]
-    selection: Entity<SelectionModel>,
-    #[allow(dead_code)]
+    _selection: Entity<SelectionModel>,
     pub(crate) snapshot: Arc<RwLock<GraphSnapshot>>,
     pub(crate) graph: Arc<KnowledgeGraph>,
     enum_fields: HashMap<String, EnumField>,
@@ -211,7 +209,7 @@ impl NodeEditorPanel {
             active_tab: None,
             tab_bar_scroll: ScrollHandle::new(),
             tab_context_menu: None,
-            selection,
+            _selection: selection,
             snapshot,
             graph,
             enum_fields: HashMap::new(),

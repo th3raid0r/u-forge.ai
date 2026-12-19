@@ -165,7 +165,6 @@ impl EditableEdge {
 pub(crate) struct EditorTab {
     pub(crate) node_id: ObjectId,
     pub(crate) name: String,
-    #[allow(dead_code)]
     pub(crate) object_type: String,
     pub(crate) pinned: bool,
     pub(super) baseline: GraphEdit,

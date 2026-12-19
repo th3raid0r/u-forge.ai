@@ -216,7 +216,6 @@ pub struct AppView {
     cpu_external: bool,
     /// Process-wide launch clock shared with startup work and paint callbacks.
     pub(crate) startup: StartupTimeline,
-    #[allow(dead_code)]
     pub(crate) selection: Entity<SelectionModel>,
     // ── UI layout state ───────────────────────────────────────────────────────
     menu: Option<crate::ui::popup::Popup>,
