@@ -4,6 +4,7 @@ use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
 use std::sync::Arc;
 use u_forge_core::KnowledgeGraph;
 
+mod carry_over;
 mod inventory;
 use inventory::{pin_model, press};
 const GEMMA: &str = "backend-Chat-registration:Gemma-4-E4B-it-GGUF";
@@ -124,7 +125,16 @@ fn open_portable<'a>(
     cx.update(UiTheme::init);
     let mut config = AppConfig::load(path).unwrap();
     config.storage.db_path = path.with_extension("db");
-    let graph = Arc::new(KnowledgeGraph::with_storage_config(&config.storage).unwrap());
+    open_config(cx, connection, config)
+}
+
+fn open_config(
+    cx: &mut TestAppContext,
+    connection: Arc<u_forge_core::lemonade::LemonadeConnection>,
+    config: AppConfig,
+) -> (Entity<AppView>, Entity<SettingsView>, &mut VisualTestContext) {
+    let timeline = StartupTimeline::default();
+    let prepared = crate::startup::prepare_app(&config, &timeline).unwrap();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -132,14 +142,14 @@ fn open_portable<'a>(
         .unwrap();
     let app = cx.new(|cx| {
         AppView::new_profiled(
-            u_forge_graph_view::build_snapshot(&graph).unwrap(),
-            graph.clone(),
-            graph.get_schema_manager(),
+            prepared.snapshot,
+            prepared.graph,
+            prepared.schema_manager,
             config.data.import_file.clone(),
             config.data.schema_dir.clone(),
             Arc::new(config),
             Arc::new(runtime),
-            StartupTimeline::default(),
+            timeline,
             Some(connection),
             cx,
         )
