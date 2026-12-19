@@ -97,16 +97,12 @@ struct EditorSaveFailure {
 
 impl EditorSaveFailure {
     fn user_message(&self) -> String {
-        let display_name = if self.node_name.trim().is_empty() {
-            format!("unnamed node {}", self.node_id)
+        let reason = format!("{} ({})", self.message, self.stage.label());
+        if self.node_name.trim().is_empty() {
+            format!("Cannot save: {reason}\nItem ID: {}", self.node_id)
         } else {
-            format!("\"{}\"", self.node_name)
-        };
-        format!(
-            "Could not save {display_name} during {}: {}",
-            self.stage.label(),
-            self.message
-        )
+            format!("Cannot save \"{}\": {reason}", self.node_name)
+        }
     }
 }
 
@@ -130,16 +126,15 @@ impl EditorSaveResult {
     }
 
     pub(crate) fn user_diagnostic(&self) -> Option<String> {
-        if self.saved_ids.is_empty() && !self.has_failures() {
-            return None;
-        }
-        let mut summary = format!(
-            "{} saved · {} unsaved",
-            self.saved_ids.len(),
-            self.failures.len()
-        );
+        // The status bar shows the first line and keeps each cause in the tooltip.
+        let mut summary = match (self.saved_ids.len(), self.failures.len()) {
+            (0, 0) => return None,
+            (saved, 0) => format!("{saved} saved"),
+            (0, unsaved) => format!("{unsaved} unsaved"),
+            (saved, unsaved) => format!("{saved} saved · {unsaved} unsaved"),
+        };
         for failure in &self.failures {
-            summary.push_str(" · ");
+            summary.push('\n');
             summary.push_str(&failure.user_message());
         }
         Some(summary)
@@ -1203,6 +1198,7 @@ mod tests {
         };
 
         let message = result.user_diagnostic().unwrap();
+        assert_eq!(message.lines().next(), Some("2 unsaved"));
         for detail in [
             "First",
             "required property 'role' is missing",

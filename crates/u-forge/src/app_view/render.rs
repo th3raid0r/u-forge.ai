@@ -23,7 +23,7 @@ use crate::{
     TogglePerfOverlay, ToggleRightPanel, ToggleSearchPanel, ToggleSidebar,
 };
 
-use super::{AppView, ResizeEditorCanvas, ResizeRightPanel, ResizeSidebar};
+use super::{AppView, KeywordStatus, ResizeEditorCanvas, ResizeRightPanel, ResizeSidebar};
 use crate::dock_state::RESIZE_HANDLE_SIZE;
 use crate::panel_contracts::{DockPosition, PanelId, WorldCanvasViewId};
 use crate::search_panel::SearchPanelStatus;
@@ -39,12 +39,12 @@ use crate::window_chrome::{
 
 fn operation_status_tone(message: &str) -> StatusTone {
     let message = message.to_ascii_lowercase();
-    if ["failed", "cannot", "error"]
+    if ["failed", "cannot", "could not", "not applied", "error"]
         .iter()
         .any(|marker| message.contains(marker))
     {
         StatusTone::Danger
-    } else if ["loading", "importing", "exporting", "checking"]
+    } else if ["loading", "importing", "exporting", "checking", "preparing"]
         .iter()
         .any(|marker| message.contains(marker))
     {
@@ -148,6 +148,7 @@ fn status_action_item(
     action_descriptor: &ActionDescriptor,
     context: &ActionContext,
     target: gpui::FocusHandle,
+    theme: &UiTheme,
 ) -> Button {
     let placement = action_descriptor
         .status
@@ -156,16 +157,19 @@ fn status_action_item(
     let action = action_descriptor.action();
     Button::new(placement.element_id)
         .ghost()
-        .xsmall()
         .selected(selected)
         .toggled(selected)
         .disabled(!action_descriptor.is_enabled(context))
         .accessibility_label(placement.label)
         .tooltip(action_descriptor.display_tooltip())
         .when_some(placement.icon, |button, icon| {
-            button.icon(gpui::component::Icon::default().path(icon.path()))
+            button
+                .icon(icon)
+                .with_size(theme.metrics.control_height_small)
         })
-        .when(!placement.icon_only, |button| button.label(placement.label))
+        .when(!placement.icon_only, |button| {
+            button.xsmall().label(placement.label)
+        })
         .on_click(move |_, window, cx| target.dispatch_action(action.as_ref(), window, cx))
 }
 
@@ -949,6 +953,7 @@ impl Render for AppView {
                                     descriptor,
                                     &action_context,
                                     self.workspace_actions.clone(),
+                                    &theme,
                                 );
                                 bar = match side {
                                     StatusSide::Left => bar.left(item),
@@ -970,30 +975,27 @@ impl Render for AppView {
                             .overflow_hidden()
                             .gap(px(2.0));
                         center.style().flex_grow = Some(1.0);
+                        let counts = format!("{node_count} items · {edge_count} relationships");
+                        let mut world_hint = format!("World Canvas: {counts}");
+                        if self.keyword_status == Some(KeywordStatus::Current) {
+                            world_hint.push_str("\nKeyword search includes saved changes.");
+                        }
                         center = center.child(
-                            StatusItem::new(
-                                "status-counts",
-                                format!("{node_count} items · {edge_count} relationships"),
-                            )
-                            .tone(StatusTone::Muted)
-                            .tooltip(format!(
-                                "World Canvas: {node_count} items · {edge_count} relationships"
-                            )),
+                            StatusItem::new("status-counts", counts)
+                                .tone(StatusTone::Muted)
+                                .tooltip(world_hint),
                         );
-                        if let Some(msg) = self.keyword_status {
+                        if let Some(msg) = self.keyword_status.and_then(KeywordStatus::notice) {
                             center = center.child(
                                 StatusItem::new("status-keywords", msg)
-                                    .tone(if msg.contains("pending") {
-                                        StatusTone::Warning
-                                    } else {
-                                        StatusTone::Normal
-                                    })
+                                    .tone(StatusTone::Warning)
                                     .tooltip(msg),
                             );
                         }
                         if let Some(msg) = data_status {
+                            let summary = msg.lines().next().unwrap_or_default().to_owned();
                             center = center.child(
-                                StatusItem::new("status-data", msg.clone())
+                                StatusItem::new("status-data", summary)
                                     .tone(operation_status_tone(&msg))
                                     .tooltip(msg),
                             );
@@ -1006,7 +1008,7 @@ impl Render for AppView {
                                         .tooltip("Searching the current world")
                                 }
                                 SearchPanelStatus::Degraded(message) => {
-                                    StatusItem::new("status-search-activity", message.clone())
+                                    StatusItem::new("status-search-activity", "Search limited")
                                         .tone(StatusTone::Warning)
                                         .tooltip(message)
                                 }

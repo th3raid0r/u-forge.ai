@@ -1,10 +1,12 @@
 # Desktop UI checks
 
 From the checkout root with [build prerequisites](../BUILD.md#prerequisites),
-fonts and a working WGPU adapter:
+fonts and a working WGPU adapter, prefer [Wayland](#check-wayland-window-decorations)
+on Linux. Add a headless scenario for repeatable interaction and size checks.
 
 ```sh
-env -u DISPLAY -u WAYLAND_DISPLAY CARGO_BUILD_JOBS=4 make test-ui-driver
+make test-ui-wayland  # Visible native window; may take focus
+make test-ui-driver   # Headless setup, Search and Settings
 ```
 
 GPUI Kit drives the real `AppView`. The [debug host](../crates/u-forge/src/ui_driver/main.rs)

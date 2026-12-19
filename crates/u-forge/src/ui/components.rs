@@ -118,20 +118,29 @@ impl RenderOnce for StatusItem {
             .flex()
             .items_center()
             .gap(px(theme.metrics.space_2))
-            .h(theme.metrics.control_height_small)
+            .min_h(theme.metrics.control_height_small)
             .max_w(px(360.0))
             .px(px(theme.metrics.space_2))
             .rounded(px(theme.metrics.radius_small))
             .truncate()
-            .text_size(theme.typography.chrome)
-            .text_color(color)
-            .child(Label::new(self.label).min_w_0().truncate());
+            .text_size(theme.typography.chrome);
         if let Some(tooltip) = self.tooltip {
-            item = item.tooltip({
-                let text = tooltip;
-                move |window, cx| Tooltip::new(text.clone()).build(window, cx)
+            if tooltip != self.label {
+                item = item
+                    .role(gpui::Role::Status)
+                    .aria_description(tooltip.clone());
+            }
+            item = item.tooltip(move |window, cx| {
+                Tooltip::new(tooltip.clone())
+                    .max_w(px(420.0))
+                    .build(window, cx)
             });
         }
-        item
+        item.child(
+            Label::new(self.label)
+                .min_w_0()
+                .truncate()
+                .text_color(color),
+        )
     }
 }

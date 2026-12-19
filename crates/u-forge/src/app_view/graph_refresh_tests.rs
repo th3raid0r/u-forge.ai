@@ -946,7 +946,7 @@ fn mixed_save_all_keeps_unnamed_draft_and_retries_only_unsaved_tabs(cx: &mut Tes
         assert!(graph.get_object(valid_id).unwrap().is_none());
         view.do_save_all(cx);
         let message = view.state.data_status.as_deref().unwrap();
-        assert!(message.contains("1 saved · 1 unsaved"), "{message}");
+        assert_eq!(message.lines().next(), Some("1 saved · 1 unsaved"));
         assert!(
             message.contains("Enter a name")
                 && message.contains("Relationship 1: fill in type, target")
@@ -983,10 +983,7 @@ fn mixed_save_all_keeps_unnamed_draft_and_retries_only_unsaved_tabs(cx: &mut Tes
         assert!(view.state.data_status.is_none());
         let tower = graph.get_object(valid_id).unwrap().unwrap();
         view.do_save_all(cx);
-        assert_eq!(
-            view.state.data_status.as_deref(),
-            Some("1 saved · 0 unsaved")
-        );
+        assert_eq!(view.state.data_status.as_deref(), Some("1 saved"));
         assert!(!view.node_editor.read(cx).has_dirty_tabs());
         assert_eq!(graph.get_object(blocked_id).unwrap().unwrap().name, "Guard");
         assert_eq!(graph.get_object(valid_id).unwrap().unwrap(), tower);
@@ -1224,7 +1221,7 @@ fn editor_save_refreshes_metadata_once_through_the_subscriber(cx: &mut TestAppCo
             let hits = fixture.graph.search_chunks_fts("Renamed", 5).unwrap();
             assert_eq!(hits.len(), 1);
             assert_eq!(hits[0].1, node.id);
-            assert_eq!(view.keyword_status, Some("Saved · keyword search current"));
+            assert_eq!(view.keyword_status, Some(KeywordStatus::Current));
         });
         flush_debounce(cx);
     });
@@ -1424,10 +1421,7 @@ fn details_fanout_is_committed_but_pending_before_background_projection(cx: &mut
             fixture.graph.get_object(hub).unwrap().unwrap().name,
             "Summergate"
         );
-        assert_eq!(
-            view.keyword_status,
-            Some("Saved · keyword indexing pending")
-        );
+        assert_eq!(view.keyword_status, Some(KeywordStatus::Indexing));
     });
     cx.run_until_parked();
 
@@ -1457,12 +1451,7 @@ fn details_fanout_is_committed_but_pending_before_background_projection(cx: &mut
         assert_eq!(expected.remove(&id), Some((owner, content)), "chunk {id}");
     }
     assert!(expected.is_empty(), "missing chunks: {expected:?}");
-    cx.read(|cx| {
-        assert_eq!(
-            view.read(cx).keyword_status,
-            Some("Saved · keyword search current")
-        )
-    });
+    cx.read(|cx| assert_eq!(view.read(cx).keyword_status, Some(KeywordStatus::Current)));
 }
 
 #[gpui::test]
@@ -1504,9 +1493,13 @@ fn clean_save_retries_failed_keyword_publication_without_replaying_edit(cx: &mut
     )
     .unwrap();
     view.update(cx, |view, cx| {
-        assert!(view.keyword_status.unwrap().contains("retry on Save"));
+        let pending = view.keyword_status.unwrap();
+        assert_eq!(pending, KeywordStatus::Retry);
+        assert!(pending.notice().unwrap().contains("retry on Save"));
         view.do_save_editor(false, cx);
-        assert_eq!(view.keyword_status, Some("Saved · keyword search current"));
+        let current = view.keyword_status.unwrap();
+        assert_eq!(current, KeywordStatus::Current);
+        assert_eq!(current.notice(), None);
     });
     assert_eq!(fixture.graph.get_object(node.id).unwrap().unwrap(), saved);
     assert_eq!(

@@ -30,5 +30,5 @@ and get explicit approval before publishing upstream.
 
 ## Project skills
 
-- `/skill:gpui-driver` — [Check the desktop headlessly or capture Wayland chrome](.agents/skills/gpui-driver/SKILL.md)
+- `/skill:gpui-driver` — [Check the desktop on Wayland and run headless scenarios](.agents/skills/gpui-driver/SKILL.md)
 - `/skill:world-authoring` — [Set up the MCP server and author a test world](.agents/skills/world-authoring/SKILL.md)
