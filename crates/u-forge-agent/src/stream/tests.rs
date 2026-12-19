@@ -99,13 +99,11 @@ fn context() -> ChatRunContext {
 
 fn run(stream: StreamingResult<()>) -> ChatRunHandle {
     context().start(move |sink| async move {
-        let budget = BudgetController::new(
-            Default::default(),
+        let budget = ContextHook::new(
+            &Default::default(),
             Default::default(),
             "system".into(),
-            String::new(),
-            String::new(),
-            String::new(),
+            "",
             crate::estimate_tokens(""),
         );
         drive_turns(stream, &sink, &budget).await

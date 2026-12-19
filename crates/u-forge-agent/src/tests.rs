@@ -219,7 +219,7 @@ async fn tool_catalog_matches_validation_budget_and_rig_registration() {
     let params = AgentParams::default();
     let graph_agent =
         GraphAgent::new("http://127.0.0.1:13305/api/v1", graph, queue, None, "test").unwrap();
-    let (budget, _) = graph_agent.prepare_budget("test", &[], &params);
+    let budget = graph_agent.prepare_budget("test", &params);
     let run = u_forge_core::lemonade::ChatRunContext {
         profile: None,
         cancellation: CancellationToken::new(),

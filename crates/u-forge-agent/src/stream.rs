@@ -16,7 +16,7 @@ use u_forge_core::lemonade::{
 use u_forge_core::{MutationRun, ReasoningPolicy};
 
 use crate::agent::{AgentParams, GraphAgent, HistoryMessage};
-use crate::budget::{BudgetController, BudgetTermination};
+use crate::budget::{BudgetTermination, ContextHook};
 
 /// Mutations commit through the normal tools. Their optional embedding work
 /// cannot recursively queue behind its own chat, so coalesce changed IDs and
@@ -147,8 +147,7 @@ impl GraphAgent {
     ) -> ChatRunHandle {
         let parent = request.context.cancellation.clone();
         // Capture before waiting for admission. Prompt and tools share one immutable view.
-        let (mut budget, history) =
-            self.prepare_budget(&request.prompt, &request.history, &request.params);
+        let mut budget = self.prepare_budget(&request.prompt, &request.params);
         if let Some(id) = run.selection() {
             budget.bind_selection(id);
         }
@@ -172,7 +171,7 @@ impl GraphAgent {
                     chat,
                 )
                 .map_err(|e| ChatRunError::Agent(format!("{e:#}")))?;
-            let rig_history = rig_history(&history);
+            let rig_history = rig_history(&request.history);
             let stream = agent
                 .stream_prompt(&request.prompt)
                 .history(rig_history)
@@ -236,7 +235,7 @@ fn agent_error(
 pub(crate) async fn drive_turns<R>(
     mut stream: StreamingResult<R>,
     sink: &ChatEventSink,
-    budget: &BudgetController,
+    budget: &ContextHook,
 ) -> ChatRunOutcome {
     loop {
         // A ready stream may yield multiple items in one executor poll. Do not

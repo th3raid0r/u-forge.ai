@@ -1,6 +1,6 @@
 //! Per-request token accounting, bounded schema selection, and Rig hook guards.
 
-use std::collections::VecDeque;
+mod working_set;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, LazyLock, Mutex};
@@ -21,7 +21,7 @@ const TOKENS_PER_MESSAGE: usize = 4;
 const REPLY_PRIMING_TOKENS: usize = 3;
 const REQUEST_ENVELOPE_TOKENS: usize = 32;
 const SCHEMA_HEADER: &str = "## Knowledge Graph Schema\n\n### Available Types\n";
-const HISTORY_OMISSION_NOTICE: &str = "[Conversation context: earlier messages were omitted because this request reached the active model's context window. Treat the visible messages as the most recent portion of a longer conversation.]";
+const HISTORY_OMISSION_NOTICE: &str = "[Conversation context: earlier messages were omitted to make room in the active context. This is part of a longer conversation. Ask before assuming missing details.]";
 
 static O200K_BPE: LazyLock<Result<CoreBPE, String>> = LazyLock::new(|| {
     tiktoken_rs::o200k_harmony().map_err(|error| format!("o200k tokenizer unavailable: {error}"))
@@ -53,13 +53,17 @@ thread_local! {
 pub fn estimate_tokens(text: &str) -> TokenEstimate {
     #[cfg(test)]
     ESTIMATED_BYTES.set(ESTIMATED_BYTES.get() + text.len());
-    match &*O200K_BPE {
-        Ok(tokenizer) => TokenEstimate {
+    estimate_with(text, O200K_BPE.as_ref().ok())
+}
+
+fn estimate_with(text: &str, tokenizer: Option<&CoreBPE>) -> TokenEstimate {
+    match tokenizer {
+        Some(tokenizer) => TokenEstimate {
             tokens: tokenizer.encode_with_special_tokens(text).len(),
             used_fallback: false,
         },
-        Err(error) => {
-            tracing::warn!(%error, "agent token estimation fallback active");
+        None => {
+            tracing::warn!("agent token estimation fallback active");
             TokenEstimate {
                 // A byte cannot encode more than one ordinary tokenizer token;
                 // this is intentionally conservative for multibyte text.
@@ -480,14 +484,13 @@ pub(crate) enum BudgetTermination {
 }
 
 #[derive(Clone)]
-pub(crate) struct BudgetController {
+pub(crate) struct ContextHook {
     inner: Arc<Mutex<BudgetState>>,
     pub(crate) ontology: Arc<EffectiveOntology>,
-    base_prompt: String,
-    tool_guidance: String,
+    preamble: String,
     current_request: String,
-    retained_history: String,
-    tool_definition_tokens: usize,
+    definitions: TokenEstimate,
+    response_reserve: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -502,56 +505,51 @@ struct BudgetState {
     diagnostics: AgentBudgetDiagnostics,
     termination: Option<BudgetTermination>,
     tracked_call: Option<TrackedCall>,
-    recent_tool_results: VecDeque<String>,
+    results: working_set::NativeResults,
 }
 
 fn admit_completion(
     state: &mut BudgetState,
     request_tokens: usize,
     turn: usize,
+    reserve: usize,
 ) -> Result<(), String> {
-    if request_tokens > state.limits.context_tokens {
+    if request_tokens > state.limits.context_tokens.saturating_sub(reserve) {
         return Err(format!(
-            "Agent stopped before model call {turn}: the estimated {request_tokens}-token input \
-             exceeds the active model's {}-token context window even after older history was \
-             removed.",
+            "Agent stopped before model call {turn}: the estimated {request_tokens}-token input plus {reserve} response tokens exceeds the active model's {}-token context window. Shorten the request or select a larger context.",
             state.limits.context_tokens
         ));
     }
     state.diagnostics.model_calls += 1;
-    state.diagnostics.request_tokens += request_tokens;
+    state.diagnostics.request_tokens = state
+        .diagnostics
+        .request_tokens
+        .saturating_add(request_tokens);
     Ok(())
 }
 
-impl BudgetController {
-    #[allow(clippy::too_many_arguments)]
+impl ContextHook {
     pub(crate) fn new(
-        limits: EffectiveAgentBudget,
+        params: &crate::AgentParams,
         ontology: Arc<EffectiveOntology>,
-        base_prompt: String,
-        tool_guidance: String,
-        current_request: String,
-        retained_history: String,
-        tool_definition_tokens: TokenEstimate,
+        preamble: String,
+        current_request: &str,
+        definitions: TokenEstimate,
     ) -> Self {
-        let diagnostics = AgentBudgetDiagnostics {
-            estimation_fallback: tool_definition_tokens.used_fallback,
-            ..AgentBudgetDiagnostics::default()
-        };
         Self {
             inner: Arc::new(Mutex::new(BudgetState {
-                limits,
-                diagnostics,
+                limits: params.budget.clone(),
+                diagnostics: AgentBudgetDiagnostics::default(),
                 termination: None,
                 tracked_call: None,
-                recent_tool_results: VecDeque::new(),
+                results: Default::default(),
             })),
             ontology,
-            base_prompt,
-            tool_guidance,
-            current_request,
-            retained_history,
-            tool_definition_tokens: tool_definition_tokens.tokens,
+            preamble,
+            current_request: current_request.into(),
+            definitions,
+            response_reserve: usize::try_from(params.max_tokens.unwrap_or_default())
+                .unwrap_or(usize::MAX),
         }
     }
 
@@ -562,11 +560,11 @@ impl BudgetController {
     pub(crate) fn bind_selection(&mut self, id: u_forge_core::ObjectId) {
         // Only the UUID is fixed overhead. Fetch evidence through the usual
         // bounded tools; never splice the selected record into the prompt.
-        self.tool_guidance.push_str(&format!("\nSelection at send: {id}. For this object use this UUID as node_id or endpoint. Preserve explicit targets."));
+        self.preamble.push_str(&format!("\nSelection at send: {id}. For this object use this UUID as node_id or endpoint. Preserve explicit targets."));
     }
 
-    pub(crate) fn base_preamble(&self) -> String {
-        compose_preamble(&self.base_prompt, &self.tool_guidance, "")
+    pub(crate) fn base_preamble(&self) -> &str {
+        &self.preamble
     }
 
     pub(crate) fn diagnostics(&self) -> AgentBudgetDiagnostics {
@@ -611,142 +609,6 @@ fn request_tokens(
     TokenEstimate {
         tokens,
         used_fallback: fallback,
-    }
-}
-
-fn is_leading_orphan(message: &Message) -> bool {
-    match message {
-        Message::Assistant { .. } => true,
-        Message::User { content } => content
-            .iter()
-            .all(|item| matches!(item, UserContent::ToolResult(_))),
-        Message::System { .. } => false,
-    }
-}
-
-/// Locate the assistant tool-call message required to interpret a tool-result
-/// prompt. Rig moves the newly committed tool result into `prompt` and leaves
-/// its matching call in `history` for the following model turn.
-fn required_tool_call_history_start(prompt: &Message, history: &[Message]) -> Option<usize> {
-    let Message::User { content } = prompt else {
-        return None;
-    };
-    let result_ids = content
-        .iter()
-        .filter_map(|item| match item {
-            UserContent::ToolResult(result) => Some(result.id.as_str()),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    if result_ids.is_empty() {
-        return None;
-    }
-
-    history.iter().rposition(|message| {
-        let Message::Assistant { content, .. } = message else {
-            return false;
-        };
-        result_ids.iter().all(|result_id| {
-            content.iter().any(
-                |item| matches!(item, AssistantContent::ToolCall(call) if call.id == *result_id),
-            )
-        })
-    })
-}
-
-/// Costs shared by both fits of one completion. A suffix table makes trimming
-/// independent of message size and keeps fallback tracking on the retained suffix.
-struct CompletionInput<'a> {
-    history: &'a [Message],
-    suffix_costs: Vec<TokenEstimate>,
-    fixed_cost: TokenEstimate,
-    required_start: Option<usize>,
-}
-
-struct FittedRequest {
-    preamble: String,
-    history_start: usize,
-    estimate: TokenEstimate,
-}
-
-impl<'a> CompletionInput<'a> {
-    fn new(prompt: &Message, history: &'a [Message], tool_definition_tokens: usize) -> Self {
-        let message_cost = |message| {
-            let mut estimate = estimate_tokens(&serialize_message(message));
-            estimate.tokens = estimate.tokens.saturating_add(TOKENS_PER_MESSAGE);
-            estimate
-        };
-        let mut suffix_costs = vec![
-            TokenEstimate {
-                tokens: 0,
-                used_fallback: false
-            };
-            history.len() + 1
-        ];
-        for (index, message) in history.iter().enumerate().rev() {
-            suffix_costs[index] = suffix_costs[index + 1].plus(message_cost(message));
-        }
-        let fixed_cost = message_cost(prompt).plus(TokenEstimate {
-            tokens: tool_definition_tokens
-                .saturating_add(REPLY_PRIMING_TOKENS + REQUEST_ENVELOPE_TOKENS),
-            used_fallback: false,
-        });
-        Self {
-            history,
-            suffix_costs,
-            fixed_cost,
-            required_start: required_tool_call_history_start(prompt, history),
-        }
-    }
-
-    fn skip_orphans(&self, mut start: usize) -> usize {
-        while start < self.history.len()
-            && Some(start) != self.required_start
-            && is_leading_orphan(&self.history[start])
-        {
-            start += 1;
-        }
-        start
-    }
-
-    // At the shortest valid suffix, return the real estimate even if it is
-    // over budget so the caller reports overflow instead of dropping a call.
-    fn fits_or_cannot_trim(&self, start: usize, estimate: TokenEstimate, limit: usize) -> bool {
-        estimate.tokens <= limit
-            || start == self.history.len()
-            || Some(start) == self.required_start
-    }
-
-    fn fit(&self, mut preamble: String, min_start: usize, limit: usize) -> FittedRequest {
-        let mut start = self.skip_orphans(min_start);
-        let fixed_cost = |preamble: &str| self.fixed_cost.plus(estimate_tokens(preamble));
-        if start == 0 {
-            let estimate = fixed_cost(&preamble).plus(self.suffix_costs[0]);
-            if self.fits_or_cannot_trim(0, estimate, limit) {
-                return FittedRequest {
-                    preamble,
-                    history_start: 0,
-                    estimate,
-                };
-            }
-            start = self.skip_orphans(1);
-        }
-
-        // Estimate the joined preamble once and reuse it for all shortened suffixes.
-        preamble.push_str("\n\n");
-        preamble.push_str(HISTORY_OMISSION_NOTICE);
-        let fixed = fixed_cost(&preamble);
-        loop {
-            let estimate = fixed.plus(self.suffix_costs[start]);
-            if self.fits_or_cannot_trim(start, estimate, limit) {
-                return FittedRequest {
-                    preamble,
-                    history_start: start,
-                    estimate,
-                };
-            }
-            start = self.skip_orphans(start + 1);
-        }
     }
 }
 
@@ -830,7 +692,7 @@ fn record_fingerprint_result(
         && tracked.unchanged_repeats >= repeated_call_limit
 }
 
-impl BudgetController {
+impl ContextHook {
     fn completion_call(&self, event: CompletionCallEvent<'_>) -> CompletionCallAction {
         let context_tokens = {
             let state = self.lock();
@@ -843,53 +705,27 @@ impl BudgetController {
             }
             state.limits.context_tokens
         };
-        let input = CompletionInput::new(event.prompt, event.history, self.tool_definition_tokens);
-        let base = input.fit(self.base_preamble(), 0, context_tokens);
-        let base_fallback = base.estimate.used_fallback;
-        let available_schema = context_tokens.saturating_sub(base.estimate.tokens);
-        let fitted = if !self.ontology.is_empty() && available_schema > 0 {
-            let recent = self
-                .lock()
-                .recent_tool_results
-                .iter()
-                .map(String::as_str)
-                .collect::<Vec<_>>()
-                .join("\n");
-            let summary = bounded_schema_summary(
-                &self.ontology,
-                SchemaPriorityContext {
-                    current_request: &self.current_request,
-                    retained_history: &self.retained_history,
-                    recent_tool_results: &recent,
-                },
-                available_schema,
-            );
-            if summary.text.is_empty() {
-                base
-            } else {
-                let preamble =
-                    compose_preamble(&self.base_prompt, &self.tool_guidance, &summary.text);
-                input.fit(preamble, base.history_start, context_tokens)
-            }
-        } else {
-            base
-        };
-
+        let fitted = self.fit(event.prompt, event.history, context_tokens);
         let mut state = self.lock();
-        state.diagnostics.estimation_fallback |= base_fallback || fitted.estimate.used_fallback;
-        if let Err(reason) = admit_completion(&mut state, fitted.estimate.tokens, event.turn) {
+        state.diagnostics.estimation_fallback |= fitted.estimate.used_fallback;
+        if let Err(reason) = admit_completion(
+            &mut state,
+            fitted.estimate.tokens,
+            event.turn,
+            self.response_reserve,
+        ) {
             Self::set_termination(&mut state, BudgetTermination::Budget(reason.clone()));
             return CompletionCallAction::stop(reason);
         }
         let mut patch = RequestPatch::new().preamble(fitted.preamble);
-        if fitted.history_start != 0 {
-            patch = patch.history(event.history[fitted.history_start..].iter().cloned());
+        if let Some(history) = fitted.history {
+            patch = patch.history(history);
         }
         CompletionCallAction::patch(patch)
     }
 }
 
-impl AgentHook for BudgetController {
+impl AgentHook for ContextHook {
     async fn on_completion_call(
         &self,
         _context: &HookContext,
@@ -932,7 +768,7 @@ impl AgentHook for BudgetController {
         _context: &HookContext,
         event: ToolResultEvent<'_>,
     ) -> ToolResultAction {
-        let raw_text = event.presentation.render();
+        let raw_text = event.raw_result.output().render();
         let raw_hash = stable_hash(&raw_text);
         let call_fingerprint = fingerprint(event.tool_name, event.args);
         let mutation_progress =
@@ -965,7 +801,9 @@ impl AgentHook for BudgetController {
             .tool_output_tokens
             .saturating_add(estimate.tokens);
         state.diagnostics.estimation_fallback |= estimate.used_fallback;
-        state.recent_tool_results.push_back(raw_text);
+        state
+            .results
+            .observe(event.tool_name, event.raw_result.is_success(), raw_text);
         ToolResultAction::keep()
     }
 
@@ -1029,17 +867,18 @@ mod tests {
         schema.try_into().unwrap()
     }
 
-    fn controller(schema: Option<EffectiveOntology>, context_tokens: usize) -> BudgetController {
-        BudgetController::new(
-            EffectiveAgentBudget {
-                context_tokens,
-                ..EffectiveAgentBudget::default()
+    fn controller(schema: Option<EffectiveOntology>, context_tokens: usize) -> ContextHook {
+        ContextHook::new(
+            &crate::AgentParams {
+                budget: EffectiveAgentBudget {
+                    context_tokens,
+                    ..Default::default()
+                },
+                ..Default::default()
             },
             Arc::new(schema.unwrap_or_default()),
-            "system".into(),
-            "guidance".into(),
-            "now".into(),
-            String::new(),
+            compose_preamble("system", "guidance", ""),
+            "now",
             TokenEstimate {
                 tokens: 10,
                 used_fallback: false,
@@ -1105,12 +944,8 @@ mod tests {
             .unwrap();
         assert!(output.contains("Schema binding: \"zeta\""), "{output}");
 
-        let run = || {
-            agent
-                .prepare_budget("Service", &[], &AgentParams::default())
-                .0
-        };
-        let render = |budget: &BudgetController| {
+        let run = || agent.prepare_budget("Service", &AgentParams::default());
+        let render = |budget: &ContextHook| {
             let prompt = Message::user("Service");
             let CompletionCallAction::Patch(patch) =
                 budget.completion_call(request_event(&prompt, &[]))
@@ -1150,7 +985,7 @@ mod tests {
     #[test]
     fn fitting_large_schemas_bounds_repeated_tokenization() {
         let mut schema = SchemaDefinition::new("test".into(), "1".into(), String::new());
-        for index in 0..64 {
+        for index in 0..256 {
             let name = format!("record_{index:03}");
             schema.add_object_type(
                 name.clone(),
@@ -1165,7 +1000,7 @@ mod tests {
             SchemaPriorityContext::default(),
             full.estimated_tokens - 1,
         );
-        // Retokenizing every shrinking prefix would cost about 32 full passes.
+        // Retokenizing every shrinking prefix would cost about 128 full passes.
         assert!(ESTIMATED_BYTES.take() <= full.text.len() * 12);
         assert!(partial.included_object_types > 0 && partial.omitted_object_types > 0);
         assert_eq!(partial.estimated_tokens, count_tokens(&partial.text));
@@ -1175,14 +1010,14 @@ mod tests {
     #[test]
     fn a_tight_context_can_omit_all_history_but_keeps_the_notice() {
         let history = [
-            Message::user("old request"),
+            Message::user("old request ".repeat(100)),
             Message::assistant("old answer"),
         ];
         let prompt = Message::user("now");
         let preamble = compose_preamble("system", "guidance", "");
         let preamble_with_notice = format!("{preamble}\n\n{HISTORY_OMISSION_NOTICE}");
         let context = request_tokens(&preamble_with_notice, &prompt, &[], 10).tokens;
-        let budget = controller(Some(schema()), context);
+        let budget = controller(None, context);
         let action = budget.completion_call(request_event(&prompt, &history));
         let CompletionCallAction::Patch(patch) = action else {
             panic!("expected a fitted request")
@@ -1421,10 +1256,10 @@ mod tests {
             diagnostics: AgentBudgetDiagnostics::default(),
             termination: None,
             tracked_call: None,
-            recent_tool_results: VecDeque::new(),
+            results: Default::default(),
         };
-        assert!(admit_completion(&mut state, 80, 1).is_ok());
-        assert!(admit_completion(&mut state, 100, 2).is_ok());
+        assert!(admit_completion(&mut state, 80, 1, 100).is_ok());
+        assert!(admit_completion(&mut state, 100, 2, 100).is_ok());
         assert_eq!(state.diagnostics.model_calls, 2);
         assert_eq!(state.diagnostics.request_tokens, 180);
     }
@@ -1438,14 +1273,13 @@ mod tests {
             Message::assistant("recent assistant"),
         ];
         let prompt = Message::user("now");
-        let input = CompletionInput::new(&prompt, &history, 10);
-        let full_cost = request_tokens("system", &prompt, &history, 10);
-        let exact = input.fit("system".into(), 0, full_cost.tokens);
-        assert_eq!(exact.history_start, 0);
+        let budget = controller(None, 4096);
+        let full_cost = request_tokens(budget.base_preamble(), &prompt, &history, 10);
+        let exact = budget.fit(&prompt, &history, 4096);
+        assert!(exact.history.is_none());
         assert_eq!(exact.estimate, full_cost);
-
-        let below = input.fit("system".into(), 0, full_cost.tokens - 1);
-        assert_eq!(below.history_start, 2);
+        let below = budget.fit(&prompt, &history, full_cost.tokens - 1);
+        assert_eq!(below.history.as_deref(), Some(&history[2..]));
         assert_eq!(below.preamble.matches(HISTORY_OMISSION_NOTICE).count(), 1);
         assert_eq!(
             below.estimate,
@@ -1475,13 +1309,7 @@ mod tests {
         ];
         let preamble = compose_preamble("system", "guidance", "");
         let required_preamble = format!("{preamble}\n\n{HISTORY_OMISSION_NOTICE}");
-        let context = request_tokens(
-            &required_preamble,
-            &prompt,
-            std::slice::from_ref(&matching_call),
-            10,
-        )
-        .tokens;
+        let context = request_tokens(&required_preamble, &prompt, &history[2..], 10).tokens;
         let budget = controller(None, context);
         let CompletionCallAction::Patch(patch) =
             budget.completion_call(request_event(&prompt, &history))
@@ -1489,7 +1317,7 @@ mod tests {
             panic!("expected a fitted tool transaction");
         };
         assert_eq!(patch.preamble.as_deref(), Some(required_preamble.as_str()));
-        assert_eq!(patch.history, Some(vec![matching_call]));
+        assert_eq!(patch.history.as_deref(), Some(&history[2..]));
         assert_eq!(budget.diagnostics().request_tokens, context);
 
         let budget = controller(None, context - 1);
@@ -1504,6 +1332,205 @@ mod tests {
             Some(BudgetTermination::Budget(reason))
         );
         assert_eq!(budget.diagnostics().model_calls, 0);
+    }
+
+    #[test]
+    fn pressure_includes_the_reserve_and_starts_at_exactly_ninety_percent() {
+        let prompt = Message::user("now");
+        let history = [
+            Message::user("archive ".repeat(120)),
+            Message::assistant("old answer"),
+            Message::user("recent"),
+            Message::assistant("keep me"),
+        ];
+        let full = controller(Some(schema()), 1000).fit(&prompt, &history, usize::MAX);
+        assert!(full.preamble.contains("魔法"));
+        assert!(full.estimate.tokens < 899);
+        for occupancy in [899, 900, 901] {
+            let mut budget = controller(Some(schema()), 1000);
+            budget.response_reserve = occupancy - full.estimate.tokens;
+            for _ in 0..3 {
+                let CompletionCallAction::Patch(patch) =
+                    budget.completion_call(request_event(&prompt, &history))
+                else {
+                    panic!("valid even on repeated model calls");
+                };
+                let preamble = patch.preamble.unwrap();
+                if occupancy < 900 {
+                    assert!(patch.history.is_none());
+                    assert_eq!(preamble, full.preamble);
+                } else {
+                    assert_eq!(patch.history.as_deref(), Some(&history[2..]));
+                    assert!(preamble.contains(HISTORY_OMISSION_NOTICE));
+                    let cost = request_tokens(&preamble, &prompt, &history[2..], 10);
+                    assert!(cost.tokens + budget.response_reserve < 900);
+                }
+            }
+            assert_eq!(budget.diagnostics().model_calls, 3);
+        }
+    }
+
+    #[test]
+    fn byte_fallback_propagates_without_disclosing_content() {
+        let text = "秘密🪐";
+        let mut budget = controller(None, 4096);
+        budget.definitions = estimate_with(text, None);
+        assert_eq!(
+            budget.definitions,
+            TokenEstimate {
+                tokens: text.len(),
+                used_fallback: true
+            }
+        );
+        let prompt = Message::user(text);
+        assert!(matches!(
+            budget.completion_call(request_event(&prompt, &[])),
+            CompletionCallAction::Patch(_)
+        ));
+        assert!(budget.diagnostics().estimation_fallback);
+        assert!(!format!("{:?}", budget.diagnostics()).contains(text));
+    }
+
+    #[test]
+    fn oversized_schema_alone_reports_omissions_even_without_space_for_one_record() {
+        let prompt = Message::user("now");
+        let mut budget = controller(Some(schema()), 4096);
+        let minimum = compose_preamble("system", "guidance", &omission_notice(3, 1));
+        let floor = request_tokens(&minimum, &prompt, &[], 10).tokens;
+        budget.response_reserve = 4096 - floor;
+        let CompletionCallAction::Patch(patch) =
+            budget.completion_call(request_event(&prompt, &[]))
+        else {
+            panic!("notice fits exactly")
+        };
+        assert_eq!(patch.preamble.as_deref(), Some(minimum.as_str()));
+        budget.response_reserve += 1;
+        assert!(matches!(
+            budget.completion_call(request_event(&prompt, &[])),
+            CompletionCallAction::Stop(_)
+        ));
+        assert!(matches!(
+            budget.termination(),
+            Some(BudgetTermination::Budget(_))
+        ));
+    }
+
+    #[test]
+    fn fitting_256_messages_tokenizes_history_once() {
+        let history = (0..128)
+            .flat_map(|i| {
+                [
+                    Message::user(format!("request {i} {}", "detail ".repeat(30))),
+                    Message::assistant(format!("answer {i}")),
+                ]
+            })
+            .collect::<Vec<_>>();
+        let bytes = history
+            .iter()
+            .map(|m| serialize_message(m).len())
+            .sum::<usize>();
+        let budget = controller(None, 512);
+        let prompt = Message::user("now");
+        ESTIMATED_BYTES.set(0);
+        let fit = budget.fit(&prompt, &history, 512);
+        assert!(ESTIMATED_BYTES.take() < bytes + 1024);
+        let kept = fit.history.unwrap();
+        assert!(!kept.is_empty() && kept.len() < history.len());
+        assert_eq!(kept, history[history.len() - kept.len()..]);
+        assert_eq!(
+            fit.estimate,
+            request_tokens(&fit.preamble, &prompt, &kept, 10)
+        );
+        assert!(fit.estimate.tokens < 461);
+    }
+
+    fn calls(specs: &[(&str, &str)]) -> Message {
+        Message::Assistant {
+            id: None,
+            content: OneOrMany::many(specs.iter().map(|(id, name)| {
+                AssistantContent::ToolCall(MessageToolCall::new(
+                    (*id).into(),
+                    ToolFunction::new((*name).into(), json!({})),
+                ))
+            }))
+            .unwrap(),
+        }
+    }
+
+    #[test]
+    fn current_multi_call_and_prior_outcomes_survive_pressure_and_retry() {
+        let history = [
+            Message::user("irrelevant ".repeat(200)),
+            Message::assistant("done"),
+            Message::user("Decision: keep the tower"),
+            Message::assistant("Understood"),
+            Message::user("Save the tower and verify"),
+            calls(&[("write", "upsert_node"), ("failure", "search_fts")]),
+            Message::tool_result("write", "committed node 821"),
+            Message::tool_result("failure", "validation failed"),
+            calls(&[("one", "search_fts"), ("two", "search_semantic")]),
+            Message::tool_result("one", "first result"),
+        ];
+        let prompt = Message::tool_result("two", "current result");
+        let preamble = format!("system\n\nguidance\n\n{HISTORY_OMISSION_NOTICE}");
+        let floor = request_tokens(&preamble, &prompt, &history[2..], 10).tokens;
+        let budget = controller(None, floor);
+        for _ in 0..2 {
+            let CompletionCallAction::Patch(patch) =
+                budget.completion_call(request_event(&prompt, &history))
+            else {
+                panic!("protected set fits")
+            };
+            assert_eq!(patch.history.as_deref(), Some(&history[2..]));
+        }
+        let budget = controller(None, floor - 1);
+        assert!(matches!(
+            budget.completion_call(request_event(&prompt, &history)),
+            CompletionCallAction::Stop(_)
+        ));
+    }
+
+    #[test]
+    fn native_projection_keeps_ids_and_raw_repeat_evidence_and_never_rewrites_current_result() {
+        let raw = format!(
+            "FTS search results for \"x\" (1 nodes):\n\n[1] Tower (Place) [id: 821]\n  Schema binding: \"map\"\n  Chunk: 567\n  Matched content: {}",
+            "detail ".repeat(600)
+        );
+        let history = [
+            Message::user("find x"),
+            calls(&[("read", "search_fts")]),
+            Message::tool_result("read", &raw),
+            calls(&[("retry", "search_fts")]),
+        ];
+        let prompt = Message::tool_result("retry", "current result");
+        let budget = controller(None, 400);
+        budget
+            .lock()
+            .results
+            .observe("search_fts", false, raw.clone());
+        assert!(budget.fit(&prompt, &history, 400).estimate.tokens > 400);
+        budget
+            .lock()
+            .results
+            .observe("search_fts", true, raw.clone());
+        assert!(budget.fit(&prompt, &history, 4096).history.is_none());
+        let fit = budget.fit(&prompt, &history, 400);
+        let kept = fit.history.unwrap();
+        assert_eq!(kept.len(), history.len());
+        assert_eq!(kept[1], history[1]);
+        assert_eq!(kept[3], history[3]);
+        assert_eq!(
+            request_tokens(&fit.preamble, &prompt, &kept, 10),
+            fit.estimate
+        );
+        assert!(fit.estimate.tokens <= 400);
+        let visible = serialize_message(&kept[2]);
+        for field in ["read", "Tower", "821", "map", "567", "omitted"] {
+            assert!(visible.contains(field), "{visible}");
+        }
+        assert!(!visible.contains("detail detail"));
+        assert_eq!(history[2], Message::tool_result("read", &raw));
+        assert!(budget.fit(&history[2], &history[..2], 400).estimate.tokens > 400);
     }
 
     #[test]
