@@ -562,6 +562,40 @@ mod tests {
     use std::sync::Arc;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+    #[test]
+    fn cpu_gemma_explicit_microbatch_matches_the_generated_profile() {
+        let mut selected = SelectedModel {
+            model_id: "ggml-org/embeddinggemma-300M-GGUF".into(),
+            recipe: "llamacpp".into(),
+            checkpoint: "ggml-org/embeddinggemma-300M-GGUF:Q8_0".into(),
+            backend: Some("cpu".into()),
+            quality_tier: QualityTier::Standard,
+            load_opts: ModelLoadOptions {
+                ctx_size: Some(2048),
+                llamacpp_backend: Some("cpu".into()),
+                ..Default::default()
+            },
+            max_context_window: None,
+            tool_capable: false,
+            reasoning_capable: false,
+            diagnostics: vec![],
+        };
+        let generated = RetrievalProfile::selected(&selected, selected.load_opts.clone());
+        selected.load_opts.llamacpp_args = Some("--ubatch-size 2048".into());
+        let explicit = RetrievalProfile::selected(&selected, selected.load_opts.clone());
+        assert_eq!(explicit.key, generated.key);
+        assert_eq!(
+            explicit.space_for(&selected.model_id),
+            Some(&EmbeddingSpace::standard_gemma())
+        );
+        assert_eq!(explicit.space, generated.space);
+
+        for args in ["--ubatch-size 512", "--threads 1 --ubatch-size 2048"] {
+            selected.load_opts.llamacpp_args = Some(args.into());
+            assert!(selected.registered_space().is_none(), "{args}");
+        }
+    }
+
     async fn reply(
         listener: &tokio::net::TcpListener,
         path: &str,
