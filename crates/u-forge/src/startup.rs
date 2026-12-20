@@ -275,6 +275,9 @@ fn packaged_defaults_dir_for(executable: &Path) -> Result<PathBuf> {
     [
         profile_dir.join("defaults"),
         executable_dir.join("../share/u-forge/defaults"),
+        // Cargo can run unit tests from a separate build directory.
+        #[cfg(test)]
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../defaults"),
     ]
     .into_iter()
     .find(|path| path.join("config/u-forge.toml").is_file())

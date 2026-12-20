@@ -1059,11 +1059,21 @@ impl AppView {
                             );
                             cx.notify();
                         });
-                        view.chat_panel.update(cx, |panel, cx| {
-                            panel.set_connect_failed(&format!("{error}. Use Connect to retry."));
-                            cx.notify();
-                        });
-                        if !view.state.schema_loaded {
+                        let reason = format!("{error}. Use Connect to retry.");
+                        if view.managed_bootstrap()
+                            && onboarding::needs_starter_defaults(&view.state.app_config)
+                        {
+                            // A search or unsent turn may have requested this
+                            // discovery. Release them just like any failed demand.
+                            view.fail_demand(&reason, cx);
+                            view.lemonade_init_state = LemonadeInitState::Failed;
+                        } else {
+                            view.chat_panel.update(cx, |panel, cx| {
+                                panel.set_connect_failed(&reason);
+                                cx.notify();
+                            });
+                        }
+                        if !view.state.schema_loaded && !view.first_run {
                             view.open_world_setup(cx);
                         }
                         cx.notify();
@@ -1076,22 +1086,45 @@ impl AppView {
             // A Settings refresh or Setup recheck may have observed a newer
             // catalog while the downloads request was still pending. Use it
             // for both early chat and final activation, not just the UI.
-            let Ok(Some((catalog, app_config, pending))) = this.update(cx, |view, cx| {
-                if view.lemonade_init_generation != generation {
-                    return None;
-                }
-                view.state.lemonade_connection = Some(metadata.connection.clone());
-                Some((
-                    view.publish_catalog(metadata.catalog, cx),
-                    view.state.app_config.clone(),
-                    view.saved_config.is_some(),
-                ))
-            }) else {
+            let Ok(Some((catalog, app_config, pending, onboarding, queued_hq))) =
+                this.update(cx, |view, cx| {
+                    if view.lemonade_init_generation != generation {
+                        return None;
+                    }
+                    view.state.lemonade_connection = Some(metadata.connection.clone());
+                    Some((
+                        view.publish_catalog(metadata.catalog, cx),
+                        view.state.app_config.clone(),
+                        view.saved_config.is_some(),
+                        // World creation and first successful hardware discovery
+                        // can be separated by a reconnect or an app restart.
+                        view.first_run
+                            || onboarding::needs_starter_defaults(&view.state.app_config),
+                        view.bootstrap.hq_after_discovery,
+                    ))
+                })
+            else {
                 return;
             };
             metadata.catalog = catalog;
             let mut effective_config = (*app_config).clone();
             let profile_changed = effective_config.initialize_hardware_profile(&metadata.catalog);
+            if onboarding
+                && profile_changed
+                && !pending
+                && metadata.connection.ownership() == LemonadeOwnership::Embedded
+                && onboarding::needs_starter_defaults(&app_config)
+            {
+                // Hardware support for HQ is not a request for the extra pass.
+                effective_config.embedding.high_quality_embedding =
+                    app_config.embedding.high_quality_embedding || queued_hq;
+                // Resolve a deferred opt-in in the same activation. A second
+                // profile switch would retire the search that triggered recovery.
+                if queued_hq {
+                    enable_hq_device(&mut effective_config, Some(&metadata.catalog));
+                }
+                onboarding::select_starter_chat(&metadata.catalog, &mut effective_config);
+            }
             // A late reconnect may initialize live defaults, never overwrite a
             // newer saved draft. The next launch will initialize it independently.
             if profile_changed && !pending {
@@ -1114,6 +1147,7 @@ impl AppView {
                     return None;
                 }
                 if profile_changed {
+                    view.bootstrap.hq_after_discovery = false;
                     view.state.apply_inference_config(config_for_ui.clone());
                     if !pending && let Some(settings) = &view.settings_view {
                         settings.update(cx, |settings, cx| {
@@ -1147,7 +1181,10 @@ impl AppView {
                     }
                     // Seed once from startup policy. Reconnects and subsequent
                     // discovery must never approve a rejected replacement.
-                    if view.profile_review.is_none() {
+                    // Degraded first discovery has no starter target to freeze yet.
+                    if view.profile_review.is_none()
+                        && !onboarding::needs_starter_defaults(&effective_config)
+                    {
                         view.profile_review = Some(Arc::new(AcquisitionReview::capture(
                             &metadata.catalog,
                             &effective_config,
@@ -1159,10 +1196,69 @@ impl AppView {
                 };
                 let config = effective_config.clone();
                 let rt = tokio_rt.clone();
-                let result = cx
-                    .background_executor()
-                    .spawn(async move { rt.block_on(demand.reconcile(&config)) })
-                    .await;
+                let (send, receive) = tokio::sync::oneshot::channel();
+                let signal = onboarding.then_some(send);
+                let acquisition = cx.background_executor().spawn(async move {
+                    rt.block_on(demand.reconcile_with_standard(&config, signal))
+                });
+                // Keep the acquisition running while Standard indexes the new
+                // graph. A completed acquisition can use the final activation.
+                if onboarding
+                    && let Ok(catalog) = receive.await
+                    && !acquisition.is_ready()
+                {
+                    let ready = this.update(cx, |view, cx| {
+                        if view.lemonade_init_generation != generation || view.profile_pending {
+                            return None;
+                        }
+                        let current = view.publish_catalog(catalog, cx);
+                        view.setup_panel.update(cx, |panel, cx| {
+                            panel.refresh_catalog(&current);
+                            cx.notify();
+                        });
+                        cx.notify();
+                        Some(current)
+                    });
+                    if let Ok(Some(catalog)) = ready {
+                        let mut config = (*effective_config).clone();
+                        config.embedding.high_quality_embedding = false;
+                        config.chat.rerank = false;
+                        let rt = tokio_rt.clone();
+                        let graph = graph.clone();
+                        let early_chat = chat.clone();
+                        let early = cx
+                            .background_executor()
+                            .spawn(async move {
+                                rt.block_on(activate_lemonade_capabilities(
+                                    early_chat,
+                                    catalog,
+                                    Arc::new(config),
+                                    &graph,
+                                    StartupTimeline::default(),
+                                ))
+                            })
+                            .await;
+                        if let Ok(early) = early
+                            && early.queue.has_embedding()
+                        {
+                            this.update(cx, |view, cx| {
+                                if view.lemonade_init_generation == generation
+                                    && !view.profile_pending
+                                {
+                                    view.bootstrap.standard =
+                                        early.routes.standard_model().map(str::to_owned);
+                                    view.state.replace_embedding_queues(early.queue, None);
+                                    if view.state.schema_loaded {
+                                        view.dispatch_embedding_plan(true, cx);
+                                    }
+                                    cx.notify();
+                                }
+                            })
+                            .ok();
+                        }
+                    }
+                }
+                let result = acquisition.await;
                 let Ok(Some(catalog)) = this.update(cx, |view, cx| {
                     if view.lemonade_init_generation != generation {
                         return None;
@@ -1232,10 +1328,33 @@ impl AppView {
                         cx.notify();
                     }
                 }
+                view.apply_queued_hq(cx);
             })
             .ok();
         })
         .detach();
+    }
+
+    pub(super) fn apply_queued_hq(&mut self, cx: &mut Context<Self>) {
+        if !std::mem::take(&mut self.bootstrap.hq_changed) {
+            return;
+        }
+        if let Some(catalog) = self.chat_catalog() {
+            let review = AcquisitionReview::capture(catalog, self.saved_settings());
+            self.request_live_profile(review, cx);
+            // If the first attempt failed, the HQ request may be the first
+            // acquisition to deliver Standard. Keep its early indexing signal.
+            if self.saved_settings().embedding.high_quality_embedding
+                && !self
+                    .state
+                    .inference_queue
+                    .as_ref()
+                    .is_some_and(|q| q.has_embedding())
+            {
+                self.bootstrap.recover_standard_at = Some(self.profile_revision);
+            }
+            self.advance_live_profile(cx);
+        }
     }
 
     fn retire_startup_for_save(&mut self, cx: &mut Context<Self>) -> bool {
@@ -1358,10 +1477,10 @@ impl AppView {
             *panel = setup;
             cx.notify();
         });
-        if setup_incomplete && !self.backend_tab {
+        if setup_incomplete && !self.backend_tab && !self.first_run {
             self.select_preferences(true, cx);
         }
-        if !setup_incomplete && !self.state.schema_loaded {
+        if !setup_incomplete && !self.state.schema_loaded && !self.first_run {
             self.open_world_setup(cx);
         }
         eprintln!("{LEMONADE_METADATA_READY_MESSAGE}");
@@ -1403,6 +1522,7 @@ impl AppView {
         // An accepted startup turn still needs its original agent and tools.
         // Never reopen search/index admission for that retiring generation.
         if !self.profile_pending {
+            self.bootstrap.standard = routes.standard_model().map(str::to_owned);
             self.active_routes = Some(routes);
             self.state
                 .replace_embedding_queues(queue.clone(), hq_queue.clone());

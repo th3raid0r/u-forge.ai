@@ -51,10 +51,19 @@ with your Linux distribution, what you tried and what happened.
 
 ## Start a world
 
-1. In **Create your world**, keep both paths and click **Next**, then **Create**.
-   [Eel Gate](defaults/example_data/eel-gate/) opens with 16 items and 31
-   relationships. For an empty world, choose **Clear file path** before
-   **Create** to keep just the [Sine Nomine rules](docs/sine-nomine.md).
+Choose **Empty World** for the [default schema](docs/sine-nomine.md) without
+sample data, or **Import Schema/World** for your own schema and optional
+data file. **Create a location** saves a randomly named place and opens it
+in Details. If your schema requires more fields, complete the draft and save.
+
+The app prepares local AI in the background. You can queue more chat models
+or turn on **HQ embedding** for a second indexing pass. You can also start
+editing and searching by keyword without waiting for downloads.
+
+To try the example instead:
+
+1. Choose **Demo World**, then **Start exploring**. [Eel Gate](defaults/example_data/eel-gate/)
+   opens at one of the most connected items in the graph.
 2. Open **Search**, choose **Words** and search for *bread*. Open **Old pledge**:
    “Bread boats shall pass free.” Select the other hit, **Siv**. Open **Relationships** in
    Details and choose **Viewpoint → Use selected actor** on the canvas.

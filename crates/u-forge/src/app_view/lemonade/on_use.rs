@@ -13,6 +13,12 @@ pub(in crate::app_view) struct Routes {
 }
 
 impl Routes {
+    pub(super) fn standard_model(&self) -> Option<&str> {
+        self.retrieval[0]
+            .as_ref()
+            .map(|registration| registration.0.as_str())
+    }
+
     pub(super) fn retain_active(&mut self, standard: bool, hq: bool, rerank: bool) {
         for (route, active) in self.retrieval.iter_mut().zip([standard, hq, rerank]) {
             if !active {
@@ -66,6 +72,13 @@ impl AppView {
         ) {
             return true;
         }
+        // A partial first discovery had no hardware for choosing the starter.
+        // Run discovery on the next request before looking up its download.
+        if self.saved_config.is_none() && onboarding::needs_starter_defaults(&self.state.app_config)
+        {
+            self.do_init_lemonade(cx);
+            return true;
+        }
         self.lemonade_init_state = LemonadeInitState::CapabilitiesLoading;
         let demand = self.demand(connection.clone());
         let token = demand.cancellation.clone();
@@ -116,6 +129,9 @@ impl AppView {
                     Err(_) => view
                         .fail_demand("Model check failed. Check Backend Settings and retry.", cx),
                 }
+                // The ready page can enable HQ during an import-triggered
+                // inventory refresh as well as during initial discovery.
+                view.apply_queued_hq(cx);
             })
             .ok();
         })
@@ -144,7 +160,7 @@ impl AppView {
         }
     }
 
-    fn fail_demand(&mut self, reason: &str, cx: &mut Context<Self>) {
+    pub(super) fn fail_demand(&mut self, reason: &str, cx: &mut Context<Self>) {
         self.lemonade_init_state = LemonadeInitState::Degraded;
         self.active_routes = None;
         self.pending_sweep = None;
@@ -164,12 +180,180 @@ impl AppView {
     pub(super) fn resume_demand(&mut self, cx: &mut Context<Self>) {
         self.chat_panel
             .update(cx, |panel, cx| panel.finish_capability_initialization(cx));
-        self.search_panel
-            .update(cx, |panel, cx| panel.resume_pending_search(cx));
+        self.search_panel.update(cx, |panel, cx| {
+            if self.bootstrap.hq_changed {
+                // These queues retire immediately for the requested HQ switch.
+                // Let Best Match run on keywords instead of cancelling its work.
+                panel.set_queues(None, None);
+            }
+            panel.resume_pending_search(cx);
+        });
         if let Some(sweep) = self.pending_sweep.take() {
             self.dispatch_embedding_plan(sweep, cx);
         }
     }
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn onboarding_recovers_starter_chat_on_demand_after_degraded_discovery(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::startup_tests::{FakeLemonade, configured_models};
+    use serde_json::json;
+
+    cx.update(crate::UiTheme::init);
+    for (reconnect, hq) in [(false, false), (true, false), (true, true), (false, true)] {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("u-forge.toml");
+        std::fs::write(
+            &path,
+            include_str!("../../../../../defaults/config/u-forge.toml"),
+        )
+        .unwrap();
+        let server = FakeLemonade::configured();
+        let mut models = configured_models();
+        models.last_mut().unwrap()["downloaded"] = json!(true);
+        models.retain(|row| row["labels"][0] != "chat");
+        models.push(
+            json!({"id":"Starter-GGUF","checkpoint":"Starter-GGUF","recipe":"llamacpp",
+            "size":0.25,"labels":["chat"],"downloaded":false}),
+        );
+        server.respond("/v1/models", Some(json!({"data":models})));
+        server.respond("/v1/system-info", None);
+        let app = server.desktop_with_ownership(&path, LemonadeOwnership::Embedded, cx);
+        assert!(server.pulls().is_empty());
+        assert!(
+            !AppConfig::load(&path)
+                .unwrap()
+                .lemonade
+                .hardware_profile_initialized
+        );
+
+        if hq {
+            app.update(cx, |app, cx| app.set_onboarding_hq(true, cx));
+            cx.run_until_parked();
+        }
+        server.respond(
+            "/v1/system-info",
+            Some(json!({
+                "devices":{"cpu":{"available":true}},
+                "recipes":{"llamacpp":{"backends":{"cpu":{"state":"installed","devices":["cpu"]}}}}
+            })),
+        );
+        models.last_mut().unwrap()["downloaded"] = json!(true);
+        server.complete_next_pull(json!({"data":models}));
+        if reconnect {
+            app.update(cx, |app, cx| app.do_init_lemonade(cx));
+            cx.run_until_parked();
+        } else {
+            let (search, id) = search_during_recovery(&app, cx);
+            cx.run_until_parked();
+            assert!(search.read_with(cx, |panel, _| panel.has_test_result(id)));
+        }
+        assert_eq!(server.pulls(), ["Starter-GGUF"]);
+        let saved = AppConfig::load(&path).unwrap();
+        assert_eq!(saved.embedding.high_quality_embedding, hq);
+        assert_eq!(
+            saved.chat.active_device_config().model.as_deref(),
+            Some("Starter-GGUF")
+        );
+    }
+}
+
+#[cfg(test)]
+fn search_during_recovery(
+    app: &gpui::Entity<AppView>,
+    cx: &mut gpui::TestAppContext,
+) -> (
+    gpui::Entity<crate::search_panel::SearchPanel>,
+    u_forge_core::ObjectId,
+) {
+    use u_forge_core::{ChunkType, ObjectBuilder};
+    app.update(cx, |app, cx| {
+        let graph = &app.state.graph;
+        let id = ObjectBuilder::character("Mayor".into())
+            .add_to_graph(graph)
+            .unwrap();
+        graph
+            .add_text_chunk(id, "Seldon Vault".into(), ChunkType::Description)
+            .unwrap();
+        app.search_panel
+            .update(cx, |panel, cx| panel.submit_test_query("Vault", cx));
+        (app.search_panel.clone(), id)
+    })
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn onboarding_failed_rediscovery_releases_search_and_queued_chat(cx: &mut gpui::TestAppContext) {
+    use crate::startup_tests::FakeLemonade;
+
+    cx.update(crate::UiTheme::init);
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("u-forge.toml");
+    std::fs::write(
+        &path,
+        include_str!("../../../../../defaults/config/u-forge.toml"),
+    )
+    .unwrap();
+    let server = FakeLemonade::configured();
+    server.respond("/v1/system-info", None);
+    let app = server.desktop_with_ownership(&path, LemonadeOwnership::Embedded, cx);
+    assert!(
+        app.read_with(cx, |app, _| onboarding::needs_starter_defaults(
+            &app.state.app_config
+        ))
+    );
+    server.fail_models(true);
+    let chat = app.read_with(cx, |app, _| app.chat_panel.clone());
+    chat.update(cx, |panel, cx| panel.queue_startup_turn(cx));
+    let (search, id) = search_during_recovery(&app, cx);
+    cx.run_until_parked();
+    assert!(search.read_with(cx, |panel, _| panel.has_test_result(id)));
+    chat.update(cx, |panel, cx| panel.assert_startup_dispatch(false, cx));
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn onboarding_applies_hq_queued_during_an_import_inventory_check(cx: &mut gpui::TestAppContext) {
+    use crate::{
+        UiTheme,
+        startup_tests::{FakeLemonade, configured_models},
+    };
+    cx.update(UiTheme::init);
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("u-forge.toml");
+    std::fs::write(
+        &path,
+        r#"
+[lemonade]
+hardware_profile_initialized = true
+[embedding]
+high_quality_embedding = false
+[embedding.standard]
+llamacpp_device = "cpu"
+[embedding.high_quality]
+llamacpp_device = "disabled"
+"#,
+    )
+    .unwrap();
+    let server = FakeLemonade::configured();
+    let app = server.desktop_with_ownership(&path, LemonadeOwnership::Embedded, cx);
+    let mut models = configured_models();
+    models.last_mut().unwrap()["downloaded"] = serde_json::json!(true);
+    server.complete_next_pull(serde_json::json!({"data":models}));
+    app.update(cx, |app, cx| {
+        assert!(app.check_demand(Some(true), cx));
+        app.set_onboarding_hq(true, cx);
+    });
+    let (search, id) = search_during_recovery(&app, cx);
+    cx.run_until_parked();
+    assert!(search.read_with(cx, |panel, _| panel.has_test_result(id)));
+    assert!(app.read_with(cx, |app, _| {
+        app.state.app_config.embedding.high_quality_embedding
+    }));
+    assert_eq!(server.pulls(), ["Qwen3-Embedding-4B-GGUF"]);
 }
 
 #[cfg(test)]

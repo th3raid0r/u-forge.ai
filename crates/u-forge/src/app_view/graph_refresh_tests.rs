@@ -215,6 +215,64 @@ fn failed_lag_rebuild_keeps_scene_and_retries_on_rename(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+fn onboarding_creates_and_opens_a_saved_location_without_ai(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let view = fixture.start(build_snapshot(&fixture.graph).unwrap(), cx);
+    let (_, cx) = cx.add_window_view(|window, cx| gpui::base::Root::new(view.clone(), window, cx));
+    cx.run_until_parked();
+    // A layout saved before a world existed can restore a maximized dock.
+    view.update(cx, |app, cx| {
+        app.dock_state.toggle_zoom(PanelId::Assistant);
+        app.sync_dock_presentational_state(cx);
+    });
+    crate::ui::click_control(cx, "Empty World");
+    assert!(fixture.graph.get_all_objects().unwrap().is_empty());
+    crate::ui::click_control(cx, "Create a location");
+    flush_debounce(cx);
+    let nodes = fixture.graph.get_all_objects().unwrap();
+    assert_eq!(nodes.len(), 1);
+    let location = &nodes[0];
+    assert_eq!(location.object_type, "place");
+    assert!(!location.name.trim().is_empty());
+    view.read_with(cx, |app, cx| {
+        assert!(app.state.schema_loaded && app.world_setup.is_none());
+        assert_eq!(app.dock_state.zoomed_panel(), None);
+        assert_eq!(app.selection.read(cx).selected_node_id, Some(location.id));
+        assert_eq!(app.state.snapshot.read().nodes[0].id, location.id);
+        let editor = app.node_editor.read(cx);
+        let tab = &editor.tabs[editor.active_tab.unwrap()];
+        assert_eq!(tab.node_id, location.id);
+        assert!(!tab.dirty);
+    });
+    assert!(fixture.server.pulls().is_empty());
+}
+
+#[gpui::test]
+fn onboarding_demo_explores_a_hub_without_creating_an_item(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let view = fixture.start(build_snapshot(&fixture.graph).unwrap(), cx);
+    let (_, cx) = cx.add_window_view(|window, cx| gpui::base::Root::new(view.clone(), window, cx));
+    cx.run_until_parked();
+    crate::ui::click_control(cx, "Demo World");
+    let nodes = fixture.graph.get_all_objects().unwrap();
+    assert!(nodes.len() > 1);
+    // Activate immediately, even before the debounced canvas refresh.
+    crate::ui::click_control(cx, "Start exploring");
+    flush_debounce(cx);
+    let id = view.read_with(cx, |app, cx| {
+        assert!(app.world_setup.is_none());
+        app.selection.read(cx).selected_node_id.unwrap()
+    });
+    let edges = fixture.graph.get_all_edges().unwrap();
+    let degree = |id| edges.iter().filter(|e| e.from == id || e.to == id).count();
+    assert_eq!(
+        degree(id),
+        nodes.iter().map(|node| degree(node.id)).max().unwrap()
+    );
+    assert_eq!(fixture.graph.get_all_objects().unwrap().len(), nodes.len());
+}
+
+#[gpui::test]
 fn dock_seams_drag_clamp_persist_and_reset(cx: &mut TestAppContext) {
     use crate::panel_contracts::PanelDescriptor;
     use gpui::{Modifiers, MouseButton, point, px, size};
@@ -223,6 +281,8 @@ fn dock_seams_drag_clamp_persist_and_reset(cx: &mut TestAppContext) {
     let view = fixture.start(build_snapshot(&fixture.graph).unwrap(), cx);
     let (_, cx) =
         cx.add_window_view(|window, cx| gpui::component::Root::new(view.clone(), window, cx));
+    cx.run_until_parked();
+    crate::ui::click_control(cx, "Close");
     cx.simulate_resize(size(px(1600.), px(900.)));
     let path = view.update(cx, |app, cx| {
         app.dock_state.activate_panel(PanelId::Assistant);
@@ -299,6 +359,7 @@ fn status_button_dispatches_once_and_transfers_focus_to_the_visible_dock(cx: &mu
     let (_, cx) =
         cx.add_window_view(|window, cx| gpui::component::Root::new(view.clone(), window, cx));
     cx.run_until_parked();
+    crate::ui::click_control(cx, "Close");
     view.update(cx, |app, cx| {
         app.dock_state.activate_panel(PanelId::Search);
         cx.notify();
@@ -340,6 +401,8 @@ fn narrow_status_bar_keeps_scaled_actions_reachable(cx: &mut TestAppContext) {
     let view = fixture.start(build_snapshot(&fixture.graph).unwrap(), cx);
     let (_, cx) =
         cx.add_window_view(|window, cx| gpui::component::Root::new(view.clone(), window, cx));
+    cx.run_until_parked();
+    crate::ui::click_control(cx, "Close");
     cx.simulate_resize(gpui::size(gpui::px(640.), gpui::px(600.)));
     for (scale, font) in [(14., 10.), (32., 28.), (14., 28.)] {
         cx.update(|window, cx| {
@@ -599,6 +662,7 @@ fn root_traversal_skips_clipped_docks_and_contains_dialogs(cx: &mut TestAppConte
     let view = cx.new(|cx| fixture.create(snapshot, cx));
     let (_, cx) = cx.add_window_view(|window, cx| gpui::base::Root::new(view.clone(), window, cx));
     cx.run_until_parked();
+    crate::ui::click_control(cx, "Close");
     let start = view.update_in(cx, |app, window, cx| {
         app.active_world_canvas_view = WorldCanvasViewId::Connections;
         app.dock_state.activate_panel(PanelId::Search);
@@ -715,6 +779,8 @@ fn root_traversal_skips_clipped_docks_and_contains_dialogs(cx: &mut TestAppConte
         app.open_world_setup(cx);
     });
     cx.run_until_parked();
+    // Reopening setup before world creation must still offer all three paths.
+    crate::ui::click_control(cx, "Import Schema/World");
     let scope = view.read_with(cx, |app, cx| {
         app.world_setup
             .as_ref()
@@ -727,7 +793,8 @@ fn root_traversal_skips_clipped_docks_and_contains_dialogs(cx: &mut TestAppConte
     });
     let field = focused(cx);
     for key in ["tab", "shift-tab"] {
-        for _ in 0..4 {
+        // Close, schema field, Browse, Back and Next.
+        for _ in 0..5 {
             cx.simulate_keystrokes(key);
             assert!(cx.update(|window, cx| scope.contains_focused(window, cx)));
         }

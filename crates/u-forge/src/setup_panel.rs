@@ -236,6 +236,8 @@ struct BackendTag {
 
 #[derive(Debug, Clone)]
 struct ComponentRow {
+    role: SetupRole,
+    pull_id: String,
     target: Option<SetupBackendChoice>,
     label: String,
     state: SetupComponentState,
@@ -722,6 +724,71 @@ impl SetupPanel {
                 .component_rows
                 .iter()
                 .all(|row| row.skipped || row.ready())
+    }
+
+    pub(crate) fn bootstrap_models(
+        &self,
+        busy: bool,
+        standard: Option<&str>,
+        active: impl Fn(SetupRole) -> bool,
+    ) -> Vec<(String, String)> {
+        let state = |id: &str, ready, downloaded, skipped| {
+            if ready {
+                "Ready".to_owned()
+            } else if skipped || !busy {
+                "Unavailable".to_owned()
+            } else if let Some(progress) = self.progress.get(id) {
+                format!("Downloading{progress}")
+            } else if downloaded {
+                "Downloaded".to_owned()
+            } else {
+                "Queued".to_owned()
+            }
+        };
+        // Startup can try both CPU and NPU. Once activated, show the
+        // serving registration, not every candidate sharing the queue.
+        let mut rows = Vec::new();
+        if let Some(model) = standard {
+            rows.push((format!("Standard embedding: {model}"), "Ready".into()));
+        }
+        for row in &self.component_rows {
+            if standard.is_some()
+                && matches!(
+                    row.role,
+                    SetupRole::StandardEmbedding | SetupRole::NpuEmbedding
+                )
+            {
+                continue;
+            }
+            let role = match row.role {
+                SetupRole::StandardEmbedding | SetupRole::NpuEmbedding => "Standard embedding",
+                SetupRole::HighQualityEmbedding => "HQ embedding",
+                SetupRole::Reranking => "Reranking",
+                SetupRole::Chat => "Chat",
+            };
+            let id = row
+                .label
+                .split_once(": ")
+                .map_or(row.label.as_str(), |(_, id)| id);
+            rows.push((
+                format!("{role}: {id}"),
+                state(&row.pull_id, active(row.role), row.ready(), row.skipped),
+            ));
+        }
+        if let Some(model) = self.selected_model() {
+            let ready = active(SetupRole::Chat)
+                && self
+                    .resolved_chat
+                    .as_ref()
+                    .is_some_and(|p| p.model == model.id);
+            rows.push((
+                format!("Chat: {}", model.id),
+                state(&model.id, ready, model.downloaded, false),
+            ));
+        } else {
+            rows.push(("Chat".into(), "Unavailable".into()));
+        }
+        rows
     }
 
     fn selected_model(&self) -> Option<&ChatChoice> {
@@ -1277,6 +1344,8 @@ fn component_rows(
             let backend_ready = requirement.is_none();
             let status = requirement.unwrap_or_else(|| state_text(&state));
             ComponentRow {
+                role: component.role,
+                pull_id: component.pull_spec().model_name.to_owned(),
                 label: format!("{:?}: {}", component.role, component.model_id),
                 state,
                 status,
@@ -1339,6 +1408,15 @@ fn component_rows(
             .logical_model(capability, id.as_str())
             .map_or(id.as_str(), |m| m.display_name);
         rows.push(ComponentRow {
+            role: match lane {
+                Some(EmbeddingTarget::Standard) => SetupRole::StandardEmbedding,
+                Some(EmbeddingTarget::HighQuality) => SetupRole::HighQualityEmbedding,
+                None => SetupRole::Reranking,
+            },
+            pull_id: proposal
+                .as_ref()
+                .map(|(selection, _)| selection.model.clone())
+                .unwrap_or_default(),
             label: format!("{label}: {name}"),
             status: state_text(&state),
             state,
@@ -2273,6 +2351,36 @@ mod tests {
             assert_eq!(row.state, SetupComponentState::Missing);
             assert!(!row.ready());
         }
+    }
+
+    #[test]
+    fn onboarding_tracks_the_standard_pull_then_shows_only_the_serving_route() {
+        let mut config = AppConfig::default();
+        config.embedding.standard.npu_enabled = true;
+        let mut panel = SetupPanel::new(LemonadeOwnership::Embedded, &Default::default(), &config);
+        let standard = initial_setup_components()
+            .into_iter()
+            .find(|component| component.role == SetupRole::StandardEmbedding)
+            .unwrap();
+        let registration = standard.pull_spec().model_name;
+        panel
+            .progress
+            .insert(registration.to_owned(), " 42%".into());
+        let pending = panel.bootstrap_models(true, None, |_| false);
+        assert!(
+            pending
+                .iter()
+                .any(|(name, status)| name.ends_with(standard.model_id)
+                    && status == "Downloading 42%")
+        );
+        let ready = panel.bootstrap_models(false, Some(registration), |_| false);
+        let standard_rows: Vec<_> = ready
+            .iter()
+            .filter(|(name, _)| name.starts_with("Standard embedding:"))
+            .collect();
+        assert_eq!(standard_rows.len(), 1);
+        assert!(standard_rows[0].0.ends_with(registration));
+        assert_eq!(standard_rows[0].1, "Ready");
     }
 
     #[test]

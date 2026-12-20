@@ -179,6 +179,16 @@ fn continue_offline(app: &Entity<AppView>, cx: &mut VisualTestContext) {
     });
 }
 
+fn open_initial_import(
+    app: &Entity<AppView>,
+    cx: &mut VisualTestContext,
+) -> Entity<crate::world_setup::WorldSetupModal> {
+    continue_offline(app, cx);
+    cx.run_until_parked();
+    crate::ui::click_control(cx, "Import Schema/World");
+    app.read_with(cx, |app, _| app.world_setup.clone().unwrap())
+}
+
 fn world_schema(temp: &tempfile::TempDir) -> std::path::PathBuf {
     let dir = temp.path().join("schemas");
     std::fs::create_dir(&dir).unwrap();
@@ -206,8 +216,7 @@ fn first_run_settings_font_save_keeps_world_paths(cx: &mut TestAppContext) {
     let path = temp.path().join("u-forge.toml");
     let server = FakeLemonade::configured();
     let (app, settings, cx) = open(cx, &server, &path);
-    continue_offline(&app, cx);
-    let modal = app.read_with(cx, |app, _| app.world_setup.clone().unwrap());
+    let modal = open_initial_import(&app, cx);
     let schema = world_schema(&temp);
     let import = world_data(&temp);
     modal.update(cx, |_, cx| {
@@ -218,6 +227,7 @@ fn first_run_settings_font_save_keeps_world_paths(cx: &mut TestAppContext) {
     });
     assert_eq!(AppConfig::load(&path).unwrap().data.schema_dir, schema);
     cx.run_until_parked();
+    crate::ui::click_control(cx, "Open world");
     app.read_with(cx, |app, _| {
         assert!(app.state.schema_loaded && app.world_setup.is_none());
         assert_eq!(app.state.graph.get_stats().unwrap().node_count, 1);
@@ -251,8 +261,7 @@ fn first_run_rejected_bootstrap_keeps_saved_and_draft_paths(cx: &mut TestAppCont
     let path = temp.path().join("u-forge.toml");
     let server = FakeLemonade::configured();
     let (app, settings, cx) = open(cx, &server, &path);
-    continue_offline(&app, cx);
-    let modal = app.read_with(cx, |app, _| app.world_setup.clone().unwrap());
+    let modal = open_initial_import(&app, cx);
     let before = std::fs::read(&path).unwrap();
     let saved = AppConfig::load(&path).unwrap().data;
     let graph = app.read_with(cx, |app, _| app.state.graph.clone());
@@ -446,8 +455,7 @@ fn first_run_settings_conflict_requires_resolving_the_draft(cx: &mut TestAppCont
         view.draft.ui.font_size = 19.0;
         view.mark_dirty(cx);
     });
-    continue_offline(&app, cx);
-    let modal = app.read_with(cx, |app, _| app.world_setup.clone().unwrap());
+    let modal = open_initial_import(&app, cx);
     let before = std::fs::read(&path).unwrap();
     let schema = world_schema(&temp);
     modal.update(cx, |_, cx| {

@@ -116,6 +116,7 @@ impl AppView {
                 })
                 .await;
             this.update(cx, |view, cx| {
+                let onboarding = view.bootstrap.queued.remove(&name);
                 if generation != view.lemonade_init_generation {
                     return;
                 }
@@ -128,14 +129,18 @@ impl AppView {
                     });
                     outcome
                 });
+                let failed = result.is_err();
+                let message = match result {
+                    Ok(()) => format!("Downloaded {name}."),
+                    Err(error) => format!("Could not download {name}: {error}"),
+                };
+                if onboarding {
+                    view.bootstrap.notice = failed.then_some(message);
+                    cx.notify();
+                    return;
+                }
                 view.setup_panel.update(cx, |panel, cx| {
-                    panel.finish_cache(
-                        result.is_err(),
-                        match result {
-                            Ok(()) => format!("Downloaded {name}."),
-                            Err(error) => format!("Could not download {name}: {error}"),
-                        },
-                    );
+                    panel.finish_cache(failed, message);
                     cx.notify();
                 });
             })
