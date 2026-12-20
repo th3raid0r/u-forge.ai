@@ -54,6 +54,7 @@ pub(super) struct TextCmd {
 #[derive(Debug, Clone, Default)]
 pub(super) struct PreparedScene {
     pub(super) use_dots: bool,
+    pub(super) external_labels: bool,
     pub(super) nodes: Vec<NodeCmd>,
     pub(super) edges: Vec<LineCmd>,
     pub(super) labels: Vec<TextCmd>,
@@ -93,6 +94,8 @@ pub(super) fn prepare_scene(
 
     let mut out = PreparedScene {
         use_dots: lod == LodLevel::Dot,
+        // Only do pairwise placement for a small, detailed view.
+        external_labels: lod == LodLevel::Full && visible_indices.len() <= 32,
         ..Default::default()
     };
 
@@ -166,9 +169,8 @@ pub(super) fn prepare_scene(
             base_color
         };
 
-        let show_label = !out.use_dots && screen_radius > 10.;
-        // Keep the original dot and small-node paths cheap. At normal
-        // zoom use the whole face; above it reserve a row for the name.
+        // Keep artwork geometry independent of external caption placement.
+        let close_up = !out.use_dots && screen_radius > 10.;
         let icon = (lod == LodLevel::Full)
             .then(|| {
                 avatars
@@ -179,7 +181,7 @@ pub(super) fn prepare_scene(
             })
             .flatten()
             .map(|artwork| {
-                let (offset, side) = if show_label { (-0.37, 1.) } else { (0., 1.6) };
+                let (offset, side) = if close_up { (-0.37, 1.) } else { (0., 1.6) };
                 IconCmd {
                     center: screen_pos + Vec2::Y * (offset * screen_radius),
                     side: side * screen_radius,
@@ -196,8 +198,14 @@ pub(super) fn prepare_scene(
             emphasis,
         });
 
-        // Node label — rendered inside the squircle when the node is large enough on screen.
-        if show_label {
+        if out.external_labels {
+            out.labels.push(TextCmd {
+                position: screen_pos,
+                content: node.name.clone(),
+                size: (screen_radius * 0.75).clamp(14. * font_scale, 16. * font_scale),
+                color: [205, 214, 244, 255],
+            });
+        } else if close_up {
             // Font size proportional to node screen size, clamped to a readable range.
             // Clamp bounds scale with font_scale so labels stay proportional to the UI font size.
             let mut font_size = (screen_radius * 0.75).clamp(7.0 * font_scale, 16.0 * font_scale);
@@ -232,6 +240,85 @@ pub(super) fn prepare_scene(
     }
 
     out
+}
+
+/// Canvas-local bounds including a small gutter around the shaped line.
+#[derive(Clone, Copy)]
+pub(super) struct LabelBox {
+    pub(super) center: Vec2,
+    pub(super) half: Vec2,
+}
+
+impl LabelBox {
+    fn overlaps(self, other: Self) -> bool {
+        (self.center - other.center)
+            .abs()
+            .cmplt(self.half + other.half)
+            .all()
+    }
+
+    fn crosses(self, edge: &LineCmd) -> bool {
+        // Separating axes: the two box axes and the segment normal.
+        let delta = edge.to - edge.from;
+        let offset = self.center - (edge.from + edge.to) * 0.5;
+        let normal = delta.perp();
+        offset.abs().cmple(self.half + delta.abs() * 0.5).all()
+            && offset.dot(normal).abs() <= self.half.dot(normal.abs())
+    }
+}
+
+impl NodeCmd {
+    fn clearance(&self) -> LabelBox {
+        let r = self.radius * if self.selected { 1.45 } else { 1. };
+        let top = if self.emphasis == Availability::Connected {
+            self.radius * 1.45 + 5.
+        } else {
+            r
+        };
+        LabelBox {
+            center: self.center + Vec2::Y * ((r - top) * 0.5),
+            half: Vec2::new(r, (r + top) * 0.5),
+        }
+    }
+}
+
+impl PreparedScene {
+    /// Prefer a centered caption, moving around the node to avoid crossing
+    /// links. Never cover another caption, icon or selection cue.
+    pub(super) fn place_label(
+        &self,
+        index: usize,
+        text_size: Vec2,
+        canvas_size: Vec2,
+        placed: &[LabelBox],
+    ) -> Option<LabelBox> {
+        let node = self.nodes[index].clearance();
+        let half = text_size * 0.5 + Vec2::new(3., 2.);
+        let gap = node.half + half + Vec2::splat(2.);
+        let shift = (half.x - node.half.x).max(0.);
+        [
+            Vec2::Y * gap.y,
+            -Vec2::Y * gap.y,
+            Vec2::X * gap.x,
+            -Vec2::X * gap.x,
+            Vec2::new(shift, gap.y),
+            Vec2::new(-shift, gap.y),
+            Vec2::new(shift, -gap.y),
+            Vec2::new(-shift, -gap.y),
+        ]
+        .into_iter()
+        .map(|offset| LabelBox {
+            center: node.center + offset,
+            half,
+        })
+        .filter(|b| {
+            b.center.cmpge(half).all()
+                && (b.center + half).cmple(canvas_size).all()
+                && !self.nodes.iter().any(|n| b.overlaps(n.clearance()))
+                && !placed.iter().any(|p| b.overlaps(*p))
+        })
+        .min_by_key(|b| self.edges.iter().filter(|edge| b.crosses(edge)).count())
+    }
 }
 
 fn brighten(color: u32, factor: f32) -> u32 {
@@ -294,7 +381,7 @@ mod tests {
         assert!(at(0.2).nodes.iter().all(|n| n.icon.is_none()));
         let normal = at(1.);
         assert_eq!(normal.nodes.len(), 9);
-        assert!(normal.labels.is_empty());
+        assert_eq!(normal.labels.len(), 9);
         for (index, (id, x, _)) in positions.iter().take(2).enumerate() {
             let viewport = Viewport::new(Vec2::new(120., 0.), Vec2::splat(800.), 1.)?;
             let center = viewport.world_to_screen(Vec2::new(*x, 0.));
@@ -319,9 +406,90 @@ mod tests {
         }
         let close = at(2.);
         assert_eq!(close.labels.len(), 9);
-        for (node, label) in close.nodes.iter().zip(close.labels) {
+        let mut placed = Vec::new();
+        for (i, node) in close.nodes.iter().enumerate() {
             let icon = node.icon.as_ref().unwrap();
-            assert!(icon.center.y + icon.side / 2. <= label.position.y - label.size * 0.6);
+            let label = close
+                .place_label(i, Vec2::new(44., 18.), Vec2::splat(800.), &placed)
+                .unwrap();
+            assert!(icon.center.y + icon.side / 2. <= label.center.y - label.half.y);
+            placed.push(label);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn first_cast_has_room_for_full_names_at_default_and_closer_zoom() -> anyhow::Result<()> {
+        let temp = TempDir::new()?;
+        let graph = KnowledgeGraph::new(temp.path())?;
+        // Approximate logical positions from the nine-record strike world.
+        let cast = [
+            ("place", "Asteroid Station", 22., -190.),
+            ("place", "Union Office", -11., -7.),
+            ("actor", "Ivo Kestrel", -58., -91.),
+            ("actor", "Union Leader", 92., -64.),
+            ("actor", "Station Engineer", -158., 21.),
+            ("actor", "Security Chief", 157., 33.),
+            ("faction", "Miners' Union", -12., 89.),
+            ("faction", "Station Management", 77., 86.),
+            ("faction", "Station Security", -110., 159.),
+        ];
+        let mut positions = Vec::new();
+        for (kind, name, x, y) in cast {
+            let id = ObjectBuilder::custom(kind.into(), name.into()).add_to_graph(&graph)?;
+            positions.push((id, x, y));
+        }
+        graph.save_layout(&positions)?;
+        for (a, b) in [
+            (0, 1),
+            (1, 2),
+            (1, 3),
+            (1, 4),
+            (1, 5),
+            (1, 6),
+            (1, 7),
+            (1, 8),
+            (2, 7),
+            (3, 6),
+            (4, 6),
+            (5, 6),
+        ] {
+            graph.connect_objects(positions[a].0, positions[b].0, EdgeType::new("knows"))?;
+        }
+        let snap = build_snapshot(&graph)?;
+        let size = Vec2::new(750., 710.);
+        for zoom in [1., 1.5] {
+            let viewport = Viewport::new(Vec2::ZERO, size, zoom)?;
+            let scene = prepare_scene(&snap, &viewport, None, 1., None, &Default::default());
+            assert_eq!(scene.edges.len(), 12);
+            assert_eq!(scene.labels.len(), cast.len());
+            let mut placed = Vec::new();
+            for (i, label) in scene.labels.iter().enumerate() {
+                let (_, _, x, y) = cast
+                    .iter()
+                    .find(|(_, name, ..)| *name == label.content)
+                    .unwrap();
+                assert_eq!(
+                    scene.nodes[i].center,
+                    viewport.world_to_screen(Vec2::new(*x, *y))
+                );
+                let extent = Vec2::new(label.content.len() as f32 * 8., label.size * 1.2);
+                let rect = scene
+                    .place_label(i, extent, size, &placed)
+                    .expect(&label.content);
+                if label.content == "Asteroid Station" {
+                    // The default position below the station would hide its link.
+                    assert!(!scene.edges.iter().any(|edge| rect.crosses(edge)));
+                }
+                assert!(!placed.iter().any(|other| rect.overlaps(*other)));
+                assert!(
+                    !scene
+                        .nodes
+                        .iter()
+                        .any(|node| rect.overlaps(node.clearance()))
+                );
+                placed.push(rect);
+            }
         }
         Ok(())
     }
@@ -359,8 +527,11 @@ mod tests {
         assert_eq!(scene.edges[0].from, node.center);
         assert_eq!(scene.edges[0].to, Vec2::new(260.0, 100.0));
         assert_eq!(scene.labels.len(), 1);
-        assert_eq!(scene.labels[0].position, node.center);
-        assert_eq!(scene.labels[0].content, "Éo…");
+        let label = scene
+            .place_label(0, Vec2::new(50., 18.), viewport.size(), &[])
+            .unwrap();
+        assert!(label.center.x + label.half.x <= node.center.x - node.radius);
+        assert_eq!(scene.labels[0].content, "Éowyn");
         assert_eq!(scene.labels[0].size, 15.0);
 
         let hit = snapshot.node_at_point_aabb(
@@ -378,7 +549,7 @@ mod tests {
         };
         let normal = zoomed_out(1.0);
         assert_eq!(normal.edges.len(), 2);
-        assert!(normal.labels.is_empty());
+        assert_eq!(normal.labels.len(), 3);
         let dots = zoomed_out(0.2);
         assert!(dots.use_dots);
         assert_eq!(dots.nodes.len(), 3);

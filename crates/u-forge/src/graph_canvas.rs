@@ -553,10 +553,11 @@ impl Render for GraphCanvas {
                             }
                         }
 
-                        // ── Node labels (inside squircles) ───────────────────────────
+                        // ── Node labels ──────────────────────────────────────────────
                         let text_system = window.text_system().clone();
                         let sys_font: Font = font(".SystemUIFont");
-                        for label in &commands.labels {
+                        let mut placed = Vec::new();
+                        for (index, label) in commands.labels.iter().enumerate() {
                             if label.content.is_empty() {
                                 continue;
                             }
@@ -577,8 +578,30 @@ impl Render for GraphCanvas {
                                 None,
                             );
                             let line_height = font_size * 1.2;
-                            let tx = label.position.x + ox - f32::from(shaped.width) / 2.0;
-                            let ty = label.position.y + oy - f32::from(line_height) / 2.0;
+                            let text_size = Vec2::new(shaped.width.into(), line_height.into());
+                            let center = if commands.external_labels {
+                                let canvas_size =
+                                    Vec2::new(bounds.size.width.into(), bounds.size.height.into());
+                                let Some(rect) =
+                                    commands.place_label(index, text_size, canvas_size, &placed)
+                                else {
+                                    continue;
+                                };
+                                placed.push(rect);
+                                // Mute any unavoidable crossing behind the text.
+                                window.paint_quad(fill(
+                                    Bounds::centered_at(
+                                        point(px(rect.center.x + ox), px(rect.center.y + oy)),
+                                        size(px(rect.half.x * 2.), px(rect.half.y * 2.)),
+                                    ),
+                                    rgba(0x1e1e2ed8),
+                                ));
+                                rect.center
+                            } else {
+                                label.position
+                            };
+                            let tx = center.x + ox - text_size.x / 2.;
+                            let ty = center.y + oy - text_size.y / 2.;
                             let _ = shaped.paint(
                                 point(px(tx), px(ty)),
                                 line_height,
