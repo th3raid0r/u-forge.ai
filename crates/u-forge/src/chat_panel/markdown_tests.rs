@@ -365,7 +365,7 @@ fn script_links_reopen_eel_gate_and_reuse_the_exact_draft(cx: &mut TestAppContex
 
     let dir = tempfile::tempdir().unwrap();
     let config = dir.path().join("test.toml");
-    let graph = KnowledgeGraph::new(&config.with_extension("db")).unwrap();
+    let graph = KnowledgeGraph::new(config.with_extension("db")).unwrap();
     let starter = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../defaults/example_data/eel-gate"

@@ -35,11 +35,7 @@ pub(super) fn tool(name: &str, result: &str) -> Vec<ObjectId> {
                 if let Some(value) = envelope["value"].as_str() {
                     if let Ok(data) = serde_json::from_str::<Value>(value) {
                         records(&data, &mut ids);
-                    } else if ["FTS", "Semantic", "Hybrid"].iter().any(|label| {
-                        value
-                            .strip_prefix(label)
-                            .is_some_and(|s| s.starts_with(" search results for "))
-                    }) {
+                    } else {
                         search(value, &mut ids);
                     }
                 }
@@ -88,14 +84,41 @@ fn receipt(name: &str, text: &str, ids: &mut Vec<ObjectId>) {
 }
 
 fn search(text: &str, ids: &mut Vec<ObjectId>) {
-    for line in text.lines() {
-        if let Some((rank, hit)) = line.strip_prefix('[').and_then(|s| s.split_once("] "))
-            && rank.parse::<usize>().is_ok()
+    let Some((header, body)) = text.split_once("\n\n") else {
+        return;
+    };
+    if !matches!(
+        header.split_once(" search results for \""),
+        Some(("FTS" | "Semantic" | "Hybrid", _))
+    ) {
+        return;
+    }
+    let Some(count) = header
+        .strip_suffix(" nodes):")
+        .and_then(|s| s.rsplit_once("\" ("))
+        .and_then(|(_, count)| count.parse::<usize>().ok())
+    else {
+        return;
+    };
+
+    // Evidence can contain newlines and even quoted search hits. Only accept
+    // result headers at block boundaries, and never guess between duplicate ranks.
+    let mut hits = std::collections::BTreeMap::new();
+    for block in body.split("\n\n") {
+        if let Some(line) = block.trim_start_matches('\n').lines().next()
+            && let Some((rank, hit)) = line.strip_prefix('[').and_then(|s| s.split_once("] "))
+            && let Ok(rank) = rank.parse::<usize>()
+            && (1..=count).contains(&rank)
             && let Some((_, tail)) = hit.rsplit_once(") [id: ")
             && let Some((id, _)) = tail.split_once(']')
         {
-            push(ids, id);
+            hits.entry(rank)
+                .and_modify(|id| *id = None)
+                .or_insert(Some(id));
         }
+    }
+    for id in hits.into_values().flatten() {
+        push(ids, id);
     }
 }
 
@@ -103,6 +126,7 @@ fn search(text: &str, ids: &mut Vec<ObjectId>) {
 // authored fields and item data as opaque, not additional graph records.
 fn records(data: &Value, ids: &mut Vec<ObjectId>) {
     match data {
+        Value::String(text) => search(text, ids),
         Value::Array(rows) => rows.iter().for_each(|row| records(row, ids)),
         Value::Object(fields) => {
             for (key, value) in fields {
@@ -130,12 +154,9 @@ fn records(data: &Value, ids: &mut Vec<ObjectId>) {
 
 fn entity_field(record: &Value, field: &str) -> bool {
     match field {
-        "id" => {
-            ["name", "object_type", "anchor", "outcome"]
-                .iter()
-                .any(|k| record.get(k).is_some())
-                || record.as_object().is_some_and(|m| m.len() == 1)
-        }
+        "id" => ["name", "object_type", "anchor", "outcome"]
+            .iter()
+            .any(|k| record.get(k).is_some()),
         "node_id" => true,
         "from" | "to" => record["edge_type"].is_string(),
         // The built-in graph.related example returns this compact join.
@@ -188,11 +209,10 @@ mod tests {
         let failed = json!({"error":"failed","committed":[{
             "operation_id":unrelated,"node_id":a,"edges":[{"from":a,"to":b,"edge_type":"targets"}]
         }],"refused":[2]});
-        let mut ids = tool("run_js", &failed.to_string());
-        ids.sort_by_key(|id| id.0);
-        let mut expected = [a, b];
-        expected.sort_by_key(|id| id.0);
-        assert_eq!(ids, expected);
+        let ids = tool("run_js", &failed.to_string());
+        assert!(ids.contains(&a) && ids.contains(&b) && ids.len() == 2);
+        let keys = json!({"value":json!([{"id":unrelated}]).to_string()});
+        assert!(tool("run_js", &keys.to_string()).is_empty());
         assert!(tool("run_js", &format!("{{\"value\":\"{unrelated}\"}}")).is_empty());
     }
 
@@ -207,6 +227,18 @@ mod tests {
         );
         assert_eq!(tool("search_fts", &search), [a]);
         assert_eq!(tool("run_js", &json!({"value":search}).to_string()), [a]);
+        let quoted = format!("{search}\n[2] Other (actor) [id: {unrelated}]");
+        assert_eq!(tool("search_fts", &quoted), [a]);
+        let multiple = format!(
+            "{}\n\n\n[2] Eel Gate (place) [id: {b}]\n",
+            search.replace("(1 nodes)", "(2 nodes)")
+        );
+        assert_eq!(tool("search_fts", &multiple), [a, b]);
+        let second = format!(
+            "Hybrid search results for \"y\" (1 nodes):\n\n[1] Eel Gate (place) [id: {b}] — score: 0.9000 FTS\n"
+        );
+        let combined = json!({"value":json!([quoted, second]).to_string()});
+        assert_eq!(tool("run_js", &combined.to_string()), [a, b]);
         let summary = format!(
             "Committed {unrelated}. Created node \"Siv\" (actor). node_id: {a}. Fields: /name"
         );
