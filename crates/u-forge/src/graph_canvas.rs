@@ -335,6 +335,9 @@ impl Render for GraphCanvas {
         let canvas_bounds_arc = self.canvas_bounds.clone();
         let focused = self.focus.contains_focused(window, cx);
 
+        // The controls prepaint after the canvas but before either is painted.
+        let panel_bounds = Rc::new(Cell::new(None));
+        let controls = self.viewpoint_controls(panel_bounds.clone(), cx);
         let lens = self.lens.view.clone();
         let graph = div()
             .id("graph-root")
@@ -578,6 +581,16 @@ impl Render for GraphCanvas {
                         let mut placed = Vec::new();
                         if commands.external_labels {
                             placed.extend(legend);
+                            if let Some(panel) = panel_bounds.get() {
+                                let origin = panel.origin - bounds.origin;
+                                let half =
+                                    Vec2::new(panel.size.width.into(), panel.size.height.into())
+                                        * 0.5;
+                                placed.push(scene::LabelBox {
+                                    center: Vec2::new(origin.x.into(), origin.y.into()) + half,
+                                    half,
+                                });
+                            }
                         }
                         for (index, label) in commands.labels.iter().enumerate() {
                             if label.content.is_empty() {
@@ -692,11 +705,7 @@ impl Render for GraphCanvas {
                 )
                 .size_full(),
             );
-        div()
-            .relative()
-            .size_full()
-            .child(graph)
-            .child(self.viewpoint_controls(cx))
+        div().relative().size_full().child(graph).child(controls)
     }
 }
 
