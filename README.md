@@ -72,6 +72,19 @@ Check the answer yourself. Search **Words** for *Witness*. Follow each
 Siv carries **cobalt 17**, Orra’s recording of the ruling.
 [See how to keep that history](docs/sine-nomine.md#keep-a-history-another-gm-can-read).
 
+### Follow an answer back to the graph
+
+*Which of Siv’s objectives targets Eel Gate? How far along is it? Cite the
+records.* In **Code Mode**, the Assistant can write a short script to match
+an objective to the right link. Expand **run_js** to inspect its work, then
+click **Siv** below the answer to open the record in **Details**.
+
+<a href="assets/images/siv-sources.png"><img src="assets/images/siv-sources.png" width="520" alt="The Assistant cites Siv and Eel Gate for the bread-boat objective at 2/2."></a>
+
+[Try the walkthrough](docs/assistant.md) to require Code Mode, check the
+sources and save a script as a **world macro**. Run it again with a different
+name without asking the model to write it again.
+
 You define [what exists, which details matter and what can link to what](.rulesdir/schema-system.mdc).
 In a ghost story, give an oath an expiry date and let it haunt a house.
 Those definitions shape the editor and guide the Assistant’s tools. Ask
@@ -90,12 +103,12 @@ before using an external service or enabling remote chat. Even a local server
 can forward history and tool results to a remote provider.
 
 The default is 24 model calls per message, including the final answer.
-Existing limits are preserved. To change yours, set **Assistant → Tool turns**
-in Backend Settings, save and restart.
+Existing limits are preserved. To change yours, open **File → Settings… →
+Assistant**, adjust **Tool turns**, save and restart.
 
 Reopen saved replies offline. **Copy** takes selected text, or the original
-Markdown if nothing in that reply is selected. Links are inactive; remote
-images aren't fetched.
+Markdown if nothing in that reply is selected. World record buttons still
+open Details. Links in Markdown are inactive; remote images aren’t fetched.
 
 ## Move data
 
