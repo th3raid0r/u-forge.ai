@@ -42,7 +42,7 @@ fn definition() -> Result<SchemaDefinition> {
 fn actor(name: &str) -> ObjectMetadata {
     let mut node = ObjectMetadata::new("actor".into(), name.into());
     node.properties["objectives"] = json!([
-        {"id":"toll-exemption", "aim":"Exempt bread boats", "progress":"1/2"},
+        {"id":"toll-exemption", "aim":"Waive the road toll", "progress":"1/2"},
         {"id":"winter-supply", "aim":"Provision the winter crews"}
     ]);
     node
@@ -62,10 +62,7 @@ fn world() -> Result<(TempDir, KnowledgeGraph, ObjectId, ObjectId, ObjectId)> {
     graph.get_schema_manager().save_schema(&definition()?)?;
     let siv = graph.add_object(actor("Siv"))?;
     let gate = graph.add_object(ObjectMetadata::new("place".into(), "River Gate".into()))?;
-    let seal = graph.add_object(ObjectMetadata::new(
-        "event".into(),
-        "The second seal".into(),
-    ))?;
+    let seal = graph.add_object(ObjectMetadata::new("event".into(), "Council vote".into()))?;
     Ok((dir, graph, siv, gate, seal))
 }
 
@@ -82,7 +79,7 @@ fn follow_a_completed_objective_to_its_target() -> Result<()> {
         graph.apply_mutation(GraphMutation::UpsertEdge(link))?;
     }
 
-    let start = graph.find_exact("The second seal", 0)?;
+    let start = graph.find_exact("Council vote", 0)?;
     assert_eq!(start.outcome, Match::Unique);
     let event = start.candidates.items[0].id;
     let first = graph.incident_edges(event, 0)?.unwrap();
@@ -299,7 +296,7 @@ fn reject_ambiguous_or_undeclared_anchors_without_partial_changes() -> Result<()
             .is_err()
     );
     assert!(graph.get_all_edges()?.is_empty());
-    assert_eq!(graph.get_object(seal)?.unwrap().name, "The second seal");
+    assert_eq!(graph.get_object(seal)?.unwrap().name, "Council vote");
     assert!(changes.try_recv().is_err());
     graph.clear_schemas()?;
     assert!(
@@ -425,7 +422,7 @@ fn retyping_cannot_redirect_a_retained_link_to_a_different_item() -> Result<()> 
     let owner = graph.get_object(siv)?.unwrap();
     assert_eq!(
         graph.ontology().anchor_item(&owner, &toll)?["aim"],
-        "Exempt bread boats"
+        "Waive the road toll"
     );
     assert_eq!(graph.get_anchor_relationships(siv, &toll)?[0].weight, 1.0);
     Ok(())

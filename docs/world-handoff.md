@@ -1,9 +1,8 @@
 # Hand a world to another GM
 
 Use **world handoff** for a playable copy of a committed campaign using
-u-forge-default-v1. It preserves distinct identities even when both assets
-are named *Witness*.
-It includes private facts. **Do not send this to players as a redacted view.**
+u-forge-default-v1. It preserves distinct identities even when items share a
+display name. It includes private facts. **Do not send this to players as a redacted view.**
 Use [checkpoints](graph-checkpoint.md) for recovery and [ontology packages](ontology-packages.md)
 for rules without facts. Desktop **Import Data** is a different reader.
 
@@ -25,7 +24,9 @@ Desktop and MCP use the same handoff format and require u-forge-default-v1.
 Use the matching earlier build to import a pre-rename handoff or export a
 world still using that package. For the older desktop build, use a separate
 profile and a copy of the world. Existing world databases and previously
-seeded defaults are not rewritten. For custom rules, use
+seeded defaults are not rewritten. If an upgraded profile still prefills
+old paths in manual setup, choose **Demo World** or select the current
+Asterion manifest with **Import World Handoff…**. For custom rules, use
 [a graph checkpoint](graph-checkpoint.md). **Export Data** remains the separate
 JSONL exchange; it cannot export anchored links or relationship metadata.
 Choose a handoff you trust: the desktop checks file hashes against the selected
