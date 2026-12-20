@@ -66,6 +66,11 @@ pub struct WriteReportHandle {
 }
 
 impl WriteReportHandle {
+    /// After joining the run, a read-only turn needs no receipt or label lookups.
+    pub fn has_attempts(&self) -> bool {
+        !self.log.0.lock().unwrap().is_empty()
+    }
+
     /// Resolve after joining the run, off the UI thread. A dropped Rig future
     /// can leave a blocking script host between publication and delivery.
     /// Never hold the report lock during SQLite I/O or inspect live graph rows.
