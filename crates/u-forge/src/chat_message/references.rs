@@ -143,7 +143,12 @@ fn records(data: &Value, ids: &mut Vec<ObjectId>) {
                             push(ids, id);
                         }
                     }
-                    "properties" | "metadata" | "value" | "anchor" | "key" => {}
+                    "value" if fields.contains_key("anchor") || data["kind"] == "property" => {}
+                    "message" if data["kind"] == "speech" => {}
+                    "properties" if fields.contains_key("id") => {}
+                    "metadata"
+                        if fields.contains_key("edge_type") || data["kind"] == "relationship" => {}
+                    "anchor" | "key" => {}
                     _ => records(value, ids),
                 }
             }
@@ -237,8 +242,11 @@ mod tests {
         let second = format!(
             "Hybrid search results for \"y\" (1 nodes):\n\n[1] Eel Gate (place) [id: {b}] — score: 0.9000 FTS\n"
         );
-        let combined = json!({"value":json!([quoted, second]).to_string()});
+        let combined = json!({"value":json!([{"value":quoted}, second]).to_string()});
         assert_eq!(tool("run_js", &combined.to_string()), [a, b]);
+        let property =
+            json!({"records":[{"kind":"property","subject":{"id":b,"name":"B"},"value":search}]});
+        assert_eq!(tool("viewpoint", &property.to_string()), [b]);
         let summary = format!(
             "Committed {unrelated}. Created node \"Siv\" (actor). node_id: {a}. Fields: /name"
         );
