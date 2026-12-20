@@ -151,10 +151,13 @@ pub(super) fn write(
 
 /// Identify a bundle whose closed directory layout an export must not change.
 pub(super) fn is_handoff_directory(dir: &Path) -> bool {
+    // The former filename is recognized only for export destination checks.
     [MANIFEST, NODES, EDGES]
         .iter()
         .all(|name| dir.join(name).is_file())
-        && dir.join(ONTOLOGY).join(PACKAGE_FILE).is_file()
+        && [PACKAGE_FILE, "sine-nomine.v1.ontology.json"]
+            .iter()
+            .any(|name| dir.join(ONTOLOGY).join(name).is_file())
 }
 
 fn directory(dir: &Path, names: &[&str]) -> Result<()> {

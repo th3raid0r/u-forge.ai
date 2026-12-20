@@ -235,9 +235,24 @@ async fn desktop_handoff_round_trips_disclosure_and_custody() -> Result<()> {
     let bundle = temp.path().join("export");
     let exported = graph.export_desktop_world(&release, &bundle, &cancel)?;
     assert_eq!((exported.node_count, exported.edge_count), (5, 3));
-    // Adding entries inside an existing bundle (including its ontology dir)
-    // would make the closed-format reader reject the original handoff.
-    for parent in [&bundle, &bundle.join("ontology")] {
+    // Export must leave earlier handoffs intact as well. Only their layout
+    // matters to the destination check; it does not parse the old package.
+    let legacy = temp.path().join("legacy");
+    fs::create_dir_all(legacy.join("ontology"))?;
+    for file in [
+        "manifest.json",
+        "nodes.jsonl",
+        "edges.jsonl",
+        "ontology/sine-nomine.v1.ontology.json",
+    ] {
+        fs::File::create(legacy.join(file))?;
+    }
+    for parent in [
+        &bundle,
+        &bundle.join("ontology"),
+        &legacy,
+        &legacy.join("ontology"),
+    ] {
         let nested = parent.join("nested-export");
         let error = graph
             .export_desktop_world(&release, &nested, &cancel)
