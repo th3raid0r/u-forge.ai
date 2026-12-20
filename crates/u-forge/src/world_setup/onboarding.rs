@@ -52,7 +52,7 @@ impl WorldSetupModal {
         let Some(welcome) = &self.welcome else {
             return false;
         };
-        let start = if welcome.demo {
+        let start = if self.using_bundled_paths() && welcome.demo {
             StartWorld::Explore
         } else {
             let ontology = graph.ontology();

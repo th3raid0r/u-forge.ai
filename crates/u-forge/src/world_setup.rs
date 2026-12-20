@@ -134,13 +134,13 @@ impl WorldSetupModal {
 
     fn next(&mut self, cx: &mut Context<Self>) {
         let path = PathBuf::from(self.schema_dir.read(cx).value(cx).trim());
-        match Self::load_schema(&path) {
+        match Self::load_schema(&path).and_then(u_forge_core::schema::EffectiveOntology::try_from) {
             Ok(_) => {
                 self.browse.invalidate();
                 self.page = WorldSetupPage::Data;
                 self.status.clear();
             }
-            Err(error) => self.status = format!("Schema validation failed: {error}"),
+            Err(error) => self.status = format!("Schema validation failed: {error:#}"),
         }
         cx.notify();
     }
@@ -350,6 +350,22 @@ mod tests {
         click_control(cx, "Next");
         assert!(setup.read_with(cx, |form, _| {
             form.page == WorldSetupPage::Schema && form.status.contains("no object types")
+        }));
+        // A parseable relationship can still reference a type not in this schema.
+        std::fs::write(
+            empty.path().join("person.json"),
+            r#"{
+            "name":"add_person", "description":"Person",
+            "properties":{"home":{"type":"string","relationship":{
+                "edgeType":"lives_in","targetType":"town",
+                "idField":{"inverseLabel":"residents","cardinality":"one"}
+            }}}
+        }"#,
+        )
+        .unwrap();
+        click_control(cx, "Next");
+        assert!(setup.read_with(cx, |form, _| {
+            form.page == WorldSetupPage::Schema && form.status.contains("unknown target type town")
         }));
         assert!(requests.try_recv().is_err());
         click_control(cx, "Browse for a path");
