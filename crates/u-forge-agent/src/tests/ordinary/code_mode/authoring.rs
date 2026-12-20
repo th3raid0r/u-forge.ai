@@ -61,6 +61,33 @@ async fn disclosure_example_preserves_original_actors_and_private_facts() {
 
 #[tokio::test]
 #[ignore = "make test-rig-code-mode builds the trusted sibling"]
+async fn plain_link_with_metadata_points_to_graph_edit_without_echoing_values() {
+    let (graph, _dir) = world();
+    let binding = graph.begin_mutation_run(None, true).unwrap();
+    let result = turn(
+        &graph,
+        &binding,
+        r#"
+        const a = await graph.upsert_node({name:'Mara',object_type:'actor',properties:{}});
+        const f = await graph.upsert_node({name:'Guild',object_type:'faction',properties:{}});
+        await graph.upsert_edge({source:a.node_id,target:f.node_id,edge_type:'member_of',metadata:{role:'Archivist'}});
+        "#,
+    )
+    .await;
+    assert_eq!(result["committed"].as_array().unwrap().len(), 2, "{result}");
+    assert_eq!(result["refused"], json!([3]));
+    let refusal = &result["write_refusals"]["3"];
+    assert_eq!(refusal["operation"], "upsert_edge");
+    let reason = refusal["reason"].as_str().unwrap();
+    assert!(
+        reason.contains("graph.edit") && reason.contains("metadata"),
+        "{reason}"
+    );
+    assert!(!reason.contains("Archivist"));
+}
+
+#[tokio::test]
+#[ignore = "make test-rig-code-mode builds the trusted sibling"]
 async fn membership_readback_distinguishes_missing_roles_and_agendas() {
     let (graph, _dir) = world();
     let binding = graph.begin_mutation_run(None, true).unwrap();

@@ -137,7 +137,10 @@ impl GraphAgent {
         let tool_guidance = "\
 ## Tool-use guidelines
 
-1. **Search before writing.** Explore with reads, not trial writes. Create only requested world content.
+1. **For requested edits**, use reads, not trial writes, to identify existing targets and check current values. \
+   Ask if identity is ambiguous. Once targets are clear, use the user's supplied premises and author \
+   only the new details they requested. Neither needs to be found in search first. Save only requested \
+   changes and read them back.
 2. **One call per node.** Include name, object_type and known requested properties in upsert_node. \
    Omitting node_id creates a new record. For updates use the existing UUID as node_id, keep the \
    name unless renaming, and preserve unrelated entries in any collection you supply.
