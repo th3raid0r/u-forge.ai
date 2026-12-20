@@ -89,7 +89,13 @@ async fn exact_edits_preserve_siblings_and_replay_even_after_a_later_failure() {
     let mut previous = None;
     for replay in [false, true] {
         let mut events = graph.subscribe_changes();
-        let result = turn(&graph, &binding, &program).await;
+        let (result, report) = reported_turn(&graph, &binding, &program).await;
+        assert!(matches!(report.as_slice(), [
+            WriteAttempt { operation: WriteOperation::Patch, status: WriteStatus::Saved { node, edges, .. }, .. },
+            WriteAttempt { operation: WriteOperation::Move, status: WriteStatus::Saved { edges: keys, replayed: Some(previous), .. }, .. },
+            WriteAttempt { operation: WriteOperation::Link, script_call: Some(3), status: WriteStatus::Refused(_) },
+        ] if *node == from && edges.is_empty() && keys.len() == 2 && *previous == replay
+            && keys[0].to_anchor.as_ref().unwrap().key == "a" && keys[1].to_anchor.as_ref().unwrap().key == "b"));
         assert!(result["error"].is_string(), "{result}");
         let commits = result["committed"].as_array().unwrap();
         assert_eq!(commits.len(), 2, "{result}");
@@ -204,7 +210,11 @@ async fn guarded_edits_require_an_exact_key_and_current_read() {
         await edit({op:'unlink',edge:link.edge,version:changed.version});
         return [edge.weight,changed.weight,changed.metadata.reason];
     "#;
-    let result = turn(&graph, &binding, &program).await;
+    let (result, report) = reported_turn(&graph, &binding, &program).await;
+    assert_eq!(report.len(), 16);
+    assert!(matches!(report.last(), Some(WriteAttempt {
+        operation: WriteOperation::Unlink, status: WriteStatus::Saved { edges, .. }, ..
+    }) if edges.len() == 1 && edges[0].from == from && edges[0].to == to));
     assert_eq!(result["value"], r#"[0.25,0.75,"urgent"]"#, "{result}");
     assert_eq!(result["refused"].as_array().unwrap().len(), 12);
     assert_eq!(result["committed"].as_array().unwrap().len(), 4);

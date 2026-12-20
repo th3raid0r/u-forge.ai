@@ -3,6 +3,36 @@ use crate::stream::AgentTools;
 use crate::tools::mutation::{EdgeWrite, NodeWrite};
 use crate::{MutationDelivery, UpsertEdgeTool, UpsertNodeTool};
 
+#[test]
+fn lost_host_result_reconciles_only_the_issued_slots() -> anyhow::Result<()> {
+    let (graph, _dir, ..) = graph_with_edge_contract();
+    let binding = graph.begin_mutation_run(None, true)?;
+    let log = crate::report::WriteLog::default();
+    let report = log.handle(graph.clone());
+    for slot in [0, 1] {
+        let request = binding.request(
+            slot,
+            "upsert_node",
+            json!({"name":"Port","object_type":"location"}),
+        )?;
+        let attempt = log.begin(crate::WriteOperation::UpsertNode, Some(slot + 1));
+        assert!(attempt.lookup(&graph, &request)?.is_none());
+        if slot == 0 {
+            // Simulate the instant after graph publication but before the
+            // detached host records the returned receipt.
+            let edit = graph.begin_create(ObjectMetadata::new("location".into(), "Port".into()));
+            graph.commit_mutation(&request, &edit, &CancellationToken::new())?;
+        }
+    }
+    let entries = report.resolve();
+    let port = graph.find_by_name_only("Port")?[0].id;
+    assert!(
+        matches!(entries[0].status, crate::WriteStatus::Saved { node, replayed: None, .. } if node == port)
+    );
+    assert!(matches!(entries[1].status, crate::WriteStatus::Unconfirmed));
+    Ok(())
+}
+
 #[tokio::test]
 async fn committed_mutations_share_slots_across_host_and_rig_replay() -> anyhow::Result<()> {
     let (graph, _dir, guardian, _, _) = graph_with_edge_contract();
@@ -19,16 +49,16 @@ async fn committed_mutations_share_slots_across_host_and_rig_replay() -> anyhow:
             .during_generation(tools.clone());
         let source = graph.find_by_name_only("Guardian")?[0].id;
         assert_eq!(source, guardian);
-        let created = nodes.upsert(create.clone().try_into()?).await?;
+        let created = nodes.upsert(create.clone().try_into()?, None).await?;
         let id = created.node_id;
         assert_eq!(graph.get_object(id)?.unwrap().name, "Moonhaven");
         let link = json!({"source":source,"target":id,"edge_type":"protects"});
-        let linked = edges.upsert(link.clone().try_into()?).await?;
+        let linked = edges.upsert(link.clone().try_into()?, None).await?;
         assert_eq!(linked.edges.len(), 1);
         assert_eq!((linked.edges[0].from, linked.edges[0].to), (source, id));
         let update = json!({"node_id":id,"object_type":"location","name":"Moonhaven",
             "properties":{"description":"A sheltered port"}});
-        let updated = nodes.upsert(update.clone().try_into()?).await?;
+        let updated = nodes.upsert(update.clone().try_into()?, None).await?;
         assert_eq!(updated.node_id, id);
         for outcome in [&created, &linked, &updated] {
             assert_eq!(outcome.replayed, replay);
@@ -65,7 +95,7 @@ async fn committed_mutations_share_slots_across_host_and_rig_replay() -> anyhow:
         let invalid = json!({"source":id,"target":source,"edge_type":"protects"});
         assert!(
             edges
-                .upsert(invalid.try_into()?)
+                .upsert(invalid.try_into()?, None)
                 .await
                 .unwrap_err()
                 .to_string()
@@ -78,6 +108,16 @@ async fn committed_mutations_share_slots_across_host_and_rig_replay() -> anyhow:
             "A sheltered port"
         );
         assert_eq!(tools.take_pending().is_some(), !replay);
+        let writes = tools.writes.handle(graph.clone()).resolve();
+        assert_eq!(writes.len(), 4);
+        assert!(writes.iter().all(|entry| entry.script_call.is_none()));
+        assert!(
+            matches!(&writes[1].status, crate::WriteStatus::Saved { edges, replayed: Some(previous), .. }
+            if edges == &linked.edges && *previous == replay)
+        );
+        assert!(
+            matches!(writes[3].status, crate::WriteStatus::Refused(reason) if reason.contains("direction"))
+        );
 
         // Retry the same sequence with Rig calls on either side of a host call.
         let retry = turn();
@@ -92,7 +132,7 @@ async fn committed_mutations_share_slots_across_host_and_rig_replay() -> anyhow:
                 .await?
                 .contains("(replay)")
         );
-        assert!(edges.upsert(link.try_into()?).await?.replayed);
+        assert!(edges.upsert(link.try_into()?, None).await?.replayed);
         assert!(nodes.call(&mut ctx, update).await?.contains("(replay)"));
         assert!(retry.take_pending().is_none());
     }
@@ -100,7 +140,7 @@ async fn committed_mutations_share_slots_across_host_and_rig_replay() -> anyhow:
     let changed = json!({"object_type":"location","name":"Different"});
     assert!(
         nodes
-            .upsert(changed.try_into()?)
+            .upsert(changed.try_into()?, None)
             .await
             .unwrap_err()
             .to_string()
@@ -158,8 +198,13 @@ async fn host_never_mints_a_grant_or_accepts_delivery_or_ontology_input() -> any
         } else {
             (nodes.clone(), edges.clone())
         };
-        assert!(nodes.upsert(create.clone().try_into()?).await.is_err());
-        assert!(edges.upsert(link.clone().try_into()?).await.is_err());
+        assert!(
+            nodes
+                .upsert(create.clone().try_into()?, None)
+                .await
+                .is_err()
+        );
+        assert!(edges.upsert(link.clone().try_into()?, None).await.is_err());
     }
     assert!(graph.find_by_name_only("Forbidden")?.is_empty());
     assert!(graph.get_all_edges()?.is_empty());

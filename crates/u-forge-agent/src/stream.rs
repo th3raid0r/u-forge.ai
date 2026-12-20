@@ -23,6 +23,7 @@ use crate::budget::{BudgetTermination, ContextHook};
 /// run it after Rig releases the grant, under the same parent cancellation.
 #[derive(Clone)]
 pub(crate) struct AgentTools {
+    pub(crate) writes: crate::report::WriteLog,
     next_mutation: Arc<std::sync::Mutex<MutationDelivery>>,
     pub(crate) ontology: Arc<u_forge_core::EffectiveOntology>,
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -67,6 +68,7 @@ impl AgentTools {
             #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
             worker: None,
             cancellation,
+            writes: Default::default(),
             pending: Default::default(),
         }
     }
@@ -149,6 +151,16 @@ impl GraphAgent {
         provider: Option<u_forge_core::lemonade::LemonadeChatProvider>,
         run: MutationRun,
     ) -> ChatRunHandle {
+        self.start_bound_reported(request, provider, run).0
+    }
+
+    /// Keep the second handle until completion, including on Stop or a tool limit.
+    pub fn start_bound_reported(
+        self: Arc<Self>,
+        request: AgentRunRequest,
+        provider: Option<u_forge_core::lemonade::LemonadeChatProvider>,
+        run: MutationRun,
+    ) -> (ChatRunHandle, crate::WriteReportHandle) {
         let parent = request.context.cancellation.clone();
         // Capture before waiting for admission. Prompt and tools share one immutable view.
         let mut budget = self.prepare_budget(&request.prompt, &request.params);
@@ -156,7 +168,8 @@ impl GraphAgent {
             budget.bind_selection(id);
         }
         let tools = AgentTools::new(run, budget.ontology.clone(), parent);
-        request.context.start(move |mut sink| async move {
+        let report = tools.writes.handle(self.graph.clone());
+        let chat = request.context.start(move |mut sink| async move {
             #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
             let tools = {
                 let mut tools = tools;
@@ -205,7 +218,8 @@ impl GraphAgent {
             drop(agent);
             self.finish_indexing(&tools).await;
             outcome
-        })
+        });
+        (chat, report)
     }
 }
 

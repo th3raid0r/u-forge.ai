@@ -1,0 +1,187 @@
+//! Evidence for one execution, not the lifetime of a retry binding. Only host
+//! operation names, fixed guidance and graph receipt identities leave this module.
+use std::sync::{Arc, Mutex};
+use u_forge_core::{
+    EdgeKey, EditError, KnowledgeGraph, MutationReceipt, MutationRequest, ObjectId,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WriteOperation {
+    UpsertNode,
+    UpsertEdge,
+    Edit,
+    Patch,
+    Replace,
+    Link,
+    UpdateLink,
+    Move,
+    Unlink,
+}
+
+#[derive(Clone, Debug)]
+pub struct WriteAttempt {
+    /// Bridge call number within a script; None for ordinary tools.
+    pub script_call: Option<u64>,
+    pub operation: WriteOperation,
+    pub status: WriteStatus,
+}
+
+#[derive(Clone, Debug)]
+pub enum WriteStatus {
+    Saved {
+        operation_id: String,
+        /// The subject, not an additional item change when edges is nonempty.
+        node: ObjectId,
+        /// For a move: removed key first, replacement second.
+        edges: Vec<EdgeKey>,
+        /// None when the durable receipt proves the write but not which
+        /// delivery published it.
+        replayed: Option<bool>,
+    },
+    /// No publication by this operation. The text is fixed host guidance.
+    Refused(&'static str),
+    /// Do not infer a zero-commit result or retry automatically.
+    Unconfirmed,
+}
+
+impl WriteStatus {
+    fn saved(receipt: &MutationReceipt, replayed: Option<bool>) -> Self {
+        Self::Saved {
+            operation_id: receipt.operation_id.to_string(),
+            node: receipt.node,
+            edges: receipt.edges.clone(),
+            replayed,
+        }
+    }
+}
+
+/// One entry per attempted host write, in dispatch order. Reads (including
+/// script help), unknown calls and script return values never become writes.
+pub struct WriteReportHandle {
+    graph: Arc<KnowledgeGraph>,
+    log: WriteLog,
+}
+
+impl WriteReportHandle {
+    /// Resolve after joining the run, off the UI thread. A dropped Rig future
+    /// can leave a blocking script host between publication and delivery.
+    /// Never hold the report lock during SQLite I/O or inspect live graph rows.
+    pub fn resolve(self) -> Vec<WriteAttempt> {
+        let entries = self.log.0.lock().unwrap().clone();
+        entries
+            .into_iter()
+            .map(|mut entry| {
+                if let Some(request) = entry.pending
+                    && let Ok(Some(receipt)) = self.graph.lookup_mutation(&request)
+                {
+                    entry.attempt.status = WriteStatus::saved(&receipt, None);
+                }
+                entry.attempt
+            })
+            .collect()
+    }
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct WriteLog(Arc<Mutex<Vec<Entry>>>);
+
+#[derive(Clone)]
+struct Entry {
+    attempt: WriteAttempt,
+    pending: Option<MutationRequest>,
+}
+
+impl WriteLog {
+    pub(crate) fn handle(&self, graph: Arc<KnowledgeGraph>) -> WriteReportHandle {
+        WriteReportHandle {
+            graph,
+            log: self.clone(),
+        }
+    }
+
+    pub(crate) fn begin(&self, operation: WriteOperation, script_call: Option<u64>) -> Attempt {
+        let mut log = self.0.lock().unwrap();
+        let index = log.len();
+        log.push(Entry {
+            attempt: WriteAttempt {
+                operation,
+                script_call,
+                status: WriteStatus::Unconfirmed,
+            },
+            pending: None,
+        });
+        Attempt {
+            log: self.clone(),
+            index,
+        }
+    }
+}
+
+pub(crate) struct Attempt {
+    log: WriteLog,
+    index: usize,
+}
+
+impl Attempt {
+    fn finish(&self, status: WriteStatus) {
+        let entry = &mut self.log.0.lock().unwrap()[self.index];
+        entry.pending = None;
+        entry.attempt.status = status;
+    }
+
+    pub(crate) fn refuse(&self, reason: &'static str) {
+        self.finish(WriteStatus::Refused(reason));
+    }
+
+    pub(crate) fn lookup(
+        &self,
+        graph: &KnowledgeGraph,
+        request: &MutationRequest,
+    ) -> Result<Option<MutationReceipt>, EditError> {
+        // Record the slot before any live resolution (including endpoint names).
+        // It stays pending through commit until a receipt or refusal wins.
+        self.log.0.lock().unwrap()[self.index].pending = Some(request.clone());
+        let result = graph.lookup_mutation(request);
+        match &result {
+            Ok(Some(saved)) => self.finish(WriteStatus::saved(saved, Some(true))),
+            Err(EditError::RequestConflict(_)) => {
+                self.refuse("This retry would change an earlier operation. Start a new turn.")
+            }
+            Err(_) => self.refuse("Check the original world and whether editing is enabled."),
+            Ok(None) => {}
+        }
+        result
+    }
+
+    pub(crate) fn commit(
+        &self,
+        graph: &KnowledgeGraph,
+        request: &MutationRequest,
+        edit: &u_forge_core::GraphEdit,
+        token: &u_forge_core::queue::CancellationToken,
+    ) -> Result<MutationReceipt, EditError> {
+        let result = graph.commit_mutation(request, edit, token);
+        match &result {
+            Ok(receipt) => self.finish(WriteStatus::saved(
+                receipt,
+                Some(receipt.publication.is_none()),
+            )),
+            // If storage failed during publication, reconcile the slot instead
+            // of claiming either success or a definite refusal.
+            Err(EditError::Database(_)) => {}
+            Err(error) => self.refuse(match error {
+                EditError::InvalidEdge { .. }
+                | EditError::MissingEndpoint(_)
+                | EditError::InvalidOperation(_) => {
+                    "Check the link type, endpoints and anchors against the world rules."
+                }
+                EditError::InvalidNode(_) => {
+                    "Check the item type and properties against the world rules."
+                }
+                EditError::Cancelled(_) => "Stopped before saving.",
+                _ => "Read the current item, links and rules before editing again.",
+            }),
+        }
+        result
+    }
+}

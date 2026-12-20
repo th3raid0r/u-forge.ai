@@ -265,7 +265,7 @@ impl CodeMode {
                     }
                     Action::CallTool { id, name, args } => {
                         token.check_cancelled().map_err(|_| "cancelled")?;
-                        let reply = match self.dispatch(&name, args, committed).await {
+                        let reply = match self.dispatch(id, &name, args, committed).await {
                             Ok(text) => ToolReply::Ok { text },
                             Err(reason) => ToolReply::Error {
                                 message: reason.into(),
@@ -283,6 +283,7 @@ impl CodeMode {
 
     async fn dispatch(
         &self,
+        call: u64,
         name: &str,
         args: Value,
         committed: &mut Vec<MutationOutcome>,
@@ -360,7 +361,7 @@ impl CodeMode {
                     .call(&mut context, args)
                     .await
             }
-            _ => return self.write(name, args, committed).await,
+            _ => return self.write(call, name, args, committed).await,
         };
         let text = read.map_err(|_| "read refused")?;
         if text.len() > u_forge_js_worker::FRAME {
@@ -371,36 +372,76 @@ impl CodeMode {
 
     async fn write(
         &self,
+        call: u64,
         name: &str,
         args: Value,
         committed: &mut Vec<MutationOutcome>,
     ) -> Result<String, &'static str> {
+        use crate::WriteOperation;
+        let operation = match name {
+            EDIT => WriteOperation::Edit,
+            validation::UPSERT_NODE_NAME => WriteOperation::UpsertNode,
+            validation::UPSERT_EDGE_NAME => WriteOperation::UpsertEdge,
+            _ => return Err("unknown operation"),
+        };
+        let refuse = |reason| {
+            self.tools
+                .writes
+                .begin(operation, Some(call))
+                .refuse(reason)
+        };
+        let selector_size = |field: &str| {
+            encode(&args[field])
+                .map(|value| value.len())
+                .inspect_err(|_| refuse("The link selector is too large."))
+        };
         // Bound the authoritative outcome list before issuing a slot. Each
         // move yields at most two directed keys. Bound the serialized selectors
         // (including escaping), not the unrelated property/metadata payload.
         if committed.len() >= 8
-            || (name == EDIT
-                && (encode(&args["edge"])?.len() > 512 || encode(&args["to"])?.len() > 192))
+            || (name == EDIT && (selector_size("edge")? > 512 || selector_size("to")? > 192))
             || args["edge_type"]
                 .as_str()
                 .is_some_and(|label| label.len() > 128)
         {
+            refuse("The script reached a write or selector size limit.");
             return Err("write limit exceeded");
         }
         let outcome = match name {
             EDIT => {
                 self.nodes
-                    .edit(validation::decode_edit(args).ok_or("invalid edit")?)
+                    .edit(
+                        validation::decode_edit(args)
+                            .ok_or("invalid edit")
+                            .inspect_err(|_| {
+                                refuse("Check the edit operation, IDs and required fields.")
+                            })?,
+                        call,
+                    )
                     .await
             }
             validation::UPSERT_NODE_NAME => {
                 self.nodes
-                    .upsert(args.try_into().map_err(|_| "invalid node")?)
+                    .upsert(
+                        args.try_into()
+                            .inspect_err(|_| {
+                                refuse("Check the required item name, type and properties.")
+                            })
+                            .map_err(|_| "invalid node")?,
+                        Some(call),
+                    )
                     .await
             }
             validation::UPSERT_EDGE_NAME => {
                 self.edges
-                    .upsert(args.try_into().map_err(|_| "invalid edge")?)
+                    .upsert(
+                        args.try_into()
+                            .inspect_err(|_| {
+                                refuse("Check the required source, target and link type.")
+                            })
+                            .map_err(|_| "invalid edge")?,
+                        Some(call),
+                    )
                     .await
             }
             _ => return Err("unknown operation"),

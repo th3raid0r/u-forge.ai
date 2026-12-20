@@ -96,10 +96,19 @@ fn start_bound(
     queue: Arc<InferenceQueue>,
     binding: u_forge_core::MutationRun,
 ) -> ChatRunHandle {
+    start_reported(connection, graph, queue, binding).0
+}
+
+fn start_reported(
+    connection: LemonadeConnection,
+    graph: Arc<KnowledgeGraph>,
+    queue: Arc<InferenceQueue>,
+    binding: u_forge_core::MutationRun,
+) -> (ChatRunHandle, crate::WriteReportHandle) {
     let connection = Arc::new(connection);
     let agent =
         GraphAgent::new_with_connection(connection.clone(), graph, queue, None, "system").unwrap();
-    Arc::new(agent).start_bound(
+    Arc::new(agent).start_bound_reported(
         AgentRunRequest {
             model_id: "model".into(),
             prompt: "search".into(),
@@ -260,7 +269,7 @@ async fn lost_rig_delivery_replays_after_restart_with_new_provider_correlation()
             let mut events = graph.subscribe_changes();
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let url = format!("http://{}/v1", listener.local_addr().unwrap());
-            let mut run = start_bound(
+            let (mut run, report) = start_reported(
                 LemonadeConnection::external(&url).unwrap(),
                 graph.clone(),
                 Arc::new(InferenceQueueBuilder::new().build()),
@@ -319,6 +328,11 @@ async fn lost_rig_delivery_replays_after_restart_with_new_provider_correlation()
                 assert!(run.completion.await.is_err());
                 committed = Some(resolve_node(&graph, "Moonhaven").unwrap());
             }
+            assert!(matches!(report.resolve().as_slice(), [crate::WriteAttempt {
+                script_call: None,
+                operation: crate::WriteOperation::UpsertNode,
+                status: crate::WriteStatus::Saved { node, edges, replayed: Some(replayed), .. },
+            }] if Some(*node) == committed && edges.is_empty() && *replayed == (provider_id == "new-provider-id")));
         }
     })
     .await

@@ -4,6 +4,7 @@ pub(super) mod precise;
 use std::sync::Arc;
 
 use crate::stream::{AgentTools, MutationDelivery};
+use crate::{WriteOperation, report::Attempt};
 use rig::tool::{Tool, ToolContext};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -17,6 +18,13 @@ use u_forge_core::{
 use u_forge_core::{MutationReceipt, MutationRequest};
 
 use super::{ToolError, validation};
+
+fn attempt(tools: Option<&AgentTools>, op: WriteOperation, call: Option<u64>) -> Attempt {
+    tools
+        .map(|t| t.writes.clone())
+        .unwrap_or_default()
+        .begin(op, call)
+}
 
 fn no_write(error: impl std::fmt::Display) -> ToolError {
     ToolError::Diagnostic(format!("No write: {error:#}"))
@@ -236,8 +244,11 @@ impl Tool for UpsertNodeTool {
         _: &mut ToolContext,
         raw: Self::Args,
     ) -> Result<Self::Output, Self::Error> {
-        let write = NodeWrite::try_from(raw)?;
-        let outcome = self.upsert(write).await?;
+        let write = NodeWrite::try_from(raw).inspect_err(|_| {
+            attempt(self.deferred.as_ref(), WriteOperation::UpsertNode, None)
+                .refuse("Check the required item name, type and properties.");
+        })?;
+        let outcome = self.upsert(write, None).await?;
         Ok(outcome.message)
     }
 }
@@ -260,7 +271,9 @@ impl UpsertNodeTool {
     pub(crate) async fn upsert(
         &self,
         NodeWrite(args): NodeWrite,
+        call: Option<u64>,
     ) -> Result<MutationOutcome, ToolError> {
+        let attempt = attempt(self.deferred.as_ref(), WriteOperation::UpsertNode, call);
         let request = issue(
             self.deferred.as_ref(),
             self.standalone.as_ref(),
@@ -274,14 +287,18 @@ impl UpsertNodeTool {
                 fields.push_str(&key.replace('~', "~0").replace('/', "~1"));
             }
         }
-        if let Some(saved) = self.graph.lookup_mutation(&request).map_err(no_write)? {
+        if let Some(saved) = attempt.lookup(&self.graph, &request).map_err(no_write)? {
             self.advance_selection(&request, &saved);
             return Ok(replay(&self.graph, &self.queue, saved, &fields));
         }
         let mut edit = if let Some(id) = &args.node_id {
             let id = ObjectId::parse_str(id)
+                .inspect_err(|_| attempt.refuse("Use a complete item UUID."))
                 .map_err(|e| ToolError::Input(format!("No write: Invalid node_id UUID: {e}")))?;
-            self.graph.begin_patch(id).map_err(no_write)?
+            self.graph
+                .begin_patch(id)
+                .inspect_err(|_| attempt.refuse("Check that the item still exists."))
+                .map_err(no_write)?
         } else {
             self.graph.begin_create(ObjectMetadata::new(
                 args.object_type.clone(),
@@ -289,7 +306,9 @@ impl UpsertNodeTool {
             ))
         };
         if let Some(run) = &self.deferred {
-            run.check_revision(&edit).map_err(no_write)?;
+            run.check_revision(&edit)
+                .inspect_err(|_| attempt.refuse("Reload the changed world rules."))
+                .map_err(no_write)?;
         }
         let meta = &mut edit.node;
 
@@ -315,8 +334,12 @@ impl UpsertNodeTool {
 
         // Validate and normalize before persistence so the tool can return
         // actionable nested/rule diagnostics without relying on the final guard.
-        preflight_node_properties(&self.graph, meta).map_err(rejected)?;
-        self.commit(&request, &edit, &fields).await
+        preflight_node_properties(&self.graph, meta)
+            .inspect_err(|_| {
+                attempt.refuse("Check the item type and properties against the world rules.")
+            })
+            .map_err(rejected)?;
+        self.commit(&request, &edit, &fields, &attempt).await
     }
 
     async fn commit(
@@ -324,10 +347,10 @@ impl UpsertNodeTool {
         request: &MutationRequest,
         edit: &u_forge_core::GraphEdit,
         fields: &str,
+        attempt: &Attempt,
     ) -> Result<MutationOutcome, ToolError> {
-        let mut receipt = self
-            .graph
-            .commit_mutation(request, edit, &self.cancellation)
+        let mut receipt = attempt
+            .commit(&self.graph, request, edit, &self.cancellation)
             .map_err(no_write)?;
         self.advance_selection(request, &receipt);
         let Some(publication) = receipt.publication.take() else {
@@ -534,8 +557,11 @@ impl Tool for UpsertEdgeTool {
         _: &mut ToolContext,
         raw: Self::Args,
     ) -> Result<Self::Output, Self::Error> {
-        let write = EdgeWrite::try_from(raw)?;
-        let outcome = self.upsert(write).await?;
+        let write = EdgeWrite::try_from(raw).inspect_err(|_| {
+            attempt(self.deferred.as_ref(), WriteOperation::UpsertEdge, None)
+                .refuse("Check the required source, target and link type.");
+        })?;
+        let outcome = self.upsert(write, None).await?;
         Ok(outcome.message)
     }
 }
@@ -558,29 +584,44 @@ impl UpsertEdgeTool {
     pub(crate) async fn upsert(
         &self,
         EdgeWrite(args): EdgeWrite,
+        call: Option<u64>,
     ) -> Result<MutationOutcome, ToolError> {
+        let attempt = attempt(self.deferred.as_ref(), WriteOperation::UpsertEdge, call);
         let mut request = issue(
             self.deferred.as_ref(),
             self.standalone.as_ref(),
             Self::NAME,
             &args,
         )?;
-        if let Some(saved) = self.graph.lookup_mutation(&request).map_err(no_write)? {
+        if let Some(saved) = attempt.lookup(&self.graph, &request).map_err(no_write)? {
             return Ok(replay(&self.graph, &self.queue, saved, ""));
         }
-        let source_id = resolve_node(&self.graph, &args.source).map_err(rejected)?;
-        let target_id = resolve_node(&self.graph, &args.target).map_err(rejected)?;
+        let source_id = resolve_node(&self.graph, &args.source)
+            .inspect_err(|_| attempt.refuse("Use a unique source name or its full UUID."))
+            .map_err(rejected)?;
+        let target_id = resolve_node(&self.graph, &args.target)
+            .inspect_err(|_| attempt.refuse("Use a unique target name or its full UUID."))
+            .map_err(rejected)?;
         for (input, id) in [(&args.source, source_id), (&args.target, target_id)] {
             if ObjectId::parse_str(input).is_err() {
                 request.expect_name(input, id);
             }
         }
-        let mut edit = self.graph.begin_patch(source_id).map_err(no_write)?;
+        let mut edit = self
+            .graph
+            .begin_patch(source_id)
+            .inspect_err(|_| attempt.refuse("Check that the source item still exists."))
+            .map_err(no_write)?;
         if let Some(run) = &self.deferred {
-            run.check_revision(&edit).map_err(no_write)?;
+            run.check_revision(&edit)
+                .inspect_err(|_| attempt.refuse("Reload the changed world rules."))
+                .map_err(no_write)?;
         }
         let (source, target) =
             preflight_edge_contract(&self.graph, source_id, target_id, &args.edge_type)
+                .inspect_err(|_| {
+                    attempt.refuse("Check the link type, direction and allowed endpoint types.")
+                })
                 .map_err(rejected)?;
 
         let weight = args.weight.unwrap_or(1.0);
@@ -593,9 +634,8 @@ impl UpsertEdgeTool {
             edge.metadata.clone_from(&old.metadata);
         }
         edit.edges.push(EdgeEdit::Put(edge));
-        let mut receipt = self
-            .graph
-            .commit_mutation(&request, &edit, &self.cancellation)
+        let mut receipt = attempt
+            .commit(&self.graph, &request, &edit, &self.cancellation)
             .map_err(no_write)?;
         let Some(publication) = receipt.publication.take() else {
             return Ok(replay(&self.graph, &self.queue, receipt, ""));

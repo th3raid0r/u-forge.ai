@@ -226,17 +226,52 @@ impl ExactEdit {
 }
 
 impl UpsertNodeTool {
-    pub(crate) async fn edit(&self, args: ExactEdit) -> Result<MutationOutcome, ToolError> {
+    pub(crate) async fn edit(
+        &self,
+        args: ExactEdit,
+        call: u64,
+    ) -> Result<MutationOutcome, ToolError> {
+        let operation = match &args {
+            ExactEdit::Patch { .. } => WriteOperation::Patch,
+            ExactEdit::Replace { .. } => WriteOperation::Replace,
+            ExactEdit::Link { .. } => WriteOperation::Link,
+            ExactEdit::Update { .. } => WriteOperation::UpdateLink,
+            ExactEdit::Move { .. } => WriteOperation::Move,
+            ExactEdit::Unlink { .. } => WriteOperation::Unlink,
+        };
+        let attempt = attempt(self.deferred.as_ref(), operation, Some(call));
         let request = issue(self.deferred.as_ref(), None, "edit", &args)?;
-        if let Some(saved) = self.graph.lookup_mutation(&request).map_err(no_write)? {
+        if let Some(saved) = attempt.lookup(&self.graph, &request).map_err(no_write)? {
             self.advance_selection(&request, &saved);
             return Ok(replay(&self.graph, &self.queue, saved, ""));
         }
-        let mut edit = self.graph.begin_patch(args.subject()?).map_err(no_write)?;
+        let subject = args
+            .subject()
+            .inspect_err(|_| attempt.refuse("Use a complete item UUID."))?;
+        let mut edit = self
+            .graph
+            .begin_patch(subject)
+            .inspect_err(|_| attempt.refuse("Check that the item still exists."))
+            .map_err(no_write)?;
         if let Some(run) = &self.deferred {
-            run.check_revision(&edit).map_err(no_write)?;
+            run.check_revision(&edit)
+                .inspect_err(|_| attempt.refuse("Reload the changed world rules."))
+                .map_err(no_write)?;
         }
-        args.apply(&mut edit)?;
-        self.commit(&request, &edit, "").await
+        args.apply(&mut edit).inspect_err(|_| {
+            attempt.refuse(match operation {
+                WriteOperation::Patch => {
+                    "Read the current item version and check the property path."
+                }
+                WriteOperation::Replace => {
+                    "Read the current item version before replacing properties."
+                }
+                WriteOperation::Link => {
+                    "Check for an existing link and verify endpoints and metadata."
+                }
+                _ => "Check the exact link, anchors and current version before editing.",
+            })
+        })?;
+        self.commit(&request, &edit, "", &attempt).await
     }
 }
