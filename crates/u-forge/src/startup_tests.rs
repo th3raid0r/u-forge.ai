@@ -381,6 +381,18 @@ fn serve_request(
         } else {
             load_response(&payload, catalog.as_deref(), responses)
         }
+    } else if method == "POST" && endpoint == "/v1/rerank" {
+        // A generic `{}` success cannot settle the admitted rerank exchange.
+        let request: serde_json::Value = serde_json::from_slice(&payload).unwrap();
+        let documents = request["documents"].as_array().unwrap();
+        let limit = request["top_n"].as_u64().unwrap_or(documents.len() as u64);
+        let results: Vec<_> = documents
+            .iter()
+            .enumerate()
+            .take(limit as usize)
+            .map(|(index, _)| serde_json::json!({"index":index,"relevance_score":0.9}))
+            .collect();
+        ("200 OK", serde_json::json!({"results":results}).to_string())
     } else if method == "POST" && path == "/v1/pull" {
         let request: serde_json::Value = serde_json::from_slice(&payload).unwrap();
         responses

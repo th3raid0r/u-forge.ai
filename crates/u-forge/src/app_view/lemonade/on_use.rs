@@ -250,6 +250,15 @@ fn onboarding_recovers_starter_chat_on_demand_after_degraded_discovery(
             let (search, id) = search_during_recovery(&app, cx);
             cx.run_until_parked();
             assert!(search.read_with(cx, |panel, _| panel.has_test_result(id)));
+            // Search can still return a hit after a rerank failure. Check that
+            // it also settled admission before tearing down this fixture.
+            app.read_with(cx, |view, _| {
+                let connection = view.state.lemonade_connection.as_ref().unwrap();
+                view.state
+                    .tokio_rt
+                    .block_on(connection.wait_for_serving_drain())
+                    .expect("onboarding search left serving admission uncertain");
+            });
         }
         assert_eq!(server.pulls(), ["Starter-GGUF"]);
         let saved = AppConfig::load(&path).unwrap();
