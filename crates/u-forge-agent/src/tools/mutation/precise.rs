@@ -176,7 +176,7 @@ impl ExactEdit {
                 .map_err(|_| "Could not verify the item version.")?
                 != *version
         {
-            return Err("Item changed. Read its current version before editing.");
+            return Err(crate::report::ITEM_CHANGED);
         }
         match self {
             Self::Patch { path, value, .. } => {

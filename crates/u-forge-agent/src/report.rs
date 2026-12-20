@@ -153,6 +153,10 @@ pub(crate) struct Attempt {
     index: usize,
 }
 
+// A reread cannot refresh a turn's original selection binding, whether
+// the stale version was caught in a script edit or at publication.
+pub(crate) const ITEM_CHANGED: &str =
+    "The item changed. Review it and start a new turn for the remaining work.";
 pub(crate) const RULES_CHANGED: &str = "The world rules changed. Reload them and start a new turn.";
 const RETRY_CONFLICT: &str = "This retry would change an earlier operation. Start a new turn.";
 
@@ -212,10 +216,7 @@ impl Attempt {
                     "Check the item type and properties against the world rules."
                 }
                 EditError::RequestConflict(_) => RETRY_CONFLICT,
-                // A reread cannot refresh a turn's original selection binding.
-                EditError::NodeChanged(_) => {
-                    "The item changed. Review it and start a new turn for the remaining work."
-                }
+                EditError::NodeChanged(_) => ITEM_CHANGED,
                 EditError::Deleted(_) => {
                     "The item no longer exists. Choose an existing item and start a new turn."
                 }

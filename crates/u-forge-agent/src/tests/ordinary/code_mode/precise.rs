@@ -54,6 +54,7 @@ async fn visibility_edits_guard_and_replay_one_property_without_changing_values(
 
     let (graph, _dir, id, _) = world();
     let original = graph.get_object(id).unwrap().unwrap();
+    let selected = graph.begin_mutation_run(Some(id), true).unwrap();
     let binding = graph.begin_mutation_run(None, true).unwrap();
     let private = format!(
         "return await graph.edit({{op:'visibility',id:'{id}',version:{:?},property:'objectives',value:'private'}});",
@@ -71,6 +72,15 @@ async fn visibility_edits_guard_and_replay_one_property_without_changing_values(
     assert_eq!(result["committed"][0]["replayed"], false, "{result}");
     let stored = || graph.get_object(id).unwrap().unwrap();
     assert_eq!(stored().visibility_overrides["objectives"], Private);
+
+    // This other turn still holds both the old version and the old selection.
+    let (stale, report) = reported_turn(&graph, &selected, &private).await;
+    assert_eq!(stale["committed"], json!([]));
+    let WriteStatus::Refused(reason) = report[0].status else {
+        panic!("expected a stale version");
+    };
+    assert!(reason.contains("new turn"), "{reason}");
+    assert_eq!(stale["write_refusals"]["1"]["reason"], reason);
 
     let run = graph.begin_mutation_run(None, true).unwrap();
     let program = format!(
