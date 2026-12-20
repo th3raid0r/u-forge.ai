@@ -42,6 +42,15 @@ impl Build {
     }
 }
 
+fn tab_patches(
+    graph: &KnowledgeGraph,
+    ids: impl IntoIterator<Item = ObjectId>,
+) -> HashMap<ObjectId, u_forge_core::GraphEdit> {
+    ids.into_iter()
+        .filter_map(|id| graph.begin_patch(id).ok().map(|edit| (id, edit)))
+        .collect()
+}
+
 impl AppView {
     pub(super) fn refresh_graph_changes(
         &mut self,
@@ -61,7 +70,15 @@ impl AppView {
                 Ok(true) => {
                     self.node_panel
                         .update(cx, |panel, cx| panel.refresh_metadata(&ids, cx));
-                    self.notify_snapshot_changed(cx);
+                    let affected = self
+                        .node_editor
+                        .read(cx)
+                        .tabs
+                        .iter()
+                        .filter(|tab| !tab.dirty && ids.contains(&tab.node_id))
+                        .map(|tab| tab.node_id);
+                    let patches = tab_patches(&self.state.graph, affected);
+                    self.notify_snapshot_changed(patches, cx);
                     return;
                 }
                 Ok(false) => {}
@@ -91,10 +108,7 @@ impl AppView {
                         async move {
                             let snapshot = u_forge_graph_view::build_snapshot(&graph)?;
                             let groups = NodePanel::build_groups(&snapshot);
-                            let patches = open_tabs
-                                .into_iter()
-                                .filter_map(|id| graph.begin_patch(id).ok().map(|edit| (id, edit)))
-                                .collect();
+                            let patches = tab_patches(&graph, open_tabs);
                             anyhow::Ok((snapshot, groups, patches))
                         }
                         .instrument(tracing::info_span!("graph_snapshot_build")),
@@ -138,8 +152,6 @@ impl AppView {
             canvas.reconcile_snapshot_refresh(&mut snapshot)
         });
         *self.state.snapshot.write() = snapshot;
-        self.node_editor
-            .update(cx, |editor, cx| editor.refresh_clean_edges(patches, cx));
         self.state.snapshot_needs_rebuild = false;
         if std::mem::take(&mut self.snapshot_refresh.recovering_lag) {
             self.state.graph_lag_recoveries = self.state.graph_lag_recoveries.saturating_add(1);
@@ -150,14 +162,21 @@ impl AppView {
         }
         self.node_panel
             .update(cx, |panel, cx| panel.refresh_groups(groups, cx));
-        self.notify_snapshot_changed(cx);
+        self.notify_snapshot_changed(patches, cx);
     }
 
-    fn notify_snapshot_changed(&mut self, cx: &mut Context<Self>) {
+    fn notify_snapshot_changed(
+        &mut self,
+        patches: HashMap<ObjectId, u_forge_core::GraphEdit>,
+        cx: &mut Context<Self>,
+    ) {
         self.graph_canvas.update(cx, |canvas, cx| {
             canvas.refresh_viewpoint(&self.state.graph, cx)
         });
-        self.node_editor.update(cx, |_, cx| cx.notify());
+        self.node_editor.update(cx, |editor, cx| {
+            editor.refresh_clean_tabs(patches, cx);
+            cx.notify();
+        });
         // Assistant links resolve names and availability from this snapshot.
         self.chat_panel.update(cx, |_, cx| cx.notify());
         cx.notify();
