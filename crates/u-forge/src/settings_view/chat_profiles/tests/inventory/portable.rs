@@ -838,6 +838,25 @@ fn portable_cache_rechecks_artifact_without_editing_a_legacy_draft(cx: &mut Test
 }
 
 #[gpui::test]
+fn portable_cache_rechecks_chat_capability_without_system_info(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("u-forge.toml");
+    profile(&path);
+    let server = loom_server();
+    let mut rows = models();
+    server.respond("/v1/models", Some(rows.clone()));
+    server.respond("/v1/system-info", None);
+    let (_, settings, cx) = open_portable(cx, server.management_connection(), &path);
+    let artifact = "artifact-Chat-gemma-4-E4B-it-gemma-4-E4B-it-Loom";
+    press(cx, artifact);
+    rows["data"][1]["labels"] = json!(["embeddings"]);
+    server.respond("/v1/models", Some(rows));
+    press(cx, artifact);
+    assert!(server.pulls().is_empty());
+    assert!(!settings.read_with(cx, |s, _| s.is_dirty()));
+}
+
+#[gpui::test]
 fn portable_cache_confirms_download_without_system_info(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("u-forge.toml");
