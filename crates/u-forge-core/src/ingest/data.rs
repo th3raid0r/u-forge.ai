@@ -19,7 +19,7 @@ use tracing::{error, info, warn};
 /// One desktop JSONL record. Node envelopes ignore unrelated top-level fields
 /// such as `provenance`; edge envelopes are strict, so an unsupported payload
 /// field is rejected instead of silently dropped.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "entitytype")]
 pub enum JsonEntry {
     #[serde(rename = "node")]
@@ -29,7 +29,7 @@ pub enum JsonEntry {
         node_type: String,
         properties: Map<String, Value>,
     },
-    #[serde(rename = "edge")]
+    #[serde(rename = "edge", deserialize_with = "deserialize_edge")]
     Edge {
         from: String,
         to: String,
@@ -38,65 +38,18 @@ pub enum JsonEntry {
     },
 }
 
-/// Input mirror of [`JsonEntry`]. serde has no variant-level
-/// `deny_unknown_fields`, so the edge variant buffers unknown fields here and
-/// the manual [`Deserialize`] rejects them; node envelopes stay tolerant.
-#[derive(Deserialize)]
-#[serde(tag = "entitytype")]
-enum JsonEntryInput {
-    #[serde(rename = "node")]
-    Node {
-        id: String,
-        #[serde(rename = "nodetype")]
-        node_type: String,
-        properties: Map<String, Value>,
-    },
-    #[serde(rename = "edge")]
-    Edge {
+fn deserialize_edge<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<(String, String, String), D::Error> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields, rename_all = "camelCase")]
+    struct EdgeInput {
         from: String,
         to: String,
-        #[serde(rename = "edgeType")]
         edge_type: String,
-        #[serde(flatten)]
-        extra: Map<String, Value>,
-    },
-}
-
-impl<'de> Deserialize<'de> for JsonEntry {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        match JsonEntryInput::deserialize(deserializer)? {
-            JsonEntryInput::Node {
-                id,
-                node_type,
-                properties,
-            } => Ok(JsonEntry::Node {
-                id,
-                node_type,
-                properties,
-            }),
-            JsonEntryInput::Edge {
-                from,
-                to,
-                edge_type,
-                extra,
-            } => {
-                if extra.is_empty() {
-                    return Ok(JsonEntry::Edge {
-                        from,
-                        to,
-                        edge_type,
-                    });
-                }
-                let unknown = extra.keys().cloned().collect::<Vec<_>>().join(", ");
-                Err(serde::de::Error::custom(format_args!(
-                    "edge envelope does not allow unknown fields: {unknown}"
-                )))
-            }
-        }
     }
+    let edge = EdgeInput::deserialize(deserializer)?;
+    Ok((edge.from, edge.to, edge.edge_type))
 }
 
 /// Write JSONL for data exchange, returning the node and edge counts.
@@ -1683,7 +1636,7 @@ mod tests {
         graph.get_schema_manager().save_schema(&schema).unwrap();
 
         let mut ingestion = DataIngestion::new(&graph);
-        let jsonl = r#"{"entitytype":"node","id":"00000000-0000-0000-0000-000000000001","nodetype":"npc","properties":{"name":"Hari Seldon"}}
+        let jsonl = r#"{"entitytype":"node","id":"00000000-0000-0000-0000-000000000001","nodetype":"npc","properties":{"name":"Hari Seldon"},"provenance":"atlas"}
 {"entitytype":"node","id":"00000000-0000-0000-0000-000000000002","nodetype":"npc","properties":{"name":"Salvor Hardin","role":"Mayor"}}"#;
         let temp = TempDir::new().unwrap();
         let file = temp.path().join("test.jsonl");
@@ -1692,6 +1645,7 @@ mod tests {
         ingestion.import_json_data(&file).await.unwrap();
 
         let stats = ingestion.get_stats();
+        assert_eq!(stats.parse_errors, 0);
         assert_eq!(stats.objects_created, 1);
         assert_eq!(stats.validation_errors, 1);
         assert_eq!(stats.object_records_skipped, 1);
@@ -2247,113 +2201,58 @@ mod tests {
 
     #[tokio::test]
     async fn node_extra_top_level_fields_import_like_plain_rows() -> Result<()> {
-        let (temp, graph) = create_test_graph();
-        save_location_schema(&graph);
-        // Desktop sources may add envelope fields beside the node fields. An
-        // otherwise valid node must not be dropped for them, and its source
-        // UUID alias stays available to edges in this import.
-        let jsonl = r#"{"entitytype":"node","id":"00000000-0000-0000-0000-000000000001","nodetype":"location","properties":{"name":"Westhaven"},"provenance":"atlas"}
-{"entitytype":"node","id":"00000000-0000-0000-0000-000000000002","nodetype":"npc","properties":{"name":"Mara"}}
-{"entitytype":"edge","from":"00000000-0000-0000-0000-000000000002","to":"00000000-0000-0000-0000-000000000001","edgeType":"located_in"}"#;
-        let path = temp.path().join("extra-envelope.jsonl");
-        fs::write(&path, jsonl)?;
+        // Opaque IDs import by name. UUIDs are also available as edge aliases.
+        let uuid = "00000000-0000-0000-0000-000000000001";
+        for (id, endpoint) in [("town", "Westhaven"), (uuid, uuid)] {
+            let town = json!({"entitytype":"node","id":id,"nodetype":"location","properties":{"name":"Westhaven"}});
+            let mut tagged = town.clone();
+            tagged["provenance"] = json!("atlas");
+            let person = json!({"entitytype":"node","id":"person","nodetype":"npc","properties":{"name":"Mara"}});
+            let edge =
+                json!({"entitytype":"edge","from":"Mara","to":endpoint,"edgeType":"located_in"});
+            let mut properties = None;
+            for row in [town, tagged] {
+                let (temp, graph) = create_test_graph();
+                save_location_schema(&graph);
+                let path = temp.path().join("locations.jsonl");
+                fs::write(&path, format!("{row}\n{person}\n{edge}"))?;
+                let mut ingestion = DataIngestion::new(&graph);
+                ingestion.import_json_data(&path).await?;
+                let stats = ingestion.get_stats();
+                assert_eq!(stats.parse_errors, 0);
+                assert_eq!((stats.nodes_parsed, stats.edges_parsed), (2, 1));
+                assert_eq!((stats.objects_created, stats.relationships_created), (2, 1));
+                assert!(stats.diagnostics_path.is_none());
 
-        let mut ingestion = DataIngestion::new(&graph);
-        ingestion.import_json_data(&path).await?;
-
-        let stats = ingestion.get_stats();
-        assert_eq!(stats.parse_errors, 0);
-        assert_eq!((stats.nodes_parsed, stats.edges_parsed), (2, 1));
-        assert_eq!(stats.objects_created, 2);
-        assert_eq!(stats.relationships_created, 1);
-        assert!(stats.diagnostics_path.is_none());
-        let westhaven = graph.find_by_name("location", "Westhaven")?[0].clone();
-        let mara = graph.find_by_name("npc", "Mara")?[0].clone();
-        assert_eq!(westhaven.name, "Westhaven");
-        let edges = graph.get_all_edges()?;
-        assert_eq!(edges.len(), 1);
-        assert_eq!(edges[0].from, mara.id);
-        assert_eq!(edges[0].to, westhaven.id);
-        assert_eq!(edges[0].edge_type.as_str(), "located_in");
-
-        // The same rows without the extra field commit identically.
-        let (plain_dir, plain) = create_test_graph();
-        save_location_schema(&plain);
-        let plain_path = plain_dir.path().join("plain.jsonl");
-        fs::write(&plain_path, jsonl.replace(r#","provenance":"atlas""#, ""))?;
-        let mut plain_ingestion = DataIngestion::new(&plain);
-        plain_ingestion.import_json_data(&plain_path).await?;
-        let plain_stats = plain_ingestion.get_stats();
-        assert_eq!(plain_stats.parse_errors, 0);
-        assert_eq!(plain_stats.objects_created, 2);
-        assert_eq!(plain_stats.relationships_created, 1);
-        let plain_westhaven = plain.find_by_name("location", "Westhaven")?[0].clone();
-        let plain_mara = plain.find_by_name("npc", "Mara")?[0].clone();
-        assert_eq!(plain_westhaven.name, westhaven.name);
-        assert_eq!(plain_westhaven.object_type, westhaven.object_type);
-        assert_eq!(plain_westhaven.properties, westhaven.properties);
-        let plain_edges = plain.get_all_edges()?;
-        assert_eq!(plain_edges.len(), 1);
-        assert_eq!(plain_edges[0].edge_type.as_str(), "located_in");
-        assert_eq!(
-            (plain_edges[0].from, plain_edges[0].to),
-            (plain_mara.id, plain_westhaven.id)
-        );
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn extra_top_level_fields_do_not_bypass_property_validation() -> Result<()> {
-        let (_temp, graph) = create_test_graph();
-        let mut schema = SchemaDefinition::new(
-            "imported_schemas".to_string(),
-            "1.0.0".to_string(),
-            "test".to_string(),
-        );
-        schema.add_object_type(
-            "npc".to_string(),
-            ObjectTypeSchema::new("npc".to_string(), "NPC".to_string())
-                .with_property("name".to_string(), PropertySchema::string("name"))
-                .with_property("role".to_string(), PropertySchema::string("role"))
-                .with_required_property("name".to_string())
-                .with_required_property("role".to_string()),
-        );
-        graph.get_schema_manager().save_schema(&schema).unwrap();
-
-        // Properties are still validated: an extra envelope field does not
-        // rescue a node missing a required property.
-        let jsonl = r#"{"entitytype":"node","id":"00000000-0000-0000-0000-000000000001","nodetype":"npc","properties":{"name":"Hari Seldon"},"provenance":"atlas"}"#;
-        let temp = TempDir::new().unwrap();
-        let file = temp.path().join("invalid.jsonl");
-        std::fs::write(&file, jsonl).unwrap();
-
-        let mut ingestion = DataIngestion::new(&graph);
-        ingestion.import_json_data(&file).await.unwrap();
-
-        let stats = ingestion.get_stats();
-        assert_eq!(stats.parse_errors, 0);
-        assert_eq!(stats.objects_created, 0);
-        assert_eq!(stats.object_records_skipped, 1);
-        assert_eq!(stats.validation_errors, 1);
-        assert!(graph.find_by_name("npc", "Hari Seldon").unwrap().is_empty());
+                let westhaven = &graph.find_by_name("location", "Westhaven")?[0];
+                assert!(westhaven.properties.get("provenance").is_none());
+                if let Some(plain) = properties.replace(westhaven.properties.clone()) {
+                    assert_eq!(plain, westhaven.properties);
+                }
+                let mara = &graph.find_by_name("npc", "Mara")?[0];
+                let edges = graph.get_all_edges()?;
+                assert_eq!(edges.len(), 1);
+                assert_eq!((edges[0].from, edges[0].to), (mara.id, westhaven.id));
+                assert_eq!(edges[0].edge_type.as_str(), "located_in");
+            }
+        }
         Ok(())
     }
 
     #[tokio::test]
     async fn edge_envelope_stays_strict_about_unknown_fields() -> Result<()> {
-        let (_temp, graph) = create_test_graph();
+        let (temp, graph) = create_test_graph();
         save_location_schema(&graph);
         // Nodes import normally; an edge carrying an unsupported payload field
         // is a parse error and never reaches the graph.
         let jsonl = r#"{"entitytype":"node","id":"00000000-0000-0000-0000-000000000001","nodetype":"npc","properties":{"name":"Mara"}}
 {"entitytype":"node","id":"00000000-0000-0000-0000-000000000002","nodetype":"location","properties":{"name":"Westhaven"}}
 {"entitytype":"edge","from":"00000000-0000-0000-0000-000000000001","to":"00000000-0000-0000-0000-000000000002","edgeType":"located_in","metadata":{"role":"miller"}}"#;
-        let temp = TempDir::new().unwrap();
         let file = temp.path().join("strict-edge.jsonl");
-        std::fs::write(&file, jsonl).unwrap();
+        fs::write(&file, jsonl)?;
 
         let mut ingestion = DataIngestion::new(&graph);
-        ingestion.import_json_data(&file).await.unwrap();
+        ingestion.import_json_data(&file).await?;
 
         let stats = ingestion.get_stats();
         assert_eq!(stats.parse_errors, 1);
