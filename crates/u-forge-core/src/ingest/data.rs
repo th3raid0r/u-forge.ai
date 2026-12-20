@@ -16,8 +16,11 @@ use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use tracing::{error, info, warn};
 
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(tag = "entitytype", deny_unknown_fields)]
+/// One desktop JSONL record. Node envelopes ignore unrelated top-level fields
+/// such as `provenance`; edge envelopes are strict, so an unsupported payload
+/// field is rejected instead of silently dropped.
+#[derive(Debug, Serialize)]
+#[serde(tag = "entitytype")]
 pub enum JsonEntry {
     #[serde(rename = "node")]
     Node {
@@ -33,6 +36,67 @@ pub enum JsonEntry {
         #[serde(rename = "edgeType")]
         edge_type: String,
     },
+}
+
+/// Input mirror of [`JsonEntry`]. serde has no variant-level
+/// `deny_unknown_fields`, so the edge variant buffers unknown fields here and
+/// the manual [`Deserialize`] rejects them; node envelopes stay tolerant.
+#[derive(Deserialize)]
+#[serde(tag = "entitytype")]
+enum JsonEntryInput {
+    #[serde(rename = "node")]
+    Node {
+        id: String,
+        #[serde(rename = "nodetype")]
+        node_type: String,
+        properties: Map<String, Value>,
+    },
+    #[serde(rename = "edge")]
+    Edge {
+        from: String,
+        to: String,
+        #[serde(rename = "edgeType")]
+        edge_type: String,
+        #[serde(flatten)]
+        extra: Map<String, Value>,
+    },
+}
+
+impl<'de> Deserialize<'de> for JsonEntry {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        match JsonEntryInput::deserialize(deserializer)? {
+            JsonEntryInput::Node {
+                id,
+                node_type,
+                properties,
+            } => Ok(JsonEntry::Node {
+                id,
+                node_type,
+                properties,
+            }),
+            JsonEntryInput::Edge {
+                from,
+                to,
+                edge_type,
+                extra,
+            } => {
+                if extra.is_empty() {
+                    return Ok(JsonEntry::Edge {
+                        from,
+                        to,
+                        edge_type,
+                    });
+                }
+                let unknown = extra.keys().cloned().collect::<Vec<_>>().join(", ");
+                Err(serde::de::Error::custom(format_args!(
+                    "edge envelope does not allow unknown fields: {unknown}"
+                )))
+            }
+        }
+    }
 }
 
 /// Write JSONL for data exchange, returning the node and edge counts.
@@ -2186,11 +2250,11 @@ mod tests {
         let (temp, graph) = create_test_graph();
         save_location_schema(&graph);
         // Desktop sources may add envelope fields beside the node fields. An
-        // otherwise valid node must not be dropped for them, and its source id
-        // stays available to edges in this import.
-        let jsonl = r#"{"entitytype":"node","id":"town","nodetype":"location","properties":{"name":"Westhaven"},"provenance":"atlas"}
-{"entitytype":"node","id":"keeper","nodetype":"npc","properties":{"name":"Mara"}}
-{"entitytype":"edge","from":"keeper","to":"town","edgeType":"located_in"}"#;
+        // otherwise valid node must not be dropped for them, and its source
+        // UUID alias stays available to edges in this import.
+        let jsonl = r#"{"entitytype":"node","id":"00000000-0000-0000-0000-000000000001","nodetype":"location","properties":{"name":"Westhaven"},"provenance":"atlas"}
+{"entitytype":"node","id":"00000000-0000-0000-0000-000000000002","nodetype":"npc","properties":{"name":"Mara"}}
+{"entitytype":"edge","from":"00000000-0000-0000-0000-000000000002","to":"00000000-0000-0000-0000-000000000001","edgeType":"located_in"}"#;
         let path = temp.path().join("extra-envelope.jsonl");
         fs::write(&path, jsonl)?;
 
@@ -2205,10 +2269,7 @@ mod tests {
         assert!(stats.diagnostics_path.is_none());
         let westhaven = graph.find_by_name("location", "Westhaven")?[0].clone();
         let mara = graph.find_by_name("npc", "Mara")?[0].clone();
-        assert_eq!(
-            westhaven.get_json_property("name"),
-            Some(&json!("Westhaven"))
-        );
+        assert_eq!(westhaven.name, "Westhaven");
         let edges = graph.get_all_edges()?;
         assert_eq!(edges.len(), 1);
         assert_eq!(edges[0].from, mara.id);
@@ -2228,6 +2289,8 @@ mod tests {
         assert_eq!(plain_stats.relationships_created, 1);
         let plain_westhaven = plain.find_by_name("location", "Westhaven")?[0].clone();
         let plain_mara = plain.find_by_name("npc", "Mara")?[0].clone();
+        assert_eq!(plain_westhaven.name, westhaven.name);
+        assert_eq!(plain_westhaven.object_type, westhaven.object_type);
         assert_eq!(plain_westhaven.properties, westhaven.properties);
         let plain_edges = plain.get_all_edges()?;
         assert_eq!(plain_edges.len(), 1);
