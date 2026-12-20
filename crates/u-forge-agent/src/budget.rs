@@ -12,7 +12,9 @@ use rig::agent::{
 use rig::completion::message::{AssistantContent, Message, UserContent};
 use tiktoken_rs::CoreBPE;
 use u_forge_core::lemonade::{AgentBudgetDiagnostics, chat::HISTORY_OMISSION_NOTICE};
-use u_forge_core::{EffectiveAgentBudget, EffectiveOntology, ObjectTypeSchema};
+use u_forge_core::{
+    EffectiveAgentBudget, EffectiveOntology, ObjectTypeSchema, PropertySchema, PropertyType,
+};
 
 use crate::{HistoryMessage, tools::validation};
 
@@ -200,9 +202,19 @@ pub fn bounded_schema_summary(
         let edge = selected.definition;
         let text = if let Some(rule) = &edge.rule {
             let pairs = rule.display_pairs();
-            format!(
-                "- edge `{name}`: exact pairs {pairs}; use Details for item selectors or narrative fields\n"
-            )
+            let mut text = format!("- edge `{name}`: exact pairs {pairs}");
+            if !edge.properties.is_empty() {
+                text.push_str("; metadata: ");
+                text.push_str(&field_summary(&edge.properties));
+            }
+            if let Some(disclosure) = &rule.disclosure {
+                text.push_str(&format!("; disclosure message={}", disclosure.message));
+                if let Some(when) = &disclosure.when {
+                    text.push_str(&format!(", when={when}"));
+                }
+            }
+            text.push('\n');
+            text
         } else if edge.anchor_only {
             format!("- edge `{name}`: embedded endpoints only; unavailable to upsert_edge\n")
         } else if !selected.pairs.is_empty() {
@@ -316,6 +328,22 @@ pub fn bounded_schema_summary(
     })
 }
 
+fn field_summary(fields: &std::collections::HashMap<String, PropertySchema>) -> String {
+    let mut fields = fields
+        .iter()
+        .map(|(key, field)| {
+            let required = if field.validation.as_ref().is_some_and(|v| v.required) {
+                " (required)"
+            } else {
+                ""
+            };
+            format!("{key}: {}{required}", field.property_type.name())
+        })
+        .collect::<Vec<_>>();
+    fields.sort();
+    fields.join(", ")
+}
+
 fn append_object(text: &mut String, name: &str, qualifier: &str, object: &ObjectTypeSchema) {
     text.push_str(&format!(
         "- object `{name}`{qualifier}: {}\n",
@@ -346,6 +374,15 @@ fn append_object(text: &mut String, name: &str, qualifier: &str, object: &Object
             property.property_type.name(),
             property.description
         ));
+        if let PropertyType::Array(item) = &property.property_type
+            && let PropertyType::Object(fields) = item.as_ref()
+        {
+            text.push_str(" — items");
+            if let Some(anchor) = object.anchors.get(key) {
+                text.push_str(&format!(" keyed by {}", anchor.key));
+            }
+            text.push_str(&format!(": {{{}}}", field_summary(fields)));
+        }
     }
     if !object.properties.is_empty() {
         text.push('\n');

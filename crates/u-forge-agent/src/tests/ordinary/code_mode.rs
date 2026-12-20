@@ -1,4 +1,5 @@
 //! make test-rig-code-mode passes Cargo's exact helper artifact to this test only.
+mod authoring;
 mod precise;
 use super::*;
 use crate::{WriteAttempt, WriteOperation, WriteStatus};
@@ -56,7 +57,7 @@ async fn begin(
     binding: MutationRun,
     code: &str,
     force_code_mode: bool,
-) -> (ChatRunHandle, TcpListener, crate::WriteReportHandle) {
+) -> (ChatRunHandle, TcpListener, crate::WriteReportHandle, Value) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/v1", listener.local_addr().unwrap());
     let agent = script_agent(&url, graph);
@@ -122,7 +123,7 @@ async fn begin(
     assert!(
         matches!(run.events.recv().await, Some(ChatEvent::ToolCallStart { name,.. }) if name == "run_js")
     );
-    (run, listener, report)
+    (run, listener, report, first)
 }
 
 async fn turn(graph: &Arc<KnowledgeGraph>, binding: &MutationRun, code: &str) -> Value {
@@ -135,7 +136,8 @@ async fn reported_turn(
     code: &str,
 ) -> (Value, Vec<WriteAttempt>) {
     timeout(WAIT, async {
-        let (mut run, listener, report) = begin(graph.clone(), binding.clone(), code, false).await;
+        let (mut run, listener, report, _) =
+            begin(graph.clone(), binding.clone(), code, false).await;
         let Some(ChatEvent::ToolResult { content, .. }) = run.events.recv().await else {
             panic!("missing script result")
         };
@@ -161,7 +163,10 @@ async fn reported_turn(
 #[ignore = "make test-rig-code-mode builds the trusted sibling"]
 async fn forced_turn_requires_only_run_js_then_can_answer_from_search() {
     timeout(WAIT, async {
-        let (graph, _dir, guardian, ..) = graph_with_edge_contract();
+        let (graph, _dir) = authoring::world();
+        let guardian = graph
+            .add_object(ObjectMetadata::new("actor".into(), "Guardian".into()))
+            .unwrap();
         graph
             .add_text_chunk(
                 guardian,
@@ -170,7 +175,7 @@ async fn forced_turn_requires_only_run_js_then_can_answer_from_search() {
             )
             .unwrap();
         let binding = graph.begin_mutation_run(None, true).unwrap();
-        let (mut run, listener, report) = begin(
+        let (mut run, listener, report, first) = begin(
             graph,
             binding,
             "return await tools.search_fts({query:'bell'});",
@@ -181,6 +186,16 @@ async fn forced_turn_requires_only_run_js_then_can_answer_from_search() {
             panic!("missing script result")
         };
         assert!(content.contains(&guardian.to_string()), "{content}");
+        let preamble = first["messages"][0]["content"][0]["text"].as_str().unwrap();
+        assert!(preamble.contains(include_str!("../../code_mode.md").trim()));
+        assert!(!preamble.contains("use Details for item selectors"));
+        assert!(preamble.contains("actor.secrets[] → actor"));
+        assert!(
+            preamble.contains("items keyed by id: {fact: text (required), id: string (required)")
+        );
+        assert!(preamble.contains("items keyed by id: {aim: string (required)"));
+        assert!(preamble.contains("disclosure message=message"));
+        assert!(preamble.contains("message: text (required)"));
         health(&listener, WARM).await;
         let (mut socket, continuation) = receive(&listener, "/v1/chat/completions").await;
         assert_ne!(continuation["tool_choice"], "required");
@@ -357,7 +372,7 @@ async fn cancellation_after_publication_preserves_the_receipt() {
         let (graph, _dir, ..) = graph_with_edge_contract();
         let mut events = graph.subscribe_changes();
         let binding = graph.begin_mutation_run(None, true).unwrap();
-        let (run, _, report) = begin(
+        let (run, _, report, _) = begin(
             graph.clone(),
             binding.clone(),
             &format!("{CREATE} for(;;){{}}"),

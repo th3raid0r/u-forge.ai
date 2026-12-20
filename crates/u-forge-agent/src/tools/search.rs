@@ -144,7 +144,7 @@ impl Tool for FtsSearchTool {
 
         if matches.is_empty() {
             return Ok(format!(
-                "FTS search found no results for \"{}\". Try different keywords.",
+                "FTS search found no results for \"{}\".",
                 args.query
             ));
         }

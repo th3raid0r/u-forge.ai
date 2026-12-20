@@ -442,12 +442,15 @@ impl CodeMode {
                     .await
             }
             validation::UPSERT_EDGE_NAME => {
+                let guidance = if args.get("metadata").is_some() {
+                    "Only graph.edit supports link metadata. See help('graph.edit') for the link format."
+                } else {
+                    "Check the required source, target and link type."
+                };
                 self.edges
                     .upsert(
                         args.try_into()
-                            .inspect_err(|_| {
-                                refuse("Check the required source, target and link type.")
-                            })
+                            .inspect_err(|_| refuse(guidance))
                             .map_err(|_| "invalid edge")?,
                         Some(call),
                     )
