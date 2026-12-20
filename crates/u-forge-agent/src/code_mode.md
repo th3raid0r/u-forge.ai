@@ -54,7 +54,7 @@ if (secrets.some(s => s.id === key)) return 'Inspect existing key';
 await graph.upsert_node({node_id:n.id,name:n.name,object_type:n.object_type,
   properties:{secrets:[...secrets,{id:key,fact:'The miller listens through the tunnel.'}]}});
 await graph.edit({op:'link',edge:{from:{id:a.id,anchor:{collection:'secrets',key}},
-  to:{id:b.id,anchor:null},edge_type:'shared_with'},metadata:{message:'Someone is listening.'}});
+  to:{id:b.id,anchor:null},edge_type:'shared_with'},metadata:{message:'The tunnel is not private.'}});
 return await graph.viewpoint({viewpoint_id:b.id,subject_id:a.id});
 ```
 

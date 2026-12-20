@@ -47,7 +47,7 @@ async fn disclosure_example_preserves_original_actors_and_private_facts() {
         .unwrap();
     assert_eq!(speech["sender"]["id"], json!(mara));
     assert_eq!(speech["recipient"]["id"], json!(siv));
-    assert_eq!(speech["message"], "Someone is listening.");
+    assert_eq!(speech["message"], "The tunnel is not private.");
     assert!(!page.to_string().contains("miller"));
     assert_eq!(graph.get_all_objects().unwrap().len(), 2);
     let saved = graph.get_object(mara).unwrap().unwrap();
