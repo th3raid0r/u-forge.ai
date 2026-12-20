@@ -532,9 +532,7 @@ impl ChatPanel {
         }];
         self.selected_model_idx = 0;
         self.connecting = false;
-        self.composer_notice = Some(ComposerNotice::Profile(
-            "Verified CPU profile · direct chat only (no tools or thinking).".into(),
-        ));
+        self.apply_selected_chat_profile();
     }
 
     fn has_provider(&self) -> bool {
@@ -568,6 +566,17 @@ impl ChatPanel {
         self.supersede_profile_reload();
     }
 
+    pub(crate) fn set_force_code_mode(&mut self, required: bool) {
+        if self.force_code_mode == required {
+            return;
+        }
+        self.force_code_mode = required;
+        // Recompute a direct-chat notice without hiding connection or retry errors.
+        if matches!(self.composer_notice, Some(ComposerNotice::Profile(_))) {
+            self.apply_selected_chat_profile();
+        }
+    }
+
     fn apply_selected_chat_profile(&mut self) {
         let Some(model) = self.available_models.get(self.selected_model_idx) else {
             return;
@@ -576,6 +585,8 @@ impl ChatPanel {
         if !model.tool_capable {
             notes.push(if self.force_code_mode {
                 "Force Code Mode requires a model with tool calling.".into()
+            } else if self.cpu_only {
+                "Verified CPU profile · direct chat only (no tools or thinking).".into()
             } else {
                 "Selected model does not advertise tool calling; using direct chat.".into()
             });
@@ -1817,6 +1828,32 @@ mod tests {
         assert!(requests.try_recv().is_err());
         assert!(panel.read_with(cx, |p, _| p.profile_reload_task.is_none()
             && p.selected_model_idx == 0));
+    }
+
+    #[gpui::test]
+    fn changing_code_mode_refreshes_the_direct_chat_notice_but_not_errors(cx: &mut TestAppContext) {
+        cx.update(UiTheme::init);
+        let dir = tempfile::tempdir().unwrap();
+        let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
+        let panel = cx.new(|cx| ChatPanel::new("system".into(), dir.path(), rt, false, cx));
+        panel.update(cx, |panel, _| {
+            let mut model = picker_test_model("Direct");
+            model.tool_capable = false;
+            panel.available_models = vec![model];
+            panel.apply_selected_chat_profile();
+            for (required, expected) in [(true, "Force Code Mode"), (false, "using direct chat")] {
+                panel.set_force_code_mode(required);
+                assert!(matches!(&panel.composer_notice, Some(ComposerNotice::Profile(message)) if message.contains(expected)));
+            }
+            panel.cpu_only = true;
+            panel.set_force_code_mode(true);
+            assert!(matches!(&panel.composer_notice, Some(ComposerNotice::Profile(message)) if message.contains("Force Code Mode")));
+            panel.set_force_code_mode(false);
+            assert!(matches!(&panel.composer_notice, Some(ComposerNotice::Profile(message)) if message.contains("Verified CPU")));
+            panel.set_connect_failed("Disconnected");
+            panel.set_force_code_mode(true);
+            assert!(matches!(&panel.composer_notice, Some(ComposerNotice::Error(message)) if message == "Disconnected"));
+        });
     }
 
     #[gpui::test]

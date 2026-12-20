@@ -911,7 +911,7 @@ impl AppView {
         self.search_panel.update(cx, |_panel, cx| cx.notify());
         self.node_editor.update(cx, |_panel, cx| cx.notify());
         self.chat_panel.update(cx, |panel, cx| {
-            panel.force_code_mode = next_config.chat.force_code_mode;
+            panel.set_force_code_mode(next_config.chat.force_code_mode);
             cx.notify();
         });
         self.setup_panel.update(cx, |_panel, cx| cx.notify());
