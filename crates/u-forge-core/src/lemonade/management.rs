@@ -315,8 +315,8 @@ pub fn setup_chat_models(catalog: &LemonadeServerCatalog) -> Vec<&CatalogModel> 
 }
 
 fn is_setup_chat_model(catalog: &LemonadeServerCatalog, model: &CatalogModel) -> bool {
-    matches!(model.recipe.as_str(), "llamacpp" | "flm" | "loom" | "gufo")
-        && super::chat_selection::ChatPhase::Setup.allows(catalog, model)
+    model.supports_chat_download()
+        && super::chat_selection::ChatPhase::Setup.amd_recipe_ready(catalog, &model.recipe)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

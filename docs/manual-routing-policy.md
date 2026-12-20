@@ -44,7 +44,9 @@ estimates fit from discovery and context rather than enforcing that cutoff.
 
 Managed startup, Save and later demand can acquire configured models. Backend
 **Download** caches the exact registration without selecting or activating it.
-Install missing engines under **Engines**. External changes require confirmation;
+If `/system-info` is unavailable, Download can still recheck the registration
+and confirm the cached file through `/models`. Setup and activation still need
+backend evidence. Install missing engines under **Engines**. External changes require confirmation;
 u-forge doesn't change external residency limits. A missing pin stays selected:
 refresh, restore its files or explicitly replace it. For FLM chat check XDNA,
 the installed FLM engine and the **chat** download on the serving instance.

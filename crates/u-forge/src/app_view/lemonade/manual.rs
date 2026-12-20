@@ -5,10 +5,7 @@ use anyhow::{Result, ensure};
 use u_forge_core::lemonade::SetupComponentState;
 async fn cache_exact(session: &mut SetupSession, request: &CacheRequested) -> Result<()> {
     match &request.target {
-        CacheTarget::Chat(model) => {
-            session.cache_chat(model, request.retry, |_| Ok(())).await?;
-        }
-        CacheTarget::Registration(target, labels) => {
+        CacheTarget::Chat(target) | CacheTarget::Registration(target, _) => {
             session
                 .cache_registration(
                     target,
@@ -24,10 +21,13 @@ async fn cache_exact(session: &mut SetupSession, request: &CacheRequested) -> Re
                             .iter()
                             .find(|m| m.id == target.id)
                             .ok_or_else(|| anyhow::anyhow!("Missing model"))?;
-                        ensure!(
-                            &model.labels == labels,
-                            "Model capability changed. Recheck models."
-                        );
+                        let compatible =
+                            if let CacheTarget::Registration(_, labels) = &request.target {
+                                &model.labels == labels
+                            } else {
+                                model.supports_chat_download()
+                            };
+                        ensure!(compatible, "Model capability changed. Recheck models.");
                         Ok(if model.downloaded {
                             SetupComponentState::Ready
                         } else {
@@ -105,6 +105,7 @@ impl AppView {
                             events,
                             lock,
                             request.confirmed_external,
+                            Discovery::FilesOnly,
                         )
                         .await?;
                         let result = cache_exact(&mut session, &request).await;

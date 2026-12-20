@@ -12,7 +12,29 @@ mod configured;
 pub(in crate::app_view) use configured::AcquisitionReview;
 pub(super) use configured::{Demand, Inventory};
 
+// Keep the same evidence requirement across job waits, rechecks and readback.
+#[derive(Clone, Copy)]
+pub(super) enum Discovery {
+    FilesOnly,
+    Backend,
+}
+
+impl Discovery {
+    async fn read(self, connection: &Arc<LemonadeConnection>) -> Result<LemonadeServerCatalog> {
+        // A management session is checking concrete registrations. Confirm
+        // a completely empty response before treating them all as absent.
+        let catalog = read_inventory(connection.clone(), true).await?;
+        if matches!(self, Self::Backend)
+            && let Some(reason) = &catalog.diagnostics.system_info
+        {
+            bail!("Cannot verify backend prerequisites: {reason}");
+        }
+        Ok(catalog)
+    }
+}
+
 pub(super) struct SetupSession {
+    discovery: Discovery,
     cancellation: Option<CancellationToken>,
     _guard: tokio::sync::OwnedMutexGuard<()>,
     connection: Arc<LemonadeConnection>,
@@ -31,12 +53,14 @@ impl SetupSession {
         events: tokio::sync::broadcast::Sender<ManagementProgressEvent>,
         lock: Arc<tokio::sync::Mutex<()>>,
         confirmed: bool,
+        discovery: Discovery,
     ) -> Result<Self> {
         let guard = lock.lock_owned().await;
         let manager = LemonadeManagement::new(connection.clone());
         manager.authorize_mutation(confirmed).await?;
-        let catalog = Self::discover(&connection).await?;
+        let catalog = discovery.read(&connection).await?;
         Ok(Self {
+            discovery,
             _guard: guard,
             cancellation: None,
             connection,
@@ -45,16 +69,6 @@ impl SetupSession {
             events,
             confirmed,
         })
-    }
-
-    async fn discover(connection: &Arc<LemonadeConnection>) -> Result<LemonadeServerCatalog> {
-        // A management session is checking concrete registrations. Confirm
-        // a completely empty response before treating them all as absent.
-        let catalog = read_inventory(connection.clone(), true).await?;
-        if let Some(reason) = &catalog.diagnostics.system_info {
-            bail!("Cannot verify backend prerequisites: {reason}");
-        }
-        Ok(catalog)
     }
 
     fn check_current(&self) -> Result<()> {
@@ -83,7 +97,7 @@ impl SetupSession {
             let Some(job) = job else {
                 ensure!(!retry, "Job {id} no longer exists; recheck Downloads");
                 if joined {
-                    self.catalog = Self::discover(&self.connection).await?;
+                    self.catalog = self.discovery.read(&self.connection).await?;
                 }
                 return Ok(!joined);
             };
@@ -95,7 +109,7 @@ impl SetupSession {
             }
             let completed = owned && !retry && job.allows(DownloadAction::Remove);
             if completed && joined {
-                self.catalog = Self::discover(&self.connection).await?;
+                self.catalog = self.discovery.read(&self.connection).await?;
                 return Ok(false);
             }
             // A completed record can outlive evicted weights. The caller
@@ -139,7 +153,7 @@ impl SetupSession {
             }
             self.observe_job(id, false, true).await?;
         } else {
-            self.catalog = Self::discover(&self.connection).await?;
+            self.catalog = self.discovery.read(&self.connection).await?;
         }
         Ok(())
     }
@@ -301,7 +315,7 @@ impl SetupSession {
     ) -> Result<bool> {
         let choice = self.chat_backend(target, device, config)?;
         self.install_choice(choice, false).await?;
-        self.cache_chat(target, false, |session| {
+        self.cache_chat(target, |session| {
             let backend = session.chat_backend(target, device, config)?;
             ensure!(!backend.needs_install(), "Backend changed. Recheck Setup.");
             Ok(())
@@ -309,15 +323,12 @@ impl SetupSession {
         .await
     }
 
-    /// Cache-only requests share job recovery and registration checks with
-    /// activation, but do not require or install a serving backend.
-    pub(super) async fn cache_chat(
+    async fn cache_chat(
         &mut self,
         target: &SetupChatTarget,
-        retry: bool,
         check_backend: impl FnOnce(&Self) -> Result<()>,
     ) -> Result<bool> {
-        self.cache_registration(target, retry, check_backend, |catalog| {
+        self.cache_registration(target, false, check_backend, |catalog| {
             target.validate(catalog)?;
             Ok(chat_component_state(catalog, &target.id))
         })
@@ -342,7 +353,7 @@ impl SetupSession {
                 // Built-ins are pulled by name, not re-registered. Recheck
                 // after waiting for jobs and before sending that name.
                 let start = self.prepare_job(&format!("model:{id}"), retry).await?;
-                self.catalog = Self::discover(&self.connection).await?;
+                self.catalog = self.discovery.read(&self.connection).await?;
                 let refreshed = state(&self.catalog)?;
                 check_backend(self)?;
                 if refreshed == SetupComponentState::Ready {

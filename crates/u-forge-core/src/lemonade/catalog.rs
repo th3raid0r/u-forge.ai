@@ -84,6 +84,12 @@ pub struct CatalogModel {
 }
 
 impl CatalogModel {
+    /// File eligibility is independent of the serving device and backend.
+    pub fn supports_chat_download(&self) -> bool {
+        self.labels.contains("chat")
+            && matches!(self.recipe.as_str(), "llamacpp" | "flm" | "loom" | "gufo")
+    }
+
     pub fn supports_tool_calling(&self) -> bool {
         self.labels.contains("tool-calling")
     }
