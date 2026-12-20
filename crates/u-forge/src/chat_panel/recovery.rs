@@ -28,6 +28,11 @@ pub(super) fn resolve(
     graph: Option<Arc<KnowledgeGraph>>,
 ) -> ReportFuture {
     async move {
+        // Check inside the lazy future, after the producer has joined. A read-only
+        // turn can release a pending profile immediately, without a worker hop.
+        if !handle.has_attempts() {
+            return summarize(Vec::new(), None);
+        }
         runtime
             .spawn_blocking(move || summarize(handle.resolve(), graph.as_deref()))
             .await
