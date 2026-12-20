@@ -163,6 +163,68 @@ async fn inactive_visibility_can_only_be_reset_without_a_schema() {
     assert_eq!(actor.properties, json!({}));
 }
 
+#[tokio::test]
+#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+async fn script_write_feedback_is_local_to_each_execution() {
+    let (graph, _dir, ..) = world();
+    let tools = crate::stream::AgentTools::new(
+        graph.begin_mutation_run(None, true).unwrap(),
+        graph.ontology(),
+        CancellationToken::new(),
+    );
+    let agent = script_agent("http://127.0.0.1:1/v1", graph.clone());
+    let host = agent.code_host(agent.worker.as_ref().unwrap(), &tools);
+    let first = host.run(r#"
+        const put = objectives => tools.upsert_node({name:'Port',object_type:'actor',properties:{objectives}});
+        try { await put([{aim:'RAW_SENTINEL'}]); } catch {}
+        await put([{id:'saved'}]);
+        try { await put(['RAW_SENTINEL']); } catch {}
+        return 'done';
+    "#.into(), None).await.unwrap();
+    assert_eq!(first["value"], "done");
+    assert_eq!(first["committed"].as_array().unwrap().len(), 1);
+    assert_eq!(first["refused"], json!([1, 3]));
+    assert_eq!(first["write_refusals"]["1"]["operation"], "upsert_node");
+    assert!(
+        first["write_refusals"]["1"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("required")
+    );
+    assert!(
+        first["write_refusals"]["3"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("shape")
+    );
+    assert!(!first.to_string().contains("RAW_SENTINEL"));
+
+    let second = host
+        .run(
+            r#"
+        try { await tools.RAW_SENTINEL({}); } catch {}
+        await tools.upsert_node({name:'Port',object_type:'RAW_SENTINEL'});
+    "#
+            .into(),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(second["refused"], json!([1, 2]));
+    assert_eq!(second["retry"], false);
+    assert_eq!(second["write_refusals"].as_object().unwrap().len(), 1);
+    let report = tools.writes.handle(graph).resolve();
+    let WriteStatus::Refused(reason) = report.last().unwrap().status else {
+        panic!("expected refusal")
+    };
+    assert!(reason.contains("Unknown item type"));
+    assert_eq!(
+        second["write_refusals"]["2"],
+        json!({"operation":"upsert_node","reason":reason})
+    );
+    assert!(!second.to_string().contains("RAW_SENTINEL"));
+}
+
 fn setup(from: ObjectId, to: ObjectId) -> String {
     format!(
         r#"

@@ -196,26 +196,35 @@ impl CodeMode {
     ) -> Value {
         let mut committed = Vec::new();
         let mut refused = Vec::new();
+        let write_refusals = self.tools.writes.script_refusals();
         let result = self
             .drive(bridge, params, &mut committed, &mut refused)
             .await;
+        let mut reply = json!({"committed":committed,"refused":refused});
+        let details = write_refusals();
+        if !details.is_empty() {
+            reply["write_refusals"] = Value::Object(details);
+        }
         let error = match result {
             Ok(value) => {
                 // Count the actual model-visible JSON, including escaping and
                 // receipts. The continuation still has to fit the model window.
                 const MAX_RESULT_TOKENS: usize = 200_000;
-                let reply = json!({"value":value,"committed":committed,"refused":refused});
+                reply["value"] = Value::String(value);
                 let text = reply.to_string();
                 if text.len() <= MAX_RESULT_TOKENS
                     || crate::budget::count_tokens(&text) <= MAX_RESULT_TOKENS
                 {
                     return reply;
                 }
+                reply.as_object_mut().unwrap().remove("value");
                 "script result exceeds 200,000 tokens; return fewer facts".into()
             }
             Err(error) => error,
         };
-        json!({"error":error,"committed":committed,"refused":refused,"retry":false})
+        reply["error"] = Value::String(error);
+        reply["retry"] = Value::Bool(false);
+        reply
     }
 
     async fn drive(

@@ -179,40 +179,72 @@ impl UpsertNodeTool {
     }
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("{details}")]
+pub(crate) struct PropertyRefusal {
+    guidance: &'static str,
+    details: String,
+}
+
 pub(crate) fn preflight_node_properties(
     graph: &KnowledgeGraph,
     metadata: &mut ObjectMetadata,
-) -> Result<(), ToolError> {
+) -> Result<(), PropertyRefusal> {
+    use u_forge_core::PropertyIssue;
+    const UNKNOWN: &str = "Unknown item type. Check the available world types.";
+    const SHAPE: &str =
+        "Wrong property shape. Check the expected types of fields and list entries.";
     let ontology = graph.ontology();
     if ontology.object(&metadata.object_type, None).is_none() {
         let valid = ontology.object_names().collect::<Vec<_>>().join(", ");
-        return Err(ToolError::Input(format!(
-            "Unknown object_type \"{}\". Valid types: {valid}",
-            metadata.object_type
-        )));
+        return Err(PropertyRefusal {
+            guidance: UNKNOWN,
+            details: format!(
+                "Unknown object_type \"{}\". Valid types: {valid}",
+                metadata.object_type
+            ),
+        });
     }
 
     let properties = metadata
         .properties
         .as_object_mut()
-        .ok_or_else(|| ToolError::Input("Object properties must be a JSON object".into()))?;
+        .ok_or_else(|| PropertyRefusal {
+            guidance: SHAPE,
+            details: "Object properties must be a JSON object".into(),
+        })?;
     let property_issues = ontology.preflight_properties(
         &metadata.object_type,
         metadata.schema_name.as_deref(),
         properties,
     );
-    if property_issues.is_empty() {
+    let Some(issue) = property_issues.first() else {
         return Ok(());
-    }
+    };
+    let guidance = match issue {
+        PropertyIssue::UnknownObjectType { .. } => UNKNOWN,
+        PropertyIssue::MissingRequired { .. } => {
+            "Missing required property. Check required fields on the item and each list entry."
+        }
+        PropertyIssue::TypeMismatch { .. } => SHAPE,
+        PropertyIssue::UnknownProperty { .. } => {
+            "Unknown property. Check the fields declared for this item type."
+        }
+        PropertyIssue::InvalidEnum { .. } => "Check the allowed choices for this property.",
+        PropertyIssue::ValidationFailed { .. } => {
+            "Check property values against the item type's rules."
+        }
+    };
 
     let details = property_issues
         .iter()
         .map(ToString::to_string)
         .collect::<Vec<_>>()
         .join("; ");
-    Err(ToolError::Input(format!(
-        "Node properties do not satisfy the loaded schema: {details}"
-    )))
+    Err(PropertyRefusal {
+        guidance,
+        details: format!("Node properties do not satisfy the loaded schema: {details}"),
+    })
 }
 
 impl Tool for UpsertNodeTool {
@@ -334,11 +366,10 @@ impl UpsertNodeTool {
 
         // Validate and normalize before persistence so the tool can return
         // actionable nested/rule diagnostics without relying on the final guard.
-        preflight_node_properties(&self.graph, meta)
-            .inspect_err(|_| {
-                attempt.refuse("Check the item type and properties against the world rules.")
-            })
-            .map_err(rejected)?;
+        preflight_node_properties(&self.graph, meta).map_err(|refusal| {
+            attempt.refuse(refusal.guidance);
+            rejected(ToolError::Input(refusal.details))
+        })?;
         self.commit(&request, &edit, &fields, &attempt).await
     }
 

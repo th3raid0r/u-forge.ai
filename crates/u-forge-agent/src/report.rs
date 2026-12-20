@@ -5,7 +5,8 @@ use u_forge_core::{
     EdgeKey, EditError, KnowledgeGraph, MutationReceipt, MutationRequest, ObjectId,
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum WriteOperation {
     UpsertNode,
     UpsertEdge,
@@ -14,6 +15,7 @@ pub enum WriteOperation {
     Replace,
     Visibility,
     Link,
+    #[serde(rename = "update")]
     UpdateLink,
     Move,
     Unlink,
@@ -97,6 +99,34 @@ impl WriteLog {
         WriteReportHandle {
             graph,
             log: self.clone(),
+        }
+    }
+
+    /// Rig dispatches sequentially within a run. Capture the boundary here:
+    /// each script restarts Bridge numbering, but the run log is append-only.
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    pub(crate) fn script_refusals(
+        &self,
+    ) -> impl FnOnce() -> serde_json::Map<String, serde_json::Value> {
+        let start = self.0.lock().unwrap().len();
+        move || {
+            self.0.lock().unwrap()[start..]
+                .iter()
+                .filter_map(|entry| {
+                    let WriteAttempt {
+                        script_call: Some(call),
+                        operation,
+                        status: WriteStatus::Refused(reason),
+                    } = &entry.attempt
+                    else {
+                        return None;
+                    };
+                    Some((
+                        call.to_string(),
+                        serde_json::json!({"operation":operation,"reason":reason}),
+                    ))
+                })
+                .collect()
         }
     }
 
