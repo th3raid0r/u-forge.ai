@@ -12,6 +12,7 @@ pub enum WriteOperation {
     Edit,
     Patch,
     Replace,
+    Visibility,
     Link,
     UpdateLink,
     Move,

@@ -3,6 +3,7 @@
 use super::*;
 use serde_json::Value;
 use std::collections::BTreeMap;
+use u_forge_core::schema::Visibility;
 use u_forge_core::{EdgeAnchor, EdgeKey, GraphEdit};
 
 type Version = [u8; 32];
@@ -58,6 +59,14 @@ impl Relationship {
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum VisibilityChoice {
+    Public,
+    Private,
+    Default,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum ExactEdit {
     Patch {
@@ -70,6 +79,12 @@ pub(crate) enum ExactEdit {
         id: String,
         version: Version,
         properties: serde_json::Map<String, Value>,
+    },
+    Visibility {
+        id: String,
+        version: Version,
+        property: String,
+        value: VisibilityChoice,
     },
     Link {
         edge: Relationship,
@@ -137,7 +152,7 @@ fn put(
 impl ExactEdit {
     fn subject(&self) -> Result<ObjectId, ToolError> {
         match self {
-            Self::Patch { id, .. } | Self::Replace { id, .. } => {
+            Self::Patch { id, .. } | Self::Replace { id, .. } | Self::Visibility { id, .. } => {
                 ObjectId::parse_str(id).map_err(no_write)
             }
             Self::Link { edge, .. }
@@ -148,7 +163,9 @@ impl ExactEdit {
     }
 
     fn apply(self, edit: &mut GraphEdit) -> Result<(), ToolError> {
-        if let Self::Patch { version, .. } | Self::Replace { version, .. } = &self
+        if let Self::Patch { version, .. }
+        | Self::Replace { version, .. }
+        | Self::Visibility { version, .. } = &self
             && edit.node.revision_digest().map_err(no_write)? != *version
         {
             return Err(no_write("Node changed"));
@@ -167,6 +184,31 @@ impl ExactEdit {
                     .ok_or_else(|| no_write("Missing property"))? = value;
             }
             Self::Replace { properties, .. } => edit.node.properties = Value::Object(properties),
+            Self::Visibility {
+                property, value, ..
+            } => {
+                // After Clear Schema, Details can still reset a stored choice
+                // but there is no declaration on which to make a new one.
+                let node = &edit.node;
+                let declared = edit
+                    .ontology()
+                    .object(&node.object_type, node.schema_name.as_deref())
+                    .is_some_and(|schema| schema.definition.properties.contains_key(&property));
+                let reset_existing = matches!(value, VisibilityChoice::Default)
+                    && node.visibility_overrides.contains_key(&property);
+                if !declared && !reset_existing {
+                    return Err(no_write("Undeclared property"));
+                }
+                let visibility = match value {
+                    VisibilityChoice::Public => Visibility::Public,
+                    VisibilityChoice::Private => Visibility::Private,
+                    VisibilityChoice::Default => {
+                        edit.node.visibility_overrides.remove(&property);
+                        return Ok(());
+                    }
+                };
+                edit.node.visibility_overrides.insert(property, visibility);
+            }
             Self::Link {
                 edge,
                 weight,
@@ -234,6 +276,7 @@ impl UpsertNodeTool {
         let operation = match &args {
             ExactEdit::Patch { .. } => WriteOperation::Patch,
             ExactEdit::Replace { .. } => WriteOperation::Replace,
+            ExactEdit::Visibility { .. } => WriteOperation::Visibility,
             ExactEdit::Link { .. } => WriteOperation::Link,
             ExactEdit::Update { .. } => WriteOperation::UpdateLink,
             ExactEdit::Move { .. } => WriteOperation::Move,

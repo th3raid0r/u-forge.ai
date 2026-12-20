@@ -7,7 +7,7 @@ fn world() -> (Arc<KnowledgeGraph>, TempDir, ObjectId, ObjectId) {
     let schemas = TempDir::new().unwrap();
     std::fs::write(schemas.path().join("actor.schema.json"), json!({
         "name":"add_actor",
-        "properties":{"objectives":{"type":"array","items":{"type":"object","properties":{
+        "properties":{"notes":{"type":"string"},"objectives":{"visibility":"public","type":"array","items":{"type":"object","properties":{
             "id":{"type":"string","required":true}, "aim":{"type":"string"}, "progress":{"type":"string"}
         }}}},
         "anchors":{"objectives":{"key":"id"}},
@@ -45,6 +45,122 @@ fn world() -> (Arc<KnowledgeGraph>, TempDir, ObjectId, ObjectId) {
     }
     graph.commit_edit(&edit, &CancellationToken::new()).unwrap();
     (graph, dir, from, to)
+}
+
+#[tokio::test]
+#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+async fn visibility_edits_guard_and_replay_one_property_without_changing_values() {
+    use u_forge_core::schema::Visibility::{Private, Public};
+
+    let (graph, _dir, id, _) = world();
+    let original = graph.get_object(id).unwrap().unwrap();
+    let binding = graph.begin_mutation_run(None, true).unwrap();
+    let private = format!(
+        "return await graph.edit({{op:'visibility',id:'{id}',version:{:?},property:'objectives',value:'private'}});",
+        original.revision_digest().unwrap()
+    );
+    let denied = graph.begin_mutation_run(None, false).unwrap();
+    assert_eq!(
+        turn(&graph, &denied, &private).await["committed"],
+        json!([])
+    );
+    let (result, report) = reported_turn(&graph, &binding, &private).await;
+    assert!(matches!(report.as_slice(), [
+        WriteAttempt {operation: WriteOperation::Visibility, status: WriteStatus::Saved { node, edges, .. }, .. }
+    ] if *node == id && edges.is_empty()));
+    assert_eq!(result["committed"][0]["replayed"], false, "{result}");
+    let stored = || graph.get_object(id).unwrap().unwrap();
+    assert_eq!(stored().visibility_overrides["objectives"], Private);
+
+    let run = graph.begin_mutation_run(None, true).unwrap();
+    let program = format!(
+        r#"
+        if (!help('reset visibility')['graph.edit'] || !help('graph.edit').returns.includes("'default'"))
+            throw Error('missing visibility help');
+        const id = '{id}';
+        const set = async (property, value) => {{
+            const {{version}} = await graph.node(id);
+            await graph.edit({{op:'visibility',id,version,property,value}});
+        }};
+        await set('notes','private');
+        if ((await graph.node(id)).visibility_overrides.objectives !== 'private')
+            throw Error('lost objectives override');
+        await set('objectives','public');
+        return (await graph.node(id)).visibility_overrides.objectives;
+    "#
+    );
+    let result = turn(&graph, &run, &program).await;
+    assert_eq!(result["value"], "public", "{result}");
+    let explicit = stored();
+    assert_eq!(explicit.properties, original.properties);
+    assert_eq!(explicit.visibility_overrides["objectives"], Public);
+    assert_eq!(explicit.visibility_overrides["notes"], Private);
+
+    let replay = turn(&graph, &binding, &private).await;
+    assert_eq!(replay["committed"][0]["replayed"], true, "{replay}");
+    assert_eq!(stored(), explicit);
+    let run = graph.begin_mutation_run(None, true).unwrap();
+    let reset = format!(
+        r#"
+        const {{id,version}} = await graph.node('{id}');
+        const args = {{op:'visibility',id,version,property:'objectives'}};
+        for (const change of [
+            {{value:'private',version:{:?}}},
+            {{value:'default',property:'unknown'}},
+            {{value:'private',property:'unknown'}},
+            {{value:'invalid'}}, {{}}
+        ]) {{
+            try {{ await graph.edit({{...args,...change}}); }} catch {{ continue; }}
+            throw Error('invalid edit succeeded');
+        }}
+        return await graph.edit({{...args,value:'default'}});
+    "#,
+        original.revision_digest().unwrap()
+    );
+    let result = turn(&graph, &run, &reset).await;
+    assert_eq!(result["refused"], json!([2, 3, 4, 5, 6]), "{result}");
+    assert_eq!(result["committed"].as_array().unwrap().len(), 1);
+    let node = stored();
+    assert_eq!(node.properties, original.properties);
+    assert_eq!(
+        node.visibility_overrides,
+        [("notes".into(), Private)].into()
+    );
+    let edit = graph.begin_patch(id).unwrap();
+    assert_eq!(
+        edit.ontology().property_visibility(&node, "objectives"),
+        Some(Public)
+    );
+}
+
+#[tokio::test]
+#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+async fn inactive_visibility_can_only_be_reset_without_a_schema() {
+    let dir = TempDir::new().unwrap();
+    let graph = Arc::new(KnowledgeGraph::new(dir.path()).unwrap());
+    // As after Clear Schema: an override can outlive both declaration and value.
+    let mut actor = ObjectMetadata::new("actor".into(), "Mara".into());
+    actor
+        .visibility_overrides
+        .insert("role".into(), u_forge_core::schema::Visibility::Private);
+    let id = graph.add_object(actor).unwrap();
+    let run = graph.begin_mutation_run(None, true).unwrap();
+    let program = format!(
+        r#"
+        const change = async (property, value) => {{
+            const {{id, version}} = await graph.node('{id}');
+            return graph.edit({{op:'visibility', id, version, property, value}});
+        }};
+        try {{ await change('notes', 'public'); }} catch {{}}
+        return await change('role', 'default');
+    "#
+    );
+    let result = turn(&graph, &run, &program).await;
+    assert_eq!(result["refused"], json!([2]), "{result}");
+    assert_eq!(result["committed"].as_array().unwrap().len(), 1);
+    let actor = graph.get_object(id).unwrap().unwrap();
+    assert!(actor.visibility_overrides.is_empty());
+    assert_eq!(actor.properties, json!({}));
 }
 
 fn setup(from: ObjectId, to: ObjectId) -> String {
