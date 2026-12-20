@@ -80,6 +80,8 @@ async fn visibility_edits_guard_and_replay_one_property_without_changing_values(
             await graph.edit({{op:'visibility',id,version,property,value}});
         }};
         await set('notes','private');
+        if ((await graph.node(id)).visibility_overrides.objectives !== 'private')
+            throw Error('lost objectives override');
         await set('objectives','public');
         return (await graph.node(id)).visibility_overrides.objectives;
     "#
@@ -126,6 +128,36 @@ async fn visibility_edits_guard_and_replay_one_property_without_changing_values(
         edit.ontology().property_visibility(&node, "objectives"),
         Some(Public)
     );
+}
+
+#[tokio::test]
+#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+async fn inactive_visibility_can_only_be_reset_without_a_schema() {
+    let dir = TempDir::new().unwrap();
+    let graph = Arc::new(KnowledgeGraph::new(dir.path()).unwrap());
+    // As after Clear Schema: an override can outlive both declaration and value.
+    let mut actor = ObjectMetadata::new("actor".into(), "Mara".into());
+    actor
+        .visibility_overrides
+        .insert("role".into(), u_forge_core::schema::Visibility::Private);
+    let id = graph.add_object(actor).unwrap();
+    let run = graph.begin_mutation_run(None, true).unwrap();
+    let program = format!(
+        r#"
+        const change = async (property, value) => {{
+            const {{id, version}} = await graph.node('{id}');
+            return graph.edit({{op:'visibility', id, version, property, value}});
+        }};
+        try {{ await change('notes', 'public'); }} catch {{}}
+        return await change('role', 'default');
+    "#
+    );
+    let result = turn(&graph, &run, &program).await;
+    assert_eq!(result["refused"], json!([2]), "{result}");
+    assert_eq!(result["committed"].as_array().unwrap().len(), 1);
+    let actor = graph.get_object(id).unwrap().unwrap();
+    assert!(actor.visibility_overrides.is_empty());
+    assert_eq!(actor.properties, json!({}));
 }
 
 fn setup(from: ObjectId, to: ObjectId) -> String {

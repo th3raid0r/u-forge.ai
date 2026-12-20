@@ -187,21 +187,22 @@ impl ExactEdit {
             Self::Visibility {
                 property, value, ..
             } => {
+                // After Clear Schema, Details can still reset a stored choice
+                // but there is no declaration on which to make a new one.
+                let node = &edit.node;
+                let declared = edit
+                    .ontology()
+                    .object(&node.object_type, node.schema_name.as_deref())
+                    .is_some_and(|schema| schema.definition.properties.contains_key(&property));
+                let reset_existing = matches!(value, VisibilityChoice::Default)
+                    && node.visibility_overrides.contains_key(&property);
+                if !declared && !reset_existing {
+                    return Err(no_write("Undeclared property"));
+                }
                 let visibility = match value {
                     VisibilityChoice::Public => Visibility::Public,
                     VisibilityChoice::Private => Visibility::Private,
                     VisibilityChoice::Default => {
-                        // Unlike insertions, removals leave no key for core validation.
-                        let node = &edit.node;
-                        if !edit
-                            .ontology()
-                            .object(&node.object_type, node.schema_name.as_deref())
-                            .is_some_and(|schema| {
-                                schema.definition.properties.contains_key(&property)
-                            })
-                        {
-                            return Err(no_write("Undeclared property"));
-                        }
                         edit.node.visibility_overrides.remove(&property);
                         return Ok(());
                     }
