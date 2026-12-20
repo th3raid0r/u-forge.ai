@@ -225,6 +225,31 @@ async fn script_write_feedback_is_local_to_each_execution() {
     assert!(!second.to_string().contains("RAW_SENTINEL"));
 }
 
+#[tokio::test]
+#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+async fn deleted_link_target_has_the_same_specific_guidance_in_both_reports() {
+    let (graph, _dir, source, target, _) = graph_with_edge_contract();
+    graph.delete_object(target).unwrap();
+    let binding = graph.begin_mutation_run(None, true).unwrap();
+    let code = format!(
+        "await graph.upsert_edge({{source:'{source}',target:'{target}',edge_type:'protects'}});"
+    );
+    let (result, report) = reported_turn(&graph, &binding, &code).await;
+    assert_eq!(result["committed"], json!([]));
+    assert_eq!(result["refused"], json!([1]));
+    let WriteStatus::Refused(reason) = report[0].status else {
+        panic!("expected a refusal");
+    };
+    assert!(
+        reason.contains("target") && reason.contains("no longer exists"),
+        "{reason}"
+    );
+    assert_eq!(
+        result["write_refusals"]["1"],
+        json!({"operation":"upsert_edge","reason":reason})
+    );
+}
+
 fn setup(from: ObjectId, to: ObjectId) -> String {
     format!(
         r#"

@@ -201,9 +201,10 @@ impl Attempt {
             // of claiming either success or a definite refusal.
             Err(EditError::Database(_)) => {}
             Err(error) => self.refuse(match error {
-                EditError::InvalidEdge { .. }
-                | EditError::MissingEndpoint(_)
-                | EditError::InvalidOperation(_) => {
+                EditError::MissingEndpoint(_) => {
+                    "A link endpoint no longer exists. Check both items."
+                }
+                EditError::InvalidEdge { .. } | EditError::InvalidOperation(_) => {
                     "Check the link type, endpoints and anchors against the world rules."
                 }
                 EditError::InvalidNode(_) => {

@@ -181,15 +181,29 @@ impl UpsertNodeTool {
 
 #[derive(Debug, thiserror::Error)]
 #[error("{details}")]
-pub(crate) struct PropertyRefusal {
+pub(crate) struct PreflightRefusal {
     guidance: &'static str,
-    details: String,
+    details: ToolError,
+}
+
+impl PreflightRefusal {
+    fn input(guidance: &'static str, details: String) -> Self {
+        Self {
+            guidance,
+            details: ToolError::Input(details),
+        }
+    }
+
+    fn report(self, attempt: &Attempt) -> ToolError {
+        attempt.refuse(self.guidance);
+        rejected(self.details)
+    }
 }
 
 pub(crate) fn preflight_node_properties(
     graph: &KnowledgeGraph,
     metadata: &mut ObjectMetadata,
-) -> Result<(), PropertyRefusal> {
+) -> Result<(), PreflightRefusal> {
     use u_forge_core::PropertyIssue;
     const UNKNOWN: &str = "Unknown item type. Check the available world types.";
     const SHAPE: &str =
@@ -197,22 +211,18 @@ pub(crate) fn preflight_node_properties(
     let ontology = graph.ontology();
     if ontology.object(&metadata.object_type, None).is_none() {
         let valid = ontology.object_names().collect::<Vec<_>>().join(", ");
-        return Err(PropertyRefusal {
-            guidance: UNKNOWN,
-            details: format!(
+        return Err(PreflightRefusal::input(
+            UNKNOWN,
+            format!(
                 "Unknown object_type \"{}\". Valid types: {valid}",
                 metadata.object_type
             ),
-        });
+        ));
     }
 
-    let properties = metadata
-        .properties
-        .as_object_mut()
-        .ok_or_else(|| PropertyRefusal {
-            guidance: SHAPE,
-            details: "Object properties must be a JSON object".into(),
-        })?;
+    let properties = metadata.properties.as_object_mut().ok_or_else(|| {
+        PreflightRefusal::input(SHAPE, "Object properties must be a JSON object".into())
+    })?;
     let property_issues = ontology.preflight_properties(
         &metadata.object_type,
         metadata.schema_name.as_deref(),
@@ -241,10 +251,10 @@ pub(crate) fn preflight_node_properties(
         .map(ToString::to_string)
         .collect::<Vec<_>>()
         .join("; ");
-    Err(PropertyRefusal {
+    Err(PreflightRefusal::input(
         guidance,
-        details: format!("Node properties do not satisfy the loaded schema: {details}"),
-    })
+        format!("Node properties do not satisfy the loaded schema: {details}"),
+    ))
 }
 
 impl Tool for UpsertNodeTool {
@@ -366,10 +376,7 @@ impl UpsertNodeTool {
 
         // Validate and normalize before persistence so the tool can return
         // actionable nested/rule diagnostics without relying on the final guard.
-        preflight_node_properties(&self.graph, meta).map_err(|refusal| {
-            attempt.refuse(refusal.guidance);
-            rejected(ToolError::Input(refusal.details))
-        })?;
+        preflight_node_properties(&self.graph, meta).map_err(|refusal| refusal.report(&attempt))?;
         self.commit(&request, &edit, &fields, &attempt).await
     }
 
@@ -523,7 +530,7 @@ pub(crate) fn preflight_edge_contract(
     source_id: ObjectId,
     target_id: ObjectId,
     edge_type: &str,
-) -> Result<(ObjectMetadata, ObjectMetadata), ToolError> {
+) -> Result<(ObjectMetadata, ObjectMetadata), PreflightRefusal> {
     let schema_manager = graph.get_schema_manager();
     if !schema_manager.is_valid_edge_type(edge_type) {
         let valid = schema_manager.all_edge_type_names();
@@ -532,28 +539,45 @@ pub(crate) fn preflight_edge_contract(
         } else {
             valid.join(", ")
         };
-        return Err(ToolError::Input(format!(
-            "Unknown edge_type \"{edge_type}\". Valid edge types: {choices}"
-        )));
+        return Err(PreflightRefusal::input(
+            "Unknown link type. Check the available world links.",
+            format!("Unknown edge_type \"{edge_type}\". Valid edge types: {choices}"),
+        ));
     }
 
-    let source = graph
-        .get_object(source_id)
-        .map_err(|error| ToolError::Diagnostic(format!("Failed to load source node: {error:#}")))?
-        .ok_or_else(|| ToolError::Input(format!("Source node {source_id} no longer exists")))?;
-    let target = graph
-        .get_object(target_id)
-        .map_err(|error| ToolError::Diagnostic(format!("Failed to load target node: {error:#}")))?
-        .ok_or_else(|| ToolError::Input(format!("Target node {target_id} no longer exists")))?;
+    let endpoint = |id, role, missing| {
+        graph
+            .get_object(id)
+            .map_err(|error| PreflightRefusal {
+                guidance: "Could not load a link endpoint. Check the world before retrying.",
+                details: ToolError::Diagnostic(format!("Failed to load {role} node: {error:#}")),
+            })?
+            .ok_or_else(|| {
+                PreflightRefusal::input(missing, format!("{role} node {id} no longer exists"))
+            })
+    };
+    let source = endpoint(
+        source_id,
+        "Source",
+        "The source item no longer exists. Choose an existing source.",
+    )?;
+    let target = endpoint(
+        target_id,
+        "Target",
+        "The target item no longer exists. Choose an existing target.",
+    )?;
     let candidate =
         u_forge_core::Edge::new(source_id, target_id, u_forge_core::EdgeType::new(edge_type));
     schema_manager
         .validate_edge_cached_strict(&candidate, &source, &target)
         .map_err(|error| {
-            ToolError::Input(format!(
-                "Edge type \"{edge_type}\" does not permit endpoint pair {} -> {}: {error:#}",
-                source.object_type, target.object_type
-            ))
+            PreflightRefusal::input(
+                "Check the link direction and allowed endpoint types.",
+                format!(
+                    "Edge type \"{edge_type}\" does not permit endpoint pair {} -> {}: {error:#}",
+                    source.object_type, target.object_type
+                ),
+            )
         })?;
 
     Ok((source, target))
@@ -650,10 +674,7 @@ impl UpsertEdgeTool {
         }
         let (source, target) =
             preflight_edge_contract(&self.graph, source_id, target_id, &args.edge_type)
-                .inspect_err(|_| {
-                    attempt.refuse("Check the link type, direction and allowed endpoint types.")
-                })
-                .map_err(rejected)?;
+                .map_err(|refusal| refusal.report(&attempt))?;
 
         let weight = args.weight.unwrap_or(1.0);
         let mut edge =
