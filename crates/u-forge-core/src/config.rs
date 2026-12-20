@@ -1547,6 +1547,50 @@ impl AppConfig {
         })
     }
 
+    /// Save only world paths changed from this loaded profile. In particular,
+    /// a schema-only import leaves the latest import file on disk untouched.
+    pub fn persist_world_paths(&self, paths: &DataConfig) -> Result<PathBuf> {
+        use toml_edit::{Item, table, value};
+
+        self.edit_profile(|_, document| {
+            let defaults = DataConfig::default();
+            for (key, previous, next, default) in [
+                (
+                    "schema_dir",
+                    &self.data.schema_dir,
+                    &paths.schema_dir,
+                    defaults.schema_dir,
+                ),
+                (
+                    "import_file",
+                    &self.data.import_file,
+                    &paths.import_file,
+                    defaults.import_file,
+                ),
+            ] {
+                if previous == next {
+                    continue;
+                }
+                let data = document["data"]
+                    .or_insert(table())
+                    .as_table_like_mut()
+                    .context("invalid data section")?;
+                let item = data.entry(key).or_insert(Item::None);
+                let current = if item.is_none() {
+                    default.as_path()
+                } else {
+                    Path::new(item.as_str().context("invalid world path")?)
+                };
+                if current != previous {
+                    bail!("data.{key} changed on disk. Reload the profile before saving.");
+                }
+                let text = next.to_str().context("world path is not valid UTF-8")?;
+                merge_item(item, &value(text), false);
+            }
+            Ok(())
+        })
+    }
+
     /// Persist user-facing UI choices while preserving comments and unrelated
     /// configuration keys.
     pub fn persist_ui_settings(
@@ -1978,6 +2022,68 @@ mod tests {
                 .unwrap()
                 .contains("custom")
         );
+    }
+
+    #[test]
+    fn world_paths_save_keeps_factory_hardware_defaults_pending_on_reload() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("u-forge.toml");
+        std::fs::write(&path, include_str!("../../../defaults/config/u-forge.toml"))?;
+        let config = AppConfig::load(&path)?;
+        let paths = DataConfig {
+            schema_dir: dir.path().join("ontology"),
+            import_file: dir.path().join("world.jsonl"),
+        };
+        assert_eq!(config.persist_world_paths(&paths)?, path);
+
+        let saved = AppConfig::load(&path)?;
+        assert_eq!(saved.data.schema_dir, paths.schema_dir);
+        assert_eq!(saved.data.import_file, paths.import_file);
+        assert!(!saved.lemonade.hardware_profile_initialized);
+        assert!(!saved.custom_hardware_profile);
+        Ok(())
+    }
+
+    #[test]
+    fn world_paths_schema_only_keeps_newer_import_file_and_custom_backend() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("u-forge.toml");
+        let config = AppConfig::load(&path)?;
+        let newer = "[lemonade]\nhardware_profile_initialized = false\n\
+                     [embedding]\ngpu_weight = 87\n[chat.gpu]\nmodel = 'pinned'\n\
+                     [data]\nimport_file = 'newer.jsonl' # keep this path\n";
+        std::fs::write(&path, newer)?;
+        let paths = DataConfig {
+            schema_dir: dir.path().join("ontology"),
+            ..config.data.clone()
+        };
+        config.persist_world_paths(&paths)?;
+
+        let saved = AppConfig::load(&path)?;
+        assert_eq!(saved.data.schema_dir, paths.schema_dir);
+        assert_eq!(saved.data.import_file, Path::new("newer.jsonl"));
+        assert!(saved.custom_hardware_profile);
+        assert!(std::fs::read_to_string(&path)?.starts_with(newer));
+        Ok(())
+    }
+
+    #[test]
+    fn world_paths_save_rejects_conflicting_edits_without_partial_writes() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("u-forge.toml");
+        std::fs::write(&path, "[data]\n")?;
+        let config = AppConfig::load(&path)?;
+        let paths = DataConfig {
+            schema_dir: dir.path().join("ontology"),
+            import_file: dir.path().join("world.jsonl"),
+        };
+        for key in ["schema_dir", "import_file"] {
+            let newer = format!("[data]\n{key} = 'newer'\n");
+            std::fs::write(&path, &newer)?;
+            assert!(config.persist_world_paths(&paths).is_err(), "stale {key}");
+            assert_eq!(std::fs::read_to_string(&path)?, newer);
+        }
+        Ok(())
     }
 
     #[test]
