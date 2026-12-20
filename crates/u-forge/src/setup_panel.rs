@@ -236,6 +236,7 @@ struct BackendTag {
 
 #[derive(Debug, Clone)]
 struct ComponentRow {
+    role: SetupRole,
     target: Option<SetupBackendChoice>,
     label: String,
     state: SetupComponentState,
@@ -722,6 +723,60 @@ impl SetupPanel {
                 .component_rows
                 .iter()
                 .all(|row| row.skipped || row.ready())
+    }
+
+    pub(crate) fn bootstrap_models(
+        &self,
+        busy: bool,
+        active: impl Fn(SetupRole) -> bool,
+    ) -> Vec<(String, String)> {
+        let state = |id: &str, ready, downloaded, skipped| {
+            if ready {
+                "Ready".to_owned()
+            } else if skipped || !busy {
+                "Unavailable".to_owned()
+            } else if let Some(progress) = self.progress.get(id) {
+                format!("Downloading{progress}")
+            } else if downloaded {
+                "Downloaded".to_owned()
+            } else {
+                "Queued".to_owned()
+            }
+        };
+        let mut rows: Vec<_> = self
+            .component_rows
+            .iter()
+            .map(|row| {
+                let role = match row.role {
+                    SetupRole::StandardEmbedding | SetupRole::NpuEmbedding => "Standard embedding",
+                    SetupRole::HighQualityEmbedding => "HQ embedding",
+                    SetupRole::Reranking => "Reranking",
+                    SetupRole::Chat => "Chat",
+                };
+                let id = row
+                    .label
+                    .split_once(": ")
+                    .map_or(row.label.as_str(), |(_, id)| id);
+                (
+                    format!("{role}: {id}"),
+                    state(id, active(row.role), row.ready(), row.skipped),
+                )
+            })
+            .collect();
+        if let Some(model) = self.selected_model() {
+            let ready = active(SetupRole::Chat)
+                && self
+                    .resolved_chat
+                    .as_ref()
+                    .is_some_and(|p| p.model == model.id);
+            rows.push((
+                format!("Chat: {}", model.id),
+                state(&model.id, ready, model.downloaded, false),
+            ));
+        } else {
+            rows.push(("Chat".into(), "Unavailable".into()));
+        }
+        rows
     }
 
     fn selected_model(&self) -> Option<&ChatChoice> {
@@ -1277,6 +1332,7 @@ fn component_rows(
             let backend_ready = requirement.is_none();
             let status = requirement.unwrap_or_else(|| state_text(&state));
             ComponentRow {
+                role: component.role,
                 label: format!("{:?}: {}", component.role, component.model_id),
                 state,
                 status,
@@ -1339,6 +1395,11 @@ fn component_rows(
             .logical_model(capability, id.as_str())
             .map_or(id.as_str(), |m| m.display_name);
         rows.push(ComponentRow {
+            role: match lane {
+                Some(EmbeddingTarget::Standard) => SetupRole::StandardEmbedding,
+                Some(EmbeddingTarget::HighQuality) => SetupRole::HighQualityEmbedding,
+                None => SetupRole::Reranking,
+            },
             label: format!("{label}: {name}"),
             status: state_text(&state),
             state,

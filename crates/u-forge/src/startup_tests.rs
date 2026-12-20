@@ -719,6 +719,53 @@ fn desktop_reopen_fails_before_snapshot_on_malformed_schema() {
 }
 
 #[gpui::test]
+fn onboarding_downloads_the_smallest_chat_then_caches_the_next_without_switching(
+    cx: &mut TestAppContext,
+) {
+    use serde_json::json;
+    use u_forge_core::lemonade::{LemonadeOwnership, chat_selection::ChatProfiles};
+
+    cx.update(UiTheme::init);
+    let temp = TempDir::new().unwrap();
+    let path = temp.path().join("u-forge.toml");
+    std::fs::write(&path, include_str!("../../../defaults/config/u-forge.toml")).unwrap();
+    let server = FakeLemonade::configured();
+    let mut models = configured_models();
+    models.retain(|row| row["labels"][0] != "chat");
+    for (id, size) in [("Second-GGUF", 0.9), ("Smallest-GGUF", 0.4)] {
+        models.push(json!({
+            "id":id, "size":size, "checkpoint":id, "recipe":"llamacpp",
+            "labels":["chat","tool-calling"], "downloaded":false
+        }));
+    }
+    server.respond("/v1/models", Some(json!({"data":models})));
+    models.last_mut().unwrap()["downloaded"] = json!(true);
+    server.complete_next_pull(json!({"data":models}));
+    let app = server.desktop_with_ownership(&path, LemonadeOwnership::Embedded, cx);
+    let (_, cx) = cx.add_window_view(|window, cx| gpui::base::Root::new(app.clone(), window, cx));
+    cx.run_until_parked();
+    crate::ui::click_control(cx, "Empty World");
+    assert_eq!(server.pulls(), ["Smallest-GGUF"]);
+    models
+        .iter_mut()
+        .find(|m| m["id"] == "Second-GGUF")
+        .unwrap()["downloaded"] = json!(true);
+    server.complete_next_pull(json!({"data":models}));
+    crate::ui::click_control(cx, "Queue Second-GGUF");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert_eq!(server.pulls(), ["Smallest-GGUF", "Second-GGUF"]);
+    app.read_with(cx, |app, _| {
+        let config = &app.state.app_config;
+        let profiles =
+            ChatProfiles::from_catalog(app.state.lemonade_catalog.as_ref().unwrap(), config);
+        let choice = profiles.resolve(config.chat.mode(), &config.chat);
+        assert_eq!(choice.profile.unwrap().model, "Smallest-GGUF");
+        assert!(!config.embedding.high_quality_embedding);
+    });
+}
+
+#[gpui::test]
 fn fresh_start_measures_until_setup_is_painted(cx: &mut TestAppContext) {
     cx.update(UiTheme::init);
     let temp = TempDir::new().unwrap();
@@ -735,7 +782,7 @@ fn fresh_start_measures_until_setup_is_painted(cx: &mut TestAppContext) {
     let connection = server.connection();
     let test_timeline = timeline.clone();
 
-    let (view, cx) = cx.add_window_view(move |_, cx| {
+    let view = cx.new(move |cx| {
         AppView::new_profiled(
             prepared.snapshot,
             prepared.graph,
@@ -749,19 +796,14 @@ fn fresh_start_measures_until_setup_is_painted(cx: &mut TestAppContext) {
             cx,
         )
     });
+    let (_, cx) =
+        cx.add_window_view(|window, cx| gpui::component::Root::new(view.clone(), window, cx));
     cx.run_until_parked();
 
-    assert!(cx.read(|app| {
-        view.read(app)
-            .settings_view
-            .as_ref()
-            .is_some_and(|s| s.read(app).backend)
-    }));
+    assert!(view.read_with(cx, |app, _| app.world_setup.is_some()
+        && app.settings_view.is_none()));
     assert!(timeline.contains(StartupMilestone::SetupFirstPaint));
-    assert!(
-        event_index(&timeline, StartupMilestone::LemonadeMetadataReady.as_str())
-            < event_index(&timeline, StartupMilestone::SetupFirstPaint.as_str())
-    );
+    assert!(timeline.contains(StartupMilestone::LemonadeMetadataReady));
     assert_eq!(server.request_count("/v1/models?show_all=true"), 1);
     assert_eq!(server.request_count("/v1/downloads"), 1);
     assert!(server.max_in_flight() >= 2, "metadata GETs must overlap");

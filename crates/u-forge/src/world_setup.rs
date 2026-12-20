@@ -2,7 +2,7 @@
 //! continue provisioning in the background.
 
 use gpui::component::button::{Button, ButtonVariants};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use gpui::component::{
     Disableable,
@@ -11,7 +11,10 @@ use gpui::component::{
 use gpui::{
     Context, Entity, EventEmitter, Focusable, Render, Subscription, Window, div, prelude::*, px,
 };
-use u_forge_core::SchemaIngestion;
+use u_forge_core::{SchemaIngestion, schema::SchemaDefinition};
+
+mod onboarding;
+pub(crate) use onboarding::StartWorld;
 
 use crate::{
     editable::{TextChanged, TextFieldView},
@@ -30,12 +33,15 @@ pub(crate) struct WorldSetupClosed;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum WorldSetupPage {
+    Welcome,
     Schema,
     Data,
+    Ready(StartWorld),
 }
 
 pub(crate) struct WorldSetupModal {
     page: WorldSetupPage,
+    welcome: Option<onboarding::Welcome>,
     schema_dir: Entity<TextFieldView>,
     data_file: Entity<TextFieldView>,
     pub(crate) dialog: FormDialog,
@@ -59,6 +65,7 @@ impl WorldSetupModal {
             .collect();
         Self {
             page: WorldSetupPage::Schema,
+            welcome: None,
             schema_dir,
             data_file,
             dialog: FormDialog::default(),
@@ -108,14 +115,26 @@ impl WorldSetupModal {
         let (mode, field) = match self.page {
             WorldSetupPage::Schema => (PickerMode::Directory, &self.schema_dir),
             WorldSetupPage::Data => (PickerMode::File, &self.data_file),
+            _ => return,
         };
         self.browse
             .start(mode, field.clone(), cx, |form| &form.browse);
     }
 
+    // An empty directory parses as an empty definition. A new world needs
+    // actual types, both at Next and when re-reading the directory at Create.
+    pub(crate) fn load_schema(path: &Path) -> anyhow::Result<SchemaDefinition> {
+        let schema = SchemaIngestion::load_import_directory(path)?;
+        anyhow::ensure!(
+            !schema.object_types.is_empty(),
+            "This directory defines no object types. Choose a schema directory or go back and select Empty World."
+        );
+        Ok(schema)
+    }
+
     fn next(&mut self, cx: &mut Context<Self>) {
         let path = PathBuf::from(self.schema_dir.read(cx).value(cx).trim());
-        match SchemaIngestion::load_import_directory(&path) {
+        match Self::load_schema(&path) {
             Ok(_) => {
                 self.browse.invalidate();
                 self.page = WorldSetupPage::Data;
@@ -157,6 +176,11 @@ impl WorldSetupModal {
     }
 
     fn build(&mut self, dialog: Dialog, window: &mut Window, cx: &mut Context<Self>) -> Dialog {
+        match self.page {
+            WorldSetupPage::Welcome => return self.build_welcome(dialog, window, cx),
+            WorldSetupPage::Ready(start) => return self.build_ready(dialog, start, window, cx),
+            WorldSetupPage::Schema | WorldSetupPage::Data => {}
+        }
         let schema_page = self.page == WorldSetupPage::Schema;
         let (field, title, label) = if schema_page {
             (
@@ -205,14 +229,23 @@ impl WorldSetupModal {
                         this.path_changed(cx);
                     })),
             );
-            footer = footer.child(Button::new("world-setup-back").label("Back").on_click(
-                cx.listener(|this, _, _, cx| {
-                    this.browse.invalidate();
-                    this.page = WorldSetupPage::Schema;
-                    this.status.clear();
-                    cx.notify();
-                }),
-            ));
+        }
+        if !schema_page || self.welcome.is_some() {
+            footer = footer.child(
+                Button::new("world-setup-back")
+                    .label("Back")
+                    .disabled(self.busy)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.browse.invalidate();
+                        this.page = if schema_page {
+                            WorldSetupPage::Welcome
+                        } else {
+                            WorldSetupPage::Schema
+                        };
+                        this.status.clear();
+                        cx.notify();
+                    })),
+            );
         }
         let primary_label = if self.busy {
             "Creating…"
@@ -296,6 +329,7 @@ mod tests {
                     let (field, title) = match page {
                         WorldSetupPage::Schema => (&modal.schema_dir, "Create your world · 1 of 2"),
                         WorldSetupPage::Data => (&modal.data_file, "Create your world · 2 of 2"),
+                        _ => panic!("expected an import page"),
                     };
                     assert!(field.focus_handle(cx).is_focused(window));
                     assert!(snapshots(window).iter().any(|el| el.role()
@@ -308,6 +342,16 @@ mod tests {
         assert!(setup.read_with(cx, |form, _| {
             form.status.starts_with("Schema validation failed")
         }));
+        assert!(requests.try_recv().is_err());
+        let empty = tempfile::tempdir().unwrap();
+        click_control(cx, "Browse for a path");
+        cx.simulate_path_prompt_response(|_| Some(vec![empty.path().to_path_buf()]));
+        cx.run_until_parked();
+        click_control(cx, "Next");
+        assert!(setup.read_with(cx, |form, _| {
+            form.page == WorldSetupPage::Schema && form.status.contains("no object types")
+        }));
+        assert!(requests.try_recv().is_err());
         click_control(cx, "Browse for a path");
         cx.simulate_path_prompt_response(|options| {
             assert!(options.directories && !options.files && !options.multiple);

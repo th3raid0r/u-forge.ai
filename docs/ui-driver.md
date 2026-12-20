@@ -101,14 +101,15 @@ models and allow time for startup. The driver connects to the runner's
 server, so Backend Settings calls it **External**. Turn on **Execution
 details** there for the actual session route.
 
-Accept the shipped schema and data. Wait until `find role:dialog` returns
-zero matches before opening Search with Ctrl+Shift+F:
+Choose the demo and wait for **Start exploring**. Check that the dialog
+closes before opening Search with Ctrl+Shift+F:
 
 ```text
 frame 3
-click id:world-setup-primary
+click id:world-demo
 frame 3
-click id:world-setup-primary
+find id:world-start
+click id:world-start
 frame 4
 find role:dialog
 key ctrl-shift-f
@@ -153,8 +154,8 @@ Use `quit` or EOF to let the runner shut down.
 `make test-ui-wayland` **opens a visible window and may take focus**. Use a
 private Wayland display when possible. The child receives the absolute socket
 from `WAYLAND_DISPLAY` (relative to `XDG_RUNTIME_DIR` if needed). No X11 or
-headless fallback. This target runs a fixed setup/close sequence, not the
-interactive commands above.
+headless fallback. This target checks all three starting choices, opens
+Import, goes Back and closes setup. It does not run the interactive commands above.
 
 Compare `setup.png` and `workspace.png`. The images must differ and match
 the reported scale: 1200×800 at 150% gives 1800×1200. For client decorations,

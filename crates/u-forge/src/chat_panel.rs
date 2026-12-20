@@ -538,7 +538,7 @@ impl ChatPanel {
         self.apply_selected_chat_profile();
     }
 
-    fn has_provider(&self) -> bool {
+    pub(crate) fn has_provider(&self) -> bool {
         if self.cpu_only {
             self.cpu_chat.is_some()
         } else {

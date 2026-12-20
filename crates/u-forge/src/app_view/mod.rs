@@ -2,6 +2,7 @@ mod cpu_routing;
 pub(crate) use cpu_routing::LIMITATIONS as CPU_ROUTING_LIMITATIONS;
 mod lemonade;
 pub(crate) use lemonade::enable_hq_device;
+mod onboarding;
 mod render;
 mod schemas;
 mod snapshot;
@@ -68,7 +69,7 @@ use crate::setup_panel::{
 use crate::startup::{LEMONADE_METADATA_READY_MESSAGE, StartupMilestone, StartupTimeline};
 use crate::ui::theme::UiTheme;
 use crate::window_chrome::WindowControlFocusHandles;
-use crate::world_setup::{WorldCreateRequested, WorldSetupClosed, WorldSetupModal};
+use crate::world_setup::{StartWorld, WorldCreateRequested, WorldSetupClosed, WorldSetupModal};
 
 /// Existing-node upserts commute by ID: the snapshot fetches the latest row
 /// once per ID. Any structural event or gap invalidates the entire delta.
@@ -228,6 +229,8 @@ pub struct AppView {
     pub(crate) window_control_focus: WindowControlFocusHandles,
     backend_tab: bool,
     application_tab: bool,
+    first_run: bool,
+    bootstrap: onboarding::Bootstrap,
     pub(crate) world_setup: Option<Entity<WorldSetupModal>>,
     _world_setup_subs: Vec<Subscription>,
     pub(crate) active_world_canvas_view: WorldCanvasViewId,
@@ -1416,7 +1419,10 @@ impl AppView {
             async {}
         });
 
+        let first_run = !state.schema_loaded && state.snapshot.read().nodes.is_empty();
         let mut view = Self {
+            first_run,
+            bootstrap: onboarding::Bootstrap::default(),
             state,
             graph_canvas,
             node_panel,
@@ -1624,7 +1630,22 @@ impl AppView {
         }));
 
         view.refresh_native_menus(cx);
-        view.do_init_lemonade(cx);
+        if first_run {
+            view.open_world_setup(cx);
+            if let Some(form) = &view.world_setup {
+                let owner = cx.weak_entity();
+                form.update(cx, |form, cx| form.first_launch(owner, cx));
+            }
+        }
+        // Only a brand-new local profile waits for the world choice. Keep
+        // configured clients and injected connections on their normal startup.
+        if !first_run
+            || !onboarding::needs_starter_defaults(&view.state.app_config)
+            || view.state.lemonade_connection.is_some()
+            || view.uses_cpu_routing()
+        {
+            view.do_init_lemonade(cx);
+        }
         view
     }
 
@@ -1943,8 +1964,13 @@ impl AppView {
                 cx.notify();
             },
         );
+        let start = cx.subscribe(&modal, |this: &mut Self, _, action: &StartWorld, cx| {
+            this.world_setup = None;
+            this._world_setup_subs.clear();
+            this.start_world(*action, cx);
+        });
         self.world_setup = Some(modal);
-        self._world_setup_subs = vec![create, close];
+        self._world_setup_subs = vec![create, close, start];
         cx.notify();
     }
 
@@ -1953,7 +1979,7 @@ impl AppView {
             return;
         };
 
-        let preview = u_forge_core::SchemaIngestion::load_import_directory(&request.schema_dir)
+        let preview = WorldSetupModal::load_schema(&request.schema_dir)
         .and_then(|definition| self.state.graph.preview_imported_schemas(definition))
         .and_then(|preview| {
             anyhow::ensure!(
@@ -1972,6 +1998,20 @@ impl AppView {
             }
         };
 
+        // Bundled paths can be temporary AppImage mounts. Only user-selected
+        // imports change the editable path defaults.
+        if !modal.read(cx).using_bundled_paths() && !self.save_world_paths(&request, &modal, cx) {
+            return;
+        }
+        self.create_world_from_preview(request, preview, modal, cx);
+    }
+
+    fn save_world_paths(
+        &mut self,
+        request: &WorldCreateRequested,
+        modal: &Entity<WorldSetupModal>,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let mut next_config = self.saved_settings().clone();
         next_config.data.schema_dir = request.schema_dir.clone();
         if let Some(data_file) = &request.data_file {
@@ -1985,7 +2025,7 @@ impl AppView {
             modal.update(cx, |modal, cx| {
                 modal.set_busy(false, "World paths conflict with unsaved edits. Close this dialog and save or discard the path edits in Application Settings first.", cx)
             });
-            return;
+            return false;
         }
         if !self.uses_cpu_routing()
             && let Err(error) = self.saved_settings().persist_settings(&next_config)
@@ -1993,7 +2033,7 @@ impl AppView {
             modal.update(cx, |modal, cx| {
                 modal.set_busy(false, format!("Could not save world paths: {error}"), cx)
             });
-            return;
+            return false;
         }
         if let Some(settings) = &self.settings_view {
             settings.update(cx, |view, cx| {
@@ -2008,7 +2048,16 @@ impl AppView {
         if self.saved_config.is_some() {
             self.saved_config = Some(next_config);
         }
+        true
+    }
 
+    fn create_world_from_preview(
+        &mut self,
+        request: WorldCreateRequested,
+        preview: u_forge_core::SchemaPreview,
+        modal: Entity<WorldSetupModal>,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(previous) = self.import_cancellation.take() {
             previous.supersede();
         }
@@ -2040,9 +2089,8 @@ impl AppView {
                         view.state.schema_loaded = true;
                         view.setup_panel
                             .update(cx, |panel, _cx| panel.set_schema_loaded(true));
-                        view.world_setup = None;
-                        view._world_setup_subs.clear();
-                        view.state.data_status = Some(match stats {
+                        let failed = stats.is_err();
+                        let notice = match stats {
                             Ok(Some(stats)) => format!(
                                 "World created\nImported {} items and {} relationships.",
                                 stats.objects_created, stats.relationships_created
@@ -2050,9 +2098,27 @@ impl AppView {
                             Ok(None) => "Empty world created".to_string(),
                             Err(error) if starter => format!("World created; search indexing failed: {error:#}."),
                             Err(error) => format!("Definitions applied; data import failed: {error:#}. Retry via File → Import Data."),
-                        });
-                        if imported_data {
-                            view.run_embedding_plan(true, cx);
+                        };
+                        view.state.data_status = Some(notice.clone());
+                        let show_ready = view.world_setup.as_ref().is_some_and(|form| form.update(cx, |form, cx| {
+                            form.world_created(&view.state.graph, if failed { notice } else { String::new() }, cx)
+                        }));
+                        if !show_ready {
+                            view.world_setup = None;
+                            view._world_setup_subs.clear();
+                        }
+                        if view.first_run && view.lemonade_init_state == LemonadeInitState::Offline {
+                            view.do_init_lemonade(cx);
+                        } else if imported_data {
+                            // A supplied connection may have activated Standard
+                            // before the user picked Demo, with later pulls still running.
+                            if view.first_run && view.lemonade_init_state == LemonadeInitState::CapabilitiesLoading
+                                && view.state.inference_queue.as_ref().is_some_and(|q| q.has_embedding())
+                            {
+                                view.dispatch_embedding_plan(true, cx);
+                            } else {
+                                view.run_embedding_plan(true, cx);
+                            }
                         }
                     }
                     Err(error) => {
