@@ -109,16 +109,18 @@ features. Older readers reject the world rather than losing the choices.
 These are closed profiles: reject unknown versions, features, extra or missing
 fields and files. A changed contract needs a new version, not silent defaults.
 
-Require the exact [initial release](../defaults/example_data/eel-gate/ontology/)
-and assets, verified marker and matching definitions in the sole
-`imported_schemas` namespace. Preserve node UUIDs, names, explicit or null
+Both exporters require the exact [initial release](../defaults/example_data/eel-gate/ontology/)
+and matching definitions in the sole `imported_schemas` namespace. MCP verifies
+its installed package marker; the desktop matches the definition snapshot
+including its icons. Preserve node UUIDs, names, explicit or null
 bindings, typed properties, timestamps, and every [directed key](../ARCHITECTURE.md#editing-facts),
 including retired selectors, string metadata and finite f32 weights (reject
 negative zero). No coercion, inferred history or name matching.
 
-Import creates a new workspace identity, revision and empty retry ledger.
-It omits physical rows, layout, derived indexes, chats, attachments, credentials
-and configuration. Authored text and citations remain intact.
+MCP import creates a new workspace identity, revision and empty retry ledger.
+In the desktop, the fresh profile supplies the destination identity. Neither
+reader imports physical rows, layout, derived indexes, chats, attachments,
+credentials or configuration. Authored text and citations remain intact.
 
 Sort nodes by UUID bytes. Sort edges lexicographically by the five key
 components above; absent selector first, then collection and key. Strings
@@ -147,8 +149,10 @@ own canonical pretty encoding. No volatile envelope fields or source token.
   bytes, duplicate keys or identities, missing LF, bad digests or counts.
   Validate bindings, facts, metadata and both endpoints against installed
   rules before accepting the staged world.
-- Desktop import checks that the destination graph is fresh and commits the
-  definitions and facts together. Search indexing follows the commit.
+- Desktop import checks for a blank graph and an empty write-retry ledger under
+  the writer reservation, then commits definitions and facts together. Clearing
+  a campaign does not discard its receipts; use a fresh profile for a handoff.
+  Search indexing follows the commit.
 - Export and MCP import build beside the destination in an owner-only directory
   (0700). Keep the absolute workspace path short enough for SQLite (under 512 bytes
   including `/knowledge.db-journal`). For import, close and reopen SQLite

@@ -23,6 +23,21 @@ struct Facts {
     edges: HashMap<EdgeKey, Edge>,
 }
 
+// The existing bundled starter keeps its empty-graph behavior. A handoff
+// represents a different campaign and must not inherit earlier write receipts.
+enum WorldSeed<'a> {
+    Bundled(&'a super::handoff::Snapshot),
+    SelectedHandoff(&'a super::handoff::Snapshot),
+}
+
+impl WorldSeed<'_> {
+    fn snapshot(&self) -> &super::handoff::Snapshot {
+        match self {
+            Self::Bundled(snapshot) | Self::SelectedHandoff(snapshot) => snapshot,
+        }
+    }
+}
+
 impl Facts {
     fn read(conn: &Connection) -> Result<Self> {
         Ok(Self {
@@ -505,7 +520,7 @@ impl KnowledgeGraph {
             .ok_or_else(|| anyhow::anyhow!("Missing starter ontology"))?;
         let (summary, seed) = super::handoff::starter(manifest, &selected, token)?;
         Ok((
-            self.activate_world_snapshot(preview, &seed, token)?,
+            self.activate_world_snapshot(preview, WorldSeed::Bundled(&seed), token)?,
             summary,
         ))
     }
@@ -520,10 +535,10 @@ impl KnowledgeGraph {
         let preview = self.preview_imported_schemas(rules)?;
         ensure!(
             preview.is_bootstrap(),
-            "Import World requires a fresh world"
+            "Import World requires a fresh desktop profile"
         );
         Ok((
-            self.activate_world_snapshot(&preview, &seed, token)?,
+            self.activate_world_snapshot(&preview, WorldSeed::SelectedHandoff(&seed), token)?,
             summary,
         ))
     }
@@ -531,10 +546,10 @@ impl KnowledgeGraph {
     fn activate_world_snapshot(
         &self,
         preview: &SchemaPreview,
-        seed: &super::handoff::Snapshot,
+        seed: WorldSeed<'_>,
         token: &CancellationToken,
     ) -> Result<PreviousSchemas> {
-        seed.validate(self, &preview.after, token)?;
+        seed.snapshot().validate(self, &preview.after, token)?;
         self.commit_activation(preview, None, Some(seed), token)?;
         Ok(PreviousSchemas {
             before: preview.before.clone(),
@@ -546,7 +561,7 @@ impl KnowledgeGraph {
         &self,
         preview: &SchemaPreview,
         proposed: Option<&Facts>,
-        seed: Option<&super::handoff::Snapshot>,
+        seed: Option<WorldSeed<'_>>,
         token: &CancellationToken,
     ) -> Result<()> {
         if let Some(first) = preview.conflicts.first() {
@@ -567,6 +582,13 @@ impl KnowledgeGraph {
             Facts::read(&tx)? == preview.facts,
             "World changed; preview again"
         );
+        if matches!(seed, Some(WorldSeed::SelectedHandoff(_))) {
+            ensure!(
+                !tx.prepare("SELECT 1 FROM mutation_receipts LIMIT 1")?
+                    .exists([])?,
+                "This profile retains earlier world edits. Import into a fresh desktop profile instead."
+            );
+        }
         if Arc::ptr_eq(&preview.before, &preview.after) {
             return Ok(());
         }
@@ -604,7 +626,7 @@ impl KnowledgeGraph {
         }
         check_ontology(&tx, &preview.after)?;
         if let Some(seed) = seed {
-            seed.seed(&tx, token)?;
+            seed.snapshot().seed(&tx, token)?;
         }
         if let Some(expected) = proposed {
             ensure!(

@@ -274,6 +274,46 @@ async fn desktop_handoff_round_trips_disclosure_and_custody() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn desktop_handoff_does_not_reuse_a_cleared_worlds_retry_ledger() -> Result<()> {
+    use crate::{SchemaIngestion, ingest::pipeline};
+    let temp = tempfile::tempdir()?;
+    let graph = KnowledgeGraph::new(temp.path())?;
+    let cancel = CancellationToken::new();
+    let rules =
+        graph.preview_imported_schemas(SchemaIngestion::load_import_directory(package())?)?;
+    graph.activate_schemas(&rules, &cancel)?;
+    let original = graph.world_id()?;
+    let run = graph.begin_mutation_run(None, true)?;
+    let request = run.request(0, "create", "Original campaign")?;
+    let edit = graph.begin_create(ObjectMetadata::new(
+        "actor".into(),
+        "Original campaign".into(),
+    ));
+    let receipt = graph.commit_mutation(&request, &edit, &cancel)?;
+
+    graph.storage.clear_data_only()?;
+    graph.activate_schemas(&graph.preview_clear_schemas()?, &cancel)?;
+    drop(graph);
+    let graph = KnowledgeGraph::new(temp.path())?;
+    assert!(
+        graph
+            .preview_imported_schemas(SchemaIngestion::load_import_directory(package())?)?
+            .is_bootstrap()
+    );
+    let manifest = package().join("../manifest.json");
+    let result = pipeline::import_world_handoff(&graph, &manifest, &cancel);
+    let error = result
+        .err()
+        .context("Import reused a cleared world's retry ledger")?;
+    assert!(error.to_string().contains("fresh desktop profile"));
+    assert_eq!(graph.world_id()?, original);
+    assert_eq!(graph.lookup_mutation(&request)?.unwrap().node, receipt.node);
+    assert_eq!(graph.get_stats()?.node_count, 0);
+    assert!(graph.ontology().schema("imported_schemas").is_none());
+    Ok(())
+}
+
 #[tokio::test]
 async fn asterion_demo_reopens_with_the_original_disclosure_and_custody() -> Result<()> {
     use crate::{SchemaIngestion, ingest::pipeline};
