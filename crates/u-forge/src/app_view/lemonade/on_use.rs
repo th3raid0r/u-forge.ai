@@ -160,7 +160,7 @@ impl AppView {
         }
     }
 
-    fn fail_demand(&mut self, reason: &str, cx: &mut Context<Self>) {
+    pub(super) fn fail_demand(&mut self, reason: &str, cx: &mut Context<Self>) {
         self.lemonade_init_state = LemonadeInitState::Degraded;
         self.active_routes = None;
         self.pending_sweep = None;
@@ -197,7 +197,7 @@ fn onboarding_recovers_starter_chat_on_demand_after_degraded_discovery(
     use serde_json::json;
 
     cx.update(crate::UiTheme::init);
-    for reconnect in [false, true] {
+    for (reconnect, hq) in [(false, false), (true, false), (true, true)] {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("u-forge.toml");
         std::fs::write(
@@ -207,6 +207,7 @@ fn onboarding_recovers_starter_chat_on_demand_after_degraded_discovery(
         .unwrap();
         let server = FakeLemonade::configured();
         let mut models = configured_models();
+        models.last_mut().unwrap()["downloaded"] = json!(true);
         models.retain(|row| row["labels"][0] != "chat");
         models.push(
             json!({"id":"Starter-GGUF","checkpoint":"Starter-GGUF","recipe":"llamacpp",
@@ -223,6 +224,10 @@ fn onboarding_recovers_starter_chat_on_demand_after_degraded_discovery(
                 .hardware_profile_initialized
         );
 
+        if hq {
+            app.update(cx, |app, cx| app.set_onboarding_hq(true, cx));
+            cx.run_until_parked();
+        }
         server.respond(
             "/v1/system-info",
             Some(json!({
@@ -242,11 +247,54 @@ fn onboarding_recovers_starter_chat_on_demand_after_degraded_discovery(
         cx.run_until_parked();
         assert_eq!(server.pulls(), ["Starter-GGUF"]);
         let saved = AppConfig::load(&path).unwrap();
+        assert_eq!(saved.embedding.high_quality_embedding, hq);
         assert_eq!(
             saved.chat.active_device_config().model.as_deref(),
             Some("Starter-GGUF")
         );
     }
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn onboarding_failed_rediscovery_releases_search_and_queued_chat(cx: &mut gpui::TestAppContext) {
+    use crate::startup_tests::FakeLemonade;
+    use u_forge_core::{ChunkType, ObjectBuilder};
+
+    cx.update(crate::UiTheme::init);
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("u-forge.toml");
+    std::fs::write(
+        &path,
+        include_str!("../../../../../defaults/config/u-forge.toml"),
+    )
+    .unwrap();
+    let server = FakeLemonade::configured();
+    server.respond("/v1/system-info", None);
+    let app = server.desktop_with_ownership(&path, LemonadeOwnership::Embedded, cx);
+    assert!(
+        app.read_with(cx, |app, _| onboarding::needs_starter_defaults(
+            &app.state.app_config
+        ))
+    );
+    server.fail_models(true);
+    let (search, chat, id) = app.update(cx, |app, cx| {
+        let graph = &app.state.graph;
+        let id = ObjectBuilder::character("Mayor".into())
+            .add_to_graph(graph)
+            .unwrap();
+        graph
+            .add_text_chunk(id, "Seldon Vault".into(), ChunkType::Description)
+            .unwrap();
+        app.search_panel
+            .update(cx, |panel, cx| panel.submit_test_query("Vault", cx));
+        app.chat_panel
+            .update(cx, |panel, cx| panel.queue_startup_turn(cx));
+        (app.search_panel.clone(), app.chat_panel.clone(), id)
+    });
+    cx.run_until_parked();
+    assert!(search.read_with(cx, |panel, _| panel.has_test_result(id)));
+    chat.update(cx, |panel, cx| panel.assert_startup_dispatch(false, cx));
 }
 
 #[cfg(test)]

@@ -1059,10 +1059,20 @@ impl AppView {
                             );
                             cx.notify();
                         });
-                        view.chat_panel.update(cx, |panel, cx| {
-                            panel.set_connect_failed(&format!("{error}. Use Connect to retry."));
-                            cx.notify();
-                        });
+                        let reason = format!("{error}. Use Connect to retry.");
+                        if view.managed_bootstrap()
+                            && onboarding::needs_starter_defaults(&view.state.app_config)
+                        {
+                            // A search or unsent turn may have requested this
+                            // discovery. Release them just like any failed demand.
+                            view.fail_demand(&reason, cx);
+                            view.lemonade_init_state = LemonadeInitState::Failed;
+                        } else {
+                            view.chat_panel.update(cx, |panel, cx| {
+                                panel.set_connect_failed(&reason);
+                                cx.notify();
+                            });
+                        }
                         if !view.state.schema_loaded && !view.first_run {
                             view.open_world_setup(cx);
                         }
@@ -1148,6 +1158,12 @@ impl AppView {
                     .update(cx, |panel, _cx| panel.set_app_config(config_for_ui.clone()));
                 let chat = view.apply_lemonade_metadata(metadata_for_ui, cx);
                 view.lemonade_init_state = LemonadeInitState::CapabilitiesLoading;
+                if profile_changed
+                    && std::mem::take(&mut view.bootstrap.hq_after_discovery)
+                    && !pending
+                {
+                    view.set_onboarding_hq(true, cx);
+                }
                 Some(chat)
             }) else {
                 return;

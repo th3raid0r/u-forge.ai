@@ -7,6 +7,7 @@ pub(super) struct Bootstrap {
     pub(super) standard: Option<String>,
     pub(super) queued: HashSet<String>,
     pub(super) notice: Option<String>,
+    pub(super) hq_after_discovery: bool,
     pub(super) hq_changed: bool,
     pub(super) recover_standard_at: Option<u64>,
 }
@@ -52,7 +53,7 @@ pub(crate) struct BootstrapStatus {
 }
 
 impl AppView {
-    fn managed_bootstrap(&self) -> bool {
+    pub(super) fn managed_bootstrap(&self) -> bool {
         self.state
             .lemonade_connection
             .as_ref()
@@ -81,6 +82,9 @@ impl AppView {
                     _ if !managed => {
                         "You’re using an external server. Manage its models in Backend Settings."
                     }
+                    _ if self.bootstrap.hq_after_discovery => {
+                        "HQ embedding is queued until hardware discovery succeeds."
+                    }
                     _ if busy || !self.bootstrap.queued.is_empty() => {
                         "Preparing AI models and backends in the background."
                     }
@@ -100,7 +104,7 @@ impl AppView {
                 .or_else(|| self.state.management_status.clone())
                 .or_else(|| self.state.embedding_status.clone()),
             models: Vec::new(),
-            hq: config.embedding.high_quality_embedding,
+            hq: self.bootstrap.hq_after_discovery || config.embedding.high_quality_embedding,
             managed,
             additional: Vec::new(),
         };
@@ -169,6 +173,16 @@ impl AppView {
 
     pub(crate) fn set_onboarding_hq(&mut self, enabled: bool, cx: &mut Context<Self>) {
         if !self.managed_bootstrap() {
+            return;
+        }
+        // Partial discovery has neither a starter nor a reliable HQ device.
+        // Don't turn the factory profile into a custom one by saving it here.
+        if self.saved_config.is_none() && needs_starter_defaults(&self.state.app_config) {
+            self.bootstrap.hq_after_discovery = enabled;
+            if enabled {
+                self.do_init_lemonade(cx);
+            }
+            cx.notify();
             return;
         }
         let mut config = self.saved_settings().clone();
