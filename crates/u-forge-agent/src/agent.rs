@@ -142,7 +142,9 @@ impl GraphAgent {
    Omitting node_id creates a new record. For updates use the existing UUID as node_id, keep the \
    name unless renaming, and preserve unrelated entries in any collection you supply.
 3. **Refer to the schema below** for valid object_type values and their properties. \
-   Use the property names and types exactly as listed.
+   Use the property names and types exactly as listed. upsert_edge writes plain links. \
+   For item selectors or metadata use graph.edit inside run_js if available; otherwise \
+   explain what the GM must finish in Details.
 4. **Stop when done.** Answer when the evidence is sufficient. Continue for missing facts, \
    another page or a corrected request; don't repeat completed work. Verify each requested fact \
    against saved records. Report missing or unverified parts separately from saved facts and proposals.
