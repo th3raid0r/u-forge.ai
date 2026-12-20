@@ -489,7 +489,7 @@ impl KnowledgeGraph {
 
     /// Desktop first run already has a graph handle. Publish the exact example
     /// and the chosen rules together, behind the normal bootstrap recheck.
-    pub(crate) fn activate_eel_gate(
+    pub(crate) fn activate_bundled_world(
         &self,
         preview: &SchemaPreview,
         manifest: &std::path::Path,

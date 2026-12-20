@@ -90,8 +90,8 @@ readback, commit, then publish the view and notify observers. Reopen independent
 handles; their caches and subscriptions aren't shared. Two operations use this
 same boundary for more than definitions:
 
-- Create World can seed the pinned [Eel Gate handoff](docs/world-handoff.md)
-  after rechecking an empty world. Rules, icons and facts commit together.
+- Create World can seed a pinned [demo or an explicitly chosen handoff](docs/world-handoff.md)
+  after rechecking a fresh world. Rules, icons and facts commit together.
 - A [declared migration](docs/ontology-packages.md#declared-migrations) can
   repair facts under explicit approval. Desktop snapshot import cannot.
 

@@ -255,7 +255,8 @@ fn onboarding_demo_explores_a_hub_without_creating_an_item(cx: &mut TestAppConte
     cx.run_until_parked();
     crate::ui::click_control(cx, "Demo World");
     let nodes = fixture.graph.get_all_objects().unwrap();
-    assert!(nodes.len() > 1);
+    assert_eq!(nodes.len(), 15);
+    assert!(nodes.iter().any(|node| node.name == "Rhea Olos"));
     // Activate immediately, even before the debounced canvas refresh.
     crate::ui::click_control(cx, "Start exploring");
     flush_debounce(cx);

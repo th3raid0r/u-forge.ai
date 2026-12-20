@@ -12,10 +12,12 @@ for rules without facts. Desktop **Import Data** is a different reader.
    Pick an existing folder. The desktop creates a new `world_…` directory there
    containing `manifest.json`, both fact streams, and the ontology with its icons.
    Keep the directory together. Only saved edits are included.
-2. In a fresh desktop world, choose **Import Schema/World → Import World Handoff…**
-   and select that directory’s `manifest.json`. Choose **Import World**, then
-   **Open world**. The rules and facts are loaded together, without a separate
-   schema selection. The source and the export are unchanged. This is not a merge.
+2. Start the desktop with a fresh profile. On the same machine, use separate
+   `XDG_CONFIG_HOME` and `XDG_DATA_HOME` directories as in the
+   [Linux launch example](../README.md#run-on-linux) to leave the original intact.
+   Choose **Import Schema/World → Import World Handoff…**, select the export’s
+   `manifest.json`, then choose **Import World → Open world**. The rules and
+   facts load together, without a separate schema selection. This is not a merge.
 
 The desktop uses the same Sine Nomine v1 handoff as MCP. For custom rules, use
 [a graph checkpoint](graph-checkpoint.md). **Export Data** remains the separate
@@ -23,16 +25,21 @@ JSONL exchange; it cannot export anchored links or relationship metadata.
 Choose a handoff you trust: the desktop checks file hashes against the selected
 manifest, but those hashes do not identify the sender.
 
-## Try the included universe
+## Try Asterion Station or Eel Gate
 
-[**Eel Gate**](../defaults/example_data/eel-gate/) is a complete v1 handoff: 16 nodes, 31
-relationships, eight definitions and their icons. Copy the whole directory.
-New desktop profiles select its `ontology/` directory and `manifest.json` by
-default. **Demo World** verifies the pinned example and saves the rules, icons
-and facts together. Choose **Empty World** to start with just the rules. Existing
-profiles keep their own settings and worlds. The desktop stores a definition
-snapshot, not an authoring workspace. Do not feed the two streams separately to
+**Demo World** opens [Asterion Station](../defaults/example_data/asterion/), a
+15-item campaign with 36 relationships. The station's air is running out,
+and Bren Kada has heard only part of what Rhea Olos knows. **Demo World**
+verifies the pinned handoff and saves the rules, icons, and facts together.
+Choose **Empty World** to start with just the rules. Existing worlds do not change.
+
+[**Eel Gate**](../defaults/example_data/eel-gate/) remains available for the
+[walkthroughs](../README.md#start-a-world). Import its `manifest.json` as a
+handoff for 16 items and 31 relationships. Both worlds use the same eight
+Sine Nomine definitions and icons. Do not feed the individual fact streams to
 **Import Data**.
+
+### Import Eel Gate through MCP
 
 Once built, the Rust server needs neither this checkout nor a model to import it.
 

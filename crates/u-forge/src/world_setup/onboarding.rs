@@ -80,7 +80,11 @@ impl WorldSetupModal {
         }
         let demo = choice == Choice::Demo;
         let starter = match packaged_defaults_dir() {
-            Ok(root) => root.join("example_data/eel-gate"),
+            Ok(root) => root.join(if demo {
+                "example_data/asterion"
+            } else {
+                "example_data/eel-gate"
+            }),
             Err(error) => return self.set_busy(false, error.to_string(), cx),
         };
         self.welcome.as_mut().unwrap().demo = demo;
@@ -129,7 +133,7 @@ impl WorldSetupModal {
             (
                 "world-demo",
                 "Demo World",
-                "Explore a world of people, places and events.",
+                "Explore Asterion Station as its air supply fails.",
                 Choice::Demo,
             ),
         ] {

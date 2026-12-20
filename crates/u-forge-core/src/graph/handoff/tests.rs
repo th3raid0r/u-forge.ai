@@ -260,6 +260,74 @@ async fn desktop_handoff_round_trips_disclosure_and_custody() -> Result<()> {
     Ok(())
 }
 
+#[tokio::test]
+async fn asterion_demo_reopens_with_the_original_disclosure_and_custody() -> Result<()> {
+    use crate::{SchemaIngestion, ingest::pipeline};
+    let bundle = package().join("../../asterion");
+    let rules = SchemaIngestion::load_import_directory(&bundle.join("ontology"))?;
+    let temp = tempfile::tempdir()?;
+    let cancel = CancellationToken::new();
+    let graph = KnowledgeGraph::new(temp.path())?;
+    let preview = graph.preview_imported_schemas(rules)?;
+    let (_, stats) = pipeline::create_world(
+        &graph,
+        &preview,
+        Some(&bundle.join("manifest.json")),
+        &cancel,
+    )
+    .await?;
+    let stats = stats?.context("Expected the Asterion demo")?;
+    assert_eq!(
+        (stats.objects_created, stats.relationships_created),
+        (15, 36)
+    );
+    drop(graph);
+
+    let graph = KnowledgeGraph::new(temp.path())?;
+    let release = release()?;
+    let saved = Snapshot::capture_matching(&graph, &cancel, |schema| {
+        check_desktop_rules(schema, release.canvas_definition()?)
+    })?;
+    let (_, expected, _) = wire::read(&bundle, ASTERION_SHA256, &cancel)?;
+    assert!(saved == expected);
+    let id = |name| {
+        saved
+            .nodes
+            .iter()
+            .find(|node| node.name == name)
+            .unwrap()
+            .id
+    };
+    let rhea = id("Rhea Olos");
+    let disclosure = saved
+        .edges
+        .iter()
+        .find(|edge| edge.edge_type.as_str() == "shared_with")
+        .context("Missing disclosure")?;
+    assert_eq!(disclosure.from, rhea);
+    assert_eq!(disclosure.to, id("Bren Kada"));
+    assert_eq!(
+        disclosure.from_anchor.as_deref(),
+        Some(&EdgeAnchor::new("secrets", "pocketed-bug"))
+    );
+    assert_eq!(disclosure.metadata["message"], "Someone is listening.");
+    for (label, name, metadata) in [
+        ("owned_by", "Meridian Extraction Holdings", "terms"),
+        ("carried_by", "Nix Copperwake", "detail"),
+    ] {
+        assert!(
+            saved
+                .edges
+                .iter()
+                .any(|edge| edge.edge_type.as_str() == label
+                    && edge.from == id("Union Office Listening Device")
+                    && edge.to == id(name)
+                    && edge.metadata.contains_key(metadata))
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn handoff_one_revision_even_when_an_edit_commits_between_table_reads() -> Result<()> {
     use rusqlite::hooks::{AuthAction, AuthContext, Authorization};

@@ -2657,19 +2657,33 @@ impl AppView {
         window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) {
-        let initial = self
-            .state
-            .data_file
-            .parent()
-            .unwrap_or_else(|| std::path::Path::new("."))
-            .to_string_lossy()
-            .into_owned();
-        let (kind, title) = if handoff {
-            (PathPickerKind::WorldExportDir, "Export World")
+        let (kind, title, initial) = if handoff {
+            // A handoff is a closed directory. Don't default to the folder
+            // containing a manifest from an earlier import or the bundled example.
+            (
+                PathPickerKind::WorldExportDir,
+                "Export World",
+                std::env::home_dir().unwrap_or_else(|| ".".into()),
+            )
         } else {
-            (PathPickerKind::ExportDir, "Export Data")
+            (
+                PathPickerKind::ExportDir,
+                "Export Data",
+                self.state
+                    .data_file
+                    .parent()
+                    .unwrap_or_else(|| std::path::Path::new("."))
+                    .into(),
+            )
         };
-        self.open_path_picker(kind, PickerMode::Directory, title, &initial, window, cx);
+        self.open_path_picker(
+            kind,
+            PickerMode::Directory,
+            title,
+            &initial.to_string_lossy(),
+            window,
+            cx,
+        );
     }
 
     fn do_run_export(

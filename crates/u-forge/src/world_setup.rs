@@ -195,6 +195,7 @@ impl WorldSetupModal {
         dialog
             .title("Import World Handoff")
             .w(px(600.))
+            .close_button(!self.busy)
             .child(path_row(
                 self.handoff_manifest.clone(),
                 cx.listener(|this, _, _, cx| this.browse(cx)),
@@ -276,7 +277,7 @@ impl WorldSetupModal {
         } else if empty {
             "Your world will start with rules but no items."
         } else {
-            "Use the Eel Gate manifest or a JSONL file.\nLeave blank to start with rules only."
+            "Use a bundled demo manifest or a JSONL file.\nLeave blank to start with rules only."
         };
         let mut hint = div()
             .flex()

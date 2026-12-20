@@ -189,10 +189,11 @@ impl Snapshot {
     }
 }
 
-/// The bundled example is independently pinned, not a general file picker
-/// for importing untrusted handoffs into an existing desktop database.
+/// The bundled examples remain independently pinned, including when selected
+/// through the schema and initial-data workflow.
 pub const EEL_GATE_SHA256: &str =
     "a1e6c81f5c83bdad421e9d6d325ffdf6a99127cc7631e2750d26e2d7405518ad";
+const ASTERION_SHA256: &str = "2dc05cdc577b65f2f340822282b1e523a9f2029b531dca0b3e97b8fd40ebab0d";
 
 pub fn is_world_manifest(path: &Path) -> bool {
     path.file_name().is_some_and(|name| name == "manifest.json")
@@ -203,7 +204,8 @@ pub(super) fn starter(
     selected: &crate::SchemaDefinition,
     cancel: &CancellationToken,
 ) -> Result<(Summary, Snapshot)> {
-    let (summary, snapshot, expected) = read_manifest(manifest, Some(EEL_GATE_SHA256), cancel)?;
+    let (summary, snapshot, expected) =
+        read_manifest(manifest, Some(&[ASTERION_SHA256, EEL_GATE_SHA256]), cancel)?;
     check_desktop_rules(selected, expected)?;
     Ok((summary, snapshot))
 }
@@ -226,7 +228,7 @@ fn check_desktop_rules(
 /// The codec checks the bundled ontology bytes and all manifest entries in either case.
 pub(super) fn read_manifest(
     manifest: &Path,
-    expected: Option<&str>,
+    expected: Option<&[&str]>,
     cancel: &CancellationToken,
 ) -> Result<(Summary, Snapshot, crate::SchemaDefinition)> {
     ensure!(

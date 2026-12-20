@@ -111,7 +111,7 @@ pub async fn create_world(
         "World creation requires an empty graph"
     );
     if let Some(manifest) = data.filter(|p| is_world_manifest(p)) {
-        let (previous, summary) = graph.activate_eel_gate(preview, manifest, token)?;
+        let (previous, summary) = graph.activate_bundled_world(preview, manifest, token)?;
         return Ok((previous, index_handoff(graph, summary, token).map(Some)));
     }
     let previous = graph.activate_schemas(preview, token)?;
@@ -169,7 +169,7 @@ async fn import_loaded_data<P: AsRef<Path>>(
     let data_file = data_file.as_ref();
     anyhow::ensure!(
         !is_world_manifest(data_file),
-        "Use Create World for Eel Gate. Import Data accepts JSONL only."
+        "Use Import Schema/World for handoffs. Import Data accepts JSONL only."
     );
     info!(data_file = %data_file.display(), "Importing data");
     let import_start = Instant::now();

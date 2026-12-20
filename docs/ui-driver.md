@@ -101,12 +101,19 @@ models and allow time for startup. The driver connects to the runner's
 server, so Backend Settings calls it **External**. Turn on **Execution
 details** there for the actual session route.
 
-Choose the demo and wait for **Start exploring**. Check that the dialog
-closes before opening Search with Ctrl+Shift+F:
+Import the Eel Gate handoff for this prompt. Substitute the absolute path
+to `defaults/example_data/eel-gate/manifest.json` below. Continue with
+**Open world** once it appears. Check that the dialog closes before opening
+Search with Ctrl+Shift+F:
 
 ```text
 frame 3
-click id:world-demo
+click id:world-import
+frame 3
+click id:world-import-handoff
+frame 3
+type /path/to/defaults/example_data/eel-gate/manifest.json
+click id:world-handoff-confirm
 frame 3
 find id:world-start
 click id:world-start
