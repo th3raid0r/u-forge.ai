@@ -73,8 +73,11 @@ async fn membership_readback_distinguishes_missing_roles_and_agendas() {
     assert!(discovery["value"].as_str().unwrap().contains("role"));
     assert!(graph.get_all_objects().unwrap().is_empty());
     let edits = turn(&graph, &binding, r#"
-        for (const [person, faction, agenda, role] of [['Mara','Guild','Buy the mill','Chair'],['Siv','Council',null,null]]) {
-          const a = await graph.upsert_node({name:person,object_type:'actor'});
+        for (const [person, faction, agenda, role, job] of [
+          ['Mara','Guild','Buy the mill','Chair',null],
+          ['Siv','Council',null,null,'Station engineer']
+        ]) {
+          const a = await graph.upsert_node({name:person,object_type:'actor',properties:job ? {role:job} : {}});
           const f = await graph.upsert_node({name:faction,object_type:'faction',properties:agenda ? {agenda} : {}});
           await graph.edit({op:'link',edge:{from:{id:a.node_id,anchor:null},to:{id:f.node_id,anchor:null},edge_type:'member_of'},metadata:role ? {role} : {}});
         }
@@ -82,22 +85,29 @@ async fn membership_readback_distinguishes_missing_roles_and_agendas() {
     "#).await;
     assert_eq!(edits["committed"].as_array().unwrap().len(), 6, "{edits}");
     assert!(edits["error"].is_string());
-    let verify = turn(&graph, &graph.begin_mutation_run(None, false).unwrap(), r#"
+    let verify = turn(
+        &graph,
+        &graph.begin_mutation_run(None, false).unwrap(),
+        r#"
         const facts = [];
         for (const name of ['Guild','Council']) {
           const f = await graph.node(await graph.resolve(name));
           for (const e of (await graph.related(f)).items) {
-            if (e.edge_type === 'member_of' && e.to === f.id)
-              facts.push({name,member:(await graph.node(e.from)).name,role:e.metadata.role ?? 'missing',agenda:f.properties.agenda ?? 'missing'});
+            if (e.edge_type !== 'member_of' || e.to !== f.id) continue;
+            const person = await graph.node(e.from);
+            facts.push({name,member:person.name,job:person.properties.role ?? 'missing',
+              role:e.metadata.role ?? 'missing',agenda:f.properties.agenda ?? 'missing'});
           }
         }
         return facts;
-    "#).await;
+    "#,
+    )
+    .await;
     assert_eq!(
         serde_json::from_str::<Value>(verify["value"].as_str().unwrap()).unwrap(),
         json!([
-            {"name":"Guild","member":"Mara","role":"Chair","agenda":"Buy the mill"},
-            {"name":"Council","member":"Siv","role":"missing","agenda":"missing"}
+            {"name":"Guild","member":"Mara","job":"missing","role":"Chair","agenda":"Buy the mill"},
+            {"name":"Council","member":"Siv","job":"Station engineer","role":"missing","agenda":"missing"}
         ])
     );
 }

@@ -152,6 +152,10 @@ async fn forced_turn_requires_only_run_js_then_can_answer_from_search() {
         assert!(preamble.contains(include_str!("../../code_mode.md").trim()));
         assert!(!preamble.contains("use Details for item selectors"));
         assert!(preamble.contains("actor.secrets[] → actor"));
+        assert!(
+            preamble.contains("items keyed by id: {fact: text (required), id: string (required)")
+        );
+        assert!(preamble.contains("items keyed by id: {aim: string (required)"));
         assert!(preamble.contains("disclosure message=message"));
         assert!(preamble.contains("message: text (required)"));
         health(&listener, WARM).await;

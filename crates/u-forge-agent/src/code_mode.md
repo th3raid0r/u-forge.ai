@@ -43,7 +43,7 @@ For linked items, use the join above in the first script. Return the matched fac
 
 Discover without writing: `return help('graph.edit');` or `return await graph.read({op:'edge_schema',name:'shared_with'});` (object_schema for types). Adapt examples to actual names, facts and schema. Each write commits immediately. Plan batches of at most 8 writes per script, counting links too. After a refusal, check committed IDs and read back before continuing only unfinished work.
 
-Use graph.upsert_node to add missing properties; patch replaces existing values. Use graph.edit for anchors or metadata, not plain upsert_edge. Example: add a new secret to an existing actor and share only the quoted words. For an existing secret reuse its key and skip the node write.
+Use graph.upsert_node with node_id to add missing properties; patch only replaces existing values. A keyed entry belongs in its owner's array, not in a new actor or an edge named after the collection. Use graph.edit for anchors or metadata. Example: add a new secret and share only the quoted words. For an existing secret reuse its key and skip the node write.
 
 ```js
 const a = await graph.resolve('Mara'), b = await graph.resolve('Siv');
@@ -58,4 +58,4 @@ await graph.edit({op:'link',edge:{from:{id:a.id,anchor:{collection:'secrets',key
 return await graph.viewpoint({viewpoint_id:b.id,subject_id:a.id});
 ```
 
-Verify speech from the recipient's viewpoint with the sender as subject. Page through next_offset. For GM edits, receipts identify writes, not field values. Read back each requested pairing: e.g. check member_of from person to faction, its metadata.role and the faction node's properties.agenda. Membership alone proves neither leadership nor motive. Name missing roles or agendas; label proposals separately.
+Verify speech from the recipient's viewpoint with the sender as subject. Page through next_offset. For GM edits, receipts identify writes, not field values. Check every requested faction, not just those you edited. Read back its properties.agenda, member_of from each person to that faction, any metadata.role on the link and properties.role on the person. Membership alone proves neither leadership nor motive. Name missing roles or agendas; label proposals separately.
