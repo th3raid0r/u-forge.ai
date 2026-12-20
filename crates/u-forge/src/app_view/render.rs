@@ -18,9 +18,9 @@ use crate::actions::{
 };
 use crate::{
     ClearData, ClearSchema, DetailsCloseTab, DetailsNextTab, DetailsPreviousTab, ExportData,
-    FitGraph, FocusNextRegion, FocusPreviousRegion, ImportData, ImportSchema, OpenLemonadeSetup,
-    OpenSettings, SaveActiveItem, SaveAllItems, ToggleDetailsPanel, ToggleFocusedPanelZoom,
-    TogglePerfOverlay, ToggleRightPanel, ToggleSearchPanel, ToggleSidebar,
+    ExportWorld, FitGraph, FocusNextRegion, FocusPreviousRegion, ImportData, ImportSchema,
+    OpenLemonadeSetup, OpenSettings, SaveActiveItem, SaveAllItems, ToggleDetailsPanel,
+    ToggleFocusedPanelZoom, TogglePerfOverlay, ToggleRightPanel, ToggleSearchPanel, ToggleSidebar,
 };
 
 use super::{AppView, KeywordStatus, ResizeEditorCanvas, ResizeRightPanel, ResizeSidebar};
@@ -439,7 +439,15 @@ impl Render for AppView {
                     crate::actions::descriptor(ActionId::ExportData).is_enabled(&action_context),
                     |root| {
                         root.on_action(cx.listener(|this, _: &ExportData, window, cx| {
-                            this.do_export_data_picker(window, cx);
+                            this.do_export_picker(false, window, cx);
+                        }))
+                    },
+                )
+                .when(
+                    crate::actions::descriptor(ActionId::ExportWorld).is_enabled(&action_context),
+                    |root| {
+                        root.on_action(cx.listener(|this, _: &ExportWorld, window, cx| {
+                            this.do_export_picker(true, window, cx);
                         }))
                     },
                 )

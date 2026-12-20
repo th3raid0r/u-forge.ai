@@ -33,6 +33,7 @@ gpui::actions!([
     ImportData,
     ImportSchema,
     ExportData,
+    ExportWorld,
     TogglePerfOverlay,
     FitGraph
 ]);
@@ -63,6 +64,7 @@ pub enum ActionId {
     ImportData,
     ImportSchema,
     ExportData,
+    ExportWorld,
     TogglePerfOverlay,
     FitGraph,
 }
@@ -199,6 +201,7 @@ impl ActionDescriptor {
             ActionId::ImportData => Box::new(ImportData),
             ActionId::ImportSchema => Box::new(ImportSchema),
             ActionId::ExportData => Box::new(ExportData),
+            ActionId::ExportWorld => Box::new(ExportWorld),
             ActionId::TogglePerfOverlay => Box::new(TogglePerfOverlay),
             ActionId::FitGraph => Box::new(FitGraph),
         }
@@ -364,13 +367,26 @@ pub const ACTION_DESCRIPTORS: &[ActionDescriptor] = &[
         ExportData,
         "export-data-item",
         "Export Data…",
-        "Export the current world data",
+        "Export compatible world data to JSONL",
         None,
         menu(ActionMenu::File, 2),
         None,
         false,
         Normal,
         HasData,
+        Never
+    ),
+    descriptor!(
+        ExportWorld,
+        "export-world-item",
+        "Export World…",
+        "Export a portable Sine Nomine v1 world with its rules and facts",
+        None,
+        menu(ActionMenu::File, 2),
+        None,
+        false,
+        Normal,
+        HasSchema,
         Never
     ),
     descriptor!(

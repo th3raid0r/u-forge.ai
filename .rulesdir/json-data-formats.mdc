@@ -5,9 +5,10 @@ description: Desktop JSONL exchange
 
 # Desktop JSONL exchange
 
-**Import Data** matches names, not identities. Use a [graph checkpoint](../docs/graph-checkpoint.md)
-for recovery. [Eel Gate](../docs/world-handoff.md) uses a different reader:
-select its manifest during world creation, never its individual streams.
+**Import Data** matches names, not identities. Use [Export World](../docs/world-handoff.md#export-and-import-in-the-desktop)
+for portable Sine Nomine v1 handoffs or a [graph checkpoint](../docs/graph-checkpoint.md)
+for recovery. Import a handoff by selecting its manifest during world creation,
+never its individual streams.
 
 ## Desktop exchange
 

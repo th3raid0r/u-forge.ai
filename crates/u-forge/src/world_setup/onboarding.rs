@@ -52,7 +52,9 @@ impl WorldSetupModal {
         let Some(welcome) = &self.welcome else {
             return false;
         };
-        let start = if self.using_bundled_paths() && welcome.demo {
+        let start = if self.page == WorldSetupPage::Handoff {
+            StartWorld::Open
+        } else if self.using_bundled_paths() && welcome.demo {
             StartWorld::Explore
         } else {
             let ontology = graph.ontology();
@@ -121,7 +123,7 @@ impl WorldSetupModal {
             (
                 "world-import",
                 "Import Schema/World",
-                "Use your own schema and optional world data.",
+                "Use your own schema and data or import an exported world.",
                 Choice::Import,
             ),
             (

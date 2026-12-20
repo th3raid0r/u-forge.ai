@@ -69,7 +69,15 @@ use crate::setup_panel::{
 use crate::startup::{LEMONADE_METADATA_READY_MESSAGE, StartupMilestone, StartupTimeline};
 use crate::ui::theme::UiTheme;
 use crate::window_chrome::WindowControlFocusHandles;
-use crate::world_setup::{StartWorld, WorldCreateRequested, WorldSetupClosed, WorldSetupModal};
+use crate::world_setup::{
+    StartWorld, WorldCreateRequested, WorldHandoffRequested, WorldSetupClosed, WorldSetupModal,
+};
+
+// A selected local handoff and the bundled/pinned starter use distinct readers.
+enum WorldCreation {
+    Setup(u_forge_core::SchemaPreview, Option<std::path::PathBuf>),
+    Handoff(std::path::PathBuf),
+}
 
 /// Existing-node upserts commute by ID: the snapshot fetches the latest row
 /// once per ID. Any structural event or gap invalidates the entire delta.
@@ -1963,6 +1971,12 @@ impl AppView {
                 this.do_create_world(request.clone(), cx);
             },
         );
+        let import = cx.subscribe(
+            &modal,
+            |this, modal, request: &WorldHandoffRequested, cx| {
+                this.create_world(WorldCreation::Handoff(request.0.clone()), modal, cx);
+            },
+        );
         let close = cx.subscribe(
             &modal,
             |this: &mut Self, _modal, _event: &WorldSetupClosed, cx| {
@@ -1977,7 +1991,7 @@ impl AppView {
             this.start_world(*action, cx);
         });
         self.world_setup = Some(modal);
-        self._world_setup_subs = vec![create, close, start];
+        self._world_setup_subs = vec![create, import, close, start];
         cx.notify();
     }
 
@@ -2010,7 +2024,7 @@ impl AppView {
         if !modal.read(cx).using_bundled_paths() && !self.save_world_paths(&request, &modal, cx) {
             return;
         }
-        self.create_world_from_preview(request, preview, modal, cx);
+        self.create_world(WorldCreation::Setup(preview, request.data_file), modal, cx);
     }
 
     fn save_world_paths(
@@ -2065,10 +2079,9 @@ impl AppView {
         true
     }
 
-    fn create_world_from_preview(
+    fn create_world(
         &mut self,
-        request: WorldCreateRequested,
-        preview: u_forge_core::SchemaPreview,
+        creation: WorldCreation,
         modal: Entity<WorldSetupModal>,
         cx: &mut Context<Self>,
     ) {
@@ -2083,14 +2096,23 @@ impl AppView {
         let cancellation = CancellationToken::new();
         self.import_cancellation = Some(cancellation.clone());
         let graph = self.state.graph.clone();
-        let data_file = request.data_file;
         modal.update(cx, |modal, cx| modal.set_busy(true, "Creating world…", cx));
 
         let task = cx.spawn(async move |this, cx| {
-            let starter = data_file.as_deref().is_some_and(u_forge_core::graph::handoff::is_world_manifest);
-            let result = u_forge_core::ingest::pipeline::create_world(
-                &graph, &preview, data_file.as_deref(), &cancellation,
-            ).await;
+            use u_forge_core::ingest::pipeline;
+            let (handoff, result) = match creation {
+                WorldCreation::Setup(preview, data_file) => {
+                    let manifest = data_file.as_deref().is_some_and(u_forge_core::graph::handoff::is_world_manifest);
+                    (manifest, pipeline::create_world(&graph, &preview, data_file.as_deref(), &cancellation).await)
+                }
+                WorldCreation::Handoff(manifest) => {
+                    let result = cx.background_executor().spawn(async move {
+                        pipeline::import_world_handoff(&graph, &manifest, &cancellation)
+                            .map(|(previous, stats)| (previous, stats.map(Some)))
+                    }).await;
+                    (true, result)
+                }
+            };
             this.update(cx, |view: &mut AppView, cx| {
                 if generation != view.import_generation {
                     return;
@@ -2110,7 +2132,7 @@ impl AppView {
                                 stats.objects_created, stats.relationships_created
                             ),
                             Ok(None) => "Empty world created".to_string(),
-                            Err(error) if starter => format!("World created; search indexing failed: {error:#}."),
+                            Err(error) if handoff => format!("World created; search indexing failed: {error:#}."),
                             Err(error) => format!("Definitions applied; data import failed: {error:#}. Retry via File → Import Data."),
                         };
                         view.state.data_status = Some(notice.clone());
@@ -2197,11 +2219,13 @@ impl AppView {
             .focused(cx)
             .unwrap_or_else(|| self.graph_canvas.read(cx).focus_handle(cx));
         let schema = matches!(kind, PathPickerKind::SchemaDir);
+        let handoff = matches!(kind, PathPickerKind::WorldExportDir);
         let modal = cx.new(|cx| {
             let label = if schema { "Preview" } else { title };
             let mut picker =
                 PathPickerModal::new(mode, title, label, initial_path, return_focus.clone(), cx);
             picker.offer_previous = schema && self.previous_schemas.is_some();
+            picker.description = handoff.then_some("Choose a folder. Export World saves the committed Sine Nomine v1 rules and facts, including secrets, in a new subfolder.");
             picker
         });
 
@@ -2248,10 +2272,11 @@ impl AppView {
                         cx,
                     );
                 }
-                Some(PathPickerKind::ExportDir) => {
+                Some(kind @ (PathPickerKind::ExportDir | PathPickerKind::WorldExportDir)) => {
+                    let handoff = matches!(kind, PathPickerKind::WorldExportDir);
                     this.path_picker = None;
                     this._path_picker_subs.clear();
-                    this.do_run_export(path, cx);
+                    this.do_run_export(path, handoff, cx);
                 }
                 None => {}
             }
@@ -2626,8 +2651,9 @@ impl AppView {
         .detach();
     }
 
-    pub(crate) fn do_export_data_picker(
+    pub(crate) fn do_export_picker(
         &mut self,
+        handoff: bool,
         window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) {
@@ -2638,17 +2664,20 @@ impl AppView {
             .unwrap_or_else(|| std::path::Path::new("."))
             .to_string_lossy()
             .into_owned();
-        self.open_path_picker(
-            PathPickerKind::ExportDir,
-            PickerMode::Directory,
-            "Export Data",
-            &initial,
-            window,
-            cx,
-        );
+        let (kind, title) = if handoff {
+            (PathPickerKind::WorldExportDir, "Export World")
+        } else {
+            (PathPickerKind::ExportDir, "Export Data")
+        };
+        self.open_path_picker(kind, PickerMode::Directory, title, &initial, window, cx);
     }
 
-    pub(crate) fn do_run_export(&mut self, out_dir: std::path::PathBuf, cx: &mut Context<Self>) {
+    fn do_run_export(
+        &mut self,
+        out_dir: std::path::PathBuf,
+        handoff: bool,
+        cx: &mut Context<Self>,
+    ) {
         let graph = self.state.graph.clone();
 
         self.state.data_status = Some("Exporting…".to_string());
@@ -2658,6 +2687,16 @@ impl AppView {
             let result = cx
                 .background_executor()
                 .spawn(async move {
+                    if handoff {
+                        let timestamp = chrono::Utc::now().format("%Y%m%d_%H%M%S_%3f");
+                        let out_path = out_dir.join(format!("world_{timestamp}"));
+                        let ontology_dir = crate::startup::packaged_defaults_dir()?
+                            .join("example_data/eel-gate/ontology");
+                        let release = u_forge_core::schema::package::load_chain(&ontology_dir, "sine-nomine", 1)?
+                            .pop().ok_or_else(|| anyhow::anyhow!("Missing bundled world ontology"))?;
+                        let summary = graph.export_desktop_world(&release, &out_path, &CancellationToken::new())?;
+                        return Ok((out_path, summary.node_count, summary.edge_count));
+                    }
                     let timestamp = chrono::Utc::now().format("%Y%m%d_%H%M%S");
                     let out_path = out_dir.join(format!("export_{timestamp}.jsonl"));
                     let (nodes, edges) = u_forge_core::ingest::export_json_data(&graph, &out_path)?;
@@ -2678,7 +2717,7 @@ impl AppView {
                         ));
                     }
                     Err(e) => {
-                        view.state.data_status = Some(format!("Export failed: {e}"));
+                        view.state.data_status = Some(format!("Export failed: {e:#}"));
                     }
                 }
                 cx.notify();

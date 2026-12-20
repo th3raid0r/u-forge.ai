@@ -187,10 +187,20 @@ pub(super) fn read(
     expected: &str,
     cancel: &CancellationToken,
 ) -> Result<(Summary, Snapshot, Vec<u8>)> {
+    read_selected(dir, Some(expected), cancel)
+}
+
+pub(super) fn read_selected(
+    dir: &Path,
+    expected: Option<&str>,
+    cancel: &CancellationToken,
+) -> Result<(Summary, Snapshot, Vec<u8>)> {
     cancel.check_cancelled()?;
     directory(dir, &[MANIFEST, ONTOLOGY, NODES, EDGES])?;
     let manifest = read_file(dir, MANIFEST, 4096)?;
-    ensure!(sha(&manifest) == expected, "Manifest digest mismatch");
+    if let Some(expected) = expected {
+        ensure!(sha(&manifest) == expected, "Manifest digest mismatch");
+    }
     let ontology = dir.join(ONTOLOGY);
     directory(&ontology, &[PACKAGE_FILE])?;
     let package = read_file(&ontology, PACKAGE_FILE, MAX_RECORD)?;

@@ -112,19 +112,7 @@ pub async fn create_world(
     );
     if let Some(manifest) = data.filter(|p| is_world_manifest(p)) {
         let (previous, summary) = graph.activate_eel_gate(preview, manifest, token)?;
-        let indexed = graph
-            .storage
-            .project_pending_chunks(token)
-            .map(|chunks_indexed| {
-                Some(SetupResult {
-                    fresh_import: true,
-                    objects_created: summary.node_count,
-                    relationships_created: summary.edge_count,
-                    chunks_indexed,
-                    ..Default::default()
-                })
-            });
-        return Ok((previous, indexed));
+        return Ok((previous, index_handoff(graph, summary, token).map(Some)));
     }
     let previous = graph.activate_schemas(preview, token)?;
     let stats = match data {
@@ -132,6 +120,32 @@ pub async fn create_world(
         None => Ok(None),
     };
     Ok((previous, stats))
+}
+
+/// Restore a selected local handoff into a pristine desktop graph, atomically
+/// activating its rules with its facts. Search projection happens after commit.
+pub fn import_world_handoff(
+    graph: &KnowledgeGraph,
+    manifest: &Path,
+    token: &CancellationToken,
+) -> Result<(PreviousSchemas, Result<SetupResult>)> {
+    let (previous, summary) = graph.activate_world_handoff(manifest, token)?;
+    Ok((previous, index_handoff(graph, summary, token)))
+}
+
+fn index_handoff(
+    graph: &KnowledgeGraph,
+    summary: crate::graph::handoff::Summary,
+    token: &CancellationToken,
+) -> Result<SetupResult> {
+    let chunks_indexed = graph.storage.project_pending_chunks(token)?;
+    Ok(SetupResult {
+        fresh_import: true,
+        objects_created: summary.node_count,
+        relationships_created: summary.edge_count,
+        chunks_indexed,
+        ..Default::default()
+    })
 }
 
 async fn setup_starter(

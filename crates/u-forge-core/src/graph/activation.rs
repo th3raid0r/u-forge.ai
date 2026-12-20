@@ -504,15 +504,42 @@ impl KnowledgeGraph {
             .schema("imported_schemas")
             .ok_or_else(|| anyhow::anyhow!("Missing starter ontology"))?;
         let (summary, seed) = super::handoff::starter(manifest, &selected, token)?;
-        seed.validate(self, &preview.after, token)?;
-        self.commit_activation(preview, None, Some(&seed), token)?;
         Ok((
-            PreviousSchemas {
-                before: preview.before.clone(),
-                after: preview.after.clone(),
-            },
+            self.activate_world_snapshot(preview, &seed, token)?,
             summary,
         ))
+    }
+
+    /// Import a user-selected local handoff. Never merge into an existing world.
+    pub(crate) fn activate_world_handoff(
+        &self,
+        manifest: &std::path::Path,
+        token: &CancellationToken,
+    ) -> Result<(PreviousSchemas, super::handoff::Summary)> {
+        let (summary, seed, rules) = super::handoff::read_manifest(manifest, None, token)?;
+        let preview = self.preview_imported_schemas(rules)?;
+        ensure!(
+            preview.is_bootstrap(),
+            "Import World requires a fresh world"
+        );
+        Ok((
+            self.activate_world_snapshot(&preview, &seed, token)?,
+            summary,
+        ))
+    }
+
+    fn activate_world_snapshot(
+        &self,
+        preview: &SchemaPreview,
+        seed: &super::handoff::Snapshot,
+        token: &CancellationToken,
+    ) -> Result<PreviousSchemas> {
+        seed.validate(self, &preview.after, token)?;
+        self.commit_activation(preview, None, Some(seed), token)?;
+        Ok(PreviousSchemas {
+            before: preview.before.clone(),
+            after: preview.after.clone(),
+        })
     }
 
     fn commit_activation(

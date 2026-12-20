@@ -6,16 +6,33 @@ It includes private facts. **Do not send this to players as a redacted view.**
 Use [checkpoints](graph-checkpoint.md) for recovery and [ontology packages](ontology-packages.md)
 for rules without facts. Desktop **Import Data** is a different reader.
 
+## Export and import in the desktop
+
+1. In a world using the bundled Sine Nomine v1 rules, choose **File → Export World…**.
+   Pick an existing folder. The desktop creates a new `world_…` directory there
+   containing `manifest.json`, both fact streams, and the ontology with its icons.
+   Keep the directory together. Only saved edits are included.
+2. In a fresh desktop world, choose **Import Schema/World → Import World Handoff…**
+   and select that directory’s `manifest.json`. Choose **Import World**, then
+   **Open world**. The rules and facts are loaded together, without a separate
+   schema selection. The source and the export are unchanged. This is not a merge.
+
+The desktop uses the same Sine Nomine v1 handoff as MCP. For custom rules, use
+[a graph checkpoint](graph-checkpoint.md). **Export Data** remains the separate
+JSONL exchange; it cannot export anchored links or relationship metadata.
+Choose a handoff you trust: the desktop checks file hashes against the selected
+manifest, but those hashes do not identify the sender.
+
 ## Try the included universe
 
 [**Eel Gate**](../defaults/example_data/eel-gate/) is a complete v1 handoff: 16 nodes, 31
 relationships, eight definitions and their icons. Copy the whole directory.
 New desktop profiles select its `ontology/` directory and `manifest.json` by
-default. Create World verifies the pinned example and saves the rules, icons
-and facts together. Clear the initial data field to use just the rules. Existing
+default. **Demo World** verifies the pinned example and saves the rules, icons
+and facts together. Choose **Empty World** to start with just the rules. Existing
 profiles keep their own settings and worlds. The desktop stores a definition
-snapshot, not an authoring workspace. Use MCP for portable import and re-export;
-do not feed the two streams separately to **Import Data**.
+snapshot, not an authoring workspace. Do not feed the two streams separately to
+**Import Data**.
 
 Once built, the Rust server needs neither this checkout nor a model to import it.
 
@@ -114,13 +131,16 @@ own canonical pretty encoding. No volatile envelope fields or source token.
   and 100,000 rows. serde_json's recursion limit applies. The current reader
   buffers bounded streams and typed facts; benchmark streaming figures are
   not its peak memory.
-- Verify the supplied manifest hash and pinned package bytes, decode and
-  re-encode strictly, and reconstruct the entire manifest. Reject noncanonical
+- MCP import and **Demo World** verify an independently supplied manifest hash.
+  All handoff readers check the pinned package bytes, decode and re-encode
+  strictly, and reconstruct the entire manifest. Reject noncanonical
   bytes, duplicate keys or identities, missing LF, bad digests or counts.
   Validate bindings, facts, metadata and both endpoints against installed
   rules before accepting the staged world.
-- Build beside the destination in an owner-only directory (0700).
-  Keep the absolute workspace path short enough for SQLite (under 512 bytes
+- Desktop import checks that the destination graph is fresh and commits the
+  definitions and facts together. Search indexing follows the commit.
+- Export and MCP import build beside the destination in an owner-only directory
+  (0700). Keep the absolute workspace path short enough for SQLite (under 512 bytes
   including `/knowledge.db-journal`). For import, close and reopen SQLite
   and compare every typed node and edge. Publish once by Linux no-replace
   rename under the cancellation permit. Fail closed without that primitive.
