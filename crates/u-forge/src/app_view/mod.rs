@@ -897,8 +897,8 @@ impl AppView {
                 .as_ref()
                 .is_some_and(|connection| connection.ownership() == LemonadeOwnership::External);
         let running = &self.state.app_config.chat;
+        let code_mode_changed = next_config.chat.force_code_mode != running.force_code_mode;
         let agent_changed = next_config.chat.system_prompt != running.system_prompt
-            || next_config.chat.force_code_mode != running.force_code_mode
             || next_config.chat.max_tool_turns != running.max_tool_turns
             || next_config.chat.agent.repeated_call_limit != running.agent.repeated_call_limit;
 
@@ -910,7 +910,10 @@ impl AppView {
         self.node_panel.update(cx, |_panel, cx| cx.notify());
         self.search_panel.update(cx, |_panel, cx| cx.notify());
         self.node_editor.update(cx, |_panel, cx| cx.notify());
-        self.chat_panel.update(cx, |_panel, cx| cx.notify());
+        self.chat_panel.update(cx, |panel, cx| {
+            panel.set_force_code_mode(next_config.chat.force_code_mode);
+            cx.notify();
+        });
         self.setup_panel.update(cx, |_panel, cx| cx.notify());
         self.show_advanced_controls = next_config.ui.show_advanced_controls;
         self.window_controls_left = next_config.ui.window_controls_left;
@@ -939,6 +942,9 @@ impl AppView {
         let mut message = String::from("Settings saved.");
         if restart_required {
             message.push_str(" Restart to use the new database directory.");
+        }
+        if code_mode_changed {
+            message.push_str(" Force Code Mode changes apply on the next turn.");
         }
         if agent_changed {
             message.push_str(" Restart to apply Assistant prompt or budget changes.");
