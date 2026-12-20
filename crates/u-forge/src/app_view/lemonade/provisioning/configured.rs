@@ -92,8 +92,14 @@ impl Demand {
     }
 
     async fn acquire(self, config: &AppConfig) -> Result<Inventory> {
-        let mut session =
-            SetupSession::start(self.connection, self.events, self.lock, false).await?;
+        let mut session = SetupSession::start(
+            self.connection,
+            self.events,
+            self.lock,
+            false,
+            Discovery::Backend,
+        )
+        .await?;
         session.cancellation = Some(self.cancellation);
         let reviewed = self
             .reviewed
@@ -186,7 +192,7 @@ impl Demand {
         // Even a failed observer can have installed an engine or completed a
         // job. Never activate an inventory that predates the last mutation.
         if !issues.is_empty() || session.catalog.topology_observation.is_stale() {
-            session.catalog = SetupSession::discover(&session.connection).await?;
+            session.catalog = session.discovery.read(&session.connection).await?;
         }
         // Later jobs can refresh the entire inventory. Do not publish a
         // replacement under the same ID, even if the pull itself failed.
@@ -267,7 +273,7 @@ impl SetupSession {
             Ok(())
         };
         verify(self)?;
-        let pulled = self.cache_chat(&target, false, verify).await?;
+        let pulled = self.cache_chat(&target, verify).await?;
         verify(self)?;
         Ok(installed || pulled)
     }
@@ -321,7 +327,7 @@ impl SetupSession {
         // Exact means the catalog ID, never a fixed component's alias or
         // registration payload. Revalidate after any management job wait.
         let start = self.prepare_job(&format!("model:{id}"), false).await?;
-        self.catalog = Self::discover(&self.connection).await?;
+        self.catalog = self.discovery.read(&self.connection).await?;
         if verify(self)? {
             return Ok(true);
         }

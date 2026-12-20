@@ -482,10 +482,7 @@ impl SettingsView {
                 return None;
             }
             let target = if role == SetupRole::Chat {
-                if matches!(
-                    u_forge_core::lemonade::chat_component_state(catalog, &m.id),
-                    u_forge_core::lemonade::SetupComponentState::Conflict(_)
-                ) {
+                if !m.supports_chat_download() {
                     return None;
                 }
                 CacheTarget::Chat(target)

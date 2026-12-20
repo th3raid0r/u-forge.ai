@@ -12,7 +12,7 @@ mod repair;
 pub(super) use on_use::Routes;
 mod provisioning;
 pub(super) use provisioning::AcquisitionReview;
-use provisioning::{Demand, Inventory, SetupSession};
+use provisioning::{Demand, Discovery, Inventory, SetupSession};
 use u_forge_core::{
     EmbeddingTarget,
     lemonade::{
@@ -646,7 +646,7 @@ impl AppView {
                 .background_executor()
                 .spawn(async move {
                     tokio_rt.block_on(async move {
-                        let mut session = SetupSession::start(connection, events, management_lock, request.confirmed_external).await?;
+                        let mut session = SetupSession::start(connection, events, management_lock, request.confirmed_external, Discovery::Backend).await?;
                         session.ensure_backend(&request.recipe, &[request.backend], false).await?;
                         let downloads = session.manager.downloads().await;
                         let catalog = session.catalog;
@@ -742,6 +742,7 @@ impl AppView {
                                     events,
                                     management_lock,
                                     request.confirmed_external,
+                                    Discovery::Backend,
                                 )
                                 .await?;
                                 session.retry(&request.job_id).await?;
@@ -1499,6 +1500,7 @@ async fn provision_lemonade(
         events,
         management_lock,
         request.confirmed_external,
+        Discovery::Backend,
     )
     .await?;
     // A stale choice (including a newly blocked container backend) should

@@ -376,12 +376,16 @@ impl Fixture {
             cancellation: CancellationToken::new(),
         }
     }
+    async fn catalog(&self) -> LemonadeServerCatalog {
+        Discovery::Backend.read(&self.connection).await.unwrap()
+    }
     async fn session(&self) -> Result<SetupSession> {
         SetupSession::start(
             self.connection.clone(),
             tokio::sync::broadcast::channel(16).0,
             self.lock.clone(),
             false,
+            Discovery::Backend,
         )
         .await
     }
@@ -1409,7 +1413,7 @@ async fn recommended_lineup_keeps_ready_vulkan_over_installable_rocm() {
     let mut config = chat_only_config(dir.path());
     config.chat.gpu.model = None;
     config.chat.preferred_device = u_forge_core::ChatDevice::Auto;
-    let catalog = SetupSession::discover(&f.connection).await.unwrap();
+    let catalog = f.catalog().await;
     assert_eq!(
         ChatProfiles::acquisition_target(&catalog, &config)
             .unwrap()
@@ -1465,7 +1469,7 @@ async fn recommended_lineup_rechecks_runnable_winner_after_install() {
         config.models.llm_model_preferences = vec![CPU_CHAT.into()];
         config.models.chat_lineup =
             u_forge_core::config::ChatLineup::try_from(vec!["Ready-GGUF".into()]).unwrap();
-        let catalog = SetupSession::discover(&f.connection).await.unwrap();
+        let catalog = f.catalog().await;
         let target = ChatProfiles::acquisition_target(&catalog, &config).unwrap();
         assert_eq!(target.model, CPU_CHAT);
         assert_eq!(target.backend(), "vulkan");
@@ -1520,7 +1524,7 @@ async fn prefer_ready_matches_cold_picker_and_managed_demand_without_install_or_
     config.chat.gpu.model = None;
     config.chat.preferred_device = ChatDevice::Auto;
     config.models.llm_model_preferences = vec![CPU_CHAT.into()];
-    let catalog = SetupSession::discover(&f.connection).await.unwrap();
+    let catalog = f.catalog().await;
     let cold = prepare_lemonade_chat(f.connection.clone(), &catalog, &config);
     let recommended = ChatProfiles::from_catalog(&catalog, &config);
     assert_eq!(
@@ -1695,7 +1699,7 @@ async fn portable_management_rejects_changed_artifact_but_not_expired_preview() 
     let mut config = chat_only_config(dir.path());
     config.chat.gpu.model = None;
     config.chat.preferred_device = u_forge_core::ChatDevice::Auto;
-    let mut reviewed = SetupSession::discover(&f.connection).await.unwrap();
+    let mut reviewed = f.catalog().await;
     config.chat.logical_model = Some(
         reviewed
             .logical_id_for(Capability::TextGeneration, CPU_CHAT)
@@ -1747,7 +1751,7 @@ async fn automatic_and_explicit_cpu_chat_share_a_single_pull_without_saving_a_pi
     let mut config = chat_only_config(dir.path());
     config.chat.gpu.model = None;
     config.chat.preferred_device = ChatDevice::Auto;
-    let before = SetupSession::discover(&f.connection).await.unwrap();
+    let before = f.catalog().await;
     assert!(
         prepare_lemonade_chat(f.connection.clone(), &before, &config)
             .provider
@@ -1889,7 +1893,7 @@ async fn recheck_install_and_pull_only_when_still_missing() {
             s.cached_after_install = cached;
         }
         // Merely rediscovering an installable engine must not enqueue anything.
-        let snapshot = SetupSession::discover(&f.connection).await.unwrap();
+        let snapshot = f.catalog().await;
         assert_eq!(snapshot.backends[0].state, "installable");
         assert!(f.paths().is_empty());
         let (a, b) = tokio::join!(f.provision(), f.provision());
@@ -1925,7 +1929,7 @@ async fn optional_backend_update_does_not_install_or_block_chat_provisioning() {
 
     let f = Fixture::new(LemonadeOwnership::Embedded).await;
     f.state.lock().backend = "update_available";
-    let snapshot = SetupSession::discover(&f.connection).await.unwrap();
+    let snapshot = f.catalog().await;
     assert_eq!(
         recommend_chat(&snapshot, ChatPhase::Setup, &ChatDevice::Auto, None).model,
         Some(MODEL)
@@ -1934,7 +1938,7 @@ async fn optional_backend_update_does_not_install_or_block_chat_provisioning() {
 
     // A user can download missing weights without updating the engine.
     assert!(f.provision().await.unwrap());
-    let snapshot = SetupSession::discover(&f.connection).await.unwrap();
+    let snapshot = f.catalog().await;
     assert_eq!(
         recommend_chat(&snapshot, ChatPhase::Activation, &ChatDevice::Auto, None).model,
         Some(MODEL)
@@ -1990,6 +1994,36 @@ fn chat_setup_request(high_quality_embedding: bool) -> SetupRequested {
 }
 
 #[tokio::test]
+async fn setup_still_requires_backend_discovery() {
+    let server = crate::startup_tests::FakeLemonade::configured();
+    server.respond(
+        "/v1/models",
+        Some(json!({"data":[{
+            "id":MODEL, "recipe":"gufo", "checkpoint":"expected",
+            "labels":["chat"], "downloaded":false
+        }]})),
+    );
+    server.respond("/v1/system-info", None);
+    let error = provision_lemonade(
+        server.connection_with_ownership(LemonadeOwnership::Embedded),
+        AppConfig::default(),
+        chat_setup_request(false),
+        tokio::sync::broadcast::channel(16).0,
+        Default::default(),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("Cannot verify backend prerequisites"),
+        "{error}"
+    );
+    assert!(server.pulls().is_empty());
+    assert_eq!(server.request_count("/v1/install"), 0);
+}
+
+#[tokio::test]
 async fn manual_setup_never_pulls_a_replacement_checkpoint() {
     use u_forge_core::routing_policy::ManualRoutingPreference::Performance;
     for during_install in [false, true] {
@@ -1999,7 +2033,7 @@ async fn manual_setup_never_pulls_a_replacement_checkpoint() {
         let mut config = chat_only_config(dir.path());
         config.chat.routing_preference = Some(Performance);
         config.chat.gpu.model = Some(MODEL.into());
-        let catalog = SetupSession::discover(&f.connection).await.unwrap();
+        let catalog = f.catalog().await;
         let mut panel = SetupPanel::new(LemonadeOwnership::Embedded, &catalog, &config);
         let request = panel.setup_request().unwrap();
         assert_eq!(request.chat_model, target());
@@ -2054,7 +2088,7 @@ async fn setup_downloads_cpu_chat_and_provisions_only_eligible_gpu_reranking() {
         config.reranking.llamacpp_device = LlamaCppDevice::Gpu;
         original.persist_settings(&config).unwrap();
 
-        let catalog = SetupSession::discover(&f.connection).await.unwrap();
+        let catalog = f.catalog().await;
         let mut draft = config.clone();
         draft.chat.preferred_device = ChatDevice::Cpu;
         draft.chat.cpu.model = Some(CPU_CHAT.into());
@@ -2100,7 +2134,7 @@ async fn setup_downloads_cpu_chat_and_provisions_only_eligible_gpu_reranking() {
                 bge_cached,
                 vulkan: Some("installable"),
             });
-            panel.refresh_catalog(&SetupSession::discover(&f.connection).await.unwrap());
+            panel.refresh_catalog(&f.catalog().await);
             assert!(!panel.is_complete());
         }
     }
@@ -2137,7 +2171,7 @@ async fn setup_provisions_chat_with_all_embedding_lanes_disabled() {
     assert!(startup_lists_gufo(&catalog));
     assert_eq!(downloads, json!([]));
     // Metadata refresh rebuilds this panel and uses is_complete to reopen Setup.
-    let refreshed = SetupSession::discover(&f.connection).await.unwrap();
+    let refreshed = f.catalog().await;
     let panel = SetupPanel::new(LemonadeOwnership::Embedded, &refreshed, &config);
     assert!(panel.is_complete(), "chat-only Setup should stay complete");
 
@@ -2262,7 +2296,7 @@ async fn required_backend_update_blocks_activation_until_explicitly_provisioned(
         s.cached_after_install = true;
         s.state_after_install = "update_available";
     }
-    let snapshot = SetupSession::discover(&f.connection).await.unwrap();
+    let snapshot = f.catalog().await;
     assert_eq!(
         recommend_chat(&snapshot, ChatPhase::Setup, &ChatDevice::Auto, None).model,
         Some(MODEL)
@@ -2271,7 +2305,7 @@ async fn required_backend_update_blocks_activation_until_explicitly_provisioned(
     assert!(f.paths().is_empty());
 
     assert!(!f.provision().await.unwrap());
-    let snapshot = SetupSession::discover(&f.connection).await.unwrap();
+    let snapshot = f.catalog().await;
     assert!(startup_lists_gufo(&snapshot));
     assert_eq!(f.paths(), ["/v1/install"]);
 }

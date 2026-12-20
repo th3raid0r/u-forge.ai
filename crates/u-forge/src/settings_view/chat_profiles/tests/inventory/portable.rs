@@ -846,13 +846,20 @@ fn portable_cache_confirms_download_without_system_info(cx: &mut TestAppContext)
     let server = loom_server();
     let mut rows = models();
     server.respond("/v1/models", Some(rows.clone()));
-    let (_app, settings, cx) = open_portable(cx, server.management_connection(), &path);
+    server.respond("/v1/system-info", None);
+    let (app, settings, cx) = open_portable(cx, server.management_connection(), &path);
+    let draft =
+        |cx: &mut VisualTestContext| settings.read_with(cx, |s, _| s.draft.backend_profiles());
+    let route = |cx: &mut VisualTestContext| {
+        app.read_with(cx, |app, cx| app.chat_panel.read(cx).selected_chat_route())
+    };
+    let initial = draft(cx);
+    let active = route(cx);
     let artifact = "artifact-Chat-gemma-4-E4B-it-gemma-4-E4B-it-Loom";
     press(cx, artifact);
     assert!(server.pulls().is_empty());
 
-    // Lose backend discovery before confirmation and keep it down through readback.
-    server.respond("/v1/system-info", None);
+    // Backend discovery stays unavailable through confirmation and readback.
     rows["data"][1]["downloaded"] = json!(true);
     server.complete_next_pull(rows);
     press(cx, artifact);
@@ -864,6 +871,9 @@ fn portable_cache_confirms_download_without_system_info(cx: &mut TestAppContext)
                 .any(|node| node.label() == Some("Downloaded · gemma-4-E4B-it-Loom"))
         );
     });
+    assert_eq!(server.request_count("/v1/install"), 0);
+    assert_eq!(route(cx), active);
+    assert_eq!(draft(cx), initial);
     assert!(!settings.read_with(cx, |s, _| s.is_dirty()));
     assert_eq!(std::fs::read(&path).unwrap(), before);
 }
