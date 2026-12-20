@@ -766,6 +766,80 @@ fn onboarding_downloads_the_smallest_chat_then_caches_the_next_without_switching
 }
 
 #[gpui::test]
+fn onboarding_retries_initial_defaults_after_discovery_failure(cx: &mut TestAppContext) {
+    use serde_json::json;
+    use u_forge_core::lemonade::LemonadeOwnership;
+
+    cx.update(UiTheme::init);
+    for (restart, import) in [(false, false), (true, false), (true, true)] {
+        let temp = TempDir::new().unwrap();
+        let path = temp.path().join("u-forge.toml");
+        std::fs::write(&path, include_str!("../../../defaults/config/u-forge.toml")).unwrap();
+        let server = FakeLemonade::configured();
+        server.fail_models(true);
+        let start = |cx: &mut TestAppContext| {
+            server.desktop_with_ownership(&path, LemonadeOwnership::Embedded, cx)
+        };
+        let app = start(cx);
+        let (_, window) =
+            cx.add_window_view(|window, cx| gpui::base::Root::new(app.clone(), window, cx));
+        window.run_until_parked();
+        if import {
+            crate::ui::click_control(window, "Import Schema/World");
+            crate::ui::click_control(window, "Browse for a path");
+            window.simulate_path_prompt_response(|_| {
+                Some(vec![
+                    Path::new(env!("CARGO_MANIFEST_DIR"))
+                        .join("../../defaults/example_data/eel-gate/ontology"),
+                ])
+            });
+            window.run_until_parked();
+            for button in ["Next", "Clear file path", "Create"] {
+                crate::ui::click_control(window, button);
+            }
+        } else {
+            crate::ui::click_control(window, "Empty World");
+        }
+        window.simulate_keystrokes("escape");
+        window.run_until_parked();
+        if restart {
+            window.update(|window, _| window.remove_window());
+        }
+        assert!(app.read_with(cx, |app, _| app.state.schema_loaded));
+        assert!(
+            !AppConfig::load(&path)
+                .unwrap()
+                .lemonade
+                .hardware_profile_initialized
+        );
+        let mut models = configured_models();
+        models.push(json!({
+            "id":"Smallest-GGUF","checkpoint":"Smallest-GGUF","recipe":"llamacpp",
+            "labels":["chat"],"size":0.3,"downloaded":true
+        }));
+        server.respond("/v1/models", Some(json!({"data":models})));
+        let app = if restart {
+            drop(app);
+            let app = start(cx);
+            assert!(app.read_with(cx, |app, _| app.world_setup.is_none()));
+            app
+        } else {
+            app.update(cx, |app, cx| app.do_init_lemonade(cx));
+            cx.run_until_parked();
+            app
+        };
+        app.read_with(cx, |app, _| {
+            let config = &app.state.app_config;
+            assert_eq!(
+                config.chat.active_device_config().model.as_deref(),
+                Some("Smallest-GGUF")
+            );
+            assert!(!config.embedding.high_quality_embedding);
+        });
+    }
+}
+
+#[gpui::test]
 fn fresh_start_measures_until_setup_is_painted(cx: &mut TestAppContext) {
     cx.update(UiTheme::init);
     let temp = TempDir::new().unwrap();

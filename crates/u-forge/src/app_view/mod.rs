@@ -2028,7 +2028,7 @@ impl AppView {
             return false;
         }
         if !self.uses_cpu_routing()
-            && let Err(error) = self.saved_settings().persist_settings(&next_config)
+            && let Err(error) = self.saved_settings().persist_world_paths(&next_config.data)
         {
             modal.update(cx, |modal, cx| {
                 modal.set_busy(false, format!("Could not save world paths: {error}"), cx)
@@ -2107,7 +2107,9 @@ impl AppView {
                             view.world_setup = None;
                             view._world_setup_subs.clear();
                         }
-                        if view.first_run && view.lemonade_init_state == LemonadeInitState::Offline {
+                        if view.first_run && !view.uses_cpu_routing()
+                            && view.lemonade_init_state == LemonadeInitState::Offline
+                        {
                             view.do_init_lemonade(cx);
                         } else if imported_data {
                             // A supplied connection may have activated Standard

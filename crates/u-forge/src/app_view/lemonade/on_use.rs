@@ -13,6 +13,12 @@ pub(in crate::app_view) struct Routes {
 }
 
 impl Routes {
+    pub(super) fn standard_model(&self) -> Option<&str> {
+        self.retrieval[0]
+            .as_ref()
+            .map(|registration| registration.0.as_str())
+    }
+
     pub(super) fn retain_active(&mut self, standard: bool, hq: bool, rerank: bool) {
         for (route, active) in self.retrieval.iter_mut().zip([standard, hq, rerank]) {
             if !active {
@@ -116,6 +122,9 @@ impl AppView {
                     Err(_) => view
                         .fail_demand("Model check failed. Check Backend Settings and retry.", cx),
                 }
+                // The ready page can enable HQ during an import-triggered
+                // inventory refresh as well as during initial discovery.
+                view.apply_queued_hq(cx);
             })
             .ok();
         })
@@ -170,6 +179,46 @@ impl AppView {
             self.dispatch_embedding_plan(sweep, cx);
         }
     }
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn onboarding_applies_hq_queued_during_an_import_inventory_check(cx: &mut gpui::TestAppContext) {
+    use crate::{
+        UiTheme,
+        startup_tests::{FakeLemonade, configured_models},
+    };
+    cx.update(UiTheme::init);
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("u-forge.toml");
+    std::fs::write(
+        &path,
+        r#"
+[lemonade]
+hardware_profile_initialized = true
+[embedding]
+high_quality_embedding = false
+[embedding.standard]
+llamacpp_device = "cpu"
+[embedding.high_quality]
+llamacpp_device = "disabled"
+"#,
+    )
+    .unwrap();
+    let server = FakeLemonade::configured();
+    let app = server.desktop_with_ownership(&path, LemonadeOwnership::Embedded, cx);
+    let mut models = configured_models();
+    models.last_mut().unwrap()["downloaded"] = serde_json::json!(true);
+    server.complete_next_pull(serde_json::json!({"data":models}));
+    app.update(cx, |app, cx| {
+        assert!(app.check_demand(Some(true), cx));
+        app.set_onboarding_hq(true, cx);
+    });
+    cx.run_until_parked();
+    assert!(app.read_with(cx, |app, _| {
+        app.state.app_config.embedding.high_quality_embedding
+    }));
+    assert_eq!(server.pulls(), ["Qwen3-Embedding-4B-GGUF"]);
 }
 
 #[cfg(test)]

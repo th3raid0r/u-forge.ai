@@ -1086,7 +1086,10 @@ impl AppView {
                         view.publish_catalog(metadata.catalog, cx),
                         view.state.app_config.clone(),
                         view.saved_config.is_some(),
-                        view.first_run && generation == 1,
+                        // World creation and first successful hardware discovery
+                        // can be separated by a reconnect or an app restart.
+                        view.first_run
+                            || onboarding::needs_starter_defaults(&view.state.app_config),
                     ))
                 })
             else {
@@ -1222,6 +1225,8 @@ impl AppView {
                                 if view.lemonade_init_generation == generation
                                     && !view.profile_pending
                                 {
+                                    view.bootstrap.standard =
+                                        early.routes.standard_model().map(str::to_owned);
                                     view.state.replace_embedding_queues(early.queue, None);
                                     if view.state.schema_loaded {
                                         view.dispatch_embedding_plan(true, cx);
@@ -1486,6 +1491,7 @@ impl AppView {
         // An accepted startup turn still needs its original agent and tools.
         // Never reopen search/index admission for that retiring generation.
         if !self.profile_pending {
+            self.bootstrap.standard = routes.standard_model().map(str::to_owned);
             self.active_routes = Some(routes);
             self.state
                 .replace_embedding_queues(queue.clone(), hq_queue.clone());

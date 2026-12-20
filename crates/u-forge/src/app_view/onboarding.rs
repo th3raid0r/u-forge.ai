@@ -4,6 +4,7 @@ use u_forge_core::lemonade::{CatalogModel, SetupRole, setup_chat_models};
 
 #[derive(Default)]
 pub(super) struct Bootstrap {
+    pub(super) standard: Option<String>,
     pub(super) queued: HashSet<String>,
     pub(super) notice: Option<String>,
     pub(super) hq_changed: bool,
@@ -66,27 +67,31 @@ impl AppView {
                 LemonadeInitState::Discovering | LemonadeInitState::CapabilitiesLoading
             );
         let mut details = BootstrapStatus {
-            message: match self.lemonade_init_state {
-                LemonadeInitState::Offline | LemonadeInitState::Failed => {
-                    "AI is offline. Connect from Assistant when you’re ready."
+            message: if self.uses_cpu_routing() {
+                self.cpu_status.clone()
+            } else {
+                match self.lemonade_init_state {
+                    LemonadeInitState::Offline | LemonadeInitState::Failed => {
+                        "AI is offline. Connect from Assistant when you’re ready."
+                    }
+                    LemonadeInitState::Discovering if !managed => {
+                        "Checking which AI features are available…"
+                    }
+                    _ if !managed => {
+                        "You’re using an external server. Manage its models in Backend Settings."
+                    }
+                    _ if busy || !self.bootstrap.queued.is_empty() => {
+                        "Preparing AI models and backends in the background."
+                    }
+                    _ if !self.acquisition_issues.is_empty()
+                        || self.lemonade_init_state == LemonadeInitState::Degraded =>
+                    {
+                        "Some AI features are unavailable. Check Backend Settings for details."
+                    }
+                    _ => "AI setup finished. You can add more models in Backend Settings.",
                 }
-                LemonadeInitState::Discovering if !managed => {
-                    "Checking which AI features are available…"
-                }
-                _ if !managed => {
-                    "You’re using an external server. Manage its models in Backend Settings."
-                }
-                _ if busy || !self.bootstrap.queued.is_empty() => {
-                    "Preparing AI models and backends in the background."
-                }
-                _ if !self.acquisition_issues.is_empty()
-                    || self.lemonade_init_state == LemonadeInitState::Degraded =>
-                {
-                    "Some AI features are unavailable. Check Backend Settings for details."
-                }
-                _ => "AI setup finished. You can add more models in Backend Settings.",
-            }
-            .to_string(),
+                .to_string()
+            },
             progress: self
                 .bootstrap
                 .notice
@@ -100,21 +105,27 @@ impl AppView {
         };
         if managed && let Some(catalog) = self.chat_catalog() {
             let queue = self.state.inference_queue.as_ref();
-            details.models = self.setup_panel.read(cx).bootstrap_models(busy, |role| {
-                !self.profile_pending
-                    && match role {
-                        SetupRole::StandardEmbedding | SetupRole::NpuEmbedding => {
-                            queue.is_some_and(|q| q.has_embedding())
+            let standard = self
+                .bootstrap
+                .standard
+                .as_deref()
+                .filter(|_| !self.profile_pending && queue.is_some_and(|q| q.has_embedding()));
+            details.models = self
+                .setup_panel
+                .read(cx)
+                .bootstrap_models(busy, standard, |role| {
+                    !self.profile_pending
+                        && match role {
+                            SetupRole::StandardEmbedding | SetupRole::NpuEmbedding => false,
+                            SetupRole::Reranking => queue.is_some_and(|q| q.has_reranking()),
+                            SetupRole::HighQualityEmbedding => self
+                                .state
+                                .hq_queue
+                                .as_ref()
+                                .is_some_and(|q| q.has_embedding()),
+                            SetupRole::Chat => self.chat_panel.read(cx).has_provider(),
                         }
-                        SetupRole::Reranking => queue.is_some_and(|q| q.has_reranking()),
-                        SetupRole::HighQualityEmbedding => self
-                            .state
-                            .hq_queue
-                            .as_ref()
-                            .is_some_and(|q| q.has_embedding()),
-                        SetupRole::Chat => self.chat_panel.read(cx).has_provider(),
-                    }
-            });
+                });
             let chat = config.chat.active_device_config().model.as_deref();
             details.additional = by_size(catalog)
                 .into_iter()
