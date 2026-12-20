@@ -1,7 +1,12 @@
 use super::*;
 use parking_lot::Mutex;
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use std::time::Duration;
+use tokio::{
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    sync::oneshot,
+    time::timeout,
+};
 
 const MODEL: &str = "Qwen4-35B-A3B-Gufo";
 const JOB: &str = "backend:gufo:rocm";
@@ -113,8 +118,15 @@ impl Retrieval {
     }
 }
 
+struct PullGate {
+    model: &'static str,
+    started: oneshot::Sender<()>,
+    resume: oneshot::Receiver<()>,
+}
+
 struct ServerState {
     retrieval: Option<Retrieval>,
+    pull_gate: Option<PullGate>,
     backend: &'static str,
     xdna_available: bool,
     downloaded: bool,
@@ -267,7 +279,7 @@ impl ServerState {
                     info["recipes"]["llamacpp"] = json!({"backends":{"cpu":{"state":"installed"}}});
                 }
                 if self.ready_embeddings.contains(&SetupRole::NpuEmbedding) {
-                    info["recipes"]["flm"] = json!({"backends":{"npu":{"state":"installed"}}});
+                    info["recipes"]["flm"] = json!({"backends":{"npu":{"state":"installed","devices":["amd_npu"]}}});
                 }
                 info
             }
@@ -294,6 +306,7 @@ impl Fixture {
     async fn new(ownership: LemonadeOwnership) -> Self {
         let state = Arc::new(Mutex::new(ServerState {
             retrieval: None,
+            pull_gate: None,
             backend: "action_required",
             xdna_available: true,
             downloaded: false,
@@ -344,10 +357,20 @@ impl Fixture {
                 }
                 let mut data = vec![0; length];
                 socket.read_exact(&mut data).await.unwrap();
-                let body = shared.lock().response(
-                    &path,
-                    (!data.is_empty()).then(|| serde_json::from_slice(&data).unwrap()),
-                );
+                let body: Option<Value> =
+                    (!data.is_empty()).then(|| serde_json::from_slice(&data).unwrap());
+                let gate = shared.lock().pull_gate.take_if(|gate| {
+                    path == "/v1/pull"
+                        && body
+                            .as_ref()
+                            .and_then(|body| body["model_name"].as_str())
+                            .is_some_and(|name| name.trim_start_matches("user.") == gate.model)
+                });
+                if let Some(gate) = gate {
+                    gate.started.send(()).unwrap();
+                    gate.resume.await.unwrap();
+                }
+                let body = shared.lock().response(&path, body);
                 let content_type = if path == "/v1/chat/completions" {
                     "Content-Type: text/event-stream\r\n"
                 } else {
@@ -367,6 +390,17 @@ impl Fixture {
             server,
         }
     }
+    fn block_pull(&self, model: &'static str) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+        let (started, observed) = oneshot::channel();
+        let (release, resume) = oneshot::channel();
+        self.state.lock().pull_gate = Some(PullGate {
+            model,
+            started,
+            resume,
+        });
+        (observed, release)
+    }
+
     fn demand(&self) -> Demand {
         Demand {
             reviewed: None,
@@ -900,6 +934,144 @@ fn desktop_reactivates_evicted_weights_and_resumes_pending_search(cx: &mut gpui:
     assert!(search.read_with(cx, |panel, _| panel.has_test_result(id)));
 }
 
+fn assert_downloaded(catalog: &LemonadeServerCatalog, id: &str, downloaded: bool) {
+    assert_eq!(
+        catalog
+            .models
+            .iter()
+            .find(|m| m.id == id)
+            .map(|m| m.downloaded),
+        Some(downloaded),
+        "{id}"
+    );
+}
+
+#[tokio::test]
+async fn standard_inventory_arrives_while_reranking_pull_is_pending() {
+    use u_forge_core::{LlamaCppDevice, config::AutoChat};
+
+    for cached in [false, true] {
+        let f = Fixture::new(LemonadeOwnership::Embedded).await;
+        f.state.lock().retrieval = Some(Retrieval {
+            cached: cached.then(|| STANDARD.into()).into_iter().collect(),
+            ..Default::default()
+        });
+        let mut config = AppConfig::default();
+        config.embedding.standard.llamacpp_device = LlamaCppDevice::Cpu;
+        config.embedding.standard.npu_enabled = false;
+        config.embedding.high_quality_embedding = false;
+        config.chat.rerank = true;
+        config.reranking.llamacpp_device = LlamaCppDevice::Cpu;
+        config.workload.auto_chat = AutoChat::ReadyOnly;
+
+        let (started, release) = f.block_pull(RERANK);
+        let (send, receive) = oneshot::channel();
+        let (inventory, early) = timeout(Duration::from_secs(5), async {
+            tokio::join!(
+                f.demand().reconcile_with_standard(&config, Some(send)),
+                async {
+                    started.await.unwrap();
+                    let early = receive.await.expect("successful Standard inventory");
+                    assert!(f.lock.try_lock().is_err());
+                    release.send(()).unwrap();
+                    early
+                }
+            )
+        })
+        .await
+        .expect("Standard must be reported before the blocked reranking pull completes");
+        let inventory = inventory.unwrap();
+        assert!(inventory.issues.is_empty(), "{:?}", inventory.issues);
+        assert!(inventory.changed);
+        assert_eq!(early.base_url, inventory.catalog.base_url);
+        assert!(early.has_ready_backend("llamacpp", "cpu"));
+        assert_downloaded(&early, STANDARD, true);
+        assert_downloaded(&early, RERANK, false);
+        assert_downloaded(&inventory.catalog, STANDARD, true);
+        assert_downloaded(&inventory.catalog, RERANK, true);
+        assert_eq!(f.paths().len(), if cached { 1 } else { 2 });
+
+        let (send, receive) = oneshot::channel();
+        drop(receive);
+        let no_op = f
+            .demand()
+            .reconcile_with_standard(&config, Some(send))
+            .await
+            .unwrap();
+        assert!(no_op.issues.is_empty(), "{:?}", no_op.issues);
+        assert!(!no_op.changed);
+    }
+}
+
+#[tokio::test]
+async fn cached_npu_inventory_is_reported_only_when_standard_is_enabled() {
+    use u_forge_core::{LlamaCppDevice, config::AutoChat};
+
+    let npu = initial_setup_components()
+        .into_iter()
+        .find(|c| c.role == SetupRole::NpuEmbedding)
+        .unwrap()
+        .model_id;
+    let f = Fixture::new(LemonadeOwnership::Embedded).await;
+    f.state.lock().ready_embeddings = vec![SetupRole::NpuEmbedding];
+    let mut config = AppConfig::default();
+    config.embedding.standard.llamacpp_device = LlamaCppDevice::Disabled;
+    config.embedding.high_quality_embedding = false;
+    config.chat.rerank = false;
+    config.workload.auto_chat = AutoChat::ReadyOnly;
+    for enabled in [false, true] {
+        config.embedding.standard.npu_enabled = enabled;
+        let (send, receive) = oneshot::channel();
+        let inventory = f
+            .demand()
+            .reconcile_with_standard(&config, Some(send))
+            .await
+            .unwrap();
+        assert!(inventory.issues.is_empty(), "{:?}", inventory.issues);
+        assert!(!inventory.changed);
+        assert_downloaded(&inventory.catalog, npu, true);
+        if enabled {
+            let early = receive.await.unwrap();
+            assert_downloaded(&early, npu, true);
+            assert!(early.has_ready_backend("flm", "npu"));
+        } else {
+            assert!(receive.await.is_err());
+        }
+    }
+    assert!(f.paths().is_empty());
+}
+
+#[tokio::test]
+async fn cancellation_during_standard_pull_closes_milestone_without_inventory() {
+    use u_forge_core::{LlamaCppDevice, config::AutoChat};
+
+    let f = Fixture::new(LemonadeOwnership::Embedded).await;
+    f.state.lock().retrieval = Some(Retrieval::default());
+    let mut config = AppConfig::default();
+    config.embedding.standard.llamacpp_device = LlamaCppDevice::Cpu;
+    config.embedding.standard.npu_enabled = false;
+    config.embedding.high_quality_embedding = false;
+    config.chat.rerank = false;
+    config.workload.auto_chat = AutoChat::ReadyOnly;
+
+    let (started, release) = f.block_pull(STANDARD);
+    let demand = f.demand();
+    let token = demand.cancellation.clone();
+    let (send, receive) = oneshot::channel();
+    let (result, ()) = timeout(Duration::from_secs(5), async {
+        tokio::join!(demand.reconcile_with_standard(&config, Some(send)), async {
+            started.await.unwrap();
+            token.supersede();
+        })
+    })
+    .await
+    .expect("reconciliation must stop while the Standard pull is blocked");
+    assert_eq!(result.err().unwrap().to_string(), "Profile superseded");
+    assert!(receive.await.is_err());
+    assert!(f.lock.try_lock().is_ok());
+    release.send(()).unwrap();
+}
+
 #[tokio::test]
 async fn unsupported_hq_context_is_not_downloaded() {
     let f = Fixture::new(LemonadeOwnership::Embedded).await;
@@ -1076,9 +1248,18 @@ async fn exercise_retrieval(portable: bool) {
         config.chat.routing_preference =
             Some(u_forge_core::routing_policy::ManualRoutingPreference::Performance);
     }
-    let ready = f.demand().reconcile(&config).await.unwrap();
+    let (send, receive) = oneshot::channel();
+    let ready = f
+        .demand()
+        .reconcile_with_standard(&config, Some(send))
+        .await
+        .unwrap();
     assert!(ready.issues.is_empty(), "{:?}", ready.issues);
     assert_eq!(f.paths(), vec!["/v1/pull"; 3]);
+    let early = receive.await.unwrap();
+    assert_downloaded(&early, STANDARD, true);
+    assert_downloaded(&early, RERANK, false);
+    assert_downloaded(&early, HQ, false);
     let chat = prepare_lemonade_chat(f.connection.clone(), &ready.catalog, &config);
     let activation = activate_lemonade_capabilities(
         chat,
@@ -1373,6 +1554,11 @@ async fn owned_failures_supersession_and_external_are_not_retried() {
     for owner in [LemonadeOwnership::External, LemonadeOwnership::Embedded] {
         let f = Fixture::new(owner).await;
         f.state.lock().retrieval = Some(Retrieval {
+            cached: if owner == LemonadeOwnership::External {
+                vec![STANDARD.into()]
+            } else {
+                vec![]
+            },
             fail: true,
             ..Default::default()
         });
@@ -1385,12 +1571,19 @@ async fn owned_failures_supersession_and_external_are_not_retried() {
         demand.cancellation.supersede();
         let _ = demand.reconcile(&config).await;
         assert!(f.paths().is_empty());
-        let inventory = f.demand().reconcile(&config).await.unwrap();
+        let (send, receive) = oneshot::channel();
+        let inventory = f
+            .demand()
+            .reconcile_with_standard(&config, Some(send))
+            .await
+            .unwrap();
+        assert!(receive.await.is_err());
         if owner == LemonadeOwnership::Embedded {
             assert_eq!(f.paths(), ["/v1/pull"]);
             assert!(!inventory.issues.is_empty());
         } else {
             assert!(f.paths().is_empty());
+            assert_downloaded(&inventory.catalog, STANDARD, true);
         }
         assert!(!inventory.changed);
     }

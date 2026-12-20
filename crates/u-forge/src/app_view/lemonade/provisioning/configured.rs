@@ -1,6 +1,7 @@
 //! Provision one eligible registration per configured route. This phase never
 //! manufactures readiness: activation consumes the last real discovery.
 use super::*;
+use tokio::sync::oneshot;
 use u_forge_core::{
     LlamaCppDevice,
     config::{AutoChat, ExactSelection},
@@ -76,6 +77,16 @@ pub(in crate::app_view::lemonade) struct Demand {
 
 impl Demand {
     pub async fn reconcile(self, config: &AppConfig) -> Result<Inventory> {
+        self.reconcile_with_standard(config, None).await
+    }
+
+    /// Optionally report the first successful managed Standard acquisition's
+    /// inventory before later jobs. This does not activate an embedding provider.
+    pub async fn reconcile_with_standard(
+        self,
+        config: &AppConfig,
+        standard: Option<oneshot::Sender<LemonadeServerCatalog>>,
+    ) -> Result<Inventory> {
         if self.connection.ownership() != LemonadeOwnership::Embedded {
             return Ok(Inventory {
                 catalog: read_inventory(self.connection, true).await?,
@@ -87,11 +98,15 @@ impl Demand {
         tokio::select! {
             biased;
             _ = token.cancelled() => bail!("Profile superseded"),
-            result = self.acquire(config) => result,
+            result = self.acquire(config, standard) => result,
         }
     }
 
-    async fn acquire(self, config: &AppConfig) -> Result<Inventory> {
+    async fn acquire(
+        self,
+        config: &AppConfig,
+        mut standard: Option<oneshot::Sender<LemonadeServerCatalog>>,
+    ) -> Result<Inventory> {
         let mut session = SetupSession::start(
             self.connection,
             self.events,
@@ -116,13 +131,13 @@ impl Demand {
         {
             components.sort_by_key(|c| c.role != SetupRole::NpuEmbedding);
         }
-        let mut standard = false;
+        let mut standard_ready = false;
         let mut registrations = Vec::new();
         for component in components {
             session.check_current()?;
             let role = component.role;
             let baseline = matches!(role, SetupRole::NpuEmbedding | SetupRole::StandardEmbedding);
-            if baseline && standard {
+            if baseline && standard_ready {
                 continue;
             }
             let selected = match role {
@@ -178,7 +193,14 @@ impl Demand {
             match result {
                 Ok(updated) => {
                     changed |= updated;
-                    standard |= baseline;
+                    if baseline {
+                        standard_ready = true;
+                        if let Some(sender) = standard.take() {
+                            let catalog = session.catalog.clone();
+                            session.check_current()?;
+                            let _ = sender.send(catalog);
+                        }
+                    }
                 }
                 Err(reason) => issues.push(format!("{role:?}: {reason}")),
             }
