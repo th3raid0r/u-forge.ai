@@ -28,6 +28,8 @@ pub(crate) struct WorldCreateRequested {
     pub data_file: Option<PathBuf>,
 }
 
+pub(crate) struct WorldHandoffRequested(pub PathBuf);
+
 #[derive(Clone)]
 pub(crate) struct WorldSetupClosed;
 
@@ -36,6 +38,7 @@ enum WorldSetupPage {
     Welcome,
     Schema,
     Data,
+    Handoff,
     Ready(StartWorld),
 }
 
@@ -44,6 +47,7 @@ pub(crate) struct WorldSetupModal {
     welcome: Option<onboarding::Welcome>,
     schema_dir: Entity<TextFieldView>,
     data_file: Entity<TextFieldView>,
+    handoff_manifest: Entity<TextFieldView>,
     pub(crate) dialog: FormDialog,
     focused_page: Option<WorldSetupPage>,
     status: String,
@@ -53,13 +57,15 @@ pub(crate) struct WorldSetupModal {
 }
 
 impl EventEmitter<WorldCreateRequested> for WorldSetupModal {}
+impl EventEmitter<WorldHandoffRequested> for WorldSetupModal {}
 impl EventEmitter<WorldSetupClosed> for WorldSetupModal {}
 
 impl WorldSetupModal {
     pub(crate) fn new(schema_dir: &str, data_file: &str, cx: &mut Context<Self>) -> Self {
         let schema_dir = cx.new(|cx| TextFieldView::new_path(schema_dir, cx));
         let data_file = cx.new(|cx| TextFieldView::new_path(data_file, cx));
-        let subscriptions = [&schema_dir, &data_file]
+        let handoff_manifest = cx.new(|cx| TextFieldView::new_path("", cx));
+        let subscriptions = [&schema_dir, &data_file, &handoff_manifest]
             .into_iter()
             .map(|field| cx.subscribe(field, |this, _, _: &TextChanged, cx| this.path_changed(cx)))
             .collect();
@@ -68,6 +74,7 @@ impl WorldSetupModal {
             welcome: None,
             schema_dir,
             data_file,
+            handoff_manifest,
             dialog: FormDialog::default(),
             focused_page: None,
             status: String::new(),
@@ -115,6 +122,7 @@ impl WorldSetupModal {
         let (mode, field) = match self.page {
             WorldSetupPage::Schema => (PickerMode::Directory, &self.schema_dir),
             WorldSetupPage::Data => (PickerMode::File, &self.data_file),
+            WorldSetupPage::Handoff => (PickerMode::File, &self.handoff_manifest),
             _ => return,
         };
         self.browse
@@ -168,7 +176,67 @@ impl WorldSetupModal {
         });
     }
 
+    fn build_handoff(
+        &mut self,
+        dialog: Dialog,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Dialog {
+        if self.focused_page != Some(self.page) {
+            self.focused_page = Some(self.page);
+            self.handoff_manifest.focus_handle(cx).focus(window, cx);
+        }
+        let empty = self.handoff_manifest.read(cx).value(cx).trim().is_empty();
+        let help = if self.status.is_empty() {
+            "Select manifest.json in the exported directory to load its rules and facts."
+        } else {
+            &self.status
+        };
+        dialog
+            .title("Import World Handoff")
+            .w(px(600.))
+            .close_button(!self.busy)
+            .child(path_row(
+                self.handoff_manifest.clone(),
+                cx.listener(|this, _, _, cx| this.browse(cx)),
+            ))
+            .child(div().text_sm().child(help.to_owned()))
+            .footer(
+                DialogFooter::new()
+                    .child(
+                        Button::new("world-handoff-back")
+                            .label("Back")
+                            .disabled(self.busy)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if !this.busy {
+                                    this.browse.invalidate();
+                                    this.page = WorldSetupPage::Schema;
+                                    this.status.clear();
+                                    cx.notify();
+                                }
+                            })),
+                    )
+                    .child(
+                        Button::new("world-handoff-confirm")
+                            .label("Import World")
+                            .primary()
+                            .disabled(self.busy || empty)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let text = this.handoff_manifest.read(cx).value(cx);
+                                if !this.busy && !text.trim().is_empty() {
+                                    this.browse.invalidate();
+                                    this.set_busy(true, "Importing world…", cx);
+                                    cx.emit(WorldHandoffRequested(PathBuf::from(text.trim())));
+                                }
+                            })),
+                    ),
+            )
+    }
+
     fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy && self.page == WorldSetupPage::Handoff {
+            return;
+        }
         if self.dialog.close(window, cx) {
             self.browse.invalidate();
             cx.emit(WorldSetupClosed);
@@ -179,6 +247,7 @@ impl WorldSetupModal {
         match self.page {
             WorldSetupPage::Welcome => return self.build_welcome(dialog, window, cx),
             WorldSetupPage::Ready(start) => return self.build_ready(dialog, start, window, cx),
+            WorldSetupPage::Handoff => return self.build_handoff(dialog, window, cx),
             WorldSetupPage::Schema | WorldSetupPage::Data => {}
         }
         let schema_page = self.page == WorldSetupPage::Schema;
@@ -208,7 +277,7 @@ impl WorldSetupModal {
         } else if empty {
             "Your world will start with rules but no items."
         } else {
-            "Use the Eel Gate manifest or a JSONL file.\nLeave blank to start with rules only."
+            "Use a bundled demo manifest or a JSONL file.\nLeave blank to start with rules only."
         };
         let mut hint = div()
             .flex()
@@ -216,7 +285,18 @@ impl WorldSetupModal {
             .gap_3()
             .child(div().flex_1().min_w_0().text_sm().child(help.to_owned()));
         let mut footer = DialogFooter::new();
-        if !schema_page {
+        if schema_page {
+            hint = hint.child(
+                Button::new("world-import-handoff")
+                    .label("Import World Handoff…")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.browse.invalidate();
+                        this.page = WorldSetupPage::Handoff;
+                        this.status.clear();
+                        cx.notify();
+                    })),
+            );
+        } else {
             hint = hint.child(
                 Button::new("world-setup-skip-data")
                     .label("Clear file path")

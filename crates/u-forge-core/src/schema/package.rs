@@ -3,6 +3,7 @@
 mod icons;
 mod store;
 pub use icons::ResolvedIcon;
+pub(crate) use store::decode_release;
 pub use store::load_chain;
 
 use super::{

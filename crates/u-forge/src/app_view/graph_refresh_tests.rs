@@ -255,7 +255,8 @@ fn onboarding_demo_explores_a_hub_without_creating_an_item(cx: &mut TestAppConte
     cx.run_until_parked();
     crate::ui::click_control(cx, "Demo World");
     let nodes = fixture.graph.get_all_objects().unwrap();
-    assert!(nodes.len() > 1);
+    assert_eq!(nodes.len(), 15);
+    assert!(nodes.iter().any(|node| node.name == "Rhea Olos"));
     // Activate immediately, even before the debounced canvas refresh.
     crate::ui::click_control(cx, "Start exploring");
     flush_debounce(cx);
@@ -270,6 +271,57 @@ fn onboarding_demo_explores_a_hub_without_creating_an_item(cx: &mut TestAppConte
         nodes.iter().map(|node| degree(node.id)).max().unwrap()
     );
     assert_eq!(fixture.graph.get_all_objects().unwrap().len(), nodes.len());
+}
+
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn file_export_world_writes_an_asterion_handoff_not_jsonl(cx: &mut TestAppContext) {
+    use crate::ui::click_control;
+
+    let fixture = Fixture::new();
+    let view = fixture.start(build_snapshot(&fixture.graph).unwrap(), cx);
+    let (_, cx) = cx.add_window_view(|window, cx| gpui::base::Root::new(view.clone(), window, cx));
+    cx.run_until_parked();
+    click_control(cx, "Demo World");
+    click_control(cx, "Start exploring");
+    click_control(cx, "File");
+    click_control(cx, "Export World…");
+    let out = TempDir::new().unwrap();
+    click_control(cx, "Browse for a path");
+    cx.simulate_path_prompt_response(|opts| {
+        assert!(opts.directories && !opts.files && !opts.multiple);
+        Some(vec![out.path().to_path_buf()])
+    });
+    cx.run_until_parked();
+    let confirm = cx.update(|window, _| {
+        gpui::base::test_support::snapshots(window)
+            .into_iter()
+            .find(|el| el.role() == Some(gpui::Role::Button) && el.label() == Some("Export World"))
+            .expect("the handoff action should open the Export World picker")
+            .bounds()
+            .center()
+    });
+    cx.simulate_click(confirm, gpui::Modifiers::none());
+    cx.run_until_parked();
+    let status = view
+        .read_with(cx, |app, _| app.state.data_status.clone())
+        .unwrap();
+    assert!(
+        status.starts_with("Exported 15 world items, 36 relationships"),
+        "{status}"
+    );
+    let exports: Vec<_> = std::fs::read_dir(out.path())
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    assert_eq!(exports.len(), 1);
+    let shipped = crate::startup::packaged_defaults_dir()
+        .unwrap()
+        .join("example_data/asterion");
+    assert_eq!(
+        std::fs::read(exports[0].join("manifest.json")).unwrap(),
+        std::fs::read(shipped.join("manifest.json")).unwrap()
+    );
 }
 
 #[gpui::test]

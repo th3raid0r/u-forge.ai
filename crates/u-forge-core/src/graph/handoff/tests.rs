@@ -176,6 +176,212 @@ async fn desktop_starter_commits_only_the_exact_example_with_its_rules() -> Resu
     Ok(())
 }
 
+#[tokio::test]
+#[cfg(target_os = "linux")]
+async fn desktop_handoff_round_trips_disclosure_and_custody() -> Result<()> {
+    use crate::{
+        GraphMutation, SchemaIngestion,
+        ingest::{export_json_data, pipeline},
+    };
+
+    let temp = tempfile::tempdir()?;
+    let source = temp.path().join("source");
+    let graph = KnowledgeGraph::new(&source)?;
+    let rules = SchemaIngestion::load_import_directory(package())?;
+    let cancel = CancellationToken::new();
+    let preview = graph.preview_imported_schemas(rules.clone())?;
+    pipeline::create_world(&graph, &preview, None, &cancel)
+        .await?
+        .1?;
+    let mut witness = ObjectMetadata::new("actor".into(), "Witness".into());
+    witness.properties = json!({"secrets":[
+        {"id":"false-alarm", "title":"False alarm", "fact":"The loud box is broken."},
+        {"id":"listening-device", "title":"Listening device", "fact":"The device is hidden inside the clock."}
+    ]});
+    let witness = graph.add_object(witness)?;
+    let listener = graph.add_object(ObjectMetadata::new("actor".into(), "Witness".into()))?;
+    let owner = graph.add_object(ObjectMetadata::new("faction".into(), "Union".into()))?;
+    let carrier = graph.add_object(ObjectMetadata::new("actor".into(), "Courier".into()))?;
+    let device = graph.add_object(ObjectMetadata::new(
+        "asset".into(),
+        "Listening device".into(),
+    ))?;
+    for edge in [
+        Edge::new(witness, listener, EdgeType::new("shared_with"))
+            .with_from_anchor(EdgeAnchor::new("secrets", "listening-device"))
+            .with_metadata("message".into(), "Someone is listening.".into())
+            .with_metadata("when".into(), "After the meeting".into()),
+        Edge::new(device, owner, EdgeType::new("owned_by")),
+        Edge::new(device, carrier, EdgeType::new("carried_by")),
+    ] {
+        graph.apply_mutation(GraphMutation::UpsertEdge(edge))?;
+    }
+    let jsonl = temp.path().join("incomplete.jsonl");
+    assert!(
+        export_json_data(&graph, &jsonl)
+            .unwrap_err()
+            .to_string()
+            .contains("anchors")
+    );
+    assert!(!jsonl.exists());
+
+    let release = release()?;
+    let capture = |graph| {
+        Snapshot::capture_matching(graph, &cancel, |schema| {
+            check_desktop_rules(schema, release.canvas_definition()?)
+        })
+    };
+    let original = capture(&graph)?;
+    let bundle = temp.path().join("export");
+    let exported = graph.export_desktop_world(&release, &bundle, &cancel)?;
+    assert_eq!((exported.node_count, exported.edge_count), (5, 3));
+    // Adding entries inside an existing bundle (including its ontology dir)
+    // would make the closed-format reader reject the original handoff.
+    for parent in [&bundle, &bundle.join("ontology")] {
+        let nested = parent.join("nested-export");
+        let error = graph
+            .export_desktop_world(&release, &nested, &cancel)
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("outside the existing world handoff")
+        );
+        assert!(!nested.exists());
+    }
+    let manifest = bundle.join("manifest.json");
+    assert!(pipeline::import_world_handoff(&graph, &manifest, &cancel).is_err());
+
+    let copy = temp.path().join("fresh");
+    let fresh = KnowledgeGraph::new(&copy)?;
+    let preview = fresh.preview_imported_schemas(rules)?;
+    // The user's explicit import is not allowed through the pinned Demo path.
+    assert!(
+        pipeline::create_world(&fresh, &preview, Some(&manifest), &cancel)
+            .await
+            .is_err()
+    );
+    let (_, indexed) = pipeline::import_world_handoff(&fresh, &manifest, &cancel)?;
+    assert!(indexed?.chunks_indexed > 0);
+    assert_ne!(fresh.world_id()?, graph.world_id()?);
+    drop(fresh);
+    let reopened = KnowledgeGraph::new(&copy)?;
+    let reexport =
+        reopened.export_desktop_world(&release, &temp.path().join("reexport"), &cancel)?;
+    assert_eq!(exported.sha256, reexport.sha256);
+    assert!(capture(&reopened)? == original);
+    assert!(capture(&graph)? == original);
+    Ok(())
+}
+
+#[test]
+fn desktop_handoff_does_not_reuse_a_cleared_worlds_retry_ledger() -> Result<()> {
+    use crate::{SchemaIngestion, ingest::pipeline};
+    let temp = tempfile::tempdir()?;
+    let graph = KnowledgeGraph::new(temp.path())?;
+    let cancel = CancellationToken::new();
+    let rules =
+        graph.preview_imported_schemas(SchemaIngestion::load_import_directory(package())?)?;
+    graph.activate_schemas(&rules, &cancel)?;
+    let original = graph.world_id()?;
+    let run = graph.begin_mutation_run(None, true)?;
+    let request = run.request(0, "create", "Original campaign")?;
+    let edit = graph.begin_create(ObjectMetadata::new(
+        "actor".into(),
+        "Original campaign".into(),
+    ));
+    let receipt = graph.commit_mutation(&request, &edit, &cancel)?;
+
+    graph.storage.clear_data_only()?;
+    graph.activate_schemas(&graph.preview_clear_schemas()?, &cancel)?;
+    drop(graph);
+    let graph = KnowledgeGraph::new(temp.path())?;
+    assert!(
+        graph
+            .preview_imported_schemas(SchemaIngestion::load_import_directory(package())?)?
+            .is_bootstrap()
+    );
+    let manifest = package().join("../manifest.json");
+    let result = pipeline::import_world_handoff(&graph, &manifest, &cancel);
+    let error = result
+        .err()
+        .context("Import reused a cleared world's retry ledger")?;
+    assert!(error.to_string().contains("fresh desktop profile"));
+    assert_eq!(graph.world_id()?, original);
+    assert_eq!(graph.lookup_mutation(&request)?.unwrap().node, receipt.node);
+    assert_eq!(graph.get_stats()?.node_count, 0);
+    assert!(graph.ontology().schema("imported_schemas").is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn asterion_demo_reopens_with_the_original_disclosure_and_custody() -> Result<()> {
+    use crate::{SchemaIngestion, ingest::pipeline};
+    let bundle = package().join("../../asterion");
+    let rules = SchemaIngestion::load_import_directory(&bundle.join("ontology"))?;
+    let temp = tempfile::tempdir()?;
+    let cancel = CancellationToken::new();
+    let graph = KnowledgeGraph::new(temp.path())?;
+    let preview = graph.preview_imported_schemas(rules)?;
+    let (_, stats) = pipeline::create_world(
+        &graph,
+        &preview,
+        Some(&bundle.join("manifest.json")),
+        &cancel,
+    )
+    .await?;
+    let stats = stats?.context("Expected the Asterion demo")?;
+    assert_eq!(
+        (stats.objects_created, stats.relationships_created),
+        (15, 36)
+    );
+    drop(graph);
+
+    let graph = KnowledgeGraph::new(temp.path())?;
+    let release = release()?;
+    let saved = Snapshot::capture_matching(&graph, &cancel, |schema| {
+        check_desktop_rules(schema, release.canvas_definition()?)
+    })?;
+    let (_, expected, _) = wire::read(&bundle, ASTERION_SHA256, &cancel)?;
+    assert!(saved == expected);
+    let id = |name| {
+        saved
+            .nodes
+            .iter()
+            .find(|node| node.name == name)
+            .unwrap()
+            .id
+    };
+    let rhea = id("Rhea Olos");
+    let disclosure = saved
+        .edges
+        .iter()
+        .find(|edge| edge.edge_type.as_str() == "shared_with")
+        .context("Missing disclosure")?;
+    assert_eq!(disclosure.from, rhea);
+    assert_eq!(disclosure.to, id("Bren Kada"));
+    assert_eq!(
+        disclosure.from_anchor.as_deref(),
+        Some(&EdgeAnchor::new("secrets", "pocketed-bug"))
+    );
+    assert_eq!(disclosure.metadata["message"], "Someone is listening.");
+    for (label, name, metadata) in [
+        ("owned_by", "Meridian Extraction Holdings", "terms"),
+        ("carried_by", "Nix Copperwake", "detail"),
+    ] {
+        assert!(
+            saved
+                .edges
+                .iter()
+                .any(|edge| edge.edge_type.as_str() == label
+                    && edge.from == id("Union Office Listening Device")
+                    && edge.to == id(name)
+                    && edge.metadata.contains_key(metadata))
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn handoff_one_revision_even_when_an_edit_commits_between_table_reads() -> Result<()> {
     use rusqlite::hooks::{AuthAction, AuthContext, Authorization};

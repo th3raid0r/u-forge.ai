@@ -60,10 +60,13 @@ The app prepares local AI in the background. You can queue more chat models
 or turn on **HQ embedding** for a second indexing pass. You can also start
 editing and searching by keyword without waiting for downloads.
 
-To try the example instead:
+Choose **Demo World → Start exploring** to open [Asterion Station](defaults/example_data/asterion/).
+The miners are on strike, the station is running out of air, and someone is listening.
 
-1. Choose **Demo World**, then **Start exploring**. [Eel Gate](defaults/example_data/eel-gate/)
-   opens at one of the most connected items in the graph.
+For the Eel Gate walkthrough below:
+
+1. In a fresh world, use [Import World Handoff](docs/world-handoff.md#export-and-import-in-the-desktop)
+   and select `manifest.json` from the complete [Eel Gate directory](docs/world-handoff.md#try-asterion-station-or-eel-gate).
 2. Open **Search**, choose **Words** and search for *bread*. Open **Old pledge**:
    “Bread boats shall pass free.” Select the other hit, **Siv**. Open **Relationships** in
    Details and choose **Viewpoint → Use selected actor** on the canvas.

@@ -26,30 +26,36 @@ pub fn load_chain(directory: &Path, ontology: &str, version: u32) -> Result<Vec<
     let mut chain = Vec::new();
     for number in 1..=version {
         let file = path(directory, ontology, number);
-        let read = || -> Result<Release> {
-            let bytes = read_regular(&file)?;
-            let artifact: Artifact = serde_json::from_slice(&bytes)?;
-            ensure!(
-                artifact.release.ontology == ontology && artifact.release.version == number,
-                "Expected {ontology} v{number}"
-            );
-            let release = artifact.release.validate(chain.last())?;
-            ensure!(
-                artifact.sha256 == release.identity.sha256,
-                "Release content SHA-256 mismatch"
-            );
-            // Reject duplicate keys and positional struct encodings, not just
-            // differences visible after a last-key-wins JSON parse.
-            ensure!(
-                release.render()? == bytes,
-                "Non-canonical release; edit a candidate and export it again"
-            );
-            Ok(release)
-        };
+        let read = || decode_release(&read_regular(&file)?, ontology, number, chain.last());
         let release = read().with_context(|| format!("Cannot load {}", file.display()))?;
         chain.push(release);
     }
     Ok(chain)
+}
+
+pub(crate) fn decode_release(
+    bytes: &[u8],
+    ontology: &str,
+    version: u32,
+    previous: Option<&Release>,
+) -> Result<Release> {
+    let artifact: Artifact = serde_json::from_slice(bytes)?;
+    ensure!(
+        artifact.release.ontology == ontology && artifact.release.version == version,
+        "Expected {ontology} v{version}"
+    );
+    let release = artifact.release.validate(previous)?;
+    ensure!(
+        artifact.sha256 == release.identity.sha256,
+        "Release content SHA-256 mismatch"
+    );
+    // Reject duplicate keys and positional struct encodings, not just
+    // differences visible after a last-key-wins JSON parse.
+    ensure!(
+        release.render()? == bytes,
+        "Non-canonical release; edit a candidate and export it again"
+    );
+    Ok(release)
 }
 
 fn read_regular(file: &Path) -> Result<Vec<u8>> {

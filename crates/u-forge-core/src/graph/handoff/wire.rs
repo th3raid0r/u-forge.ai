@@ -149,6 +149,14 @@ pub(super) fn write(
     Ok(summary)
 }
 
+/// Identify a bundle whose closed directory layout an export must not change.
+pub(super) fn is_handoff_directory(dir: &Path) -> bool {
+    [MANIFEST, NODES, EDGES]
+        .iter()
+        .all(|name| dir.join(name).is_file())
+        && dir.join(ONTOLOGY).join(PACKAGE_FILE).is_file()
+}
+
 fn directory(dir: &Path, names: &[&str]) -> Result<()> {
     ensure!(
         dir.symlink_metadata()?.is_dir(),
@@ -187,10 +195,23 @@ pub(super) fn read(
     expected: &str,
     cancel: &CancellationToken,
 ) -> Result<(Summary, Snapshot, Vec<u8>)> {
+    read_selected(dir, Some(&[expected]), cancel)
+}
+
+pub(super) fn read_selected(
+    dir: &Path,
+    expected: Option<&[&str]>,
+    cancel: &CancellationToken,
+) -> Result<(Summary, Snapshot, Vec<u8>)> {
     cancel.check_cancelled()?;
     directory(dir, &[MANIFEST, ONTOLOGY, NODES, EDGES])?;
     let manifest = read_file(dir, MANIFEST, 4096)?;
-    ensure!(sha(&manifest) == expected, "Manifest digest mismatch");
+    if let Some(expected) = expected {
+        ensure!(
+            expected.contains(&sha(&manifest).as_str()),
+            "Manifest digest mismatch"
+        );
+    }
     let ontology = dir.join(ONTOLOGY);
     directory(&ontology, &[PACKAGE_FILE])?;
     let package = read_file(&ontology, PACKAGE_FILE, MAX_RECORD)?;

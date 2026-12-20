@@ -52,7 +52,9 @@ impl WorldSetupModal {
         let Some(welcome) = &self.welcome else {
             return false;
         };
-        let start = if self.using_bundled_paths() && welcome.demo {
+        let start = if self.page == WorldSetupPage::Handoff {
+            StartWorld::Open
+        } else if self.using_bundled_paths() && welcome.demo {
             StartWorld::Explore
         } else {
             let ontology = graph.ontology();
@@ -78,7 +80,11 @@ impl WorldSetupModal {
         }
         let demo = choice == Choice::Demo;
         let starter = match packaged_defaults_dir() {
-            Ok(root) => root.join("example_data/eel-gate"),
+            Ok(root) => root.join(if demo {
+                "example_data/asterion"
+            } else {
+                "example_data/eel-gate"
+            }),
             Err(error) => return self.set_busy(false, error.to_string(), cx),
         };
         self.welcome.as_mut().unwrap().demo = demo;
@@ -121,13 +127,13 @@ impl WorldSetupModal {
             (
                 "world-import",
                 "Import Schema/World",
-                "Use your own schema and optional world data.",
+                "Use your own schema and data or import an exported world.",
                 Choice::Import,
             ),
             (
                 "world-demo",
                 "Demo World",
-                "Explore a world of people, places and events.",
+                "Explore Asterion Station as its air supply fails.",
                 Choice::Demo,
             ),
         ] {

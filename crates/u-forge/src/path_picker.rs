@@ -84,6 +84,7 @@ pub(crate) enum PathPickerKind {
     DataFile,
     SchemaDir,
     ExportDir,
+    WorldExportDir,
 }
 
 // ── Events ────────────────────────────────────────────────────────────────────
@@ -99,6 +100,7 @@ pub(crate) struct PreviousRequested;
 pub(crate) struct PathPickerModal {
     mode: PickerMode,
     pub(crate) offer_previous: bool,
+    pub(crate) description: Option<&'static str>,
     title: String,
     confirm_label: String,
     pub(crate) path_field: Entity<TextFieldView>,
@@ -124,6 +126,7 @@ impl PathPickerModal {
         Self {
             mode,
             offer_previous: false,
+            description: None,
             title: title.to_string(),
             confirm_label: confirm_label.to_string(),
             path_field,
@@ -169,6 +172,9 @@ impl PathPickerModal {
             .title(self.title.clone())
             .w(px(520.))
             .close_button(false)
+            .when_some(self.description, |d, help| {
+                d.child(div().text_sm().child(help))
+            })
             .child(path_row(
                 self.path_field.clone(),
                 cx.listener(|this, _, _, cx| this.browse(cx)),

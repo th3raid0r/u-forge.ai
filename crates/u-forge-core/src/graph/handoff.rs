@@ -8,7 +8,7 @@ use super::{KnowledgeGraphStorage as Storage, edit::check_ontology, migration};
 use crate::{
     Edge, KnowledgeGraph, ObjectMetadata, StorageConfig,
     queue::CancellationToken,
-    schema::package::{Identity, Release, load_chain},
+    schema::package::{Identity, Release, decode_release, load_chain},
 };
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
@@ -57,10 +57,18 @@ impl Snapshot {
         release: &Release,
         cancel: &CancellationToken,
     ) -> Result<Self> {
+        Self::capture_matching(graph, cancel, |schema| migration::verify(schema, release))
+    }
+
+    fn capture_matching(
+        graph: &KnowledgeGraph,
+        cancel: &CancellationToken,
+        verify: impl FnOnce(&crate::SchemaDefinition) -> Result<()>,
+    ) -> Result<Self> {
         cancel.check_cancelled()?;
         let ontology = graph.ontology();
         let mut schemas = ontology.definitions();
-        migration::verify(schemas.next().context("Missing package")?, release)?;
+        verify(schemas.next().context("Missing Sine Nomine rules")?)?;
         ensure!(
             schemas.next().is_none(),
             "Additional namespaces are not portable"
@@ -181,10 +189,11 @@ impl Snapshot {
     }
 }
 
-/// The bundled example is independently pinned, not a general file picker
-/// for importing untrusted handoffs into an existing desktop database.
+/// The bundled examples remain independently pinned, including when selected
+/// through the schema and initial-data workflow.
 pub const EEL_GATE_SHA256: &str =
     "a1e6c81f5c83bdad421e9d6d325ffdf6a99127cc7631e2750d26e2d7405518ad";
+const ASTERION_SHA256: &str = "2dc05cdc577b65f2f340822282b1e523a9f2029b531dca0b3e97b8fd40ebab0d";
 
 pub fn is_world_manifest(path: &Path) -> bool {
     path.file_name().is_some_and(|name| name == "manifest.json")
@@ -195,27 +204,76 @@ pub(super) fn starter(
     selected: &crate::SchemaDefinition,
     cancel: &CancellationToken,
 ) -> Result<(Summary, Snapshot)> {
-    ensure!(
-        is_world_manifest(manifest),
-        "Expected the Eel Gate manifest"
-    );
-    let root = std::path::absolute(manifest)?;
-    let dir = root.parent().context("Expected a handoff directory")?;
-    let (summary, snapshot, _) = wire::read(dir, EEL_GATE_SHA256, cancel)?;
-    let release = load_chain(&dir.join("ontology"), "sine-nomine", 1)?.remove(0);
-    wire::check_package(release.identity())?;
-    let mut expected = release.canvas_definition()?;
-    expected.id = selected.id;
-    expected.created_at = selected.created_at;
-    expected.updated_at = selected.updated_at;
-    ensure!(
-        &expected == selected,
-        "Eel Gate requires its Sine Nomine schema. Choose the bundled ontology or start without initial data."
-    );
+    let (summary, snapshot, expected) =
+        read_manifest(manifest, Some(&[ASTERION_SHA256, EEL_GATE_SHA256]), cancel)?;
+    check_desktop_rules(selected, expected)?;
     Ok((summary, snapshot))
 }
 
+fn check_desktop_rules(
+    installed: &crate::SchemaDefinition,
+    mut expected: crate::SchemaDefinition,
+) -> Result<()> {
+    expected.id = installed.id;
+    expected.created_at = installed.created_at;
+    expected.updated_at = installed.updated_at;
+    ensure!(
+        &expected == installed,
+        "World handoff requires the bundled Sine Nomine v1 rules and icons"
+    );
+    Ok(())
+}
+
+/// Read an explicitly chosen local handoff, or independently pin one for Demo World.
+/// The codec checks the bundled ontology bytes and all manifest entries in either case.
+pub(super) fn read_manifest(
+    manifest: &Path,
+    expected: Option<&[&str]>,
+    cancel: &CancellationToken,
+) -> Result<(Summary, Snapshot, crate::SchemaDefinition)> {
+    ensure!(
+        is_world_manifest(manifest),
+        "Select the world's manifest.json"
+    );
+    let root = std::path::absolute(manifest)?;
+    let dir = root.parent().context("Expected a handoff directory")?;
+    let (summary, snapshot, package) = wire::read_selected(dir, expected, cancel)?;
+    let release = decode_release(
+        &package,
+        &summary.package.ontology,
+        summary.package.version,
+        None,
+    )?;
+    wire::check_package(release.identity())?;
+    Ok((summary, snapshot, release.canvas_definition()?))
+}
+
 impl KnowledgeGraph {
+    /// Desktop imports install an icon-bearing definition snapshot, not a
+    /// migration package marker. Match that exact definition before exporting.
+    pub fn export_desktop_world(
+        &self,
+        release: &Release,
+        destination: &Path,
+        cancel: &CancellationToken,
+    ) -> Result<Summary> {
+        let parent = destination.parent().context("Choose an export folder")?;
+        let parent = parent
+            .canonicalize()
+            .context("Open the selected export folder")?;
+        ensure!(
+            !parent.ancestors().any(wire::is_handoff_directory),
+            "Choose a folder outside the existing world handoff"
+        );
+        wire::check_package(release.identity())?;
+        let snapshot = Snapshot::capture_matching(self, cancel, |schema| {
+            check_desktop_rules(schema, release.canvas_definition()?)
+        })?;
+        publish(destination, cancel, |dir| {
+            wire::write(dir, release, &snapshot, cancel)
+        })
+    }
+
     /// Export a single committed revision to a new host-selected directory.
     pub fn export_world(
         &self,
