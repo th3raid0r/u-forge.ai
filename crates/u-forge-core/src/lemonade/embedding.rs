@@ -162,12 +162,7 @@ impl LemonadeProvider {
         lane: Option<ModelLoadOptions>,
     ) -> InferenceResult<Self> {
         let registered = profile.as_ref().and_then(|p| p.space_for(&model)).cloned();
-        let client = if registered.is_some() {
-            LemonadeHttpClient::local_embedding(connection.clone())
-                .map_err(InferenceError::provider)?
-        } else {
-            LemonadeHttpClient::from_connection(connection.clone())
-        };
+        let client = LemonadeHttpClient::from_connection(connection.clone());
         let expected = if let Some(profile) = &mut profile {
             Some(
                 profile

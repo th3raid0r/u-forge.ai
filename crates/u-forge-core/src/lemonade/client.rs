@@ -81,18 +81,17 @@ impl fmt::Debug for LemonadeClients {
 }
 
 impl LemonadeClients {
-    fn build(timeouts: LemonadeTimeouts, fresh: bool) -> Result<Self> {
+    fn build(
+        timeouts: LemonadeTimeouts,
+        configure: impl Fn(reqwest::ClientBuilder) -> reqwest::ClientBuilder,
+    ) -> Result<Self> {
         let client = |timeout: Option<Duration>| -> Result<reqwest::Client> {
-            let mut builder = reqwest::Client::builder().connect_timeout(timeouts.connect);
-            if fresh {
-                builder = fresh_direct_http(timeouts.connect);
-            } else {
-                // Model evidence and content must stay on the selected server,
-                // including when the operator supplies the endpoint.
-                builder = builder
-                    .no_proxy()
-                    .redirect(reqwest::redirect::Policy::none());
-            }
+            // Model evidence and content must stay on the selected server,
+            // including when the operator supplies the endpoint.
+            let mut builder = configure(reqwest::Client::builder())
+                .connect_timeout(timeouts.connect)
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none());
             if let Some(timeout) = timeout {
                 builder = builder.timeout(timeout);
             }
@@ -199,25 +198,21 @@ impl LemonadeConnection {
             api_key: nonempty_secret(api_key),
             admin_api_key: nonempty_secret(admin_api_key),
             timeouts,
-            clients: LemonadeClients::build(timeouts, false)?,
+            clients: LemonadeClients::build(timeouts, std::convert::identity)?,
             llm_runtime_gate: Arc::new(tokio::sync::Mutex::new(())),
             placement: None,
             discovery: Default::default(),
         })
     }
 
-    /// Enforce local-only inference before discovery or sending credentials.
-    pub fn require_loopback(&self) -> Result<()> {
-        let url = reqwest::Url::parse(self.origin())?;
-        anyhow::ensure!(
-            url.host_str().is_some_and(|host| host == "localhost"
-                || host
-                    .trim_matches(['[', ']'])
-                    .parse::<std::net::IpAddr>()
-                    .is_ok_and(|ip| ip.is_loopback())),
-            "local Lemonade required"
-        );
-        Ok(())
+    #[cfg(test)]
+    pub(crate) fn resolve_fixture(mut self, address: std::net::SocketAddr) -> Self {
+        let url = reqwest::Url::parse(self.origin()).unwrap();
+        self.clients = LemonadeClients::build(self.timeouts, |builder| {
+            builder.resolve(url.host_str().unwrap(), address)
+        })
+        .unwrap();
+        self
     }
 
     pub fn origin(&self) -> &str {
@@ -358,7 +353,7 @@ fn join_url(base: &str, path: &str) -> String {
     )
 }
 
-// Use a separate pool for startup probes and ordinary loopback-only retrieval.
+// Keep embedded startup probes separate from the API pools.
 fn fresh_direct_http(connect: Duration) -> reqwest::ClientBuilder {
     reqwest::Client::builder()
         .connect_timeout(connect)
@@ -408,18 +403,6 @@ impl LemonadeHttpClient {
     /// Construct from a URL and optional environment credentials.
     pub fn new(base_url: &str) -> Self {
         Self::from_connection(Arc::new(LemonadeConnection::compatibility(base_url)))
-    }
-
-    /// Keep ordinary local embedding traffic on the explicitly selected
-    /// service, including metadata and load requests.
-    pub(super) fn local_embedding(connection: Arc<LemonadeConnection>) -> Result<Self> {
-        connection.require_loopback()?;
-        let clients = LemonadeClients::build(connection.timeouts(), true)?;
-        Ok(Self {
-            base_url: connection.api_base().into(),
-            connection,
-            clients,
-        })
     }
 
     pub fn from_connection(connection: Arc<LemonadeConnection>) -> Self {
@@ -755,23 +738,6 @@ pub fn make_lemonade_openai_client(base_url: &str) -> Client<OpenAIConfig> {
 mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-    #[test]
-    fn standard_gemma_transport_accepts_only_loopback() {
-        for (base, allowed) in [
-            ("http://localhost:8000", true),
-            ("http://[::1]:8000", true),
-            ("http://127.0.0.1:8000", true),
-            ("https://localhost.example.org", false),
-            ("http://192.0.2.1", false),
-        ] {
-            let connection = Arc::new(LemonadeConnection::external(base).unwrap());
-            assert_eq!(
-                LemonadeHttpClient::local_embedding(connection).is_ok(),
-                allowed
-            );
-        }
-    }
 
     #[test]
     fn normalizes_origin_to_current_api() {

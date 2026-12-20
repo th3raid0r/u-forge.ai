@@ -30,7 +30,6 @@ impl Providers {
             .then(|| std::env::var("LEMONADE_URL").ok())
             .flatten()
             .and_then(|url| LemonadeConnection::external(&url).ok())
-            .filter(|c| c.require_loopback().is_ok())
             .map(Arc::new);
         Self {
             config,
@@ -120,7 +119,7 @@ fn skipped(reason: Skip) -> Issue {
 fn unavailable() -> Issue {
     Issue::new(
         "model_unavailable",
-        "Requires --inference, loopback LEMONADE_URL and an eligible downloaded model",
+        "Requires --inference, explicit LEMONADE_URL and an eligible downloaded model",
     )
 }
 

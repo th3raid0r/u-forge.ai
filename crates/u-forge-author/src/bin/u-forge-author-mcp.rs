@@ -508,7 +508,7 @@ async fn main() -> anyhow::Result<()> {
         .arg(Arg::new("config").long("config").value_parser(value_parser!(PathBuf))
             .help("Read retrieval and storage dimensions from this u-forge.toml; ignore its db_path"))
         .arg(Arg::new("inference").long("inference").action(ArgAction::SetTrue)
-            .help("Allow local inference via an explicit loopback LEMONADE_URL"))
+            .help("Allow local models on the server selected by LEMONADE_URL"))
         .get_matches();
     let mut config = match args.remove_one::<PathBuf>("config") {
         Some(path) => AppConfig::load(&path.canonicalize()?)?,
