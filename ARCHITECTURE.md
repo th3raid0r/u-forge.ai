@@ -373,6 +373,12 @@ a changed fact invalidates that version. It does not grant permission.
   to properties. Check the item at that index before patching. Use
   `{op:"replace", id, version, properties}` only for a complete replacement:
   omitted properties are removed. Neither changes name or type.
+- `{op:"visibility", id, version, property:"objectives", value:"private"}`
+  sets one declared top-level property on this node to `"public"` or
+  `"private"`, even if its value is absent or the choice matches the schema.
+  Use `"default"` to remove just that override. Read `visibility_overrides`
+  on a fresh `graph.node` result (omitted when empty). Property values and
+  schema defaults don't change.
 - `{op:"link", edge}` requires an absent directed key. Each endpoint is
   `{id, anchor}`: UUID only, explicit `null` for the owner or
   `{collection, key}` for an item. Never substitute a label or array index.
