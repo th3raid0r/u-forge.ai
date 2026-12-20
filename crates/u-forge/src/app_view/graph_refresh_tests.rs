@@ -705,6 +705,8 @@ fn clear_data_requires_explicit_activation_and_contains_focus(cx: &mut TestAppCo
 
 #[gpui::test]
 fn root_traversal_skips_clipped_docks_and_contains_dialogs(cx: &mut TestAppContext) {
+    use gpui::base::test_support::snapshots;
+
     let fixture = Fixture::new();
     let snapshot = build_snapshot(&fixture.graph).unwrap();
     cx.update(|cx| {
@@ -844,13 +846,40 @@ fn root_traversal_skips_clipped_docks_and_contains_dialogs(cx: &mut TestAppConte
             .unwrap()
     });
     let field = focused(cx);
+    cx.update(|window, cx| {
+        assert!(scope.contains_focused(window, cx));
+        assert!(
+            snapshots(window).iter().any(|el| {
+                el.role() == Some(gpui::Role::TextInput) && el.focused() == Some(true)
+            }),
+            "expected initial focus on the schema field"
+        );
+    });
+    let mut buttons = [
+        "Browse for a path",
+        "Import World Handoff…",
+        "Back",
+        "Next",
+        "Close",
+    ];
     for key in ["tab", "shift-tab"] {
-        // Close, schema field, Browse, Back and Next.
-        for _ in 0..5 {
+        for label in buttons {
             cx.simulate_keystrokes(key);
-            assert!(cx.update(|window, cx| scope.contains_focused(window, cx)));
+            cx.update(|window, cx| {
+                assert!(scope.contains_focused(window, cx));
+                assert!(
+                    snapshots(window).iter().any(|el| {
+                        el.role() == Some(gpui::Role::Button)
+                            && el.label() == Some(label)
+                            && el.focused() == Some(true)
+                    }),
+                    "{key}: expected focus on {label}"
+                );
+            });
         }
-        assert_eq!(focused(cx), field);
+        cx.simulate_keystrokes(key);
+        assert_eq!(focused(cx), field, "{key}: expected wrap to schema field");
+        buttons.reverse();
     }
     cx.simulate_keystrokes("f6 shift-f6 enter");
     assert_eq!(focused(cx), field);
@@ -873,7 +902,7 @@ fn root_traversal_skips_clipped_docks_and_contains_dialogs(cx: &mut TestAppConte
     assert_eq!(focused(cx), caller);
     cx.update(|window, _| {
         assert!(
-            !gpui::base::test_support::snapshots(window)
+            !snapshots(window)
                 .iter()
                 .any(|el| el.role() == Some(gpui::Role::Dialog))
         );
