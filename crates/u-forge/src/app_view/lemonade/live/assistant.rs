@@ -8,6 +8,12 @@ use u_forge_core::config::BackendProfiles;
 use u_forge_core::lemonade::{Capability, catalog::LogicalModelId};
 use u_forge_core::routing_policy::ManualRoutingPreference as PowerMode;
 
+struct ModelCandidate {
+    profiles: BackendProfiles,
+    route: ChatProfile,
+    changes_session: bool,
+}
+
 impl AppView {
     fn model_label(&self, id: Option<&LogicalModelId>) -> String {
         let Some(id) = id else { return "Auto".into() };
@@ -23,17 +29,17 @@ impl AppView {
         &self,
         id: Option<&LogicalModelId>,
         cx: &App,
-    ) -> Result<AppConfig, &'static str> {
+    ) -> Result<ModelCandidate, String> {
         let saved = self.saved_settings();
         let picker = saved.chat_picker();
         if self.uses_cpu_routing()
             || picker.lineup.is_empty()
             || id.is_some_and(|id| !picker.lineup.contains(id))
         {
-            return Err("Review lineup in Settings");
+            return Err("Review lineup in Settings".into());
         }
         if self.chat_panel.read(cx).model_switch_busy() {
-            return Err("Wait for Assistant to finish");
+            return Err("Wait for Assistant to finish".into());
         }
         if self.setup_installing
             || self
@@ -41,17 +47,20 @@ impl AppView {
                 .as_ref()
                 .is_some_and(|s| s.read(cx).dirty_for(true))
         {
-            return Err("Resolve pending Backend Settings first");
+            return Err("Resolve pending Backend Settings first".into());
         }
         if saved.chat.remote_chat.is_some() {
-            return Err("Change remote selection in Settings");
+            return Err("Change remote selection in Settings".into());
         }
         let catalog = self
             .chat_catalog()
             .filter(|c| !c.topology_observation.is_stale())
             .ok_or("Refresh inventory in Settings")?;
         let mut pair = saved.backend_profiles();
-        pair.picker_mut(pair.active).chat = id.cloned();
+        // Reapplying Auto after a refresh must not split an inherited picker.
+        if picker.chat.as_ref() != id {
+            pair.picker_mut(pair.active).chat = id.cloned();
+        }
         let candidate = pair.project(saved);
         let profiles = ChatProfiles::from_catalog(catalog, &candidate);
         let selection = profiles.resolve(candidate.chat.mode(), &candidate.chat);
@@ -59,25 +68,27 @@ impl AppView {
             .profile
             .filter(|p| id.is_none_or(|id| p.matches_choice(id)))
             .ok_or("Check device, pins and Downloads in Settings")?;
-        if self
-            .state
-            .lemonade_connection
-            .as_ref()
-            .is_some_and(|c| c.ownership() == LemonadeOwnership::Embedded)
-            && profiles.configured_target().is_some_and(|target| {
-                catalog
-                    .models
-                    .iter()
-                    .any(|m| m.id == target.model && !m.downloaded)
-            })
-        {
-            return Err("Download in Settings first");
-        }
         let selector = ModelSelector::new(catalog, &candidate.models, &candidate.embedding);
         profile
             .selected_model(&selector)
             .ok_or("Refresh inventory in Settings")?;
-        Ok(candidate)
+        if let Some(connection) = &self.state.lemonade_connection
+            && let Some(target) = pending_chat_download(connection, catalog, &profiles)
+        {
+            let ready = SettingsView::profile_backend_label(profile);
+            let requested = SettingsView::profile_backend_label(target);
+            return Err(if id.is_some() && ready != requested {
+                format!("{ready} ready · choose {ready} in Settings")
+            } else {
+                format!("Review {} in Settings", target.model)
+            });
+        }
+        Ok(ModelCandidate {
+            profiles: pair,
+            route: profile.clone(),
+            changes_session: self.active_routes.as_ref().and_then(|r| r.chat.as_ref())
+                != Some(profile),
+        })
     }
 
     fn switch_model(
@@ -86,10 +97,10 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         let candidate = self.model_candidate(id, cx)?;
-        if self.saved_settings().chat.logical_model.as_ref() == id {
+        if self.saved_settings().chat.logical_model.as_ref() == id && !candidate.changes_session {
             return Ok(());
         }
-        self.save_quick_choice(&candidate.backend_profiles(), cx)
+        self.save_quick_choice(&candidate.profiles, cx)
             .map_err(|error| format!("Could not switch model: {error}"))
     }
 
@@ -228,17 +239,28 @@ impl AppView {
             .chain(picker.lineup.iter().map(Some))
             .map(|id| {
                 let mut label = self.model_label(id);
-                let error = self.model_candidate(id, cx).err();
-                if let Some(reason) = error {
-                    label.push_str(" — ");
-                    label.push_str(reason);
+                let checked = id == current;
+                let candidate = self.model_candidate(id, cx);
+                match &candidate {
+                    Err(reason) => label.push_str(&format!(" — {reason}")),
+                    Ok(choice) => {
+                        let apply = checked && choice.changes_session;
+                        if id.is_none() || apply {
+                            let profile = &choice.route;
+                            let action = if apply { "Apply " } else { "" };
+                            label.push_str(&format!(
+                                " — {action}{} · {}",
+                                profile.model,
+                                SettingsView::profile_backend_label(profile)
+                            ));
+                        }
+                    }
                 }
                 let owner = cx.weak_entity();
-                let checked = id == current;
                 let id = id.cloned();
                 PopupMenuItem::new(label)
                     .checked(checked)
-                    .disabled(error.is_some())
+                    .disabled(candidate.is_err())
                     .on_click(move |_, _, cx| {
                         owner
                             .update(cx, |view, cx| {

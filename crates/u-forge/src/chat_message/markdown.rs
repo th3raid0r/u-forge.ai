@@ -115,6 +115,7 @@ impl Answer {
 pub(super) fn restored_answer_end(text: &str) -> usize {
     let mut end = text.len();
     for marker in [
+        "\n[Assistant reached the model call limit (",
         "\n[Agent budget stop:",
         "\n[Agent repeat stop:",
         "\n[Agent error:",

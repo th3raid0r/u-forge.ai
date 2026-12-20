@@ -397,6 +397,13 @@ impl SettingsView {
         .then_some(&self.chooser.profiles)
     }
 
+    pub(crate) fn profile_backend_label(profile: &ChatProfile) -> &str {
+        u_forge_core::config::ChatBackend::from_route(profile.recipe(), profile.backend())
+            .map_or(profile.backend(), |backend| {
+                Self::chat_backend_label(Some(backend))
+            })
+    }
+
     fn preview_name<'a>(&'a self, profile: &'a ChatProfile) -> &'a str {
         self.chooser
             .catalog
@@ -424,6 +431,7 @@ impl SettingsView {
                 "Refresh"
             })
             .disabled(self.chooser.refreshing)
+            .tooltip("Update inventory and Preview without switching the current Session")
             .on_click(cx.listener(|view, _, _, cx| view.request_catalog_refresh(cx)));
         let policy_buttons = [
             ("policy-performance", Performance),
@@ -588,9 +596,16 @@ impl SettingsView {
                     .child(self.inventory(SetupRole::Chat, theme, cx));
             };
             let selection = profiles.preview(chat);
-            let model = selection
-                .profile
-                .map_or("Unavailable", |p| self.preview_name(p));
+            let model = selection.profile.map_or_else(
+                || "Unavailable".to_owned(),
+                |p| {
+                    format!(
+                        "{} · {}",
+                        self.preview_name(p),
+                        Self::profile_backend_label(p)
+                    )
+                },
+            );
             // Keep the preview on one row when space permits. Losing a row
             // on catalog expiry can move a model out from under a pending click.
             let mut preview = div()

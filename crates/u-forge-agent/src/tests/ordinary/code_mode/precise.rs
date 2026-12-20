@@ -54,6 +54,7 @@ async fn visibility_edits_guard_and_replay_one_property_without_changing_values(
 
     let (graph, _dir, id, _) = world();
     let original = graph.get_object(id).unwrap().unwrap();
+    let selected = graph.begin_mutation_run(Some(id), true).unwrap();
     let binding = graph.begin_mutation_run(None, true).unwrap();
     let private = format!(
         "return await graph.edit({{op:'visibility',id:'{id}',version:{:?},property:'objectives',value:'private'}});",
@@ -64,10 +65,22 @@ async fn visibility_edits_guard_and_replay_one_property_without_changing_values(
         turn(&graph, &denied, &private).await["committed"],
         json!([])
     );
-    let result = turn(&graph, &binding, &private).await;
+    let (result, report) = reported_turn(&graph, &binding, &private).await;
+    assert!(matches!(report.as_slice(), [
+        WriteAttempt {operation: WriteOperation::Visibility, status: WriteStatus::Saved { node, edges, .. }, .. }
+    ] if *node == id && edges.is_empty()));
     assert_eq!(result["committed"][0]["replayed"], false, "{result}");
     let stored = || graph.get_object(id).unwrap().unwrap();
     assert_eq!(stored().visibility_overrides["objectives"], Private);
+
+    // This other turn still holds both the old version and the old selection.
+    let (stale, report) = reported_turn(&graph, &selected, &private).await;
+    assert_eq!(stale["committed"], json!([]));
+    let WriteStatus::Refused(reason) = report[0].status else {
+        panic!("expected a stale version");
+    };
+    assert!(reason.contains("new turn"), "{reason}");
+    assert_eq!(stale["write_refusals"]["1"]["reason"], reason);
 
     let run = graph.begin_mutation_run(None, true).unwrap();
     let program = format!(
@@ -160,6 +173,93 @@ async fn inactive_visibility_can_only_be_reset_without_a_schema() {
     assert_eq!(actor.properties, json!({}));
 }
 
+#[tokio::test]
+#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+async fn script_write_feedback_is_local_to_each_execution() {
+    let (graph, _dir, ..) = world();
+    let tools = crate::stream::AgentTools::new(
+        graph.begin_mutation_run(None, true).unwrap(),
+        graph.ontology(),
+        CancellationToken::new(),
+    );
+    let agent = script_agent("http://127.0.0.1:1/v1", graph.clone());
+    let host = agent.code_host(agent.worker.as_ref().unwrap(), &tools);
+    let first = host.run(r#"
+        const put = objectives => tools.upsert_node({name:'Port',object_type:'actor',properties:{objectives}});
+        try { await put([{aim:'RAW_SENTINEL'}]); } catch {}
+        await put([{id:'saved'}]);
+        try { await put(['RAW_SENTINEL']); } catch {}
+        return 'done';
+    "#.into(), None).await.unwrap();
+    assert_eq!(first["value"], "done");
+    assert_eq!(first["committed"].as_array().unwrap().len(), 1);
+    assert_eq!(first["refused"], json!([1, 3]));
+    assert_eq!(first["write_refusals"]["1"]["operation"], "upsert_node");
+    assert!(
+        first["write_refusals"]["1"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("required")
+    );
+    assert!(
+        first["write_refusals"]["3"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("shape")
+    );
+    assert!(!first.to_string().contains("RAW_SENTINEL"));
+
+    let second = host
+        .run(
+            r#"
+        try { await tools.RAW_SENTINEL({}); } catch {}
+        await tools.upsert_node({name:'Port',object_type:'RAW_SENTINEL'});
+    "#
+            .into(),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(second["refused"], json!([1, 2]));
+    assert_eq!(second["retry"], false);
+    assert_eq!(second["write_refusals"].as_object().unwrap().len(), 1);
+    let report = tools.writes.handle(graph).resolve();
+    let WriteStatus::Refused(reason) = report.last().unwrap().status else {
+        panic!("expected refusal")
+    };
+    assert!(reason.contains("Unknown item type"));
+    assert_eq!(
+        second["write_refusals"]["2"],
+        json!({"operation":"upsert_node","reason":reason})
+    );
+    assert!(!second.to_string().contains("RAW_SENTINEL"));
+}
+
+#[tokio::test]
+#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+async fn deleted_link_target_has_the_same_specific_guidance_in_both_reports() {
+    let (graph, _dir, source, target, _) = graph_with_edge_contract();
+    graph.delete_object(target).unwrap();
+    let binding = graph.begin_mutation_run(None, true).unwrap();
+    let code = format!(
+        "await graph.upsert_edge({{source:'{source}',target:'{target}',edge_type:'protects'}});"
+    );
+    let (result, report) = reported_turn(&graph, &binding, &code).await;
+    assert_eq!(result["committed"], json!([]));
+    assert_eq!(result["refused"], json!([1]));
+    let WriteStatus::Refused(reason) = report[0].status else {
+        panic!("expected a refusal");
+    };
+    assert!(
+        reason.contains("target") && reason.contains("no longer exists"),
+        "{reason}"
+    );
+    assert_eq!(
+        result["write_refusals"]["1"],
+        json!({"operation":"upsert_edge","reason":reason})
+    );
+}
+
 fn setup(from: ObjectId, to: ObjectId) -> String {
     format!(
         r#"
@@ -202,7 +302,13 @@ async fn exact_edits_preserve_siblings_and_replay_even_after_a_later_failure() {
     let mut previous = None;
     for replay in [false, true] {
         let mut events = graph.subscribe_changes();
-        let result = turn(&graph, &binding, &program).await;
+        let (result, report) = reported_turn(&graph, &binding, &program).await;
+        assert!(matches!(report.as_slice(), [
+            WriteAttempt { operation: WriteOperation::Patch, status: WriteStatus::Saved { node, edges, .. }, .. },
+            WriteAttempt { operation: WriteOperation::Move, status: WriteStatus::Saved { edges: keys, replayed: Some(previous), .. }, .. },
+            WriteAttempt { operation: WriteOperation::Link, script_call: Some(3), status: WriteStatus::Refused(_) },
+        ] if *node == from && edges.is_empty() && keys.len() == 2 && *previous == replay
+            && keys[0].to_anchor.as_ref().unwrap().key == "a" && keys[1].to_anchor.as_ref().unwrap().key == "b"));
         assert!(result["error"].is_string(), "{result}");
         let commits = result["committed"].as_array().unwrap();
         assert_eq!(commits.len(), 2, "{result}");
@@ -307,6 +413,7 @@ async fn guarded_edits_require_an_exact_key_and_current_read() {
         await refuse({...link,metadata:{invented:'x'}});
         await refuse({...link,edge:key('a','x'.repeat(600))});
         await refuse({...patch,permission:true});
+        await refuse({...link,weight:2});
         await edit(patch);
         await refuse({...patch,value:'stale'});
         await edit(link);
@@ -317,9 +424,15 @@ async fn guarded_edits_require_an_exact_key_and_current_read() {
         await edit({op:'unlink',edge:link.edge,version:changed.version});
         return [edge.weight,changed.weight,changed.metadata.reason];
     "#;
-    let result = turn(&graph, &binding, &program).await;
+    let (result, report) = reported_turn(&graph, &binding, &program).await;
+    assert_eq!(report.len(), 17);
+    assert!(matches!(report[1].status, WriteStatus::Refused(reason) if reason.contains("missing")));
+    assert!(matches!(report[10].status, WriteStatus::Refused(reason) if reason.contains("weight")));
+    assert!(matches!(report.last(), Some(WriteAttempt {
+        operation: WriteOperation::Unlink, status: WriteStatus::Saved { edges, .. }, ..
+    }) if edges.len() == 1 && edges[0].from == from && edges[0].to == to));
     assert_eq!(result["value"], r#"[0.25,0.75,"urgent"]"#, "{result}");
-    assert_eq!(result["refused"].as_array().unwrap().len(), 12);
+    assert_eq!(result["refused"].as_array().unwrap().len(), 13);
     assert_eq!(result["committed"].as_array().unwrap().len(), 4);
     assert_eq!(
         graph.get_object(from).unwrap().unwrap().properties["objectives"][1]["aim"],

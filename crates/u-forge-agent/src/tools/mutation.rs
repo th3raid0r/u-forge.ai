@@ -4,6 +4,7 @@ pub(super) mod precise;
 use std::sync::Arc;
 
 use crate::stream::{AgentTools, MutationDelivery};
+use crate::{WriteOperation, report::Attempt};
 use rig::tool::{Tool, ToolContext};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -17,6 +18,13 @@ use u_forge_core::{
 use u_forge_core::{MutationReceipt, MutationRequest};
 
 use super::{ToolError, validation};
+
+fn attempt(tools: Option<&AgentTools>, op: WriteOperation, call: Option<u64>) -> Attempt {
+    tools
+        .map(|t| t.writes.clone())
+        .unwrap_or_default()
+        .begin(op, call)
+}
 
 fn no_write(error: impl std::fmt::Display) -> ToolError {
     ToolError::Diagnostic(format!("No write: {error:#}"))
@@ -171,40 +179,82 @@ impl UpsertNodeTool {
     }
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("{details}")]
+pub(crate) struct PreflightRefusal {
+    guidance: &'static str,
+    details: ToolError,
+}
+
+impl PreflightRefusal {
+    fn input(guidance: &'static str, details: String) -> Self {
+        Self {
+            guidance,
+            details: ToolError::Input(details),
+        }
+    }
+
+    fn report(self, attempt: &Attempt) -> ToolError {
+        attempt.refuse(self.guidance);
+        rejected(self.details)
+    }
+}
+
 pub(crate) fn preflight_node_properties(
     graph: &KnowledgeGraph,
     metadata: &mut ObjectMetadata,
-) -> Result<(), ToolError> {
+) -> Result<(), PreflightRefusal> {
+    use u_forge_core::PropertyIssue;
+    const UNKNOWN: &str = "Unknown item type. Check the available world types.";
+    const SHAPE: &str =
+        "Wrong property shape. Check the expected types of fields and list entries.";
     let ontology = graph.ontology();
     if ontology.object(&metadata.object_type, None).is_none() {
         let valid = ontology.object_names().collect::<Vec<_>>().join(", ");
-        return Err(ToolError::Input(format!(
-            "Unknown object_type \"{}\". Valid types: {valid}",
-            metadata.object_type
-        )));
+        return Err(PreflightRefusal::input(
+            UNKNOWN,
+            format!(
+                "Unknown object_type \"{}\". Valid types: {valid}",
+                metadata.object_type
+            ),
+        ));
     }
 
-    let properties = metadata
-        .properties
-        .as_object_mut()
-        .ok_or_else(|| ToolError::Input("Object properties must be a JSON object".into()))?;
+    let properties = metadata.properties.as_object_mut().ok_or_else(|| {
+        PreflightRefusal::input(SHAPE, "Object properties must be a JSON object".into())
+    })?;
     let property_issues = ontology.preflight_properties(
         &metadata.object_type,
         metadata.schema_name.as_deref(),
         properties,
     );
-    if property_issues.is_empty() {
+    let Some(issue) = property_issues.first() else {
         return Ok(());
-    }
+    };
+    let guidance = match issue {
+        PropertyIssue::UnknownObjectType { .. } => UNKNOWN,
+        PropertyIssue::MissingRequired { .. } => {
+            "Missing required property. Check required fields on the item and each list entry."
+        }
+        PropertyIssue::TypeMismatch { .. } => SHAPE,
+        PropertyIssue::UnknownProperty { .. } => {
+            "Unknown property. Check the fields declared for this item type."
+        }
+        PropertyIssue::InvalidEnum { .. } => "Check the allowed choices for this property.",
+        PropertyIssue::ValidationFailed { .. } => {
+            "Check property values against the item type's rules."
+        }
+    };
 
     let details = property_issues
         .iter()
         .map(ToString::to_string)
         .collect::<Vec<_>>()
         .join("; ");
-    Err(ToolError::Input(format!(
-        "Node properties do not satisfy the loaded schema: {details}"
-    )))
+    Err(PreflightRefusal::input(
+        guidance,
+        format!("Node properties do not satisfy the loaded schema: {details}"),
+    ))
 }
 
 impl Tool for UpsertNodeTool {
@@ -236,8 +286,11 @@ impl Tool for UpsertNodeTool {
         _: &mut ToolContext,
         raw: Self::Args,
     ) -> Result<Self::Output, Self::Error> {
-        let write = NodeWrite::try_from(raw)?;
-        let outcome = self.upsert(write).await?;
+        let write = NodeWrite::try_from(raw).inspect_err(|_| {
+            attempt(self.deferred.as_ref(), WriteOperation::UpsertNode, None)
+                .refuse("Check the required item name, type and properties.");
+        })?;
+        let outcome = self.upsert(write, None).await?;
         Ok(outcome.message)
     }
 }
@@ -260,7 +313,9 @@ impl UpsertNodeTool {
     pub(crate) async fn upsert(
         &self,
         NodeWrite(args): NodeWrite,
+        call: Option<u64>,
     ) -> Result<MutationOutcome, ToolError> {
+        let attempt = attempt(self.deferred.as_ref(), WriteOperation::UpsertNode, call);
         let request = issue(
             self.deferred.as_ref(),
             self.standalone.as_ref(),
@@ -274,14 +329,18 @@ impl UpsertNodeTool {
                 fields.push_str(&key.replace('~', "~0").replace('/', "~1"));
             }
         }
-        if let Some(saved) = self.graph.lookup_mutation(&request).map_err(no_write)? {
+        if let Some(saved) = attempt.lookup(&self.graph, &request).map_err(no_write)? {
             self.advance_selection(&request, &saved);
             return Ok(replay(&self.graph, &self.queue, saved, &fields));
         }
         let mut edit = if let Some(id) = &args.node_id {
             let id = ObjectId::parse_str(id)
+                .inspect_err(|_| attempt.refuse("Use a complete item UUID."))
                 .map_err(|e| ToolError::Input(format!("No write: Invalid node_id UUID: {e}")))?;
-            self.graph.begin_patch(id).map_err(no_write)?
+            self.graph
+                .begin_patch(id)
+                .inspect_err(|_| attempt.refuse("Check that the item still exists."))
+                .map_err(no_write)?
         } else {
             self.graph.begin_create(ObjectMetadata::new(
                 args.object_type.clone(),
@@ -289,7 +348,9 @@ impl UpsertNodeTool {
             ))
         };
         if let Some(run) = &self.deferred {
-            run.check_revision(&edit).map_err(no_write)?;
+            run.check_revision(&edit)
+                .inspect_err(|_| attempt.refuse(crate::report::RULES_CHANGED))
+                .map_err(no_write)?;
         }
         let meta = &mut edit.node;
 
@@ -315,8 +376,8 @@ impl UpsertNodeTool {
 
         // Validate and normalize before persistence so the tool can return
         // actionable nested/rule diagnostics without relying on the final guard.
-        preflight_node_properties(&self.graph, meta).map_err(rejected)?;
-        self.commit(&request, &edit, &fields).await
+        preflight_node_properties(&self.graph, meta).map_err(|refusal| refusal.report(&attempt))?;
+        self.commit(&request, &edit, &fields, &attempt).await
     }
 
     async fn commit(
@@ -324,10 +385,10 @@ impl UpsertNodeTool {
         request: &MutationRequest,
         edit: &u_forge_core::GraphEdit,
         fields: &str,
+        attempt: &Attempt,
     ) -> Result<MutationOutcome, ToolError> {
-        let mut receipt = self
-            .graph
-            .commit_mutation(request, edit, &self.cancellation)
+        let mut receipt = attempt
+            .commit(&self.graph, request, edit, &self.cancellation)
             .map_err(no_write)?;
         self.advance_selection(request, &receipt);
         let Some(publication) = receipt.publication.take() else {
@@ -469,7 +530,7 @@ pub(crate) fn preflight_edge_contract(
     source_id: ObjectId,
     target_id: ObjectId,
     edge_type: &str,
-) -> Result<(ObjectMetadata, ObjectMetadata), ToolError> {
+) -> Result<(ObjectMetadata, ObjectMetadata), PreflightRefusal> {
     let schema_manager = graph.get_schema_manager();
     if !schema_manager.is_valid_edge_type(edge_type) {
         let valid = schema_manager.all_edge_type_names();
@@ -478,28 +539,45 @@ pub(crate) fn preflight_edge_contract(
         } else {
             valid.join(", ")
         };
-        return Err(ToolError::Input(format!(
-            "Unknown edge_type \"{edge_type}\". Valid edge types: {choices}"
-        )));
+        return Err(PreflightRefusal::input(
+            "Unknown link type. Check the available world links.",
+            format!("Unknown edge_type \"{edge_type}\". Valid edge types: {choices}"),
+        ));
     }
 
-    let source = graph
-        .get_object(source_id)
-        .map_err(|error| ToolError::Diagnostic(format!("Failed to load source node: {error:#}")))?
-        .ok_or_else(|| ToolError::Input(format!("Source node {source_id} no longer exists")))?;
-    let target = graph
-        .get_object(target_id)
-        .map_err(|error| ToolError::Diagnostic(format!("Failed to load target node: {error:#}")))?
-        .ok_or_else(|| ToolError::Input(format!("Target node {target_id} no longer exists")))?;
+    let endpoint = |id, role, missing| {
+        graph
+            .get_object(id)
+            .map_err(|error| PreflightRefusal {
+                guidance: "Could not load a link endpoint. Check the world before retrying.",
+                details: ToolError::Diagnostic(format!("Failed to load {role} node: {error:#}")),
+            })?
+            .ok_or_else(|| {
+                PreflightRefusal::input(missing, format!("{role} node {id} no longer exists"))
+            })
+    };
+    let source = endpoint(
+        source_id,
+        "Source",
+        "The source item no longer exists. Choose an existing source.",
+    )?;
+    let target = endpoint(
+        target_id,
+        "Target",
+        "The target item no longer exists. Choose an existing target.",
+    )?;
     let candidate =
         u_forge_core::Edge::new(source_id, target_id, u_forge_core::EdgeType::new(edge_type));
     schema_manager
         .validate_edge_cached_strict(&candidate, &source, &target)
         .map_err(|error| {
-            ToolError::Input(format!(
-                "Edge type \"{edge_type}\" does not permit endpoint pair {} -> {}: {error:#}",
-                source.object_type, target.object_type
-            ))
+            PreflightRefusal::input(
+                "Check the link direction and allowed endpoint types.",
+                format!(
+                    "Edge type \"{edge_type}\" does not permit endpoint pair {} -> {}: {error:#}",
+                    source.object_type, target.object_type
+                ),
+            )
         })?;
 
     Ok((source, target))
@@ -534,8 +612,11 @@ impl Tool for UpsertEdgeTool {
         _: &mut ToolContext,
         raw: Self::Args,
     ) -> Result<Self::Output, Self::Error> {
-        let write = EdgeWrite::try_from(raw)?;
-        let outcome = self.upsert(write).await?;
+        let write = EdgeWrite::try_from(raw).inspect_err(|_| {
+            attempt(self.deferred.as_ref(), WriteOperation::UpsertEdge, None)
+                .refuse("Check the required source, target and link type.");
+        })?;
+        let outcome = self.upsert(write, None).await?;
         Ok(outcome.message)
     }
 }
@@ -558,30 +639,42 @@ impl UpsertEdgeTool {
     pub(crate) async fn upsert(
         &self,
         EdgeWrite(args): EdgeWrite,
+        call: Option<u64>,
     ) -> Result<MutationOutcome, ToolError> {
+        let attempt = attempt(self.deferred.as_ref(), WriteOperation::UpsertEdge, call);
         let mut request = issue(
             self.deferred.as_ref(),
             self.standalone.as_ref(),
             Self::NAME,
             &args,
         )?;
-        if let Some(saved) = self.graph.lookup_mutation(&request).map_err(no_write)? {
+        if let Some(saved) = attempt.lookup(&self.graph, &request).map_err(no_write)? {
             return Ok(replay(&self.graph, &self.queue, saved, ""));
         }
-        let source_id = resolve_node(&self.graph, &args.source).map_err(rejected)?;
-        let target_id = resolve_node(&self.graph, &args.target).map_err(rejected)?;
+        let source_id = resolve_node(&self.graph, &args.source)
+            .inspect_err(|_| attempt.refuse("Use a unique source name or its full UUID."))
+            .map_err(rejected)?;
+        let target_id = resolve_node(&self.graph, &args.target)
+            .inspect_err(|_| attempt.refuse("Use a unique target name or its full UUID."))
+            .map_err(rejected)?;
         for (input, id) in [(&args.source, source_id), (&args.target, target_id)] {
             if ObjectId::parse_str(input).is_err() {
                 request.expect_name(input, id);
             }
         }
-        let mut edit = self.graph.begin_patch(source_id).map_err(no_write)?;
+        let mut edit = self
+            .graph
+            .begin_patch(source_id)
+            .inspect_err(|_| attempt.refuse("Check that the source item still exists."))
+            .map_err(no_write)?;
         if let Some(run) = &self.deferred {
-            run.check_revision(&edit).map_err(no_write)?;
+            run.check_revision(&edit)
+                .inspect_err(|_| attempt.refuse(crate::report::RULES_CHANGED))
+                .map_err(no_write)?;
         }
         let (source, target) =
             preflight_edge_contract(&self.graph, source_id, target_id, &args.edge_type)
-                .map_err(rejected)?;
+                .map_err(|refusal| refusal.report(&attempt))?;
 
         let weight = args.weight.unwrap_or(1.0);
         let mut edge =
@@ -593,9 +686,8 @@ impl UpsertEdgeTool {
             edge.metadata.clone_from(&old.metadata);
         }
         edit.edges.push(EdgeEdit::Put(edge));
-        let mut receipt = self
-            .graph
-            .commit_mutation(&request, &edit, &self.cancellation)
+        let mut receipt = attempt
+            .commit(&self.graph, &request, &edit, &self.cancellation)
             .map_err(no_write)?;
         let Some(publication) = receipt.publication.take() else {
             return Ok(replay(&self.graph, &self.queue, receipt, ""));

@@ -2,6 +2,7 @@
 mod driver;
 mod history;
 mod macros;
+mod recovery;
 mod render;
 mod run;
 
@@ -89,6 +90,7 @@ struct ProfileReload {
 }
 
 struct QueuedSend {
+    force_code_mode: bool,
     script: Option<ScriptMacro>,
     binding: Option<MutationRun>,
     expected: Option<ChatProfile>,
@@ -121,6 +123,7 @@ pub(crate) struct ChatPanel {
     streaming: bool,
     /// UI observer. Retired observers drain to completion without presenting.
     stream_completion: Option<ChatRunCompletion>,
+    stream_report: Option<recovery::ReportFuture>,
     // Superseded observers normally join themselves. Keep their completion
     // available if shutdown races their last poll.
     retired_runs: Vec<ChatRunCompletion>,
@@ -410,6 +413,7 @@ impl ChatPanel {
             streaming: false,
             stream_task: None,
             stream_completion: None,
+            stream_report: None,
             retired_runs: Vec::new(),
             stream_cancellation: None,
             stream_is_remote: false,
@@ -531,9 +535,7 @@ impl ChatPanel {
         }];
         self.selected_model_idx = 0;
         self.connecting = false;
-        self.composer_notice = Some(ComposerNotice::Profile(
-            "Verified CPU profile · direct chat only (no tools or thinking).".into(),
-        ));
+        self.apply_selected_chat_profile();
     }
 
     fn has_provider(&self) -> bool {
@@ -567,6 +569,17 @@ impl ChatPanel {
         self.supersede_profile_reload();
     }
 
+    pub(crate) fn set_force_code_mode(&mut self, required: bool) {
+        if self.force_code_mode == required {
+            return;
+        }
+        self.force_code_mode = required;
+        // Recompute a direct-chat notice without hiding connection or retry errors.
+        if matches!(self.composer_notice, Some(ComposerNotice::Profile(_))) {
+            self.apply_selected_chat_profile();
+        }
+    }
+
     fn apply_selected_chat_profile(&mut self) {
         let Some(model) = self.available_models.get(self.selected_model_idx) else {
             return;
@@ -575,6 +588,8 @@ impl ChatPanel {
         if !model.tool_capable {
             notes.push(if self.force_code_mode {
                 "Force Code Mode requires a model with tool calling.".into()
+            } else if self.cpu_only {
+                "Verified CPU profile · direct chat only (no tools or thinking).".into()
             } else {
                 "Selected model does not advertise tool calling; using direct chat.".into()
             });
@@ -772,14 +787,7 @@ impl ChatPanel {
             );
             return;
         }
-        self.start_send_with_text(
-            queued.text,
-            queued.history,
-            queued.cancellation,
-            queued.binding,
-            queued.script,
-            cx,
-        );
+        self.start_send_with_text(queued, cx);
     }
 
     /// Retire both send paths before rediscovery. Keep the shared runtime
@@ -899,8 +907,8 @@ impl ChatPanel {
         }));
     }
 
-    fn code_mode_unavailable(&self) -> bool {
-        self.force_code_mode
+    fn code_mode_unavailable(&self, force_code_mode: bool) -> bool {
+        force_code_mode
             && (self.cpu_only
                 || self.agent.is_none()
                 || !self
@@ -915,7 +923,7 @@ impl ChatPanel {
         !self.controls_locked()
             && !self.connecting
             && self.has_provider()
-            && !self.code_mode_unavailable()
+            && !self.code_mode_unavailable(self.force_code_mode)
     }
 
     /// Re-run the user turn at or before `msg_entity_id`.
@@ -963,11 +971,20 @@ impl ChatPanel {
         let user_text = user.text().to_string();
         let binding = user.mutation_run.clone();
 
-        // Truncate from the user message onward (inclusive); send_with_text re-pushes it.
+        // A retry replaces the answer, not writes that already happened. Keep
+        // only this turn's host reports, never a later user's or macro's.
+        let earlier = self.messages[user_idx + 1..]
+            .iter()
+            .map(|message| message.read(cx))
+            .take_while(|message| {
+                !matches!(message.role, ChatMessageRole::User | ChatMessageRole::Macro)
+            })
+            .filter_map(ChatMessageView::earlier_recovery)
+            .collect();
         self.messages.truncate(user_idx);
         self.reset_transcript(cx);
 
-        self.send_turn(user_text, Ok(binding), None, cx);
+        self.send_turn(user_text, Ok(binding), None, earlier, cx);
     }
 
     /// Send the current input. Routes to the agent loop when an agent is
@@ -1018,7 +1035,7 @@ impl ChatPanel {
                 graph.begin_mutation_run(selection.read(cx).selected_node_id, true)
             })
             .transpose();
-        self.send_turn(text, binding, None, cx);
+        self.send_turn(text, binding, None, Vec::new(), cx);
     }
 
     fn turn_history(&self, cx: &App) -> Vec<HistoryMessage> {
@@ -1046,6 +1063,7 @@ impl ChatPanel {
         text: String,
         binding: anyhow::Result<Option<MutationRun>>,
         script: Option<ScriptMacro>,
+        earlier: Vec<crate::chat_message::Recovery>,
         cx: &mut Context<Self>,
     ) {
         self.history_dropdown_open = false;
@@ -1078,6 +1096,10 @@ impl ChatPanel {
             ChatMessageRole::User
         };
         let user = self.push_text_message(role, text.clone(), cx);
+        for report in earlier {
+            let row = cx.new(|cx| ChatMessageView::new_recovery(report, cx));
+            self.append_message(row, cx);
+        }
         let binding = match binding {
             Ok(binding) => binding,
             Err(error) => {
@@ -1108,36 +1130,40 @@ impl ChatPanel {
         self.streaming = true;
         cx.notify();
 
+        // A settings save during discovery applies to the next send or retry.
+        let send = QueuedSend {
+            force_code_mode: self.force_code_mode,
+            script,
+            binding,
+            expected: self.demand_target.clone(),
+            remote,
+            text,
+            history,
+            cancellation,
+        };
         if self.capabilities_loading
-            || (self.managed_demand && (script.is_none() || self.agent.is_none()))
+            || (self.managed_demand && (send.script.is_none() || self.agent.is_none()))
         {
             if self.managed_demand && !self.capabilities_loading {
                 cx.emit(ChatDemand);
             }
-            self.queued_send = Some(QueuedSend {
-                script,
-                binding,
-                expected: self.demand_target.clone(),
-                remote,
-                text,
-                history,
-                cancellation,
-            });
+            self.queued_send = Some(send);
             return;
         }
 
-        self.start_send_with_text(text, history, cancellation, binding, script, cx);
+        self.start_send_with_text(send, cx);
     }
 
-    fn start_send_with_text(
-        &mut self,
-        text: String,
-        history: Vec<HistoryMessage>,
-        cancellation: CancellationToken,
-        binding: Option<MutationRun>,
-        script: Option<ScriptMacro>,
-        cx: &mut Context<Self>,
-    ) {
+    fn start_send_with_text(&mut self, send: QueuedSend, cx: &mut Context<Self>) {
+        let QueuedSend {
+            force_code_mode,
+            text,
+            history,
+            cancellation,
+            binding,
+            script,
+            ..
+        } = send;
         if let Some(script) = script {
             let (Some(agent), Some(run)) = (&self.agent, binding) else {
                 self.apply_run_event(
@@ -1150,7 +1176,7 @@ impl ChatPanel {
             };
             let runtime = self.tokio_rt.clone();
             let _entered = runtime.enter();
-            let handle = agent.clone().start_macro(
+            let (handle, report) = agent.clone().start_macro_reported(
                 ChatRunContext {
                     profile: None,
                     cancellation,
@@ -1158,13 +1184,13 @@ impl ChatPanel {
                 run,
                 script,
             );
-            self.observe_run(handle, cx);
+            self.observe_run(handle, Some(report), cx);
             return;
         }
-        if self.code_mode_unavailable() {
+        if self.code_mode_unavailable(force_code_mode) {
             self.apply_run_event(
                 ChatRunEvent::Terminal(ChatRunTerminal::AgentFailure(
-                    "Force Code Mode requires a tool-capable Assistant. Select a model with tool calling or turn off Force Code Mode and restart.".into(),
+                    "Force Code Mode requires a tool-capable Assistant. Select a model with tool calling or set Force Code Mode to Optional and save.".into(),
                 )),
                 cx,
             );
@@ -1175,7 +1201,7 @@ impl ChatPanel {
                 Some(chat) => {
                     match chat.start_run(self.direct_request(text, history), cancellation) {
                         Ok(handle) => {
-                            self.observe_run(handle, cx);
+                            self.observe_run(handle, None, cx);
                             return;
                         }
                         Err(error) => ChatRunTerminal::from(Err(
@@ -1195,14 +1221,12 @@ impl ChatPanel {
         };
         let runtime = self.tokio_rt.clone();
         let _entered = runtime.enter();
-        let handle = if let (Some(agent), Some(model)) =
-            (&self.agent, selected.filter(|m| m.tool_capable))
-        {
+        if let (Some(agent), Some(model)) = (&self.agent, selected.filter(|m| m.tool_capable)) {
             let Some(binding) = binding else {
                 self.apply_run_event(ChatRunEvent::Terminal(ChatRunTerminal::AgentFailure("No original edit binding. Send a new message instead of retrying this turn.".into())),cx);
                 return;
             };
-            agent.clone().start_bound(
+            let (handle, report) = agent.clone().start_bound_reported(
                 AgentRunRequest {
                     model_id: model.model_id.clone(),
                     prompt: text,
@@ -1212,19 +1236,19 @@ impl ChatPanel {
                     } else {
                         ReasoningPolicy::Disabled
                     },
-                    params: model.agent_params(self.force_code_mode),
+                    params: model.agent_params(force_code_mode),
                     context,
                 },
                 self.chat_provider.clone(),
                 binding,
-            )
+            );
+            self.observe_run(handle, Some(report), cx);
         } else if let Some(provider) = &self.chat_provider {
-            provider.start_run(self.direct_request(text, history), context)
+            let handle = provider.start_run(self.direct_request(text, history), context);
+            self.observe_run(handle, None, cx);
         } else {
             self.apply_run_event(ChatRunEvent::Terminal(ChatRunTerminal::Unavailable), cx);
-            return;
-        };
-        self.observe_run(handle, cx);
+        }
     }
 
     #[cfg(test)]
@@ -1278,13 +1302,26 @@ impl ChatPanel {
         req
     }
 
-    fn observe_run(&mut self, handle: ChatRunHandle, cx: &mut Context<Self>) {
+    fn observe_run(
+        &mut self,
+        handle: ChatRunHandle,
+        report: Option<u_forge_agent::WriteReportHandle>,
+        cx: &mut Context<Self>,
+    ) {
         let ChatRunHandle {
             mut events,
             completion,
             cancellation,
         } = handle;
         self.stream_completion = Some(completion.clone());
+        let report = report.map(|handle| {
+            recovery::resolve(
+                handle,
+                self.tokio_rt.clone(),
+                self.workspace.as_ref().map(|(graph, _)| graph.clone()),
+            )
+        });
+        self.stream_report = report.clone();
         let generation = self.run_reducer.generation;
         #[cfg(test)]
         let gate = self.observer_gate.take();
@@ -1304,6 +1341,10 @@ impl ChatPanel {
                 }
             }
             let result = completion.await;
+            let recovery = match report {
+                Some(report) => Some(report.await),
+                None => None,
+            };
             // Stop can arrive after producer exit but before buffered events
             // are presented. Those events were discarded intentionally.
             let terminal = ChatRunTerminal::from(
@@ -1313,7 +1354,11 @@ impl ChatPanel {
                     .and(result),
             );
             this.update(cx, |view, cx| {
-                view.apply_generation_event(generation, ChatRunEvent::Terminal(terminal), cx);
+                view.apply_generation_event(
+                    generation,
+                    ChatRunEvent::joined(terminal, recovery),
+                    cx,
+                );
                 // A detached, superseded observer can be the last producer to join.
                 if view.profile_pending {
                     cx.notify();
@@ -1822,6 +1867,52 @@ mod tests {
     }
 
     #[gpui::test]
+    fn changing_code_mode_refreshes_the_direct_chat_notice_but_not_errors(cx: &mut TestAppContext) {
+        cx.update(UiTheme::init);
+        let dir = tempfile::tempdir().unwrap();
+        let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
+        let panel = cx.new(|cx| ChatPanel::new("system".into(), dir.path(), rt, false, cx));
+        panel.update(cx, |panel, _| {
+            let mut model = picker_test_model("Direct");
+            model.tool_capable = false;
+            panel.available_models = vec![model];
+            panel.apply_selected_chat_profile();
+            for (required, expected) in [(true, "Force Code Mode"), (false, "using direct chat")] {
+                panel.set_force_code_mode(required);
+                assert!(matches!(&panel.composer_notice, Some(ComposerNotice::Profile(message)) if message.contains(expected)));
+            }
+            panel.cpu_only = true;
+            panel.set_force_code_mode(true);
+            assert!(matches!(&panel.composer_notice, Some(ComposerNotice::Profile(message)) if message.contains("Force Code Mode")));
+            panel.set_force_code_mode(false);
+            assert!(matches!(&panel.composer_notice, Some(ComposerNotice::Profile(message)) if message.contains("Verified CPU")));
+            panel.set_connect_failed("Disconnected");
+            panel.set_force_code_mode(true);
+            assert!(matches!(&panel.composer_notice, Some(ComposerNotice::Error(message)) if message == "Disconnected"));
+        });
+    }
+
+    #[gpui::test]
+    fn queued_send_keeps_force_code_mode_until_dispatch(cx: &mut TestAppContext) {
+        cx.update(UiTheme::init);
+        let dir = tempfile::tempdir().unwrap();
+        let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
+        let panel = cx.new(|cx| ChatPanel::new("system".into(), dir.path(), rt, false, cx));
+        panel.update(cx, |panel, cx| {
+            for required in [true, false] {
+                panel.begin_capability_initialization();
+                panel.force_code_mode = required;
+                panel.send_with_text("Find Siv".into(), cx);
+                assert!(panel.queued_send.is_some());
+                panel.force_code_mode = !required;
+                panel.finish_capability_initialization(cx);
+                let reply = panel.messages.last().unwrap().read(cx);
+                assert_eq!(reply.text().contains("Force Code Mode"), required);
+            }
+        });
+    }
+
+    #[gpui::test]
     fn force_code_mode_never_starts_direct_chat(cx: &mut TestAppContext) {
         cx.update(UiTheme::init);
         let dir = tempfile::tempdir().unwrap();
@@ -2286,7 +2377,7 @@ mod tests {
                 }
                 .start(|_| std::future::pending());
                 let completion = run.completion.clone();
-                panel.observe_run(run, cx);
+                panel.observe_run(run, None, cx);
                 completion
             };
             let old = observe_pending(panel, cx);

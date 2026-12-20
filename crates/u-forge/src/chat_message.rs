@@ -31,10 +31,22 @@ pub(crate) enum ChatMessageRole {
     User,
     Macro,
     Assistant,
+    Recovery,
     /// Model thinking/reasoning — rendered separately from content.
     Thinking,
     /// A tool call made by the agent during the response loop.
     ToolCall,
+}
+
+/// Only the host constructs this row. Store its references alongside its text
+/// so reopening a conversation does not require parsing model or script output.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Recovery {
+    #[serde(default)]
+    pub earlier: bool,
+    pub summary: String,
+    pub details: String,
+    pub ids: Vec<u_forge_core::ObjectId>,
 }
 
 /// A single message in the chat, backed by its own GPUI entity.
@@ -56,6 +68,7 @@ pub(crate) struct ChatMessageView {
     /// Read-only selectable body for User/Assistant/Thinking messages.
     /// ToolCall messages keep plain div rendering and have no body entity.
     body: Option<Entity<MessageBody>>,
+    recovery: Option<Recovery>,
     answer: Option<Answer>,
     live_answer: bool,
     // Parse only visible evidence, once per message (not per frame or token).
@@ -80,6 +93,7 @@ impl ChatMessageView {
             tool_result: None,
             tool_internal_id: None,
             collapsed: is_thinking,
+            recovery: None,
             body,
             references: Default::default(),
             answer: None,
@@ -101,6 +115,7 @@ impl ChatMessageView {
             tool_result: None,
             tool_internal_id: Some(internal_id),
             collapsed: true,
+            recovery: None,
             body: None,
             references: Default::default(),
             answer: None,
@@ -108,11 +123,34 @@ impl ChatMessageView {
         }
     }
 
+    pub(crate) fn new_recovery(report: Recovery, cx: &mut Context<Self>) -> Self {
+        let mut row = Self::new_text(ChatMessageRole::Recovery, report.summary.clone(), cx);
+        row.collapsed = true;
+        row.recovery = Some(report);
+        row
+    }
+
+    pub(crate) fn earlier_recovery(&self) -> Option<Recovery> {
+        let mut report = self.recovery.clone()?;
+        report.earlier = true;
+        Some(report)
+    }
+
     pub(crate) fn from_stored(msg: StoredChatMessage, cx: &mut Context<Self>) -> Self {
         let role = match msg.role {
             StoredRole::User => ChatMessageRole::User,
             StoredRole::Macro => ChatMessageRole::Macro,
             StoredRole::Assistant => ChatMessageRole::Assistant,
+            StoredRole::Recovery => {
+                let report = serde_json::from_str(&msg.text).unwrap_or_else(|_| Recovery {
+                    earlier: false,
+                    summary: "Saved changes could not be read. Check the world before resuming."
+                        .into(),
+                    details: String::new(),
+                    ids: vec![],
+                });
+                return Self::new_recovery(report, cx);
+            }
             StoredRole::Thinking => ChatMessageRole::Thinking,
             StoredRole::ToolCall => ChatMessageRole::ToolCall,
         };
@@ -135,6 +173,7 @@ impl ChatMessageView {
             ChatMessageRole::User => StoredRole::User,
             ChatMessageRole::Macro => StoredRole::Macro,
             ChatMessageRole::Assistant => StoredRole::Assistant,
+            ChatMessageRole::Recovery => StoredRole::Recovery,
             ChatMessageRole::Thinking => StoredRole::Thinking,
             ChatMessageRole::ToolCall => StoredRole::ToolCall,
         };
@@ -151,7 +190,10 @@ impl ChatMessageView {
         StoredChatMessage {
             role: stored_role,
             mutation_run: self.mutation_run.clone(),
-            text: self.text.to_string(),
+            text: self.recovery.as_ref().map_or_else(
+                || self.text.to_string(),
+                |report| serde_json::to_string(report).expect("recovery contains text and IDs"),
+            ),
             tool_call,
         }
     }
@@ -162,6 +204,7 @@ impl ChatMessageView {
 
     pub(crate) fn visible_references(&self) -> &[u_forge_core::ObjectId] {
         match self.role {
+            ChatMessageRole::Recovery => &self.recovery.as_ref().unwrap().ids,
             ChatMessageRole::ToolCall if !self.collapsed => {
                 let Some(result) = &self.tool_result else {
                     return &[];
@@ -207,6 +250,21 @@ impl ChatMessageView {
                     buf.push_str(result);
                 }
                 buf
+            }
+            ChatMessageRole::Recovery => {
+                let report = self.recovery.as_ref().unwrap();
+                let mut text = if report.earlier {
+                    format!("Earlier attempt:\n{}", report.summary)
+                } else {
+                    report.summary.clone()
+                };
+                if !report.details.is_empty() {
+                    text.push_str(&format!("\n{}", report.details));
+                }
+                for (index, id) in report.ids.iter().enumerate() {
+                    text.push_str(&format!("\n#{} [id: {id}]", index + 1));
+                }
+                text
             }
             _ => self.text.to_string(),
         }
@@ -275,6 +333,16 @@ impl ChatMessageView {
         let (bg, label_color, label, text_color) = match self.role {
             ChatMessageRole::Macro => (rgb(0x313244), rgba(0x89b4faff), "Macro", rgba(0xcdd6f4ff)),
             ChatMessageRole::User => (rgb(0x313244), rgba(0x89b4faff), "You", rgba(0xcdd6f4ff)),
+            ChatMessageRole::Recovery => (
+                rgb(0x1e1e2e),
+                rgba(0x89b4faff),
+                if self.recovery.as_ref().is_some_and(|r| r.earlier) {
+                    "Earlier attempt · World changes"
+                } else {
+                    "World changes"
+                },
+                rgba(0xcdd6f4ff),
+            ),
             ChatMessageRole::Assistant => (
                 rgb(0x1e1e2e),
                 rgba(0xa6e3a1ff),
@@ -308,6 +376,26 @@ impl ChatMessageView {
                     .child(label),
             )
             .child(body_el)
+            .when_some(
+                self.recovery.as_ref().filter(|r| !r.details.is_empty()),
+                |el, report| {
+                    el.child(
+                        Button::new("recovery-details")
+                            .ghost()
+                            .small()
+                            .aria_expanded(!self.collapsed)
+                            .label(if self.collapsed {
+                                "Show details"
+                            } else {
+                                "Hide details"
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_collapsed(cx))),
+                    )
+                    .when(!self.collapsed, |el| {
+                        el.child(div().text_sm().child(report.details.clone()))
+                    })
+                },
+            )
     }
 
     /// Collapsible thinking block. Collapsed by default so the virtual list

@@ -24,6 +24,7 @@ pub(super) enum ChatRunEvent {
         content: String,
     },
     Terminal(ChatRunTerminal),
+    ReportedTerminal(ChatRunTerminal, crate::chat_message::Recovery),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,6 +58,26 @@ pub(super) enum ChatRunTerminal {
 }
 
 impl ChatRunEvent {
+    pub(super) fn joined(terminal: ChatRunTerminal, report: Option<recovery::Report>) -> Self {
+        let Some(report) = report else {
+            return Self::Terminal(terminal);
+        };
+        let show = match &terminal {
+            ChatRunTerminal::Superseded => false,
+            // Macros can finish without an Assistant answer even after a
+            // script failure. Keep their committed work visible.
+            ChatRunTerminal::Success { full_text } => {
+                report.attention || (full_text.is_none() && !report.row.ids.is_empty())
+            }
+            _ => true,
+        };
+        if show {
+            Self::ReportedTerminal(terminal, report.row)
+        } else {
+            Self::Terminal(terminal)
+        }
+    }
+
     pub(super) fn from_producer(event: ChatEvent) -> Option<Self> {
         Some(match event {
             ChatEvent::ReasoningDelta(text) => Self::ReasoningDelta(text),
@@ -180,7 +201,10 @@ impl ChatRunReducer {
         if self.terminal {
             return None;
         }
-        if matches!(event, ChatRunEvent::Terminal(_)) {
+        if matches!(
+            event,
+            ChatRunEvent::Terminal(_) | ChatRunEvent::ReportedTerminal(..)
+        ) {
             self.terminal = true;
         }
         Some(event)
@@ -211,7 +235,11 @@ impl ChatPanel {
                 .run_reducer
                 .admit(ChatRunEvent::Terminal(ChatRunTerminal::Cancelled))
         {
-            self.apply_run_terminal(terminal, cx);
+            let report = self
+                .stream_report
+                .take()
+                .map(|report| self.tokio_rt.block_on(report).row);
+            self.apply_run_terminal(terminal, report, cx);
         }
     }
 
@@ -284,8 +312,13 @@ impl ChatPanel {
                 }
                 false
             }
+            ChatRunEvent::ReportedTerminal(terminal, report) => {
+                self.apply_run_terminal(terminal, Some(report), cx);
+                cx.notify();
+                true
+            }
             ChatRunEvent::Terminal(terminal) => {
-                self.apply_run_terminal(terminal, cx);
+                self.apply_run_terminal(terminal, None, cx);
                 cx.notify();
                 true
             }
@@ -316,7 +349,12 @@ impl ChatPanel {
             })
     }
 
-    fn apply_run_terminal(&mut self, terminal: ChatRunTerminal, cx: &mut App) {
+    fn apply_run_terminal(
+        &mut self,
+        terminal: ChatRunTerminal,
+        report: Option<crate::chat_message::Recovery>,
+        cx: &mut App,
+    ) {
         if let ChatRunTerminal::RuntimeFailure(error) = &terminal {
             self.profile_reload_state = ProfileReloadState::Failed(format!(
                 "Could not load the selected Assistant model: {error}"
@@ -368,6 +406,11 @@ impl ChatPanel {
                 message.finish_answer(end, cx);
             });
         }
+        if let Some(report) = report {
+            self.take_pending_assistant(false, cx);
+            let row = cx.new(|cx| ChatMessageView::new_recovery(report, cx));
+            self.append_message(row, cx);
+        }
         self.finalize_run(cx);
     }
 
@@ -381,6 +424,7 @@ impl ChatPanel {
         self.streaming = false;
         self.stream_task = None;
         self.stream_completion = None;
+        self.stream_report = None;
         self.queued_send = None;
         self.stream_cancellation = None;
         self.stream_is_remote = false;

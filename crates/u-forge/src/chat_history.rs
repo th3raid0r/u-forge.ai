@@ -60,6 +60,7 @@ pub(crate) enum StoredRole {
     User,
     Macro,
     Assistant,
+    Recovery,
     Thinking,
     ToolCall,
 }
@@ -70,6 +71,7 @@ impl StoredRole {
             StoredRole::User => "user",
             StoredRole::Macro => "macro",
             StoredRole::Assistant => "assistant",
+            StoredRole::Recovery => "recovery",
             StoredRole::Thinking => "thinking",
             StoredRole::ToolCall => "tool_call",
         }
@@ -79,6 +81,7 @@ impl StoredRole {
         match s {
             "user" => StoredRole::User,
             "macro" => StoredRole::Macro,
+            "recovery" => StoredRole::Recovery,
             "thinking" => StoredRole::Thinking,
             "tool_call" => StoredRole::ToolCall,
             _ => StoredRole::Assistant,

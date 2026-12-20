@@ -202,8 +202,9 @@ not compacted text; changed results and successful writes are progress.
 ## Assistant scripts
 
 On Linux x86-64, pick a model with tool calling. In **Application Settings →
-Assistant**, turn on **Force Code Mode**, save and restart (or set
-`force_code_mode = true` under `[chat]`). Each message, including a retry,
+Assistant**, set **Force Code Mode** to **Required** and save (or set
+`force_code_mode = true` under `[chat]`). Saving either mode affects the
+next turn, not a queued or running turn. In Required mode each message, including a retry,
 must run a script before the Assistant answers. Only `run_js` is offered,
 including on continuations. A missing or busy helper, a direct-chat-only route
 or a model that skips the call gives an error instead of falling back.
@@ -413,8 +414,12 @@ The whole result still has to fit the active model’s context alongside the
 prompt, history and answer reserve. The worker’s pipe and heap are measured
 in bytes, not tokens. Console and intermediate replies stay
 out of history. The host separately reports committed IDs on success or
-failure, plus refused call numbers even when caught. These host fields are
-authoritative; script text is not. Cancellation can
+failure, plus refused call numbers even when caught. For known write
+refusals, `write_refusals` maps this script’s call numbers to operations
+and fixed guidance. These host fields are authoritative; script text is
+not. The desktop joins the run before resolving its [write report](crates/u-forge-agent/src/report.rs)
+against any outstanding receipts. Recovery rows persist with the turn but
+stay out of model history. Cancellation can
 interrupt result delivery, not an existing commit. Redeliver the same
 bound turn with the same mutation slots and arguments (including original
 versions, not refreshed reads) to recover receipts,
