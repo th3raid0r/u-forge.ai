@@ -49,9 +49,9 @@ run it: other scripts can change the world.
   which one targets the gate.
 - Reopen **characterBrief** and try `{"name":"Witness"}`. There are **two**
   matches. Instead of choosing a shell for you, the script returns
-  `ambiguous` and the candidate IDs. Click each **Witness** link. In
-  **Details → Properties**, choose **Next** to compare the `mark` on
-  each shell: **ochre 18** or **cobalt 17**.
+  `ambiguous` and the candidate IDs. Click each **Witness** link and find
+  `mark` under **Details → Properties**, using **Next** if needed. One shell
+  is **ochre 18**, the other **cobalt 17**.
 - Try **worldReport** with `{}`. In a fresh Eel Gate you should see **16
   nodes and 31 relationships**.
 
