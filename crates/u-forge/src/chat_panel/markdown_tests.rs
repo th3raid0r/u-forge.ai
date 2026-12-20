@@ -472,12 +472,30 @@ fn script_links_reopen_eel_gate_and_reuse_the_exact_draft(cx: &mut TestAppContex
             });
             cx.run_until_parked();
         }
+        panel.read_with(cx, |p, cx| {
+            let row = p.messages[2].read(cx);
+            assert_eq!(row.to_stored().text, answer);
+            assert_eq!(
+                row.document().unwrap().read(cx).rendered_text().source(),
+                "Siv (0000…) is collecting tolls."
+            );
+        });
         follow(cx, "Eel Gate", gate, false);
         follow(cx, "Siv", siv, false);
         click_control(cx, "run_js");
         follow(cx, "Eel Gate", gate, true);
         follow(cx, "Siv", siv, true);
-        click_control(cx, "run_js");
+        click_control(cx, "Collapse tool details");
+        panel.read_with(cx, |p, cx| {
+            assert!(
+                p.messages[1]
+                    .read(cx)
+                    .to_stored()
+                    .tool_call
+                    .unwrap()
+                    .collapsed
+            );
+        });
         editor.read_with(cx, |editor, cx| {
             assert_eq!(editor.tabs.len(), 2);
             assert!(editor.tabs[0].dirty);

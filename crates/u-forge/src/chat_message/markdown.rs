@@ -31,8 +31,9 @@ impl MarkdownPlugin for ImagePresence {
 
 #[derive(Default)]
 pub(super) struct Answer {
-    /// App diagnostics share the stored string but must not enter the parser.
-    end: usize,
+    /// Prose before this range goes to Markdown; diagnostics after it stay literal.
+    /// The intervening script citations are presented as links only.
+    sources: Range<usize>,
     document: Option<Entity<TextViewState>>,
     images: ImagePresence,
     observer: Option<Subscription>,
@@ -85,6 +86,15 @@ impl AnchoredSelection {
 }
 
 impl Answer {
+    fn literal_text<'a>(&self, text: &'a str) -> std::borrow::Cow<'a, str> {
+        if self.sources.is_empty() {
+            return text.into();
+        }
+        [&text[..self.sources.start], &text[self.sources.end..]]
+            .concat()
+            .into()
+    }
+
     pub(super) fn selected_text(&self, cx: &App) -> Option<String> {
         if let Some(selection) = &self.selection {
             return Some(selection.rendered.as_str()[selection.range.clone()].to_owned());
@@ -148,7 +158,7 @@ pub(super) fn restored_answer_end(text: &str) -> usize {
 
 impl ChatMessageView {
     pub(crate) fn answer_source(&self) -> Option<&str> {
-        self.answer.as_ref().map(|a| &self.text[..a.end])
+        self.answer.as_ref().map(|a| &self.text[..a.sources.end])
     }
 
     #[cfg(any(test, feature = "ui-driver"))]
@@ -161,10 +171,18 @@ impl ChatMessageView {
         self.live_answer = true;
         self.anchor_selection(cx);
         if let Some(answer) = &mut self.answer {
-            answer.end = self.text.len();
+            let previous = answer.sources.start;
+            let prose = references::prose(&self.text);
+            answer.sources = prose.len()..self.text.len();
             if let Some(doc) = &answer.document {
-                doc.update(cx, |state, cx| state.push_str(delta, cx));
+                if previous < prose.len() {
+                    doc.update(cx, |state, cx| state.push_str(&prose[previous..], cx));
+                } else if previous > prose.len() {
+                    // A streamed block may have arrived across multiple deltas.
+                    doc.update(cx, |state, cx| state.set_text(prose, cx));
+                }
             }
+            self.sync_literal_sources(cx);
         }
     }
 
@@ -205,13 +223,25 @@ impl ChatMessageView {
         if self.answer.is_none() {
             self.prepare_answer(end);
         }
+        self.sync_literal_sources(cx);
         cx.notify();
+    }
+
+    fn sync_literal_sources(&self, cx: &mut App) {
+        if let Some(answer) = &self.answer
+            && !answer.sources.is_empty()
+            && let Some(body) = &self.body
+        {
+            body.update(cx, |field, cx| {
+                field.replace_content_preserving_selection(&answer.literal_text(&self.text), cx);
+            });
+        }
     }
 
     fn prepare_answer(&mut self, end: usize) {
         if !self.text[..end].trim().is_empty() {
             self.answer = Some(Answer {
-                end,
+                sources: references::prose(&self.text[..end]).len()..end,
                 ..Default::default()
             });
         }
@@ -235,7 +265,7 @@ impl ChatMessageView {
             answer.selection =
                 AnchoredSelection::paint(selection.source.clone(), Some(selection), &doc, cx);
         }
-        if rendered.source().len() < answer.end && !rendered.source().is_empty() {
+        if rendered.source().len() < answer.sources.start && !rendered.source().is_empty() {
             return;
         }
         // A prefix such as an empty heading can gain visible content
@@ -249,7 +279,13 @@ impl ChatMessageView {
         }
         if literal {
             self.body.get_or_insert_with(|| {
-                cx.new(|cx| MessageBody::new(&self.text, rgba(0xcdd6f4ff).into(), cx))
+                cx.new(|cx| {
+                    MessageBody::new(
+                        &answer.literal_text(&self.text),
+                        rgba(0xcdd6f4ff).into(),
+                        cx,
+                    )
+                })
             });
         } else if !self
             .body
@@ -267,6 +303,7 @@ impl ChatMessageView {
     pub(super) fn render_answer(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if self.live_answer && self.answer.is_none() {
             self.prepare_answer(self.text.len());
+            self.sync_literal_sources(cx);
         }
         let answer = self.answer.as_mut()?;
         if answer.literal {
@@ -293,7 +330,7 @@ impl ChatMessageView {
             // view at layout before supplying any untrusted text.
             let state = cx.new(|cx| TextViewState::markdown("", cx));
             let source = self.text.clone();
-            let end = answer.end;
+            let end = answer.sources.start;
             let document = state.clone();
             cx.defer(move |cx| {
                 document.update(cx, |state, cx| state.set_text(&source[..end], cx));
@@ -361,8 +398,8 @@ impl ChatMessageView {
                 }
             }))
             .child(view);
-        if answer.end < self.text.len() {
-            content = content.child(self.text[answer.end..].to_owned());
+        if answer.sources.end < self.text.len() {
+            content = content.child(self.text[answer.sources.end..].to_owned());
         }
         Some(content.into_any_element())
     }

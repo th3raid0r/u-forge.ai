@@ -155,6 +155,42 @@ fn empty_prefix_keeps_the_parser_and_code_whitespace(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn live_sources_leave_selection_and_diagnostics_intact(cx: &mut TestAppContext) {
+    cx.update(UiTheme::init);
+    let row = cx.new(|cx| ChatMessageView::new_text(ChatMessageRole::Assistant, String::new(), cx));
+    let (_, cx) =
+        cx.add_window_view(|window, cx| gpui::component::Root::new(row.clone(), window, cx));
+    let id = u_forge_core::ObjectId::new_v4();
+    let prose = "Café 🧙";
+    let sources = format!("\n\nScript sources:\n- Café: `{id}`");
+    row.update(cx, |row, cx| row.append_answer(prose, cx));
+    cx.run_until_parked();
+    let doc = row.read_with(cx, |row, _| row.document().unwrap());
+    cx.update(|window, cx| doc.read(cx).focus_handle().clone().focus(window, cx));
+    cx.simulate_keystrokes("ctrl-a");
+    cx.run_until_parked();
+    row.update(cx, |row, cx| row.append_answer(&sources, cx));
+    cx.run_until_parked();
+    doc.read_with(cx, |doc, _| assert_eq!(doc.rendered_text().source(), prose));
+    let diagnostic = "\n[Cancelled]";
+    row.update(cx, |row, cx| {
+        let end = row.text().len();
+        row.append_text(diagnostic, cx);
+        row.finish_answer(end, cx);
+    });
+    cx.run_until_parked();
+    row.read_with(cx, |row, cx| {
+        assert_eq!(row.copy_text_for_context(cx), prose);
+        assert_eq!(row.copy_text(), format!("{prose}{sources}{diagnostic}"));
+        assert_eq!(row.visible_references(), [id]);
+        assert_eq!(
+            row.answer.as_ref().unwrap().literal_text(row.text()),
+            format!("{prose}{diagnostic}")
+        );
+    });
+}
+
+#[gpui::test]
 fn partial_markup_stays_offline(cx: &mut TestAppContext) {
     let requests = record_requests(cx);
     let row = cx.new(|cx| ChatMessageView::new_text(ChatMessageRole::Assistant, String::new(), cx));

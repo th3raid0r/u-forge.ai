@@ -4,18 +4,36 @@ use serde_json::Value;
 use std::collections::HashSet;
 use u_forge_core::ObjectId;
 
+fn source_id(entry: &str) -> Option<ObjectId> {
+    let (_, id) = entry.rsplit_once(": `")?;
+    ObjectId::parse_str(id.strip_suffix('`')?).ok()
+}
+
+/// Only omit the complete terminal block written by the agent's script_sources.
+/// A heading, example or malformed citation in ordinary prose stays visible.
+pub(super) fn prose(text: &str) -> &str {
+    if text.ends_with('`')
+        && let Some((body, sources)) = text.rsplit_once("\n\nScript sources:\n")
+        && sources
+            .split('\n')
+            .all(|line| line.strip_prefix("- ").and_then(source_id).is_some())
+    {
+        return body;
+    }
+    text
+}
+
 pub(super) fn answer(text: &str) -> Vec<ObjectId> {
     // The agent appends this list from the script's sourceIds, independently
     // of any IDs the model tried to transcribe in the body of its answer.
     let mut ids = Vec::new();
     if let Some((_, sources)) = text.rsplit_once("Script sources:\n") {
-        for line in sources.lines().map_while(|line| line.strip_prefix("- ")) {
-            if let Some((_, id)) = line.rsplit_once(": `")
-                && let Some(id) = id.strip_suffix('`')
-            {
-                push(&mut ids, id);
-            }
-        }
+        ids.extend(
+            sources
+                .lines()
+                .map_while(|line| line.strip_prefix("- "))
+                .filter_map(source_id),
+        );
     } else {
         // Explicit inline citations in the same notation as the search tools.
         for tail in text.split("[id: ").skip(1) {
@@ -197,6 +215,12 @@ mod tests {
         assert_eq!(answer(&format!("Place [id: {id}]")), [id]);
         let cited = format!("Siv [id: {other}]\n\nScript sources:\n- Siv: `{id}`\n- Toll: `toll`");
         assert_eq!(answer(&cited), [id]);
+        assert_eq!(prose(&cited), cited);
+        let body = format!("Keep `{other}` and [id: {id}]");
+        let complete = format!("{body}\n\nScript sources:\n- A: B: `{id}`\n- C: `{other}`");
+        assert_eq!(prose(&complete), body);
+        let continued = format!("{complete}\nMore about `{id}`");
+        assert_eq!(prose(&continued), continued);
     }
 
     #[test]
