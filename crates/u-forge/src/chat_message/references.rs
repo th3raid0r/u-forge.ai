@@ -12,22 +12,33 @@ fn source_id(entry: &str) -> Option<ObjectId> {
 /// Only omit the complete terminal block written by the agent's script_sources.
 /// A heading, example or malformed citation in ordinary prose stays visible.
 pub(super) fn prose(text: &str) -> &str {
-    if text.ends_with('`')
-        && let Some((body, sources)) = text.rsplit_once("\n\nScript sources:\n")
-        && sources
-            .split('\n')
-            .all(|line| line.strip_prefix("- ").and_then(source_id).is_some())
-    {
-        return body;
+    if !text.ends_with('`') {
+        return text;
     }
-    text
+    let Some((body, sources)) = text.rsplit_once("\n\nScript sources:\n") else {
+        return text;
+    };
+    // Labels are written verbatim and can span lines. Only a UUID suffix
+    // finishes an entry; after it another entry must start with a bullet.
+    let mut in_label = false;
+    for line in sources.lines() {
+        if !in_label && !line.starts_with("- ") {
+            return text;
+        }
+        in_label = source_id(line).is_none();
+    }
+    if in_label { text } else { body }
 }
 
 pub(super) fn answer(text: &str) -> Vec<ObjectId> {
     // The agent appends this list from the script's sourceIds, independently
     // of any IDs the model tried to transcribe in the body of its answer.
     let mut ids = Vec::new();
-    if let Some((_, sources)) = text.rsplit_once("Script sources:\n") {
+    let body = prose(text);
+    if body.len() < text.len() {
+        ids.extend(text[body.len()..].lines().filter_map(source_id));
+    } else if let Some((_, sources)) = text.rsplit_once("Script sources:\n") {
+        // Preserve recognizable links in incomplete or older source lists.
         ids.extend(
             sources
                 .lines()
@@ -219,6 +230,9 @@ mod tests {
         let body = format!("Keep `{other}` and [id: {id}]");
         let complete = format!("{body}\n\nScript sources:\n- A: B: `{id}`\n- C: `{other}`");
         assert_eq!(prose(&complete), body);
+        let wrapped = format!("{body}\n\nScript sources:\n- Eel\nGate: `{id}`\n- Siv: `{other}`");
+        assert_eq!(prose(&wrapped), body);
+        assert_eq!(answer(&wrapped), [id, other]);
         let continued = format!("{complete}\nMore about `{id}`");
         assert_eq!(prose(&continued), continued);
     }
