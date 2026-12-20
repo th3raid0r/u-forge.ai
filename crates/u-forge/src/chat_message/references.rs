@@ -18,16 +18,16 @@ pub(super) fn prose(text: &str) -> &str {
     let Some((body, sources)) = text.rsplit_once("\n\nScript sources:\n") else {
         return text;
     };
-    // Labels are written verbatim and can span lines. Only a UUID suffix
-    // finishes an entry; after it another entry must start with a bullet.
-    let mut in_label = false;
+    // Labels can span lines, but don't absorb a malformed bullet into
+    // the next citation. Leave ambiguous lists visible rather than lose prose.
+    let mut expect_bullet = true;
     for line in sources.lines() {
-        if !in_label && !line.starts_with("- ") {
+        if line.starts_with("- ") != expect_bullet {
             return text;
         }
-        in_label = source_id(line).is_none();
+        expect_bullet = source_id(line).is_some();
     }
-    if in_label { text } else { body }
+    if expect_bullet { body } else { text }
 }
 
 pub(super) fn answer(text: &str) -> Vec<ObjectId> {
@@ -227,6 +227,9 @@ mod tests {
         let cited = format!("Siv [id: {other}]\n\nScript sources:\n- Siv: `{id}`\n- Toll: `toll`");
         assert_eq!(answer(&cited), [id]);
         assert_eq!(prose(&cited), cited);
+        let malformed = format!("Keep this\n\nScript sources:\n- Toll: `toll`\n- Siv: `{id}`");
+        assert_eq!(prose(&malformed), malformed);
+        assert_eq!(answer(&malformed), [id]);
         let body = format!("Keep `{other}` and [id: {id}]");
         let complete = format!("{body}\n\nScript sources:\n- A: B: `{id}`\n- C: `{other}`");
         assert_eq!(prose(&complete), body);
