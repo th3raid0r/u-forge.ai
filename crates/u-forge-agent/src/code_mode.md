@@ -43,7 +43,9 @@ For linked items, use the join above in the first script. Return the matched fac
 
 Discover without writing: `return help('graph.edit');` or `return await graph.read({op:'edge_schema',name:'shared_with'});` (object_schema for types). Adapt examples to actual names, facts and schema. Each write commits immediately. Plan batches of at most 8 writes per script, counting links too. After a refusal, check committed IDs and read back before continuing only unfinished work.
 
-Use graph.upsert_node with node_id to add missing properties; patch only replaces existing values. A keyed entry belongs in its owner's array, not in a new actor or an edge named after the collection. Use graph.edit for anchors or metadata. Example: add a new secret and share only the quoted words. For an existing secret reuse its key and skip the node write.
+Use graph.upsert_node with node_id to add missing properties; patch only replaces existing values. For a plain link use `await graph.upsert_edge({source:person.id,target:place.id,edge_type:'located_at'});` with UUIDs or unique names. A create receipt gives `.node_id`; a resolved hit gives `.id`. Only graph.edit uses `edge.from` and `edge.to` for anchors or metadata.
+
+A keyed entry belongs in its owner's array, not in a new actor or an edge named after the collection. Example: add a new secret and share only the quoted words. For an existing secret reuse its key and skip the node write.
 
 ```js
 const a = await graph.resolve('Mara'), b = await graph.resolve('Siv');
