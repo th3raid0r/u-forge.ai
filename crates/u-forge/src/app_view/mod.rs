@@ -617,12 +617,16 @@ impl AppView {
         window.defer(cx, move |window, cx| focus.focus(window, cx));
     }
 
-    fn select_preferences(&mut self, backend: bool, cx: &mut Context<Self>) {
+    fn restore_docks(&mut self, cx: &mut Context<Self>) {
         if let Some(panel) = self.dock_state.zoomed_panel() {
             self.dock_state.toggle_zoom(panel);
             self.sync_dock_presentational_state(cx);
             self.refresh_native_menus(cx);
         }
+    }
+
+    fn select_preferences(&mut self, backend: bool, cx: &mut Context<Self>) {
+        self.restore_docks(cx);
         if self.settings_view.is_none() {
             let settings = cx.new(|cx| {
                 let mut settings = SettingsView::new(self.saved_settings().clone(), None, cx);
@@ -1632,10 +1636,6 @@ impl AppView {
         view.refresh_native_menus(cx);
         if first_run {
             view.open_world_setup(cx);
-            if let Some(form) = &view.world_setup {
-                let owner = cx.weak_entity();
-                form.update(cx, |form, cx| form.first_launch(owner, cx));
-            }
         }
         // Only a brand-new local profile waits for the world choice. Keep
         // configured clients and injected connections on their normal startup.
@@ -1949,7 +1949,14 @@ impl AppView {
         let schema_dir = self.state.schema_dir.to_string_lossy().into_owned();
         let data_file = self.state.data_file.to_string_lossy().into_owned();
         // Initial import commits authored data and FTS even with no inference queue.
-        let modal = cx.new(|cx| WorldSetupModal::new(&schema_dir, &data_file, cx));
+        let owner = cx.weak_entity();
+        let modal = cx.new(|cx| {
+            let mut form = WorldSetupModal::new(&schema_dir, &data_file, cx);
+            if self.first_run {
+                form.first_launch(owner, cx);
+            }
+            form
+        });
         let create = cx.subscribe(
             &modal,
             |this: &mut Self, _modal, request: &WorldCreateRequested, cx| {
@@ -2027,23 +2034,30 @@ impl AppView {
             });
             return false;
         }
-        if !self.uses_cpu_routing()
-            && let Err(error) = self.saved_settings().persist_world_paths(&next_config.data)
-        {
-            modal.update(cx, |modal, cx| {
-                modal.set_busy(false, format!("Could not save world paths: {error}"), cx)
-            });
-            return false;
+        if !self.uses_cpu_routing() {
+            // A schema-only import preserves the latest import_file on disk.
+            // Carry it forward too, or discovery's next save restores our stale copy.
+            let saved = self
+                .saved_settings()
+                .persist_world_paths(&next_config.data)
+                .and_then(|path| AppConfig::load(&path));
+            match saved {
+                Ok(saved) => next_config.data = saved.data,
+                Err(error) => {
+                    modal.update(cx, |modal, cx| {
+                        modal.set_busy(false, format!("Could not save world paths: {error}"), cx)
+                    });
+                    return false;
+                }
+            }
         }
         if let Some(settings) = &self.settings_view {
             settings.update(cx, |view, cx| {
                 view.rebase_world_paths(self.saved_settings(), &next_config, cx)
             });
         }
-        self.state.schema_dir = request.schema_dir.clone();
-        if let Some(data_file) = &request.data_file {
-            self.state.data_file = data_file.clone();
-        }
+        self.state.schema_dir = next_config.data.schema_dir.clone();
+        self.state.data_file = next_config.data.import_file.clone();
         Arc::make_mut(&mut self.state.app_config).data = next_config.data.clone();
         if self.saved_config.is_some() {
             self.saved_config = Some(next_config);

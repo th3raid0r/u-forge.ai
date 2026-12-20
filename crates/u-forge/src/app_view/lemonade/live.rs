@@ -137,6 +137,7 @@ impl AppView {
             return;
         };
         let revision = self.profile_revision;
+        let recover_standard = self.bootstrap.recover_standard_at.take() == Some(revision);
         let demand = (!self.profile_discovery_only).then(|| self.demand(connection.clone()));
         let requested = self.live_config();
         let had_models = self.had_models();
@@ -167,6 +168,11 @@ impl AppView {
                                     |_| "Managed model limit update failed. Use Connect to retry.",
                                 )?;
                         }
+                        // Finish the normal profile drain before returning to
+                        // onboarding's Standard-first acquisition path.
+                        if recover_standard {
+                            return Ok(None);
+                        }
                         let inventory = if let Some(demand) = demand {
                             demand.reconcile(&requested).await
                         } else {
@@ -178,7 +184,7 @@ impl AppView {
                                     changed: false,
                                 })
                         };
-                        inventory.map_err(
+                        inventory.map(Some).map_err(
                             |_| "Discovery failed. Check Lemonade and use Connect to retry.",
                         )
                     })
@@ -189,7 +195,13 @@ impl AppView {
                     return None;
                 }
                 let catalog = match discovery {
-                    Ok(inventory) => view.publish_inventory(inventory, cx),
+                    Ok(Some(inventory)) => view.publish_inventory(inventory, cx),
+                    Ok(None) => {
+                        view.commit_live_config(cx);
+                        view.lemonade_init_state = LemonadeInitState::Offline;
+                        view.do_init_lemonade(cx);
+                        return None;
+                    }
                     Err(reason) => {
                         view.fail_live_profile(reason, cx);
                         return None;

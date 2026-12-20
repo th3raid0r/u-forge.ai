@@ -8,6 +8,7 @@ pub(super) struct Bootstrap {
     pub(super) queued: HashSet<String>,
     pub(super) notice: Option<String>,
     pub(super) hq_changed: bool,
+    pub(super) recover_standard_at: Option<u64>,
 }
 
 fn by_size(catalog: &LemonadeServerCatalog) -> Vec<&CatalogModel> {
@@ -196,6 +197,7 @@ impl AppView {
     }
 
     pub(super) fn start_world(&mut self, action: StartWorld, cx: &mut Context<Self>) {
+        self.restore_docks(cx);
         self.active_world_canvas_view = WorldCanvasViewId::Connections;
         self.dock_state.activate_panel(PanelId::World);
         let selected = match action {
@@ -226,6 +228,7 @@ impl AppView {
             self.selection
                 .update(cx, |selection, cx| selection.select_by_id(Some(id), cx));
         }
+        self.refresh_native_menus(cx);
         self.schedule_workspace_persist(cx);
         cx.notify();
     }

@@ -1164,7 +1164,10 @@ impl AppView {
                     }
                     // Seed once from startup policy. Reconnects and subsequent
                     // discovery must never approve a rejected replacement.
-                    if view.profile_review.is_none() {
+                    // Degraded first discovery has no starter target to freeze yet.
+                    if view.profile_review.is_none()
+                        && !onboarding::needs_starter_defaults(&effective_config)
+                    {
                         view.profile_review = Some(Arc::new(AcquisitionReview::capture(
                             &metadata.catalog,
                             &effective_config,
@@ -1322,6 +1325,17 @@ impl AppView {
         if let Some(catalog) = self.chat_catalog() {
             let review = AcquisitionReview::capture(catalog, self.saved_settings());
             self.request_live_profile(review, cx);
+            // If the first attempt failed, the HQ request may be the first
+            // acquisition to deliver Standard. Keep its early indexing signal.
+            if self.saved_settings().embedding.high_quality_embedding
+                && !self
+                    .state
+                    .inference_queue
+                    .as_ref()
+                    .is_some_and(|q| q.has_embedding())
+            {
+                self.bootstrap.recover_standard_at = Some(self.profile_revision);
+            }
             self.advance_live_profile(cx);
         }
     }

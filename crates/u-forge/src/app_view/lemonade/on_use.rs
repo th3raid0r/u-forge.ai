@@ -72,6 +72,13 @@ impl AppView {
         ) {
             return true;
         }
+        // A partial first discovery had no hardware for choosing the starter.
+        // Run discovery on the next request before looking up its download.
+        if self.saved_config.is_none() && onboarding::needs_starter_defaults(&self.state.app_config)
+        {
+            self.do_init_lemonade(cx);
+            return true;
+        }
         self.lemonade_init_state = LemonadeInitState::CapabilitiesLoading;
         let demand = self.demand(connection.clone());
         let token = demand.cancellation.clone();
@@ -178,6 +185,67 @@ impl AppView {
         if let Some(sweep) = self.pending_sweep.take() {
             self.dispatch_embedding_plan(sweep, cx);
         }
+    }
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn onboarding_recovers_starter_chat_on_demand_after_degraded_discovery(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::startup_tests::{FakeLemonade, configured_models};
+    use serde_json::json;
+
+    cx.update(crate::UiTheme::init);
+    for reconnect in [false, true] {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("u-forge.toml");
+        std::fs::write(
+            &path,
+            include_str!("../../../../../defaults/config/u-forge.toml"),
+        )
+        .unwrap();
+        let server = FakeLemonade::configured();
+        let mut models = configured_models();
+        models.retain(|row| row["labels"][0] != "chat");
+        models.push(
+            json!({"id":"Starter-GGUF","checkpoint":"Starter-GGUF","recipe":"llamacpp",
+            "size":0.25,"labels":["chat"],"downloaded":false}),
+        );
+        server.respond("/v1/models", Some(json!({"data":models})));
+        server.respond("/v1/system-info", None);
+        let app = server.desktop_with_ownership(&path, LemonadeOwnership::Embedded, cx);
+        assert!(server.pulls().is_empty());
+        assert!(
+            !AppConfig::load(&path)
+                .unwrap()
+                .lemonade
+                .hardware_profile_initialized
+        );
+
+        server.respond(
+            "/v1/system-info",
+            Some(json!({
+                "devices":{"cpu":{"available":true}},
+                "recipes":{"llamacpp":{"backends":{"cpu":{"state":"installed","devices":["cpu"]}}}}
+            })),
+        );
+        models.last_mut().unwrap()["downloaded"] = json!(true);
+        server.complete_next_pull(json!({"data":models}));
+        app.update(cx, |app, cx| {
+            if reconnect {
+                app.do_init_lemonade(cx);
+            } else {
+                assert!(app.check_demand(None, cx));
+            }
+        });
+        cx.run_until_parked();
+        assert_eq!(server.pulls(), ["Starter-GGUF"]);
+        let saved = AppConfig::load(&path).unwrap();
+        assert_eq!(
+            saved.chat.active_device_config().model.as_deref(),
+            Some("Starter-GGUF")
+        );
     }
 }
 

@@ -771,7 +771,7 @@ fn onboarding_retries_initial_defaults_after_discovery_failure(cx: &mut TestAppC
     use u_forge_core::lemonade::LemonadeOwnership;
 
     cx.update(UiTheme::init);
-    for (restart, import) in [(false, false), (true, false), (true, true)] {
+    for (restart, import) in [(false, false), (true, false), (true, true), (false, true)] {
         let temp = TempDir::new().unwrap();
         let path = temp.path().join("u-forge.toml");
         std::fs::write(&path, include_str!("../../../defaults/config/u-forge.toml")).unwrap();
@@ -786,6 +786,10 @@ fn onboarding_retries_initial_defaults_after_discovery_failure(cx: &mut TestAppC
         window.run_until_parked();
         if import {
             crate::ui::click_control(window, "Import Schema/World");
+            let saved = AppConfig::load(&path).unwrap();
+            let mut newer = saved.data.clone();
+            newer.import_file = "newer.jsonl".into();
+            saved.persist_world_paths(&newer).unwrap();
             crate::ui::click_control(window, "Browse for a path");
             window.simulate_path_prompt_response(|_| {
                 Some(vec![
@@ -835,6 +839,13 @@ fn onboarding_retries_initial_defaults_after_discovery_failure(cx: &mut TestAppC
                 Some("Smallest-GGUF")
             );
             assert!(!config.embedding.high_quality_embedding);
+            if import {
+                assert_eq!(
+                    AppConfig::load(&path).unwrap().data.import_file,
+                    Path::new("newer.jsonl")
+                );
+                assert_eq!(app.state.data_file, Path::new("newer.jsonl"));
+            }
         });
     }
 }

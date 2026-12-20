@@ -220,6 +220,11 @@ fn onboarding_creates_and_opens_a_saved_location_without_ai(cx: &mut TestAppCont
     let view = fixture.start(build_snapshot(&fixture.graph).unwrap(), cx);
     let (_, cx) = cx.add_window_view(|window, cx| gpui::base::Root::new(view.clone(), window, cx));
     cx.run_until_parked();
+    // A layout saved before a world existed can restore a maximized dock.
+    view.update(cx, |app, cx| {
+        app.dock_state.toggle_zoom(PanelId::Assistant);
+        app.sync_dock_presentational_state(cx);
+    });
     crate::ui::click_control(cx, "Empty World");
     assert!(fixture.graph.get_all_objects().unwrap().is_empty());
     crate::ui::click_control(cx, "Create a location");
@@ -231,6 +236,7 @@ fn onboarding_creates_and_opens_a_saved_location_without_ai(cx: &mut TestAppCont
     assert!(!location.name.trim().is_empty());
     view.read_with(cx, |app, cx| {
         assert!(app.state.schema_loaded && app.world_setup.is_none());
+        assert_eq!(app.dock_state.zoomed_panel(), None);
         assert_eq!(app.selection.read(cx).selected_node_id, Some(location.id));
         assert_eq!(app.state.snapshot.read().nodes[0].id, location.id);
         let editor = app.node_editor.read(cx);
@@ -773,6 +779,8 @@ fn root_traversal_skips_clipped_docks_and_contains_dialogs(cx: &mut TestAppConte
         app.open_world_setup(cx);
     });
     cx.run_until_parked();
+    // Reopening setup before world creation must still offer all three paths.
+    crate::ui::click_control(cx, "Import Schema/World");
     let scope = view.read_with(cx, |app, cx| {
         app.world_setup
             .as_ref()
@@ -785,7 +793,8 @@ fn root_traversal_skips_clipped_docks_and_contains_dialogs(cx: &mut TestAppConte
     });
     let field = focused(cx);
     for key in ["tab", "shift-tab"] {
-        for _ in 0..4 {
+        // Close, schema field, Browse, Back and Next.
+        for _ in 0..5 {
             cx.simulate_keystrokes(key);
             assert!(cx.update(|window, cx| scope.contains_focused(window, cx)));
         }
