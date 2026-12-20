@@ -1,0 +1,222 @@
+//! Recover entity IDs from the evidence already stored in a chat row. Never
+//! search for a name or scan free text for UUIDs (chunks and operations use them too).
+use serde_json::Value;
+use std::collections::HashSet;
+use u_forge_core::ObjectId;
+
+pub(super) fn answer(text: &str) -> Vec<ObjectId> {
+    // The agent appends this list from the script's sourceIds, independently
+    // of any IDs the model tried to transcribe in the body of its answer.
+    let mut ids = Vec::new();
+    if let Some((_, sources)) = text.rsplit_once("Script sources:\n") {
+        for line in sources.lines().map_while(|line| line.strip_prefix("- ")) {
+            if let Some((_, id)) = line.rsplit_once(": `")
+                && let Some(id) = id.strip_suffix('`')
+            {
+                push(&mut ids, id);
+            }
+        }
+    } else {
+        // Explicit inline citations in the same notation as the search tools.
+        for tail in text.split("[id: ").skip(1) {
+            if let Some((id, _)) = tail.split_once(']') {
+                push(&mut ids, id);
+            }
+        }
+    }
+    distinct(ids)
+}
+
+pub(super) fn tool(name: &str, result: &str) -> Vec<ObjectId> {
+    let mut ids = Vec::new();
+    match name {
+        "run_js" => {
+            if let Ok(envelope) = serde_json::from_str::<Value>(result) {
+                if let Some(value) = envelope["value"].as_str() {
+                    if let Ok(data) = serde_json::from_str::<Value>(value) {
+                        records(&data, &mut ids);
+                    } else if ["FTS", "Semantic", "Hybrid"].iter().any(|label| {
+                        value
+                            .strip_prefix(label)
+                            .is_some_and(|s| s.starts_with(" search results for "))
+                    }) {
+                        search(value, &mut ids);
+                    }
+                }
+                // A failed program can still have committed edits.
+                records(&envelope["committed"], &mut ids);
+            }
+        }
+        "viewpoint" => {
+            if let Ok(page) = serde_json::from_str::<Value>(result) {
+                records(&page["records"], &mut ids);
+            }
+        }
+        "search_fts" | "search_semantic" | "search_hybrid" => search(result, &mut ids),
+        "upsert_node" | "upsert_edge" => receipt(name, result, &mut ids),
+        _ => {}
+    }
+    distinct(ids)
+}
+
+// Ordinary mutation summaries are text. Only the committed target fields are
+// identities, not the operation ID or the list of affected index documents.
+fn receipt(name: &str, text: &str, ids: &mut Vec<ObjectId>) {
+    if !text.starts_with("Committed ") {
+        return;
+    }
+    if name == "upsert_node" {
+        if let Some((_, rest)) = text.rsplit_once(". node_id: ")
+            && let Some((id, _)) = rest.split_once(". Fields:")
+        {
+            push(ids, id);
+        }
+    } else if text.contains(" (replay). node_id: ") {
+        if let Some((_, edge)) = text.split_once(" Edge: ")
+            && let Some((from, rest)) = edge.split_once(" -[")
+            && let Some((_, to)) = rest.rsplit_once("]-> ")
+        {
+            push(ids, from);
+            push(ids, to.split('.').next().unwrap_or_default());
+        }
+    } else if let Some((_, rest)) = text.rsplit_once(". source: ")
+        && let Some((from, to)) = rest.split_once(", target: ")
+    {
+        push(ids, from);
+        push(ids, to.split('.').next().unwrap_or_default());
+    }
+}
+
+fn search(text: &str, ids: &mut Vec<ObjectId>) {
+    for line in text.lines() {
+        if let Some((rank, hit)) = line.strip_prefix('[').and_then(|s| s.split_once("] "))
+            && rank.parse::<usize>().is_ok()
+            && let Some((_, tail)) = hit.rsplit_once(") [id: ")
+            && let Some((id, _)) = tail.split_once(']')
+        {
+            push(ids, id);
+        }
+    }
+}
+
+// Scripts can wrap graph replies in their own arrays and named objects. Treat
+// authored fields and item data as opaque, not additional graph records.
+fn records(data: &Value, ids: &mut Vec<ObjectId>) {
+    match data {
+        Value::Array(rows) => rows.iter().for_each(|row| records(row, ids)),
+        Value::Object(fields) => {
+            for (key, value) in fields {
+                match key.as_str() {
+                    "sourceIds" => {
+                        if let Some(sources) = value.as_object() {
+                            for id in sources.values().filter_map(Value::as_str) {
+                                push(ids, id);
+                            }
+                        }
+                    }
+                    _ if entity_field(data, key) => {
+                        if let Some(id) = value.as_str() {
+                            push(ids, id);
+                        }
+                    }
+                    "properties" | "metadata" | "value" | "anchor" | "key" => {}
+                    _ => records(value, ids),
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn entity_field(record: &Value, field: &str) -> bool {
+    match field {
+        "id" => {
+            ["name", "object_type", "anchor", "outcome"]
+                .iter()
+                .any(|k| record.get(k).is_some())
+                || record.as_object().is_some_and(|m| m.len() == 1)
+        }
+        "node_id" => true,
+        "from" | "to" => record["edge_type"].is_string(),
+        // The built-in graph.related example returns this compact join.
+        "actor" | "target" => {
+            record["actor"].is_string() && record["target"].is_string() && record["key"].is_string()
+        }
+        _ => false,
+    }
+}
+
+fn push(ids: &mut Vec<ObjectId>, raw: &str) {
+    if let Ok(id) = ObjectId::parse_str(raw) {
+        ids.push(id);
+    }
+}
+
+fn distinct(mut ids: Vec<ObjectId>) -> Vec<ObjectId> {
+    let mut seen = HashSet::new();
+    ids.retain(|id| seen.insert(*id));
+    ids
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn only_explicit_answer_citations_are_targets() {
+        let id = ObjectId::new_v4();
+        let other = ObjectId::new_v4();
+        assert!(answer(&format!("Siv · {id} · toll · [id: 0000…]")).is_empty());
+        assert_eq!(answer(&format!("Place [id: {id}]")), [id]);
+        let cited = format!("Siv [id: {other}]\n\nScript sources:\n- Siv: `{id}`\n- Toll: `toll`");
+        assert_eq!(answer(&cited), [id]);
+    }
+
+    #[test]
+    fn script_links_follow_records_and_commits_not_local_keys_or_payloads() {
+        let [a, b, unrelated] = std::array::from_fn(|_| ObjectId::new_v4());
+        let data = json!([
+            {"id":a,"name":"Siv","properties":{"id":unrelated}},
+            {"id":a,"anchor":{"key":unrelated},"value":{"id":unrelated}},
+            {"items":[{"edge_type":"targets","from":a,"to":b,"metadata":{"id":unrelated}}]},
+            {"actor":a,"key":"toll","target":b},
+            {"candidates":{"items":[{"id":a,"object_type":"actor"}]}}
+        ]);
+        let script = json!({"value":data.to_string(),"committed":[],"refused":[]});
+        assert_eq!(tool("run_js", &script.to_string()), [a, b]);
+        let failed = json!({"error":"failed","committed":[{
+            "operation_id":unrelated,"node_id":a,"edges":[{"from":a,"to":b,"edge_type":"targets"}]
+        }],"refused":[2]});
+        let mut ids = tool("run_js", &failed.to_string());
+        ids.sort_by_key(|id| id.0);
+        let mut expected = [a, b];
+        expected.sort_by_key(|id| id.0);
+        assert_eq!(ids, expected);
+        assert!(tool("run_js", &format!("{{\"value\":\"{unrelated}\"}}")).is_empty());
+    }
+
+    #[test]
+    fn native_results_distinguish_entities_from_other_uuids() {
+        let [a, b, unrelated] = std::array::from_fn(|_| ObjectId::new_v4());
+        let page = json!({"records":[{"kind":"speech","sender":{"id":a,"name":"A"},"recipient":{"id":b,"name":"B"},"message":unrelated}]});
+        let ids = tool("viewpoint", &page.to_string());
+        assert!(ids.contains(&a) && ids.contains(&b) && ids.len() == 2);
+        let search = format!(
+            "FTS search results for \"x\" (1 nodes):\n\n[1] Siv (actor) [id: {a}]\n  Chunk: {unrelated}\n  Matched content: [id: {unrelated}]"
+        );
+        assert_eq!(tool("search_fts", &search), [a]);
+        assert_eq!(tool("run_js", &json!({"value":search}).to_string()), [a]);
+        let summary = format!(
+            "Committed {unrelated}. Created node \"Siv\" (actor). node_id: {a}. Fields: /name"
+        );
+        assert_eq!(tool("upsert_node", &summary), [a]);
+        let edge = format!(
+            "Committed {unrelated}. Edge upserted: A -[targets]-> B (weight: 1.00). source: {a}, target: {b}."
+        );
+        assert_eq!(tool("upsert_edge", &edge), [a, b]);
+        let replay =
+            format!("Committed {unrelated} (replay). node_id: {a}.  Edge: {a} -[targets]-> {b}.");
+        assert_eq!(tool("upsert_edge", &replay), [a, b]);
+    }
+}
