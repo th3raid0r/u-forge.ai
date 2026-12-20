@@ -465,6 +465,38 @@ fn first_run_settings_conflict_requires_resolving_the_draft(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+fn force_code_mode_applies_on_save_in_both_directions(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("u-forge.toml");
+    let server = FakeLemonade::configured();
+    let (app, settings, cx) = open(cx, &server, &path);
+    cx.update(|window, cx| app.update(cx, |app, cx| app.open_settings(window, cx)));
+    for required in [true, false] {
+        settings.update(cx, |view, cx| {
+            view.draft.chat.force_code_mode = required;
+            view.mark_dirty(cx);
+        });
+        app.read_with(cx, |app, cx| {
+            assert_ne!(app.chat_panel.read(cx).force_code_mode, required);
+        });
+        settings.update(cx, |_, cx| cx.emit(SettingsSaveRequested));
+        assert_eq!(
+            AppConfig::load(&path).unwrap().chat.force_code_mode,
+            required
+        );
+        app.read_with(cx, |app, cx| {
+            assert_eq!(app.chat_panel.read(cx).force_code_mode, required);
+            assert_eq!(app.state.app_config.chat.force_code_mode, required);
+        });
+        settings.read_with(cx, |view, _| {
+            let status = view.status.as_deref().unwrap();
+            assert!(status.contains("next turn"));
+            assert!(!status.contains("Restart"));
+        });
+    }
+}
+
+#[gpui::test]
 fn first_run_settings_agent_edits_require_restart(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("u-forge.toml");
@@ -478,7 +510,7 @@ fn first_run_settings_agent_edits_require_restart(cx: &mut TestAppContext) {
         cx.emit(SettingsSaveRequested);
     });
     assert!(AppConfig::load(&path).unwrap().chat.force_code_mode);
-    assert!(!app.read_with(cx, |app, cx| app.chat_panel.read(cx).force_code_mode));
+    assert!(app.read_with(cx, |app, cx| app.chat_panel.read(cx).force_code_mode));
     settings.read_with(cx, |view, _| {
         assert!(view.status.as_deref().unwrap().contains("Restart to apply"));
     });

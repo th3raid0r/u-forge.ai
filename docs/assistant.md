@@ -16,7 +16,8 @@ On Linux x86_64, **Code Mode** lets the Assistant write a short JavaScript
 program to look up records and compare links. By default the model can
 also use individual tools. To require a script for every message and retry,
 open **File → Settings…** with `Ctrl+,`. Under **Assistant**, set **Force
-Code Mode** to **Required**, save and restart. If the model skips the script or
+Code Mode** to **Required** and save. Switching to **Required** or back to
+**Optional** takes effect on the next turn, including a retry. If the model skips the script or
 the [helper](../BUILD.md#isolated-code-mode-helper-linux-x86_64) can’t run,
 you’ll get an error instead of a fallback answer.
 
