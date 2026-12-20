@@ -200,9 +200,31 @@ pub fn bounded_schema_summary(
         let edge = selected.definition;
         let text = if let Some(rule) = &edge.rule {
             let pairs = rule.display_pairs();
-            format!(
-                "- edge `{name}`: exact pairs {pairs}; use Details for item selectors or narrative fields\n"
-            )
+            let mut text = format!("- edge `{name}`: exact pairs {pairs}");
+            if !edge.properties.is_empty() {
+                let mut fields = edge
+                    .properties
+                    .iter()
+                    .map(|(key, field)| {
+                        let required = if field.validation.as_ref().is_some_and(|v| v.required) {
+                            " (required)"
+                        } else {
+                            ""
+                        };
+                        format!("{key}: {}{required}", field.property_type.name())
+                    })
+                    .collect::<Vec<_>>();
+                fields.sort();
+                text.push_str(&format!("; metadata: {}", fields.join(", ")));
+            }
+            if let Some(disclosure) = &rule.disclosure {
+                text.push_str(&format!("; disclosure message={}", disclosure.message));
+                if let Some(when) = &disclosure.when {
+                    text.push_str(&format!(", when={when}"));
+                }
+            }
+            text.push('\n');
+            text
         } else if edge.anchor_only {
             format!("- edge `{name}`: embedded endpoints only; unavailable to upsert_edge\n")
         } else if !selected.pairs.is_empty() {

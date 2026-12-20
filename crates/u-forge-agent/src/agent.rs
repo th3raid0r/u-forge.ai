@@ -137,13 +137,15 @@ impl GraphAgent {
         let tool_guidance = "\
 ## Tool-use guidelines
 
-1. **Search before writing.** Before creating a node, search to check it doesn't already exist.
-2. **One call per node.** Include name, object_type, and all known properties in a single \
-   upsert_node call. Never create a blank node and fill properties afterwards.
+1. **Search before writing.** Explore with reads, not trial writes. Create only requested world content.
+2. **One call per node.** Include name, object_type and known requested properties in upsert_node. \
+   Omitting node_id creates a new record. For updates use the existing UUID as node_id, keep the \
+   name unless renaming, and preserve unrelated entries in any collection you supply.
 3. **Refer to the schema below** for valid object_type values and their properties. \
    Use the property names and types exactly as listed.
 4. **Stop when done.** Answer when the evidence is sufficient. Continue for missing facts, \
-   another page or a corrected request; don't repeat completed work.
+   another page or a corrected request; don't repeat completed work. Verify each requested fact \
+   against saved records. Report missing or unverified parts separately from saved facts and proposals.
 5. For what someone could know or say, call viewpoint with explicit UUIDs; ask if ambiguous. \
    Never use selection, GM search snippets, prior answers or another viewpoint as evidence. \
    Public means available, not learned. Distinguish personal facts and direct connections from \

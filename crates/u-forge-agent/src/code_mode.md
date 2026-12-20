@@ -2,7 +2,7 @@
 
 Use a matching saved macro or write an async function body. Await calls sequentially. For personal knowledge use only graph.viewpoint as evidence.
 
-For multi-step GM questions, start with ONE complete run_js program like the following. Replace the names with those in the question; adapt the fields to the active schema. Never return just successful name lookups to chat. Resolve AND fetch facts in the same script. Pass unique hits directly to graph.node, graph.items or graph.related. Never type UUIDs or placeholders into code. Keep paging, joins and filtering inside JS.
+For multi-step GM reads, start with ONE complete run_js program like the following. Replace the names with those in the question; adapt the fields to the active schema. Never return just successful name lookups to chat. Resolve AND fetch facts in the same script. Pass unique hits directly to graph.node, graph.items or graph.related. Never type UUIDs or placeholders into code. Keep paging, joins and filtering inside JS.
 
 Example: find objectives targeting a place, their progress, and retired objectives. Adapt this join directly. Every graph.items row is {id, anchor:{collection,key}, value}. Filter by the requested target UUID, then match the source UUID and both anchor fields. Don't send separate lists to join in chat.
 
@@ -37,4 +37,25 @@ Answer immediately when sufficient. For missing evidence or errors, correct or e
 
 For linked items, use the join above in the first script. Return the matched facts with sourceIds, not all items and edges.
 
-**Final answer:** Give one short factual statement per question, using only the fields returned. For progress, state the recorded value and threshold as `value/threshold` and stop there. For a relationship check, name the exact relationship and target checked: “No <relationship> link to <target> was found.” Other relationships and events are unknown unless you checked them. Skip speculation and extra conclusions.
+**Read-only answer:** Give one short factual statement per question, using only the fields returned. For progress, state the recorded value and threshold as `value/threshold` and stop there. For a relationship check, name the exact relationship and target checked: “No <relationship> link to <target> was found.” Other relationships and events are unknown unless you checked them. Skip speculation and extra conclusions.
+
+### Only for requested edits
+
+Discover without writing: `return help('graph.edit');` or `return await graph.read({op:'edge_schema',name:'shared_with'});` (object_schema for types). Adapt examples to actual names, facts and schema. Each write commits immediately. Plan batches of at most 8 writes per script, counting links too. After a refusal, check committed IDs and read back before continuing only unfinished work.
+
+Use graph.upsert_node to add missing properties; patch replaces existing values. Use graph.edit for anchors or metadata, not plain upsert_edge. Example: add a new secret to an existing actor and share only the quoted words. For an existing secret reuse its key and skip the node write.
+
+```js
+const a = await graph.resolve('Mara'), b = await graph.resolve('Siv');
+if (!a.id || !b.id) return {a,b};
+const n = await graph.node(a), key = 'tunnel';
+const secrets = n.properties.secrets ?? [];
+if (secrets.some(s => s.id === key)) return 'Inspect existing key';
+await graph.upsert_node({node_id:n.id,name:n.name,object_type:n.object_type,
+  properties:{secrets:[...secrets,{id:key,fact:'The miller listens through the tunnel.'}]}});
+await graph.edit({op:'link',edge:{from:{id:a.id,anchor:{collection:'secrets',key}},
+  to:{id:b.id,anchor:null},edge_type:'shared_with'},metadata:{message:'Someone is listening.'}});
+return await graph.viewpoint({viewpoint_id:b.id,subject_id:a.id});
+```
+
+Verify speech from the recipient's viewpoint with the sender as subject. Page through next_offset. For GM edits, receipts identify writes, not field values. Read back each requested pairing: e.g. check member_of from person to faction, its metadata.role and the faction node's properties.agenda. Membership alone proves neither leadership nor motive. Name missing roles or agendas; label proposals separately.
