@@ -16,8 +16,11 @@ use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use tracing::{error, info, warn};
 
+/// One desktop JSONL record. Node envelopes ignore unrelated top-level fields
+/// such as `provenance`; edge envelopes are strict, so an unsupported payload
+/// field is rejected instead of silently dropped.
 #[derive(Debug, Serialize, Deserialize)]
-#[serde(tag = "entitytype", deny_unknown_fields)]
+#[serde(tag = "entitytype")]
 pub enum JsonEntry {
     #[serde(rename = "node")]
     Node {
@@ -26,13 +29,27 @@ pub enum JsonEntry {
         node_type: String,
         properties: Map<String, Value>,
     },
-    #[serde(rename = "edge")]
+    #[serde(rename = "edge", deserialize_with = "deserialize_edge")]
     Edge {
         from: String,
         to: String,
         #[serde(rename = "edgeType")]
         edge_type: String,
     },
+}
+
+fn deserialize_edge<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<(String, String, String), D::Error> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields, rename_all = "camelCase")]
+    struct EdgeInput {
+        from: String,
+        to: String,
+        edge_type: String,
+    }
+    let edge = EdgeInput::deserialize(deserializer)?;
+    Ok((edge.from, edge.to, edge.edge_type))
 }
 
 /// Write JSONL for data exchange, returning the node and edge counts.
@@ -1619,7 +1636,7 @@ mod tests {
         graph.get_schema_manager().save_schema(&schema).unwrap();
 
         let mut ingestion = DataIngestion::new(&graph);
-        let jsonl = r#"{"entitytype":"node","id":"00000000-0000-0000-0000-000000000001","nodetype":"npc","properties":{"name":"Hari Seldon"}}
+        let jsonl = r#"{"entitytype":"node","id":"00000000-0000-0000-0000-000000000001","nodetype":"npc","properties":{"name":"Hari Seldon"},"provenance":"atlas"}
 {"entitytype":"node","id":"00000000-0000-0000-0000-000000000002","nodetype":"npc","properties":{"name":"Salvor Hardin","role":"Mayor"}}"#;
         let temp = TempDir::new().unwrap();
         let file = temp.path().join("test.jsonl");
@@ -1628,6 +1645,7 @@ mod tests {
         ingestion.import_json_data(&file).await.unwrap();
 
         let stats = ingestion.get_stats();
+        assert_eq!(stats.parse_errors, 0);
         assert_eq!(stats.objects_created, 1);
         assert_eq!(stats.validation_errors, 1);
         assert_eq!(stats.object_records_skipped, 1);
@@ -2179,5 +2197,69 @@ mod tests {
         assert_eq!(edges.len(), 1);
         assert_eq!(edges[0].from, custom.id);
         assert_eq!(edges[0].to, target.id);
+    }
+
+    #[tokio::test]
+    async fn node_extra_top_level_fields_import_like_plain_rows() -> Result<()> {
+        // Opaque IDs import by name. UUIDs are also available as edge aliases.
+        let uuid = "00000000-0000-0000-0000-000000000001";
+        for (id, endpoint) in [("town", "Westhaven"), (uuid, uuid)] {
+            let town = json!({"entitytype":"node","id":id,"nodetype":"location","properties":{"name":"Westhaven"}});
+            let mut tagged = town.clone();
+            tagged["provenance"] = json!("atlas");
+            let person = json!({"entitytype":"node","id":"person","nodetype":"npc","properties":{"name":"Mara"}});
+            let edge =
+                json!({"entitytype":"edge","from":"Mara","to":endpoint,"edgeType":"located_in"});
+            let mut properties = None;
+            for row in [town, tagged] {
+                let (temp, graph) = create_test_graph();
+                save_location_schema(&graph);
+                let path = temp.path().join("locations.jsonl");
+                fs::write(&path, format!("{row}\n{person}\n{edge}"))?;
+                let mut ingestion = DataIngestion::new(&graph);
+                ingestion.import_json_data(&path).await?;
+                let stats = ingestion.get_stats();
+                assert_eq!(stats.parse_errors, 0);
+                assert_eq!((stats.nodes_parsed, stats.edges_parsed), (2, 1));
+                assert_eq!((stats.objects_created, stats.relationships_created), (2, 1));
+                assert!(stats.diagnostics_path.is_none());
+
+                let westhaven = &graph.find_by_name("location", "Westhaven")?[0];
+                assert!(westhaven.properties.get("provenance").is_none());
+                if let Some(plain) = properties.replace(westhaven.properties.clone()) {
+                    assert_eq!(plain, westhaven.properties);
+                }
+                let mara = &graph.find_by_name("npc", "Mara")?[0];
+                let edges = graph.get_all_edges()?;
+                assert_eq!(edges.len(), 1);
+                assert_eq!((edges[0].from, edges[0].to), (mara.id, westhaven.id));
+                assert_eq!(edges[0].edge_type.as_str(), "located_in");
+            }
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn edge_envelope_stays_strict_about_unknown_fields() -> Result<()> {
+        let (temp, graph) = create_test_graph();
+        save_location_schema(&graph);
+        // Nodes import normally; an edge carrying an unsupported payload field
+        // is a parse error and never reaches the graph.
+        let jsonl = r#"{"entitytype":"node","id":"00000000-0000-0000-0000-000000000001","nodetype":"npc","properties":{"name":"Mara"}}
+{"entitytype":"node","id":"00000000-0000-0000-0000-000000000002","nodetype":"location","properties":{"name":"Westhaven"}}
+{"entitytype":"edge","from":"00000000-0000-0000-0000-000000000001","to":"00000000-0000-0000-0000-000000000002","edgeType":"located_in","metadata":{"role":"miller"}}"#;
+        let file = temp.path().join("strict-edge.jsonl");
+        fs::write(&file, jsonl)?;
+
+        let mut ingestion = DataIngestion::new(&graph);
+        ingestion.import_json_data(&file).await?;
+
+        let stats = ingestion.get_stats();
+        assert_eq!(stats.parse_errors, 1);
+        assert_eq!(stats.objects_created, 2);
+        assert_eq!(stats.edges_parsed, 0);
+        assert_eq!(stats.relationships_created, 0);
+        assert!(graph.get_all_edges().unwrap().is_empty());
+        Ok(())
     }
 }
