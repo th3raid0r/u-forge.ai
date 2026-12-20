@@ -6,7 +6,7 @@ type Registration = (String, String, String, Option<String>);
 
 #[derive(Clone, PartialEq)]
 pub(in crate::app_view) struct Routes {
-    chat: Option<ChatProfile>,
+    pub(super) chat: Option<ChatProfile>,
     remote: Option<RemoteRoute>,
     acquiring: Option<ChatProfile>,
     retrieval: [Option<Registration>; 3],

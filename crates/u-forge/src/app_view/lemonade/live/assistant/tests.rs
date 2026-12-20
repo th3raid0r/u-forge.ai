@@ -32,6 +32,13 @@ fn desktop<'a>(
 ) -> (Entity<AppView>, &'a mut VisualTestContext) {
     cx.update(UiTheme::init);
     let app = server.desktop(path, cx);
+    mount(app, cx)
+}
+
+fn mount(
+    app: Entity<AppView>,
+    cx: &mut TestAppContext,
+) -> (Entity<AppView>, &mut VisualTestContext) {
     let (_, cx) =
         cx.add_window_view(|window, cx| gpui::component::Root::new(app.clone(), window, cx));
     app.update(cx, |app, cx| {
@@ -55,6 +62,121 @@ fn open_menu(cx: &mut VisualTestContext) {
     cx.simulate_click(model.bounds().center(), Default::default());
     cx.run_until_parked();
     assert!(cx.debug_bounds("command-popup").is_some());
+}
+
+#[gpui::test]
+fn managed_auto_can_apply_refreshed_gguf_without_pinning_cold_gufo(cx: &mut TestAppContext) {
+    const QWEN: &str = "Qwen4-35B-A3B";
+    const READY: &str = "Qwen4-35B-A3B-GGUF";
+    const COLD: &str = "Qwen4-35B-A3B-Gufo";
+    const INITIAL: &str = "Gemma-4-26B-A4B-it-GGUF";
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("u-forge.toml");
+    let server = fixture(&path);
+    let config = AppConfig::load(&path).unwrap();
+    let mut pair = config.backend_profiles();
+    pair.performance.chat.preferred_device = u_forge_core::ChatDevice::Auto;
+    let picker = pair.picker_mut(pair.active);
+    picker.lineup = serde_json::from_value(json!([QWEN, "gemma-4-26B-A4B-it"])).unwrap();
+    picker.chat = None;
+    config.persist_backend_profiles(&pair).unwrap();
+    let engine = json!({"state":"installed","devices":["amd_gpu"]});
+    server.respond("/v1/system-info", Some(json!({
+        "Physical Memory":"64 GB",
+        "devices":{"amd_gpu":[{"available":true,"family":"gfx1151","integrated":true,"vram_gb":64.0}],
+            "amd_npu":{"available":true,"family":"XDNA2"}},
+        "recipes":{"llamacpp":{"backends":{"rocm":engine,"vulkan":engine}},
+            "loom":{"backends":{"hrx":engine}},
+            "gufo":{"backends":{"rocm":{"state":"installable","devices":["amd_gpu"]}}}}
+    })));
+    let inventory = |downloaded| {
+        let checkpoint = "unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_XL";
+        server.respond("/v1/models", Some(json!({"data":[
+            {"id":COLD,"recipe":"gufo","labels":["chat"],"checkpoint":checkpoint,"size":22.0,"downloaded":false},
+            {"id":READY,"recipe":"llamacpp","labels":["chat"],"checkpoint":checkpoint,"size":22.0,"downloaded":downloaded},
+            {"id":"Qwen4-35B-A3B-Loom","recipe":"loom","labels":["chat"],"checkpoint":"loom-fun/Qwen-Qwen4-35B-A3B-loom","size":22.0,"downloaded":false},
+            {"id":INITIAL,"recipe":"llamacpp","labels":["chat"],"checkpoint":"unsloth/gemma-4-26B-A4B-it-GGUF:UD-Q4_K_M","size":16.0,"downloaded":true}
+        ]})));
+    };
+    inventory(false);
+    cx.update(UiTheme::init);
+    let launch = |cx: &mut TestAppContext| {
+        server.desktop_with_ownership(&path, LemonadeOwnership::Embedded, cx)
+    };
+    let session = |app: &Entity<AppView>, cx: &VisualTestContext| {
+        app.read_with(cx, |a, cx| a.chat_panel.read(cx).selected_chat_route())
+    };
+    {
+        let (app, cx) = mount(launch(cx), cx);
+        assert_eq!(session(&app, cx), Some(format!("GPU · {INITIAL}")));
+        inventory(true);
+        app.update(cx, |a, cx| a.do_refresh_lemonade_setup(cx));
+        cx.run_until_parked();
+        assert_eq!(session(&app, cx), Some(format!("GPU · {INITIAL}")));
+        let id = &pair.picker(pair.active).lineup[0];
+        app.update(cx, |a, cx| {
+            let saved = a.saved_settings();
+            let auto = ChatProfiles::from_catalog(a.chat_catalog().unwrap(), saved);
+            assert_eq!(auto.preview(&saved.chat).profile.unwrap().model, READY);
+            let mut pin = pair.clone();
+            pin.picker_mut(pin.active).chat = Some(id.clone());
+            let candidate = pin.project(a.saved_settings());
+            let profiles = ChatProfiles::from_catalog(a.chat_catalog().unwrap(), &candidate);
+            assert_eq!(
+                profiles
+                    .resolve(candidate.chat.mode(), &candidate.chat)
+                    .profile
+                    .unwrap()
+                    .model,
+                READY
+            );
+            assert_eq!(profiles.configured_target().unwrap().model, COLD);
+            let reason = a.switch_model(Some(id), cx).unwrap_err();
+            assert!(reason.contains("ROCm ready"), "{reason}");
+        });
+        open_menu(cx);
+        click_control(cx, "Auto — Apply Qwen4-35B-A3B-GGUF · ROCm");
+        cx.run_until_parked();
+        assert_eq!(session(&app, cx), Some(format!("GPU · {READY}")));
+    }
+    let (app, cx) = mount(launch(cx), cx);
+    assert_eq!(session(&app, cx), Some(format!("GPU · {READY}")));
+    open_menu(cx);
+    cx.update(|window, _| {
+        let rows = gpui::base::test_support::snapshots(window);
+        let pin = rows
+            .iter()
+            .find(|row| row.label().is_some_and(|s| s.starts_with(QWEN)))
+            .unwrap();
+        assert_eq!(pin.disabled(), Some(true));
+        assert!(
+            pin.label()
+                .unwrap()
+                .contains("ROCm ready · choose ROCm in Settings")
+        );
+        assert!(
+            rows.iter()
+                .any(|row| row.label() == Some("Auto — Qwen4-35B-A3B-GGUF · ROCm"))
+        );
+    });
+    let saved = AppConfig::load(&path).unwrap();
+    assert_eq!(saved.backend_profiles(), pair);
+    // Following the backend hint should make the logical pin usable.
+    let picker = pair.picker_mut(pair.active);
+    let id = picker.lineup[0].clone();
+    picker
+        .backends
+        .insert(id.clone(), u_forge_core::config::ChatBackend::Rocm);
+    app.update(cx, |a, cx| {
+        a.saved_config = Some(saved.persist_backend_profiles(&pair).unwrap());
+        a.switch_model(Some(&id), cx).unwrap();
+    });
+    cx.run_until_parked();
+    pair.picker_mut(pair.active).chat = Some(id);
+    assert_eq!(AppConfig::load(&path).unwrap().backend_profiles(), pair);
+    assert_eq!(session(&app, cx), Some(format!("GPU · {READY}")));
+    assert!(server.pulls().is_empty());
+    assert_eq!(server.request_count("/v1/install"), 0);
 }
 
 #[gpui::test]
@@ -92,7 +214,7 @@ fn saved_lineup_switches_one_provider_and_reopens(cx: &mut TestAppContext) {
         });
         rows.sort_by(|a, b| a.2.partial_cmp(&b.2).unwrap());
         assert_eq!(rows.len(), 5, "{rows:?}");
-        assert_eq!(rows[0].0, "Auto");
+        assert_eq!(rows[0].0, "Auto — A · CPU");
         assert_eq!(rows[1].0, GEMMA);
         assert_eq!(rows[2].0, "A");
         assert!(rows[3].0.contains("Downloads") && rows[3].1 == Some(true));
