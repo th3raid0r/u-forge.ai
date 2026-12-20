@@ -161,8 +161,11 @@ impl Fixture {
 
     pub fn client(&self, root: &Path, config: &Path, create: bool) -> Client {
         let mut cmd = Command::new(BIN);
+        // A mapped address fails the old IpAddr::is_loopback filter but
+        // reaches only our private IPv4 listener, with no DNS or LAN access.
+        let port = self.address.port();
         cmd.env_clear()
-            .env("LEMONADE_URL", format!("http://{}", self.address))
+            .env("LEMONADE_URL", format!("http://[::ffff:127.0.0.1]:{port}"))
             .arg("--inference")
             .arg("--config")
             .arg(config)
