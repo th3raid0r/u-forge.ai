@@ -115,7 +115,7 @@ impl ChatPanel {
             script.params = params;
             let binding = graph.begin_mutation_run(selection.read(cx).selected_node_id, true)?;
             self.macro_page = None;
-            self.send_turn(title, Ok(Some(binding)), Some(script), cx);
+            self.send_turn(title, Ok(Some(binding)), Some(script), Vec::new(), cx);
         } else {
             anyhow::ensure!(
                 !self

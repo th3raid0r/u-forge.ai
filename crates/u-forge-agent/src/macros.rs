@@ -56,21 +56,36 @@ impl GraphAgent {
         run: MutationRun,
         script: ScriptMacro,
     ) -> ChatRunHandle {
+        self.start_macro_reported(context, run, script).0
+    }
+
+    /// Shares the same host write evidence as a model-driven turn.
+    pub fn start_macro_reported(
+        self: Arc<Self>,
+        context: ChatRunContext,
+        run: MutationRun,
+        script: ScriptMacro,
+    ) -> (ChatRunHandle, crate::WriteReportHandle) {
+        let tools = crate::stream::AgentTools::new(
+            run,
+            self.graph.ontology(),
+            context.cancellation.clone(),
+        );
+        let report = tools.writes.handle(self.graph.clone());
         #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
         {
-            let _ = (run, script);
-            context.start(|_| async {
+            let _ = script;
+            let chat = context.start(|_| async {
                 Err(ChatRunError::Agent(
                     "Code Mode requires Linux x86-64".into(),
                 ))
-            })
+            });
+            (chat, report)
         }
         #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
         {
-            use crate::stream::AgentTools;
             use u_forge_core::lemonade::ChatEvent;
-            let tools = AgentTools::new(run, self.graph.ontology(), context.cancellation.clone());
-            context.start(move |sink| async move {
+            let chat = context.start(move |sink| async move {
                 let path = self
                     .worker
                     .as_ref()
@@ -94,7 +109,8 @@ impl GraphAgent {
                 })
                 .await?;
                 Ok(None)
-            })
+            });
+            (chat, report)
         }
     }
 }

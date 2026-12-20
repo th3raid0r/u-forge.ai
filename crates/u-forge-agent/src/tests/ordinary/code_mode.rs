@@ -1,18 +1,12 @@
 //! make test-rig-code-mode passes Cargo's exact helper artifact to this test only.
 mod precise;
 use super::*;
+use crate::{WriteAttempt, WriteOperation, WriteStatus};
 use u_forge_core::MutationRun;
 
-async fn begin(
-    graph: Arc<KnowledgeGraph>,
-    binding: MutationRun,
-    code: &str,
-    force_code_mode: bool,
-) -> (ChatRunHandle, TcpListener) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+fn script_agent(url: &str, graph: Arc<KnowledgeGraph>) -> Arc<GraphAgent> {
     let mut agent = GraphAgent::new(
-        &url,
+        url,
         graph,
         Arc::new(InferenceQueueBuilder::new().build()),
         None,
@@ -31,8 +25,43 @@ async fn begin(
             .expect("run make test-rig-code-mode")
             .into(),
     );
+    Arc::new(agent)
+}
+
+#[tokio::test]
+#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+async fn macro_report_ignores_script_claims_and_keeps_caught_refusals() {
+    let (graph, _dir, ..) = graph_with_edge_contract();
+    let binding = graph.begin_mutation_run(None, true).unwrap();
+    let agent = script_agent("http://127.0.0.1:1/v1", graph);
+    let (run, report) = agent.start_macro_reported(
+        ChatRunContext { profile: None, cancellation: Default::default() },
+        binding,
+        crate::ScriptMacro {
+            name: "mixed".into(),
+            description: String::new(),
+            params: Default::default(),
+            code: format!("{CREATE} try {{ await tools.upsert_edge({{source:'Missing', target:'Port', edge_type:'protects'}}); }} catch {{}} return {{committed:[]}};"),
+        },
+    );
+    run.completion.await.unwrap();
+    assert!(matches!(report.resolve().as_slice(), [
+        WriteAttempt { script_call: Some(1), status: WriteStatus::Saved { replayed: Some(false), .. }, .. },
+        WriteAttempt { script_call: Some(2), status: WriteStatus::Refused(reason), .. },
+    ] if reason.contains("source")));
+}
+
+async fn begin(
+    graph: Arc<KnowledgeGraph>,
+    binding: MutationRun,
+    code: &str,
+    force_code_mode: bool,
+) -> (ChatRunHandle, TcpListener, crate::WriteReportHandle) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let agent = script_agent(&url, graph);
     let runtime = Arc::new(LemonadeRuntime::from_connection(agent.connection.clone()));
-    let mut run = Arc::new(agent).start_bound(
+    let (mut run, report) = agent.start_bound_reported(
         AgentRunRequest {
             model_id: "model".into(),
             prompt: "edit and cite".into(),
@@ -93,12 +122,20 @@ async fn begin(
     assert!(
         matches!(run.events.recv().await, Some(ChatEvent::ToolCallStart { name,.. }) if name == "run_js")
     );
-    (run, listener)
+    (run, listener, report)
 }
 
 async fn turn(graph: &Arc<KnowledgeGraph>, binding: &MutationRun, code: &str) -> Value {
+    reported_turn(graph, binding, code).await.0
+}
+
+async fn reported_turn(
+    graph: &Arc<KnowledgeGraph>,
+    binding: &MutationRun,
+    code: &str,
+) -> (Value, Vec<WriteAttempt>) {
     timeout(WAIT, async {
-        let (mut run, listener) = begin(graph.clone(), binding.clone(), code, false).await;
+        let (mut run, listener, report) = begin(graph.clone(), binding.clone(), code, false).await;
         let Some(ChatEvent::ToolResult { content, .. }) = run.events.recv().await else {
             panic!("missing script result")
         };
@@ -114,7 +151,7 @@ async fn turn(graph: &Arc<KnowledgeGraph>, binding: &MutationRun, code: &str) ->
             + "data: [DONE]\n\n";
         reply(&mut socket, "text/event-stream", &done, 0).await;
         assert_eq!(run.completion.await.unwrap().as_deref(), Some("done"));
-        result
+        (result, report.resolve())
     })
     .await
     .unwrap()
@@ -133,7 +170,7 @@ async fn forced_turn_requires_only_run_js_then_can_answer_from_search() {
             )
             .unwrap();
         let binding = graph.begin_mutation_run(None, true).unwrap();
-        let (mut run, listener) = begin(
+        let (mut run, listener, report) = begin(
             graph,
             binding,
             "return await tools.search_fts({query:'bell'});",
@@ -161,6 +198,7 @@ async fn forced_turn_requires_only_run_js_then_can_answer_from_search() {
             + "data: [DONE]\n\n";
         reply(&mut socket, "text/event-stream", &done, 0).await;
         assert_eq!(run.completion.await.unwrap().as_deref(), Some("Guardian"));
+        assert!(report.resolve().is_empty());
     })
     .await
     .unwrap()
@@ -287,7 +325,7 @@ async fn ambiguous_names_and_caught_refusals_remain_visible() {
         .set_property("description".into(), "RAW_SENTINEL".repeat(700_000));
     graph.commit_edit(&edit, &CancellationToken::new()).unwrap();
     let binding = graph.begin_mutation_run(None, true).unwrap();
-    let result = turn(
+    let (result, report) = reported_turn(
         &graph,
         &binding,
         r#"
@@ -303,6 +341,10 @@ async fn ambiguous_names_and_caught_refusals_remain_visible() {
     .await;
     assert_eq!(result["value"], "ambiguous");
     assert_eq!(result["refused"], json!([2, 3, 4, 5]));
+    assert!(matches!(report.as_slice(), [
+        WriteAttempt { script_call: Some(3), operation: WriteOperation::UpsertNode, status: WriteStatus::Refused(_) },
+        WriteAttempt { script_call: Some(5), operation: WriteOperation::UpsertEdge, status: WriteStatus::Refused(reason) },
+    ] if reason.contains("target")));
     assert!(graph.get_all_edges().unwrap().is_empty());
     assert_eq!(result["committed"], json!([]));
     assert!(graph.find_by_name_only("X").unwrap().is_empty());
@@ -315,7 +357,7 @@ async fn cancellation_after_publication_preserves_the_receipt() {
         let (graph, _dir, ..) = graph_with_edge_contract();
         let mut events = graph.subscribe_changes();
         let binding = graph.begin_mutation_run(None, true).unwrap();
-        let (run, _) = begin(
+        let (run, _, report) = begin(
             graph.clone(),
             binding.clone(),
             &format!("{CREATE} for(;;){{}}"),
@@ -325,6 +367,12 @@ async fn cancellation_after_publication_preserves_the_receipt() {
         events.recv().await.unwrap();
         run.cancellation.cancel();
         assert!(run.completion.await.is_err());
+        let port = graph.find_by_name_only("Port").unwrap()[0].id;
+        assert!(matches!(report.resolve().as_slice(), [WriteAttempt {
+            script_call: Some(1),
+            operation: WriteOperation::UpsertNode,
+            status: WriteStatus::Saved { node, edges, replayed: Some(false) | None, .. },
+        }] if *node == port && edges.is_empty()));
         let result = turn(&graph, &binding, CREATE).await;
         assert_eq!(result["committed"][0]["replayed"], true);
         assert_eq!(graph.find_by_name_only("Port").unwrap().len(), 1);
