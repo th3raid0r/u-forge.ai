@@ -1,0 +1,234 @@
+use super::*;
+use gpui::TestAppContext;
+use u_forge_core::{EdgeType, ObjectMetadata};
+
+fn saved(
+    operation: Op,
+    node: ObjectId,
+    edges: Vec<EdgeKey>,
+    replayed: Option<bool>,
+) -> WriteAttempt {
+    WriteAttempt {
+        script_call: None,
+        operation,
+        status: WriteStatus::Saved {
+            operation_id: uuid::Uuid::new_v4().to_string(),
+            node,
+            edges,
+            replayed,
+        },
+    }
+}
+
+fn panel(cx: &mut TestAppContext, path: &Path) -> Entity<ChatPanel> {
+    cx.update(UiTheme::init);
+    let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
+    cx.new(|cx| ChatPanel::new("system".into(), path, rt, false, cx))
+}
+
+#[gpui::test]
+fn stopped_after_publication_keeps_host_evidence_without_tool_result(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let graph = KnowledgeGraph::new(dir.path()).unwrap();
+    let panel = panel(cx, dir.path());
+    panel.update(cx, |panel, cx| {
+        panel.run_reducer.begin();
+        panel.streaming = true;
+        panel.push_text_message(ChatMessageRole::User, "Build the station".into(), cx);
+        panel.apply_run_event(
+            ChatRunEvent::ToolCallStart {
+                internal_id: "program".into(),
+                name: "run_js".into(),
+                args_display: "{}".into(),
+            },
+            cx,
+        );
+        let request = graph
+            .begin_mutation_run(None, true)
+            .unwrap()
+            .request(0, "upsert_node", ())
+            .unwrap();
+        let edit = graph.begin_create(ObjectMetadata::new("faction".into(), "Night shift".into()));
+        let receipt = graph
+            .commit_mutation(&request, &edit, &CancellationToken::new())
+            .unwrap();
+        let id = receipt.node;
+        let report = summarize(
+            vec![saved(Op::UpsertNode, id, vec![], Some(false))],
+            Some(&graph),
+        );
+        let generation = panel.run_reducer.generation;
+        let stopped = || ChatRunEvent::joined(ChatRunTerminal::Cancelled, Some(report.clone()));
+        panel.apply_generation_event(generation - 1, stopped(), cx);
+        assert!(panel.streaming);
+        panel.apply_generation_event(generation, stopped(), cx);
+        panel.apply_generation_event(generation, stopped(), cx);
+        assert!(!panel.streaming);
+        assert_eq!(panel.messages.len(), 4);
+        assert_eq!(panel.messages[2].read(cx).text(), "[Cancelled]");
+        let row = panel.messages[3].read(cx);
+        assert!(row.text().contains("1 item · 0 links"));
+        assert_eq!(row.visible_references(), &[id]);
+        assert!(row.copy_text().contains("Night shift"));
+        let session = panel.current_session_id.clone().unwrap();
+        panel.new_session(cx);
+        panel.apply_generation_event(generation, stopped(), cx);
+        assert!(panel.messages.is_empty());
+        panel.load_session(&session, cx);
+        assert_eq!(panel.messages[3].read(cx).visible_references(), &[id]);
+    });
+}
+
+#[gpui::test]
+fn limit_preserves_partial_answer_counts_distinct_items_and_explains_refusals(
+    cx: &mut TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let panel = panel(cx, dir.path());
+    let (a, b) = (ObjectId::new_v4(), ObjectId::new_v4());
+    let link = EdgeKey::plain(a, b, EdgeType::new("protects"));
+    let mut writes = vec![saved(Op::UpsertNode, a, vec![], Some(false)); 4];
+    writes.push(saved(Op::UpsertEdge, a, vec![link.clone()], Some(false)));
+    writes.push(saved(Op::UpdateLink, a, vec![link], Some(false)));
+    writes.push(WriteAttempt {
+        operation: Op::Patch,
+        script_call: Some(3),
+        status: WriteStatus::Refused("Read the current version."),
+    });
+    panel.update(cx, |panel, cx| {
+        panel.run_reducer.begin();
+        panel.streaming = true;
+        panel.apply_run_event(ChatRunEvent::TextDelta("Partial brief".into()), cx);
+        panel.apply_run_event(
+            ChatRunEvent::joined(
+                ChatRunTerminal::TurnLimit { max_turns: 24 },
+                Some(summarize(writes, None)),
+            ),
+            cx,
+        );
+        let session = panel.current_session_id.clone().unwrap();
+        panel.new_session(cx);
+        panel.load_session(&session, cx);
+        let answer = panel.messages[0].read(cx);
+        assert_eq!(answer.answer_source(), Some("Partial brief"));
+        assert!(
+            answer
+                .text()
+                .contains("File → Settings… → Assistant → Tool turns")
+        );
+        let row = panel.messages[1].read(cx);
+        assert!(row.text().contains("1 item · 1 link."));
+        assert!(
+            row.text()
+                .contains("Script call 3 · Property edit refused: Read the current version.")
+        );
+        assert_eq!(row.visible_references(), &[a, b]);
+        assert!(!row.text().contains(&a.to_string()));
+        assert!(row.copy_text().contains(&b.to_string()));
+        assert!(row.copy_text().contains("protects"));
+    });
+}
+
+#[gpui::test]
+fn no_writes_differs_from_direct_chat_refusals_and_uncertainty(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let panel = panel(cx, dir.path());
+    panel.update(cx, |panel, cx| {
+        for (report, expected) in [
+            (None, "[Cancelled]"),
+            (Some(vec![]), "No writes attempted"),
+            (
+                Some(vec![WriteAttempt {
+                    script_call: None,
+                    operation: Op::UpsertEdge,
+                    status: WriteStatus::Refused("Check the source."),
+                }]),
+                "No changes saved.",
+            ),
+            (
+                Some(vec![WriteAttempt {
+                    script_call: None,
+                    operation: Op::UpsertEdge,
+                    status: WriteStatus::Unconfirmed,
+                }]),
+                "not confirmed",
+            ),
+        ] {
+            panel.run_reducer.begin();
+            panel.streaming = true;
+            panel.apply_run_event(
+                ChatRunEvent::ToolCallStart {
+                    internal_id: "script".into(),
+                    name: "run_js".into(),
+                    args_display: "{}".into(),
+                },
+                cx,
+            );
+            panel.apply_run_event(
+                ChatRunEvent::ToolResult {
+                    internal_id: "script".into(),
+                    content: r#"{"value":"I saved ten items"}"#.into(),
+                },
+                cx,
+            );
+            panel.apply_run_event(
+                ChatRunEvent::joined(
+                    ChatRunTerminal::Cancelled,
+                    report.map(|writes| summarize(writes, None)),
+                ),
+                cx,
+            );
+            let text = panel.messages.last().unwrap().read(cx).text();
+            assert!(text.contains(expected), "{text}");
+            assert!(!text.contains("ten items"));
+            if expected == "not confirmed" {
+                assert!(!text.contains("No changes saved"));
+            }
+        }
+    });
+}
+
+#[test]
+fn a_finished_answer_does_not_hide_a_refusal_but_supersession_drops_it() {
+    let report = summarize(
+        vec![WriteAttempt {
+            script_call: Some(1),
+            operation: Op::UpsertNode,
+            status: WriteStatus::Refused("Check the required fields."),
+        }],
+        None,
+    );
+    assert!(matches!(
+        ChatRunEvent::joined(
+            ChatRunTerminal::Success {
+                full_text: Some("Done".into())
+            },
+            Some(report.clone())
+        ),
+        ChatRunEvent::ReportedTerminal(_, _)
+    ));
+    assert!(matches!(
+        ChatRunEvent::joined(ChatRunTerminal::Superseded, Some(report)),
+        ChatRunEvent::Terminal(ChatRunTerminal::Superseded)
+    ));
+}
+
+#[test]
+fn move_and_removal_keep_both_keys_and_replays_are_not_new_items() {
+    let [a, b, c] = std::array::from_fn(|_| ObjectId::new_v4());
+    let link = |to| EdgeKey::plain(a, to, EdgeType::new("knows"));
+    let report = summarize(
+        vec![
+            saved(Op::Move, a, vec![link(b), link(c)], Some(false)),
+            saved(Op::Unlink, a, vec![link(c)], Some(false)),
+            saved(Op::Visibility, a, vec![], Some(true)),
+            saved(Op::Replace, b, vec![], None),
+        ],
+        None,
+    );
+    assert_eq!(report.row.ids, [a, b, c]);
+    assert!(report.row.summary.contains("1 link move · 1 link removal"));
+    assert!(report.row.summary.contains("Replayed 1"));
+    assert!(report.row.summary.contains("Confirmed 1"));
+    assert!(!report.row.summary.contains("1 item"));
+}

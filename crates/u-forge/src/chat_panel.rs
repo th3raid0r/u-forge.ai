@@ -2,6 +2,7 @@
 mod driver;
 mod history;
 mod macros;
+mod recovery;
 mod render;
 mod run;
 
@@ -121,6 +122,7 @@ pub(crate) struct ChatPanel {
     streaming: bool,
     /// UI observer. Retired observers drain to completion without presenting.
     stream_completion: Option<ChatRunCompletion>,
+    stream_report: Option<recovery::ReportFuture>,
     // Superseded observers normally join themselves. Keep their completion
     // available if shutdown races their last poll.
     retired_runs: Vec<ChatRunCompletion>,
@@ -410,6 +412,7 @@ impl ChatPanel {
             streaming: false,
             stream_task: None,
             stream_completion: None,
+            stream_report: None,
             retired_runs: Vec::new(),
             stream_cancellation: None,
             stream_is_remote: false,
@@ -1150,7 +1153,7 @@ impl ChatPanel {
             };
             let runtime = self.tokio_rt.clone();
             let _entered = runtime.enter();
-            let handle = agent.clone().start_macro(
+            let (handle, report) = agent.clone().start_macro_reported(
                 ChatRunContext {
                     profile: None,
                     cancellation,
@@ -1158,7 +1161,7 @@ impl ChatPanel {
                 run,
                 script,
             );
-            self.observe_run(handle, cx);
+            self.observe_run(handle, Some(report), cx);
             return;
         }
         if self.code_mode_unavailable() {
@@ -1175,7 +1178,7 @@ impl ChatPanel {
                 Some(chat) => {
                     match chat.start_run(self.direct_request(text, history), cancellation) {
                         Ok(handle) => {
-                            self.observe_run(handle, cx);
+                            self.observe_run(handle, None, cx);
                             return;
                         }
                         Err(error) => ChatRunTerminal::from(Err(
@@ -1195,14 +1198,12 @@ impl ChatPanel {
         };
         let runtime = self.tokio_rt.clone();
         let _entered = runtime.enter();
-        let handle = if let (Some(agent), Some(model)) =
-            (&self.agent, selected.filter(|m| m.tool_capable))
-        {
+        if let (Some(agent), Some(model)) = (&self.agent, selected.filter(|m| m.tool_capable)) {
             let Some(binding) = binding else {
                 self.apply_run_event(ChatRunEvent::Terminal(ChatRunTerminal::AgentFailure("No original edit binding. Send a new message instead of retrying this turn.".into())),cx);
                 return;
             };
-            agent.clone().start_bound(
+            let (handle, report) = agent.clone().start_bound_reported(
                 AgentRunRequest {
                     model_id: model.model_id.clone(),
                     prompt: text,
@@ -1217,14 +1218,14 @@ impl ChatPanel {
                 },
                 self.chat_provider.clone(),
                 binding,
-            )
+            );
+            self.observe_run(handle, Some(report), cx);
         } else if let Some(provider) = &self.chat_provider {
-            provider.start_run(self.direct_request(text, history), context)
+            let handle = provider.start_run(self.direct_request(text, history), context);
+            self.observe_run(handle, None, cx);
         } else {
             self.apply_run_event(ChatRunEvent::Terminal(ChatRunTerminal::Unavailable), cx);
-            return;
-        };
-        self.observe_run(handle, cx);
+        }
     }
 
     #[cfg(test)]
@@ -1278,13 +1279,26 @@ impl ChatPanel {
         req
     }
 
-    fn observe_run(&mut self, handle: ChatRunHandle, cx: &mut Context<Self>) {
+    fn observe_run(
+        &mut self,
+        handle: ChatRunHandle,
+        report: Option<u_forge_agent::WriteReportHandle>,
+        cx: &mut Context<Self>,
+    ) {
         let ChatRunHandle {
             mut events,
             completion,
             cancellation,
         } = handle;
         self.stream_completion = Some(completion.clone());
+        let report = report.map(|handle| {
+            recovery::resolve(
+                handle,
+                self.tokio_rt.clone(),
+                self.workspace.as_ref().map(|(graph, _)| graph.clone()),
+            )
+        });
+        self.stream_report = report.clone();
         let generation = self.run_reducer.generation;
         #[cfg(test)]
         let gate = self.observer_gate.take();
@@ -1304,6 +1318,10 @@ impl ChatPanel {
                 }
             }
             let result = completion.await;
+            let recovery = match report {
+                Some(report) => Some(report.await),
+                None => None,
+            };
             // Stop can arrive after producer exit but before buffered events
             // are presented. Those events were discarded intentionally.
             let terminal = ChatRunTerminal::from(
@@ -1313,7 +1331,11 @@ impl ChatPanel {
                     .and(result),
             );
             this.update(cx, |view, cx| {
-                view.apply_generation_event(generation, ChatRunEvent::Terminal(terminal), cx);
+                view.apply_generation_event(
+                    generation,
+                    ChatRunEvent::joined(terminal, recovery),
+                    cx,
+                );
                 // A detached, superseded observer can be the last producer to join.
                 if view.profile_pending {
                     cx.notify();
@@ -2286,7 +2308,7 @@ mod tests {
                 }
                 .start(|_| std::future::pending());
                 let completion = run.completion.clone();
-                panel.observe_run(run, cx);
+                panel.observe_run(run, None, cx);
                 completion
             };
             let old = observe_pending(panel, cx);

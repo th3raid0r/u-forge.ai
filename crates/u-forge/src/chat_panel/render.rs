@@ -130,8 +130,14 @@ impl ChatPanel {
         let snapshot = selection.read(cx).snapshot.read();
         let links = ids
             .iter()
-            .filter_map(|&id| {
+            .enumerate()
+            .filter_map(|(index, &id)| {
                 let node = snapshot.nodes.get(*snapshot.id_to_idx.get(&id)?)?;
+                let name = if message.role == ChatMessageRole::Recovery {
+                    format!("#{} {}", index + 1, node.name)
+                } else {
+                    node.name.clone()
+                };
                 let label = format!("Open {} · {id} in Details", node.name);
                 let panel = panel.downgrade();
                 Some(
@@ -139,7 +145,7 @@ impl ChatPanel {
                         .link()
                         .small()
                         .max_w_full()
-                        .label(node.name.clone())
+                        .label(name)
                         .accessibility_label(label.clone())
                         .tooltip(label)
                         .on_click(move |_, _, cx| {
@@ -220,7 +226,11 @@ impl ChatPanel {
             );
 
             let script = msg.read(cx).successful_script();
-            if script.is_some() || can_retry || show_delete || role == ChatMessageRole::Assistant {
+            if script.is_some()
+                || can_retry
+                || show_delete
+                || matches!(role, ChatMessageRole::Assistant | ChatMessageRole::Recovery)
+            {
                 let del_entity = list_entity.clone();
                 let retry_entity = list_entity.clone();
 
@@ -230,7 +240,9 @@ impl ChatPanel {
                 let bubble_bg = match role {
                     ChatMessageRole::User | ChatMessageRole::Macro => rgb(0x313244),
                     ChatMessageRole::Thinking => rgb(0x181825),
-                    ChatMessageRole::Assistant | ChatMessageRole::ToolCall => rgb(0x1e1e2e),
+                    ChatMessageRole::Assistant
+                    | ChatMessageRole::Recovery
+                    | ChatMessageRole::ToolCall => rgb(0x1e1e2e),
                 };
 
                 let mut action_bar = div()
@@ -283,7 +295,11 @@ impl ChatPanel {
                                 .ghost()
                                 .xsmall()
                                 .icon(Glyph::Copy)
-                                .tooltip("Copy message")
+                                .tooltip(if role == ChatMessageRole::Recovery {
+                                    "Copy report with full item IDs"
+                                } else {
+                                    "Copy message"
+                                })
                                 .on_click(move |_, _, cx| {
                                     let text = msg_for_copy.read(cx).copy_text_for_context(cx);
                                     cx.write_to_clipboard(ClipboardItem::new_string(text));
