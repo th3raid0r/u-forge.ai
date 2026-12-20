@@ -740,7 +740,7 @@ fn clearing_schema_keeps_absent_field_overrides_resettable(cx: &mut TestAppConte
     let blocked = graph.preview_imported_schemas(schema.clone()).unwrap();
     assert!(blocked.conflicts().iter().any(|m| m.contains("role")));
     panel.update(cx, |p, cx| {
-        p.refresh_clean_edges(HashMap::from([(id, graph.begin_patch(id).unwrap())]), cx);
+        p.refresh_clean_tabs(HashMap::from([(id, graph.begin_patch(id).unwrap())]), cx);
         assert_eq!(p.tabs[0].visibility("role"), "Unmarked");
         cx.notify();
     });

@@ -803,6 +803,18 @@ fn hidden_world_keeps_drag_selection_and_focused_draft_until_deletion(cx: &mut T
     let work = measure_work(|| flush_debounce(cx));
     assert_eq!(work.metadata_reads, 1);
     assert_eq!(work.spatial_builds, 0);
+    view.update(cx, |view, cx| {
+        view.node_editor.update(cx, |editor, cx| {
+            assert_eq!(editor.tabs[0].edited_values["name"], "Draft");
+            let result = editor.save_active_tab(cx);
+            assert!(
+                result
+                    .user_diagnostic()
+                    .unwrap()
+                    .contains("changed since the edit began")
+            );
+        });
+    });
     fixture.add_node(1);
     flush_debounce(cx);
     view.update(cx, |view, cx| {
@@ -1200,6 +1212,73 @@ fn graph_refresh_coalesces_renames_without_replacing_the_index(cx: &mut TestAppC
         assert_eq!(snapshot.nodes[snapshot.id_to_idx[&id]].name, "Final");
         assert_matches_fresh(&snapshot, &fixture.graph);
     });
+}
+
+#[gpui::test]
+fn committed_rename_refreshes_clean_details_and_save_guard(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let mut node = fixture.add_node(0);
+    let id = node.id;
+    cx.update(UiTheme::init);
+    let snapshot = build_snapshot(&fixture.graph).unwrap();
+    let (view, cx) = cx.add_window_view(|_, cx| fixture.create(snapshot, cx));
+    cx.run_until_parked();
+    view.update(cx, |view, cx| {
+        view.dock_state.activate_panel(PanelId::Details);
+        view.selection
+            .update(cx, |selection, cx| selection.select_by_id(Some(id), cx));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let field = view.update(cx, |view, cx| {
+        view.node_editor.update(cx, |editor, cx| {
+            editor.tabs[0].pinned = true;
+            editor.tabs[0].field_entities["name"].clone()
+        })
+    });
+    cx.run_until_parked();
+    let focus = cx.update(|window, cx| {
+        let focus = field.read(cx).focus_handle(cx);
+        focus.focus(window, cx);
+        focus
+    });
+    for (name, structural) in [("Ivo", false), ("Ivo Kestrel", true)] {
+        node.name = name.into();
+        node.properties = json!({"description": "Engineer"});
+        fixture.graph.update_object(node.clone()).unwrap();
+        if structural {
+            fixture.add_node(1);
+        }
+        let work = measure_work(|| flush_debounce(cx));
+        assert_eq!(work.spatial_builds, u64::from(structural));
+        cx.update(|window, cx| {
+            let view = view.read(cx);
+            assert_eq!(view.selection.read(cx).selected_node_id, Some(id));
+            assert!(focus.is_focused(window), "{name}");
+            let snapshot = view.state.snapshot.read();
+            assert_eq!(snapshot.nodes[snapshot.id_to_idx[&id]].name, name);
+            let editor = view.node_editor.read(cx);
+            assert_eq!(editor.active_tab, Some(0));
+            let tab = &editor.tabs[0];
+            assert_eq!(tab.node_id, id);
+            assert_eq!(tab.name, name);
+            assert!(tab.pinned && !tab.dirty);
+            assert_eq!(tab.edited_values["name"], name);
+            assert_eq!(tab.field_entities["name"], field);
+            assert_eq!(field.read(cx).value(cx).as_ref(), name);
+        });
+    }
+    view.update(cx, |view, cx| {
+        view.node_editor.update(cx, |editor, cx| {
+            let tab = &mut editor.tabs[0];
+            tab.edited_values.insert("name".into(), json!("Local"));
+            tab.recompute_dirty();
+            assert!(!editor.save_active_tab(cx).has_failures());
+        });
+    });
+    let saved = fixture.graph.begin_patch(id).unwrap().node;
+    assert_eq!(saved.name, "Local");
+    assert_eq!(saved.properties["description"], "Engineer");
 }
 
 #[gpui::test]

@@ -251,7 +251,7 @@ impl NodeEditorPanel {
                 return;
             };
             self.tabs
-                .push(Self::make_tab(edit, &self.build_node_name_map(), cx));
+                .push(Self::make_tab(edit, &self.build_node_name_map(), None, cx));
             self.tabs.len() - 1
         };
         self.activate_tab(index, cx);
@@ -265,8 +265,15 @@ impl NodeEditorPanel {
     fn make_tab(
         edit: GraphEdit,
         name_map: &HashMap<ObjectId, String>,
+        previous: Option<&EditorTab>,
         cx: &mut Context<Self>,
     ) -> EditorTab {
+        // Keep focus on mounted fields when the same form receives new values.
+        let previous = previous.filter(|tab| {
+            std::ptr::eq(tab.baseline.ontology(), edit.ontology())
+                && tab.object_type == edit.node.object_type
+                && tab.baseline.node.schema_name == edit.node.schema_name
+        });
         let mut new_tab = EditorTab::from_edit(edit);
         let mut db_edges: Vec<_> = new_tab
             .baseline
@@ -323,19 +330,23 @@ impl NodeEditorPanel {
                     let multiline = spec.multiline;
                     let placeholder = spec.label.clone();
                     let key = spec.key.clone();
-                    let entity = cx.new(|cx| {
-                        let mut tf = TextFieldView::new(multiline, &placeholder, cx);
-                        let val_str: String = edited_values
-                            .get(&key)
-                            .map(|v| match v {
-                                serde_json::Value::String(s) => s.clone(),
-                                other => other.to_string(),
-                            })
-                            .unwrap_or_default();
-                        tf.set_content(&val_str, cx);
-                        tf
-                    });
-                    new_tab.field_entities.insert(spec.key.clone(), entity);
+                    let value = edited_values
+                        .get(&key)
+                        .map(|v| match v {
+                            serde_json::Value::String(s) => s.clone(),
+                            other => other.to_string(),
+                        })
+                        .unwrap_or_default();
+                    let entity = previous
+                        .and_then(|tab| tab.field_entities.get(&key))
+                        .cloned()
+                        .unwrap_or_else(|| {
+                            cx.new(|cx| TextFieldView::new(multiline, &placeholder, cx))
+                        });
+                    if entity.read(cx).value(cx).as_ref() != value {
+                        entity.update(cx, |field, cx| field.set_content(&value, cx));
+                    }
+                    new_tab.field_entities.insert(key, entity);
                 }
                 _ => {}
             }
@@ -349,7 +360,7 @@ impl NodeEditorPanel {
 
     fn open_edit(&mut self, edit: GraphEdit, cx: &mut Context<Self>) {
         self.tab_context_menu = None;
-        let new_tab = Self::make_tab(edit, &self.build_node_name_map(), cx);
+        let new_tab = Self::make_tab(edit, &self.build_node_name_map(), None, cx);
 
         // Replace the first unpinned non-dirty tab, or append.
         if let Some(idx) = self.tabs.iter().position(|t| !t.pinned && !t.dirty) {
@@ -432,7 +443,7 @@ impl NodeEditorPanel {
 
     /// Structural builds supply fresh patches for open tabs off-thread.
     /// Recheck dirtiness at publication: a draft may have started meanwhile.
-    pub(crate) fn refresh_clean_edges(
+    pub(crate) fn refresh_clean_tabs(
         &mut self,
         mut patches: HashMap<ObjectId, GraphEdit>,
         cx: &mut Context<Self>,
@@ -451,10 +462,9 @@ impl NodeEditorPanel {
             // A schema activation can change the controls (including reset-only
             // choices after Clear Schema) without changing a single edge.
             if std::ptr::eq(tab.baseline.ontology(), edit.ontology())
-                && tab
-                    .baseline
-                    .original()
-                    .is_some_and(|old| old.edges() == current.edges())
+                && tab.baseline.original().is_some_and(|old| {
+                    old.node() == current.node() && old.edges() == current.edges()
+                })
             {
                 tab.peer_edges = None;
                 continue;
@@ -590,7 +600,7 @@ impl NodeEditorPanel {
                 Some((tab.node_id, edit))
             })
             .collect();
-        self.refresh_clean_edges(patches, cx);
+        self.refresh_clean_tabs(patches, cx);
         cx.notify();
         self.rebuild_field_subscriptions(cx);
         result
@@ -762,7 +772,7 @@ impl EditorTab {
         names: &HashMap<ObjectId, String>,
         cx: &mut Context<NodeEditorPanel>,
     ) {
-        let mut fresh = NodeEditorPanel::make_tab(edit, names, cx);
+        let mut fresh = NodeEditorPanel::make_tab(edit, names, Some(self), cx);
         fresh.pinned = self.pinned;
         fresh.active_subtab = self.active_subtab;
         fresh.browser.filter = self.browser.filter.take();
