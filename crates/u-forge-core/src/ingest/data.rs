@@ -2180,4 +2180,124 @@ mod tests {
         assert_eq!(edges[0].from, custom.id);
         assert_eq!(edges[0].to, target.id);
     }
+
+    #[tokio::test]
+    async fn node_extra_top_level_fields_import_like_plain_rows() -> Result<()> {
+        let (temp, graph) = create_test_graph();
+        save_location_schema(&graph);
+        // Desktop sources may add envelope fields beside the node fields. An
+        // otherwise valid node must not be dropped for them, and its source id
+        // stays available to edges in this import.
+        let jsonl = r#"{"entitytype":"node","id":"town","nodetype":"location","properties":{"name":"Westhaven"},"provenance":"atlas"}
+{"entitytype":"node","id":"keeper","nodetype":"npc","properties":{"name":"Mara"}}
+{"entitytype":"edge","from":"keeper","to":"town","edgeType":"located_in"}"#;
+        let path = temp.path().join("extra-envelope.jsonl");
+        fs::write(&path, jsonl)?;
+
+        let mut ingestion = DataIngestion::new(&graph);
+        ingestion.import_json_data(&path).await?;
+
+        let stats = ingestion.get_stats();
+        assert_eq!(stats.parse_errors, 0);
+        assert_eq!((stats.nodes_parsed, stats.edges_parsed), (2, 1));
+        assert_eq!(stats.objects_created, 2);
+        assert_eq!(stats.relationships_created, 1);
+        assert!(stats.diagnostics_path.is_none());
+        let westhaven = graph.find_by_name("location", "Westhaven")?[0].clone();
+        let mara = graph.find_by_name("npc", "Mara")?[0].clone();
+        assert_eq!(
+            westhaven.get_json_property("name"),
+            Some(&json!("Westhaven"))
+        );
+        let edges = graph.get_all_edges()?;
+        assert_eq!(edges.len(), 1);
+        assert_eq!(edges[0].from, mara.id);
+        assert_eq!(edges[0].to, westhaven.id);
+        assert_eq!(edges[0].edge_type.as_str(), "located_in");
+
+        // The same rows without the extra field commit identically.
+        let (plain_dir, plain) = create_test_graph();
+        save_location_schema(&plain);
+        let plain_path = plain_dir.path().join("plain.jsonl");
+        fs::write(&plain_path, jsonl.replace(r#","provenance":"atlas""#, ""))?;
+        let mut plain_ingestion = DataIngestion::new(&plain);
+        plain_ingestion.import_json_data(&plain_path).await?;
+        let plain_stats = plain_ingestion.get_stats();
+        assert_eq!(plain_stats.parse_errors, 0);
+        assert_eq!(plain_stats.objects_created, 2);
+        assert_eq!(plain_stats.relationships_created, 1);
+        let plain_westhaven = plain.find_by_name("location", "Westhaven")?[0].clone();
+        let plain_mara = plain.find_by_name("npc", "Mara")?[0].clone();
+        assert_eq!(plain_westhaven.properties, westhaven.properties);
+        let plain_edges = plain.get_all_edges()?;
+        assert_eq!(plain_edges.len(), 1);
+        assert_eq!(plain_edges[0].edge_type.as_str(), "located_in");
+        assert_eq!(
+            (plain_edges[0].from, plain_edges[0].to),
+            (plain_mara.id, plain_westhaven.id)
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn extra_top_level_fields_do_not_bypass_property_validation() -> Result<()> {
+        let (_temp, graph) = create_test_graph();
+        let mut schema = SchemaDefinition::new(
+            "imported_schemas".to_string(),
+            "1.0.0".to_string(),
+            "test".to_string(),
+        );
+        schema.add_object_type(
+            "npc".to_string(),
+            ObjectTypeSchema::new("npc".to_string(), "NPC".to_string())
+                .with_property("name".to_string(), PropertySchema::string("name"))
+                .with_property("role".to_string(), PropertySchema::string("role"))
+                .with_required_property("name".to_string())
+                .with_required_property("role".to_string()),
+        );
+        graph.get_schema_manager().save_schema(&schema).unwrap();
+
+        // Properties are still validated: an extra envelope field does not
+        // rescue a node missing a required property.
+        let jsonl = r#"{"entitytype":"node","id":"00000000-0000-0000-0000-000000000001","nodetype":"npc","properties":{"name":"Hari Seldon"},"provenance":"atlas"}"#;
+        let temp = TempDir::new().unwrap();
+        let file = temp.path().join("invalid.jsonl");
+        std::fs::write(&file, jsonl).unwrap();
+
+        let mut ingestion = DataIngestion::new(&graph);
+        ingestion.import_json_data(&file).await.unwrap();
+
+        let stats = ingestion.get_stats();
+        assert_eq!(stats.parse_errors, 0);
+        assert_eq!(stats.objects_created, 0);
+        assert_eq!(stats.object_records_skipped, 1);
+        assert_eq!(stats.validation_errors, 1);
+        assert!(graph.find_by_name("npc", "Hari Seldon").unwrap().is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn edge_envelope_stays_strict_about_unknown_fields() -> Result<()> {
+        let (_temp, graph) = create_test_graph();
+        save_location_schema(&graph);
+        // Nodes import normally; an edge carrying an unsupported payload field
+        // is a parse error and never reaches the graph.
+        let jsonl = r#"{"entitytype":"node","id":"00000000-0000-0000-0000-000000000001","nodetype":"npc","properties":{"name":"Mara"}}
+{"entitytype":"node","id":"00000000-0000-0000-0000-000000000002","nodetype":"location","properties":{"name":"Westhaven"}}
+{"entitytype":"edge","from":"00000000-0000-0000-0000-000000000001","to":"00000000-0000-0000-0000-000000000002","edgeType":"located_in","metadata":{"role":"miller"}}"#;
+        let temp = TempDir::new().unwrap();
+        let file = temp.path().join("strict-edge.jsonl");
+        std::fs::write(&file, jsonl).unwrap();
+
+        let mut ingestion = DataIngestion::new(&graph);
+        ingestion.import_json_data(&file).await.unwrap();
+
+        let stats = ingestion.get_stats();
+        assert_eq!(stats.parse_errors, 1);
+        assert_eq!(stats.objects_created, 2);
+        assert_eq!(stats.edges_parsed, 0);
+        assert_eq!(stats.relationships_created, 0);
+        assert!(graph.get_all_edges().unwrap().is_empty());
+        Ok(())
+    }
 }
