@@ -146,7 +146,6 @@ pub(super) fn restored_answer_end(text: &str) -> usize {
 }
 
 impl ChatMessageView {
-    #[cfg(test)]
     pub(crate) fn answer_source(&self) -> Option<&str> {
         self.answer.as_ref().map(|a| &self.text[..a.end])
     }

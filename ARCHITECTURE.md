@@ -342,6 +342,12 @@ a successful script in the current turn replaces any earlier one; other
 reads leave it alone. Return `sourceIds: {}` to clear it. Item keys still
 belong in the answer. A new turn starts without citations.
 
+Click a name below a cited answer or an expanded tool result to open that
+record in **Details**. Hover for the full ID. Links use the current world's
+names and reuse open drafts, even after you reload a conversation offline.
+Missing records stay in the original text without a link. Copy still gives
+you the original message or your selection.
+
 For the Guardian example:
 
 ```js

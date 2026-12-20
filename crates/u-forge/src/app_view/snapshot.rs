@@ -158,6 +158,8 @@ impl AppView {
             canvas.refresh_viewpoint(&self.state.graph, cx)
         });
         self.node_editor.update(cx, |_, cx| cx.notify());
+        // Assistant links resolve names and availability from this snapshot.
+        self.chat_panel.update(cx, |_, cx| cx.notify());
         cx.notify();
     }
 }

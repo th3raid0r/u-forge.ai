@@ -357,6 +357,163 @@ fn encounter_round_trips_and_reflows_offline(cx: &mut TestAppContext) {
     }
 }
 
+#[gpui::test]
+fn script_links_reopen_eel_gate_and_reuse_the_exact_draft(cx: &mut TestAppContext) {
+    use crate::{panel_contracts::PanelId, startup_tests::FakeLemonade, ui::click_control};
+    use serde_json::json;
+    use u_forge_core::ObjectId;
+
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("test.toml");
+    let graph = KnowledgeGraph::new(config.with_extension("db")).unwrap();
+    let starter = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../defaults/example_data/eel-gate"
+    );
+    futures::executor::block_on(u_forge_core::setup_and_index(
+        &graph,
+        &format!("{starter}/ontology"),
+        &format!("{starter}/manifest.json"),
+    ))
+    .unwrap();
+    let mut duplicate = graph.find_by_name("actor", "Siv").unwrap().remove(0);
+    let siv = duplicate.id;
+    duplicate.id = ObjectId::new_v4();
+    let other = graph.add_object(duplicate).unwrap();
+    let gate = graph.find_by_name("place", "Eel Gate").unwrap()[0].id;
+    drop(graph);
+
+    cx.update(UiTheme::init);
+    let server = FakeLemonade::fresh();
+    let app = server.desktop(&config, cx);
+    let (_, cx) =
+        cx.add_window_view(|window, cx| gpui::component::Root::new(app.clone(), window, cx));
+    cx.simulate_resize(size(px(1600.), px(1200.)));
+    let (panel, editor) = app.update(cx, |app, cx| {
+        app.dock_state.activate_panel(PanelId::Assistant);
+        app.dock_state.toggle_zoom(PanelId::Assistant);
+        app.sync_dock_presentational_state(cx);
+        cx.notify();
+        (app.chat_panel.clone(), app.node_editor.clone())
+    });
+    let missing = ObjectId::new_v4();
+    let result = json!({
+        "value": json!({"sourceIds":{"Siv":siv,"Eel Gate":gate,"Gone":missing},"key":"toll"}).to_string(),
+        "committed":[], "refused":[]
+    }).to_string();
+    let answer = format!(
+        "Siv (0000…) is collecting tolls.\n\nScript sources:\n- Eel Gate: `{gate}`\n- Gone: `{missing}`\n- Siv: `{siv}`"
+    );
+    let session = panel.update(cx, |p, cx| {
+        p.push_text_message(ChatMessageRole::User, format!("Find Siv. Not {other}"), cx);
+        p.run_reducer.begin();
+        p.apply_run_event(
+            ChatRunEvent::ToolCallStart {
+                internal_id: "call".into(),
+                name: "run_js".into(),
+                args_display: "{}".into(),
+            },
+            cx,
+        );
+        p.apply_run_event(
+            ChatRunEvent::ToolResult {
+                internal_id: "call".into(),
+                content: result.clone(),
+            },
+            cx,
+        );
+        p.apply_run_event(ChatRunEvent::TextDelta(answer.clone()), cx);
+        p.apply_run_event(
+            ChatRunEvent::Terminal(ChatRunTerminal::Success { full_text: None }),
+            cx,
+        );
+        p.current_session_id.clone().unwrap()
+    });
+    cx.run_until_parked();
+    let follow = |cx: &mut VisualTestContext, name: &str, id: ObjectId, expanded: bool| {
+        let label = format!("Open {name} · {id} in Details");
+        let point = cx.update(|window, _| {
+            let row = if expanded { 1usize } else { 2 };
+            let row =
+                gpui::base::test_support::find(window, &[], &("msg-row", row).into()).unwrap();
+            let link = |id| {
+                gpui::base::test_support::find(
+                    window,
+                    row.path(),
+                    &format!("chat-reference-{id}").into(),
+                )
+            };
+            assert!(link(other).is_none() && link(missing).is_none());
+            let target = link(id).expect("entity link in the requested message");
+            assert_eq!(target.role(), Some(gpui::Role::Link));
+            assert_eq!(target.label(), Some(label.as_str()));
+            assert!(target.visible());
+            target.bounds().center()
+        });
+        cx.simulate_click(point, Default::default());
+        cx.run_until_parked();
+        app.read_with(cx, |app, cx| {
+            assert_eq!(app.dock_state.zoomed_panel(), None);
+            assert!(app.dock_state.is_panel_active(PanelId::Details));
+            let editor = app.node_editor.read(cx);
+            assert_eq!(editor.tabs[editor.active_tab.unwrap()].node_id, id);
+        });
+    };
+    follow(cx, "Siv", siv, false);
+    let field = editor.read_with(cx, |p, _| p.tabs[0].field_entities["name"].clone());
+    cx.update(|window, cx| field.focus_handle(cx).focus(window, cx));
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("Unsaved Siv");
+    for reopened in [false, true] {
+        if reopened {
+            panel.update(cx, |p, cx| {
+                p.new_session(cx);
+                p.load_session(&session, cx);
+            });
+            cx.run_until_parked();
+        }
+        follow(cx, "Eel Gate", gate, false);
+        follow(cx, "Siv", siv, false);
+        click_control(cx, "run_js");
+        follow(cx, "Eel Gate", gate, true);
+        follow(cx, "Siv", siv, true);
+        click_control(cx, "run_js");
+        editor.read_with(cx, |editor, cx| {
+            assert_eq!(editor.tabs.len(), 2);
+            assert!(editor.tabs[0].dirty);
+            assert_eq!(editor.tabs[0].field_entities["name"], field);
+            assert_eq!(field.read(cx).value(cx), "Unsaved Siv");
+        });
+        panel.read_with(cx, |p, cx| {
+            assert_eq!(p.current_session_id.as_ref(), Some(&session));
+            assert_eq!(
+                p.messages[1].read(cx).copy_text(),
+                format!("run_js\nArgs:\n{{}}\nResult:\n{result}")
+            );
+        });
+        copy_button(cx, 2);
+        assert_eq!(
+            cx.read_from_clipboard().unwrap().text(),
+            Some(answer.clone())
+        );
+    }
+
+    // Deletion invalidates even the cached dock. Keep the original citation.
+    app.read_with(cx, |app, _| app.state.graph.delete_object(gate).unwrap());
+    cx.run_until_parked();
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(16));
+    cx.run_until_parked();
+    cx.update(|window, _| {
+        let link = |id| {
+            gpui::base::test_support::find(window, &[], &format!("chat-reference-{id}").into())
+        };
+        assert!(link(gate).is_none() && link(siv).is_some());
+    });
+    copy_button(cx, 2);
+    assert_eq!(cx.read_from_clipboard().unwrap().text(), Some(answer));
+}
+
 fn copy_button(cx: &mut VisualTestContext, index: usize) {
     let pos = cx.update(|window, _| {
         gpui::base::test_support::find(window, &[], &("copy", index).into())

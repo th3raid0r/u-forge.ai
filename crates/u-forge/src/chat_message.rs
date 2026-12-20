@@ -20,6 +20,7 @@ use tracing::trace_span;
 use crate::chat_history::{StoredChatMessage, StoredRole, StoredToolCall};
 mod body;
 mod markdown;
+mod references;
 
 use markdown::Answer;
 
@@ -57,6 +58,8 @@ pub(crate) struct ChatMessageView {
     body: Option<Entity<MessageBody>>,
     answer: Option<Answer>,
     live_answer: bool,
+    // Parse only visible evidence, once per message (not per frame or token).
+    references: std::cell::OnceCell<Vec<u_forge_core::ObjectId>>,
 }
 
 impl ChatMessageView {
@@ -78,6 +81,7 @@ impl ChatMessageView {
             tool_internal_id: None,
             collapsed: is_thinking,
             body,
+            references: Default::default(),
             answer: None,
             live_answer: false,
         }
@@ -98,6 +102,7 @@ impl ChatMessageView {
             tool_internal_id: Some(internal_id),
             collapsed: true,
             body: None,
+            references: Default::default(),
             answer: None,
             live_answer: false,
         }
@@ -153,6 +158,25 @@ impl ChatMessageView {
 
     pub(crate) fn text(&self) -> &str {
         &self.text
+    }
+
+    pub(crate) fn visible_references(&self) -> &[u_forge_core::ObjectId] {
+        match self.role {
+            ChatMessageRole::ToolCall if !self.collapsed => {
+                let Some(result) = &self.tool_result else {
+                    return &[];
+                };
+                self.references
+                    .get_or_init(|| references::tool(self.text(), result))
+            }
+            ChatMessageRole::Assistant if !self.live_answer => {
+                let Some(source) = self.answer_source() else {
+                    return &[];
+                };
+                self.references.get_or_init(|| references::answer(source))
+            }
+            _ => &[],
+        }
     }
 
     pub(crate) fn successful_script(&self) -> Option<u_forge_agent::ScriptMacro> {
@@ -224,6 +248,7 @@ impl ChatMessageView {
     }
 
     pub(crate) fn set_tool_result(&mut self, result: String, cx: &mut Context<Self>) {
+        self.references.take();
         self.tool_result = Some(result);
         cx.notify();
     }

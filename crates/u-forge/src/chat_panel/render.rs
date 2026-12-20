@@ -96,6 +96,69 @@ impl ChatPanel {
         )
     }
 
+    fn open_reference(&self, id: u_forge_core::ObjectId, cx: &mut Context<Self>) {
+        let Some((_, selection)) = &self.workspace else {
+            return;
+        };
+        if !selection
+            .read(cx)
+            .snapshot
+            .read()
+            .id_to_idx
+            .contains_key(&id)
+        {
+            return;
+        }
+        // Selection opens Details; first make sure the dock won't be obscured.
+        if self.zoomed {
+            cx.emit(ToggleAssistantZoomRequested);
+        }
+        selection.update(cx, |s, cx| s.select_by_id(Some(id), cx));
+    }
+
+    fn reference_links(
+        &self,
+        message: &ChatMessageView,
+        panel: &Entity<Self>,
+        cx: &App,
+    ) -> Option<gpui::Div> {
+        let ids = message.visible_references();
+        if ids.is_empty() {
+            return None;
+        }
+        let (_, selection) = self.workspace.as_ref()?;
+        let snapshot = selection.read(cx).snapshot.read();
+        let links = ids
+            .iter()
+            .filter_map(|&id| {
+                let node = snapshot.nodes.get(*snapshot.id_to_idx.get(&id)?)?;
+                let label = format!("Open {} · {id} in Details", node.name);
+                let panel = panel.downgrade();
+                Some(
+                    Button::new(format!("chat-reference-{id}"))
+                        .link()
+                        .small()
+                        .max_w_full()
+                        .label(node.name.clone())
+                        .accessibility_label(label.clone())
+                        .tooltip(label)
+                        .on_click(move |_, _, cx| {
+                            let _ = panel.update(cx, |panel, cx| panel.open_reference(id, cx));
+                        }),
+                )
+            })
+            .collect::<Vec<_>>();
+        (!links.is_empty()).then(|| {
+            div()
+                .flex()
+                .flex_wrap()
+                .gap_x_2()
+                .px_2()
+                .bg(rgb(0x1e1e2e))
+                .children(links)
+        })
+    }
+
     /// Build message rows at the parent render site so actions need no per-message subscriptions.
     fn build_message_list(&self, cx: &mut Context<Self>) -> impl IntoElement + Styled + use<> {
         let list_entity = cx.entity().clone();
@@ -135,7 +198,8 @@ impl ChatPanel {
                 .flex()
                 .flex_col()
                 .w_full()
-                .child(msg.clone());
+                .child(msg.clone())
+                .children(panel.reference_links(msg.read(cx), &list_entity, cx));
 
             // Right-click anywhere on the row to open the context menu.
             // Resolve copy text at click time (not render time) so an active
