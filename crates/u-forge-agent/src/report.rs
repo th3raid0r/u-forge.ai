@@ -153,6 +153,7 @@ pub(crate) struct Attempt {
     index: usize,
 }
 
+pub(crate) const RULES_CHANGED: &str = "The world rules changed. Reload them and start a new turn.";
 const RETRY_CONFLICT: &str = "This retry would change an earlier operation. Start a new turn.";
 
 impl Attempt {
@@ -211,6 +212,23 @@ impl Attempt {
                     "Check the item type and properties against the world rules."
                 }
                 EditError::RequestConflict(_) => RETRY_CONFLICT,
+                // A reread cannot refresh a turn's original selection binding.
+                EditError::NodeChanged(_) => {
+                    "The item changed. Review it and start a new turn for the remaining work."
+                }
+                EditError::Deleted(_) => {
+                    "The item no longer exists. Choose an existing item and start a new turn."
+                }
+                EditError::EdgeChanged(_) => {
+                    "The link changed. Review its current endpoints and version."
+                }
+                EditError::OntologyChanged => RULES_CHANGED,
+                EditError::PreexistingViolation { .. } => {
+                    "An existing link violates the world rules. Repair that link first."
+                }
+                EditError::AlreadyExists(_) => {
+                    "The item already exists. Check the saved record before editing."
+                }
                 EditError::Cancelled(_) => "Stopped before saving.",
                 _ => "Read the current item, links and rules before editing again.",
             }),

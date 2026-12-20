@@ -310,7 +310,7 @@ impl UpsertNodeTool {
             .map_err(no_write)?;
         if let Some(run) = &self.deferred {
             run.check_revision(&edit)
-                .inspect_err(|_| attempt.refuse("Reload the changed world rules."))
+                .inspect_err(|_| attempt.refuse(crate::report::RULES_CHANGED))
                 .map_err(no_write)?;
         }
         args.apply(&mut edit)

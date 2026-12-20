@@ -361,6 +361,7 @@ async fn selected_rename_then_edge_uses_only_the_committed_post_image() {
             if restart && attempt == 0 {
                 continue;
             }
+            let report = tools.writes.handle(graph.clone());
             let edge = UpsertEdgeTool::new(graph.clone(), queue.clone(), None)
                 .during_generation(tools)
                 .call(
@@ -370,6 +371,10 @@ async fn selected_rename_then_edge_uses_only_the_committed_post_image() {
                 .await;
             if external {
                 assert!(edge.unwrap_err().to_string().contains("changed since"));
+                assert!(matches!(
+                    &report.resolve().last().unwrap().status,
+                    crate::WriteStatus::Refused(reason) if reason.contains("changed") && reason.contains("new turn")
+                ));
                 assert!(graph.get_all_edges().unwrap().is_empty());
             } else {
                 edge.unwrap();
