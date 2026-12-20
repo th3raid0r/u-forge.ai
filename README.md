@@ -66,7 +66,7 @@ The miners are on strike, the station is running out of air, and someone is list
 For the Eel Gate walkthrough below:
 
 1. In a fresh world, use [Import World Handoff](docs/world-handoff.md#export-and-import-in-the-desktop)
-   to open the [Eel Gate manifest](defaults/example_data/eel-gate/manifest.json).
+   and select `manifest.json` from the complete [Eel Gate directory](docs/world-handoff.md#try-asterion-station-or-eel-gate).
 2. Open **Search**, choose **Words** and search for *bread*. Open **Old pledge**:
    “Bread boats shall pass free.” Select the other hit, **Siv**. Open **Relationships** in
    Details and choose **Viewpoint → Use selected actor** on the canvas.

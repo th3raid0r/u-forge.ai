@@ -11,7 +11,8 @@ for rules without facts. Desktop **Import Data** is a different reader.
 1. In a world using the bundled Sine Nomine v1 rules, choose **File → Export World…**.
    Pick an existing folder. The desktop creates a new `world_…` directory there
    containing `manifest.json`, both fact streams, and the ontology with its icons.
-   Keep the directory together. Only saved edits are included.
+   Keep the directory together and export beside it, not into it. Only saved
+   edits are included.
 2. Start the desktop with a fresh profile. On the same machine, use separate
    `XDG_CONFIG_HOME` and `XDG_DATA_HOME` directories as in the
    [Linux launch example](../README.md#run-on-linux) to leave the original intact.
@@ -34,10 +35,12 @@ verifies the pinned handoff and saves the rules, icons, and facts together.
 Choose **Empty World** to start with just the rules. Existing worlds do not change.
 
 [**Eel Gate**](../defaults/example_data/eel-gate/) remains available for the
-[walkthroughs](../README.md#start-a-world). Import its `manifest.json` as a
-handoff for 16 items and 31 relationships. Both worlds use the same eight
-Sine Nomine definitions and icons. Do not feed the individual fact streams to
-**Import Data**.
+[walkthroughs](../README.md#start-a-world). Select `manifest.json` from the
+whole directory, not a standalone download. The desktop also seeds the Eel Gate
+folder under `$XDG_DATA_HOME/u-forge/defaults/example_data/` (by default,
+`~/.local/share/u-forge/defaults/example_data/`). Eel Gate has 16 items and 31
+relationships. Both worlds use the same eight Sine Nomine definitions and
+icons. Do not feed the individual fact streams to **Import Data**.
 
 ### Import Eel Gate through MCP
 

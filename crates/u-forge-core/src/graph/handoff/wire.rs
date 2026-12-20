@@ -149,6 +149,14 @@ pub(super) fn write(
     Ok(summary)
 }
 
+/// Identify a bundle whose closed directory layout an export must not change.
+pub(super) fn is_handoff_directory(dir: &Path) -> bool {
+    [MANIFEST, NODES, EDGES]
+        .iter()
+        .all(|name| dir.join(name).is_file())
+        && dir.join(ONTOLOGY).join(PACKAGE_FILE).is_file()
+}
+
 fn directory(dir: &Path, names: &[&str]) -> Result<()> {
     ensure!(
         dir.symlink_metadata()?.is_dir(),

@@ -257,6 +257,14 @@ impl KnowledgeGraph {
         destination: &Path,
         cancel: &CancellationToken,
     ) -> Result<Summary> {
+        let parent = destination.parent().context("Choose an export folder")?;
+        let parent = parent
+            .canonicalize()
+            .context("Open the selected export folder")?;
+        ensure!(
+            !parent.ancestors().any(wire::is_handoff_directory),
+            "Choose a folder outside the existing world handoff"
+        );
         wire::check_package(release.identity())?;
         let snapshot = Snapshot::capture_matching(self, cancel, |schema| {
             check_desktop_rules(schema, release.canvas_definition()?)

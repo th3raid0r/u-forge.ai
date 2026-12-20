@@ -235,6 +235,20 @@ async fn desktop_handoff_round_trips_disclosure_and_custody() -> Result<()> {
     let bundle = temp.path().join("export");
     let exported = graph.export_desktop_world(&release, &bundle, &cancel)?;
     assert_eq!((exported.node_count, exported.edge_count), (5, 3));
+    // Adding entries inside an existing bundle (including its ontology dir)
+    // would make the closed-format reader reject the original handoff.
+    for parent in [&bundle, &bundle.join("ontology")] {
+        let nested = parent.join("nested-export");
+        let error = graph
+            .export_desktop_world(&release, &nested, &cancel)
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("outside the existing world handoff")
+        );
+        assert!(!nested.exists());
+    }
     let manifest = bundle.join("manifest.json");
     assert!(pipeline::import_world_handoff(&graph, &manifest, &cancel).is_err());
 
