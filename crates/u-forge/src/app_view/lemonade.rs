@@ -1086,7 +1086,7 @@ impl AppView {
             // A Settings refresh or Setup recheck may have observed a newer
             // catalog while the downloads request was still pending. Use it
             // for both early chat and final activation, not just the UI.
-            let Ok(Some((catalog, app_config, pending, onboarding))) =
+            let Ok(Some((catalog, app_config, pending, onboarding, queued_hq))) =
                 this.update(cx, |view, cx| {
                     if view.lemonade_init_generation != generation {
                         return None;
@@ -1100,6 +1100,7 @@ impl AppView {
                         // can be separated by a reconnect or an app restart.
                         view.first_run
                             || onboarding::needs_starter_defaults(&view.state.app_config),
+                        view.bootstrap.hq_after_discovery,
                     ))
                 })
             else {
@@ -1116,7 +1117,12 @@ impl AppView {
             {
                 // Hardware support for HQ is not a request for the extra pass.
                 effective_config.embedding.high_quality_embedding =
-                    app_config.embedding.high_quality_embedding;
+                    app_config.embedding.high_quality_embedding || queued_hq;
+                // Resolve a deferred opt-in in the same activation. A second
+                // profile switch would retire the search that triggered recovery.
+                if queued_hq {
+                    enable_hq_device(&mut effective_config, Some(&metadata.catalog));
+                }
                 onboarding::select_starter_chat(&metadata.catalog, &mut effective_config);
             }
             // A late reconnect may initialize live defaults, never overwrite a
@@ -1141,6 +1147,7 @@ impl AppView {
                     return None;
                 }
                 if profile_changed {
+                    view.bootstrap.hq_after_discovery = false;
                     view.state.apply_inference_config(config_for_ui.clone());
                     if !pending && let Some(settings) = &view.settings_view {
                         settings.update(cx, |settings, cx| {
@@ -1158,12 +1165,6 @@ impl AppView {
                     .update(cx, |panel, _cx| panel.set_app_config(config_for_ui.clone()));
                 let chat = view.apply_lemonade_metadata(metadata_for_ui, cx);
                 view.lemonade_init_state = LemonadeInitState::CapabilitiesLoading;
-                if profile_changed
-                    && std::mem::take(&mut view.bootstrap.hq_after_discovery)
-                    && !pending
-                {
-                    view.set_onboarding_hq(true, cx);
-                }
                 Some(chat)
             }) else {
                 return;

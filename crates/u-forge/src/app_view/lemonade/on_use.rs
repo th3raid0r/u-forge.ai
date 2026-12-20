@@ -180,8 +180,14 @@ impl AppView {
     pub(super) fn resume_demand(&mut self, cx: &mut Context<Self>) {
         self.chat_panel
             .update(cx, |panel, cx| panel.finish_capability_initialization(cx));
-        self.search_panel
-            .update(cx, |panel, cx| panel.resume_pending_search(cx));
+        self.search_panel.update(cx, |panel, cx| {
+            if self.bootstrap.hq_changed {
+                // These queues retire immediately for the requested HQ switch.
+                // Let Best Match run on keywords instead of cancelling its work.
+                panel.set_queues(None, None);
+            }
+            panel.resume_pending_search(cx);
+        });
         if let Some(sweep) = self.pending_sweep.take() {
             self.dispatch_embedding_plan(sweep, cx);
         }
@@ -197,7 +203,7 @@ fn onboarding_recovers_starter_chat_on_demand_after_degraded_discovery(
     use serde_json::json;
 
     cx.update(crate::UiTheme::init);
-    for (reconnect, hq) in [(false, false), (true, false), (true, true)] {
+    for (reconnect, hq) in [(false, false), (true, false), (true, true), (false, true)] {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("u-forge.toml");
         std::fs::write(
@@ -237,14 +243,14 @@ fn onboarding_recovers_starter_chat_on_demand_after_degraded_discovery(
         );
         models.last_mut().unwrap()["downloaded"] = json!(true);
         server.complete_next_pull(json!({"data":models}));
-        app.update(cx, |app, cx| {
-            if reconnect {
-                app.do_init_lemonade(cx);
-            } else {
-                assert!(app.check_demand(None, cx));
-            }
-        });
-        cx.run_until_parked();
+        if reconnect {
+            app.update(cx, |app, cx| app.do_init_lemonade(cx));
+            cx.run_until_parked();
+        } else {
+            let (search, id) = search_during_recovery(&app, cx);
+            cx.run_until_parked();
+            assert!(search.read_with(cx, |panel, _| panel.has_test_result(id)));
+        }
         assert_eq!(server.pulls(), ["Starter-GGUF"]);
         let saved = AppConfig::load(&path).unwrap();
         assert_eq!(saved.embedding.high_quality_embedding, hq);
@@ -256,10 +262,32 @@ fn onboarding_recovers_starter_chat_on_demand_after_degraded_discovery(
 }
 
 #[cfg(test)]
+fn search_during_recovery(
+    app: &gpui::Entity<AppView>,
+    cx: &mut gpui::TestAppContext,
+) -> (
+    gpui::Entity<crate::search_panel::SearchPanel>,
+    u_forge_core::ObjectId,
+) {
+    use u_forge_core::{ChunkType, ObjectBuilder};
+    app.update(cx, |app, cx| {
+        let graph = &app.state.graph;
+        let id = ObjectBuilder::character("Mayor".into())
+            .add_to_graph(graph)
+            .unwrap();
+        graph
+            .add_text_chunk(id, "Seldon Vault".into(), ChunkType::Description)
+            .unwrap();
+        app.search_panel
+            .update(cx, |panel, cx| panel.submit_test_query("Vault", cx));
+        (app.search_panel.clone(), id)
+    })
+}
+
+#[cfg(test)]
 #[gpui::test]
 fn onboarding_failed_rediscovery_releases_search_and_queued_chat(cx: &mut gpui::TestAppContext) {
     use crate::startup_tests::FakeLemonade;
-    use u_forge_core::{ChunkType, ObjectBuilder};
 
     cx.update(crate::UiTheme::init);
     let temp = tempfile::tempdir().unwrap();
@@ -278,20 +306,9 @@ fn onboarding_failed_rediscovery_releases_search_and_queued_chat(cx: &mut gpui::
         ))
     );
     server.fail_models(true);
-    let (search, chat, id) = app.update(cx, |app, cx| {
-        let graph = &app.state.graph;
-        let id = ObjectBuilder::character("Mayor".into())
-            .add_to_graph(graph)
-            .unwrap();
-        graph
-            .add_text_chunk(id, "Seldon Vault".into(), ChunkType::Description)
-            .unwrap();
-        app.search_panel
-            .update(cx, |panel, cx| panel.submit_test_query("Vault", cx));
-        app.chat_panel
-            .update(cx, |panel, cx| panel.queue_startup_turn(cx));
-        (app.search_panel.clone(), app.chat_panel.clone(), id)
-    });
+    let chat = app.read_with(cx, |app, _| app.chat_panel.clone());
+    chat.update(cx, |panel, cx| panel.queue_startup_turn(cx));
+    let (search, id) = search_during_recovery(&app, cx);
     cx.run_until_parked();
     assert!(search.read_with(cx, |panel, _| panel.has_test_result(id)));
     chat.update(cx, |panel, cx| panel.assert_startup_dispatch(false, cx));
@@ -330,7 +347,9 @@ llamacpp_device = "disabled"
         assert!(app.check_demand(Some(true), cx));
         app.set_onboarding_hq(true, cx);
     });
+    let (search, id) = search_during_recovery(&app, cx);
     cx.run_until_parked();
+    assert!(search.read_with(cx, |panel, _| panel.has_test_result(id)));
     assert!(app.read_with(cx, |app, _| {
         app.state.app_config.embedding.high_quality_embedding
     }));
