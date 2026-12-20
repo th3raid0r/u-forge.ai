@@ -966,11 +966,20 @@ impl ChatPanel {
         let user_text = user.text().to_string();
         let binding = user.mutation_run.clone();
 
-        // Truncate from the user message onward (inclusive); send_with_text re-pushes it.
+        // A retry replaces the answer, not writes that already happened. Keep
+        // only this turn's host reports, never a later user's or macro's.
+        let earlier = self.messages[user_idx + 1..]
+            .iter()
+            .map(|message| message.read(cx))
+            .take_while(|message| {
+                !matches!(message.role, ChatMessageRole::User | ChatMessageRole::Macro)
+            })
+            .filter_map(ChatMessageView::earlier_recovery)
+            .collect();
         self.messages.truncate(user_idx);
         self.reset_transcript(cx);
 
-        self.send_turn(user_text, Ok(binding), None, cx);
+        self.send_turn(user_text, Ok(binding), None, earlier, cx);
     }
 
     /// Send the current input. Routes to the agent loop when an agent is
@@ -1021,7 +1030,7 @@ impl ChatPanel {
                 graph.begin_mutation_run(selection.read(cx).selected_node_id, true)
             })
             .transpose();
-        self.send_turn(text, binding, None, cx);
+        self.send_turn(text, binding, None, Vec::new(), cx);
     }
 
     fn turn_history(&self, cx: &App) -> Vec<HistoryMessage> {
@@ -1049,6 +1058,7 @@ impl ChatPanel {
         text: String,
         binding: anyhow::Result<Option<MutationRun>>,
         script: Option<ScriptMacro>,
+        earlier: Vec<crate::chat_message::Recovery>,
         cx: &mut Context<Self>,
     ) {
         self.history_dropdown_open = false;
@@ -1081,6 +1091,10 @@ impl ChatPanel {
             ChatMessageRole::User
         };
         let user = self.push_text_message(role, text.clone(), cx);
+        for report in earlier {
+            let row = cx.new(|cx| ChatMessageView::new_recovery(report, cx));
+            self.append_message(row, cx);
+        }
         let binding = match binding {
             Ok(binding) => binding,
             Err(error) => {

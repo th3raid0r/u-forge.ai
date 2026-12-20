@@ -38,6 +38,18 @@ you’ll get an error instead of a fallback answer.
    For edits, check the app’s report of committed changes and refused calls,
    even if the script failed.
 
+## Resume an interrupted edit
+
+**Stop** ends the turn without undoing saved work. After Stop or the tool
+limit, check **World changes**. Open the numbered names in **Details** and
+use **Show details** to inspect individual changes. A refused link can
+appear alongside saved items. If a change is unconfirmed, check the world
+before repeating it.
+
+**Retry** reuses the original turn. Earlier reports stay with the request;
+a replay isn’t another change. To finish just the missing part, send a new
+message naming the saved records and the remaining edit.
+
 ## Run the same lookup with a different name
 
 Open **Assistant → Macros → characterBrief**. This built-in script looks

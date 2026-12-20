@@ -34,6 +34,7 @@ pub(super) fn resolve(
             .unwrap_or_else(|_| Report {
                 attention: true,
                 row: Recovery {
+                    earlier: false,
                     summary:
                         "Could not confirm changes. Check the world before repeating any writes."
                             .into(),
@@ -199,9 +200,9 @@ pub(super) fn summarize(writes: Vec<WriteAttempt>, graph: Option<&KnowledgeGraph
         }
         lines.push(format!("Saved this attempt: {}.", saved.join(" · ")));
     } else if attempted == 0 {
-        lines.push("No writes attempted. Nothing was saved.".into());
+        lines.push("No writes attempted. Nothing was saved this attempt.".into());
     } else if replayed + recovered == 0 && !uncertain {
-        lines.push("No changes saved.".into());
+        lines.push("This attempt: No changes saved.".into());
     }
     if replayed > 0 {
         lines.push(format!(
@@ -235,6 +236,7 @@ pub(super) fn summarize(writes: Vec<WriteAttempt>, graph: Option<&KnowledgeGraph
     Report {
         attention,
         row: Recovery {
+            earlier: false,
             summary: lines.join("\n"),
             details: details.join("\n"),
             ids: targets.ids,

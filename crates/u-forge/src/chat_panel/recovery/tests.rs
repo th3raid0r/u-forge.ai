@@ -34,7 +34,9 @@ fn stopped_after_publication_keeps_host_evidence_without_tool_result(cx: &mut Te
     panel.update(cx, |panel, cx| {
         panel.run_reducer.begin();
         panel.streaming = true;
-        panel.push_text_message(ChatMessageRole::User, "Build the station".into(), cx);
+        let user = panel.push_text_message(ChatMessageRole::User, "Build the station".into(), cx);
+        let binding = graph.begin_mutation_run(None, true).unwrap();
+        user.update(cx, |user, _| user.mutation_run = Some(binding.clone()));
         panel.apply_run_event(
             ChatRunEvent::ToolCallStart {
                 internal_id: "program".into(),
@@ -43,11 +45,7 @@ fn stopped_after_publication_keeps_host_evidence_without_tool_result(cx: &mut Te
             },
             cx,
         );
-        let request = graph
-            .begin_mutation_run(None, true)
-            .unwrap()
-            .request(0, "upsert_node", ())
-            .unwrap();
+        let request = binding.request(0, "upsert_node", ()).unwrap();
         let edit = graph.begin_create(ObjectMetadata::new("faction".into(), "Night shift".into()));
         let receipt = graph
             .commit_mutation(&request, &edit, &CancellationToken::new())
@@ -76,6 +74,46 @@ fn stopped_after_publication_keeps_host_evidence_without_tool_result(cx: &mut Te
         assert!(panel.messages.is_empty());
         panel.load_session(&session, cx);
         assert_eq!(panel.messages[3].read(cx).visible_references(), &[id]);
+
+        // Replacing the answer on retry must not discard its committed evidence.
+        panel.set_agent(
+            GraphAgent::new(
+                "http://127.0.0.1:1/v1",
+                Arc::new(graph),
+                Arc::new(u_forge_core::queue::InferenceQueueBuilder::new().build()),
+                None,
+                "system",
+            )
+            .unwrap(),
+        );
+        panel.begin_capability_initialization();
+        panel.retry_message(panel.messages[2].entity_id(), cx);
+        let saved = ChatHistoryStore::open(dir.path())
+            .unwrap()
+            .load_messages(&session)
+            .unwrap();
+        assert_eq!(saved.len(), 2, "persist earlier changes before redispatch");
+        assert_eq!(saved[0].mutation_run.as_ref(), Some(&binding));
+        assert!(panel.queued_send.as_ref().unwrap().history.is_empty());
+        panel.apply_run_event(
+            ChatRunEvent::joined(ChatRunTerminal::Cancelled, Some(summarize(vec![], None))),
+            cx,
+        );
+        panel.new_session(cx);
+        panel.load_session(&session, cx);
+        let earlier = panel.messages[1].read(cx);
+        assert_eq!(earlier.visible_references(), &[id]);
+        assert!(earlier.copy_text().contains("Earlier attempt"));
+        assert!(earlier.copy_text().contains("Night shift"));
+        assert!(
+            panel
+                .messages
+                .last()
+                .unwrap()
+                .read(cx)
+                .text()
+                .contains("this attempt")
+        );
     });
 }
 

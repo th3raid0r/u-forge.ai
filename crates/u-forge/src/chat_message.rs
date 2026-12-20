@@ -42,6 +42,8 @@ pub(crate) enum ChatMessageRole {
 /// so reopening a conversation does not require parsing model or script output.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Recovery {
+    #[serde(default)]
+    pub earlier: bool,
     pub summary: String,
     pub details: String,
     pub ids: Vec<u_forge_core::ObjectId>,
@@ -128,6 +130,12 @@ impl ChatMessageView {
         row
     }
 
+    pub(crate) fn earlier_recovery(&self) -> Option<Recovery> {
+        let mut report = self.recovery.clone()?;
+        report.earlier = true;
+        Some(report)
+    }
+
     pub(crate) fn from_stored(msg: StoredChatMessage, cx: &mut Context<Self>) -> Self {
         let role = match msg.role {
             StoredRole::User => ChatMessageRole::User,
@@ -135,6 +143,7 @@ impl ChatMessageView {
             StoredRole::Assistant => ChatMessageRole::Assistant,
             StoredRole::Recovery => {
                 let report = serde_json::from_str(&msg.text).unwrap_or_else(|_| Recovery {
+                    earlier: false,
                     summary: "Saved changes could not be read. Check the world before resuming."
                         .into(),
                     details: String::new(),
@@ -244,7 +253,11 @@ impl ChatMessageView {
             }
             ChatMessageRole::Recovery => {
                 let report = self.recovery.as_ref().unwrap();
-                let mut text = report.summary.clone();
+                let mut text = if report.earlier {
+                    format!("Earlier attempt:\n{}", report.summary)
+                } else {
+                    report.summary.clone()
+                };
                 if !report.details.is_empty() {
                     text.push_str(&format!("\n{}", report.details));
                 }
@@ -323,7 +336,11 @@ impl ChatMessageView {
             ChatMessageRole::Recovery => (
                 rgb(0x1e1e2e),
                 rgba(0x89b4faff),
-                "World changes",
+                if self.recovery.as_ref().is_some_and(|r| r.earlier) {
+                    "Earlier attempt · World changes"
+                } else {
+                    "World changes"
+                },
                 rgba(0xcdd6f4ff),
             ),
             ChatMessageRole::Assistant => (
