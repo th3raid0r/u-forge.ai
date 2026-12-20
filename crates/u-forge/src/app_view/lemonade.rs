@@ -223,6 +223,22 @@ pub(crate) fn enable_hq_device(config: &mut AppConfig, catalog: Option<&Lemonade
     };
 }
 
+/// Activation waits for this registration even if another route is runnable.
+/// The Assistant picker must not offer that fallback as a no-download pin.
+fn pending_chat_download<'a>(
+    connection: &LemonadeConnection,
+    catalog: &LemonadeServerCatalog,
+    profiles: &'a ChatProfiles,
+) -> Option<&'a ChatProfile> {
+    profiles.configured_target().filter(|target| {
+        connection.ownership() == LemonadeOwnership::Embedded
+            && catalog
+                .models
+                .iter()
+                .any(|m| m.id == target.model && !m.downloaded)
+    })
+}
+
 /// Build chat-facing catalog/profile state without loading a model. This is
 /// deliberately synchronous so the Assistant chrome is usable as soon as
 /// metadata arrives, while embedding and reranking providers continue loading.
@@ -237,16 +253,7 @@ fn prepare_lemonade_chat(
     let selection = profiles.resolve(mode, &app_config.chat);
     // Do not bind a queued cold turn to a downloaded fallback when its
     // preferred registration is eligible and about to be pulled.
-    let acquiring = (connection.ownership() == LemonadeOwnership::Embedded)
-        .then(|| profiles.configured_target())
-        .flatten()
-        .cloned()
-        .filter(|target| {
-            catalog
-                .models
-                .iter()
-                .any(|m| m.id == target.model && !m.downloaded)
-        });
+    let acquiring = pending_chat_download(&connection, catalog, &profiles).cloned();
     let profile = selection.profile.filter(|_| acquiring.is_none()).cloned();
     let remote = catalog.remote_route(&app_config.chat);
     let selected = remote.map(RemoteRoute::selected_model).or_else(|| {
