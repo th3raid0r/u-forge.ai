@@ -1,6 +1,6 @@
 # Platform and hardware
 
-The v0.1.1 AppImage targets **x86_64 GNU/Linux**, built on Ubuntu 26.04.
+The v0.2.0 beta AppImage targets **x86_64 GNU/Linux**, built on Ubuntu 26.04.
 Arch Linux and CachyOS are development platforms. Use a current graphics
 stack. GNOME Wayland and a server-decorated Linux session have been tested;
 GNOME X11 is outside the supported set. Other [source-build targets](BUILD.md)

@@ -26,21 +26,28 @@ question. You wrote enough of a world to work one out.
 
 ## Run on Linux
 
-**[Back up an existing world](docs/graph-checkpoint.md) before running
-another build.** Startup can upgrade the database before the window opens.
+> [!CAUTION]
+> **Start a new world for the v0.2.0 beta.** Migration of existing worlds and
+> custom schemas is unsupported. [Back up your world](docs/graph-checkpoint.md)
+> and leave the original untouched. Startup can upgrade the database before
+> the window opens. Test old data only on a disposable copy in a separate profile.
 
-**[Build from source](BUILD.md)** for the v0.2.0 work shown here, including
-Eel Gate and Viewpoint. The packaged alpha may differ.
-
-For a prebuilt x86_64 Linux alpha, get the [AppImage](COMPAT.md) and its
-`.sha256` file from [Releases](https://github.com/th3raid0r/u-forge.ai/releases/latest).
-In a directory containing just that release, verify before running:
+Get the **v0.2.0-beta.1** [Linux x86_64 AppImage](COMPAT.md) and its `.sha256`
+file from [GitHub Releases](https://github.com/th3raid0r/u-forge.ai/releases)
+or [build from source](BUILD.md). In the download directory, run the block
+below each time to keep beta settings and worlds separate from your usual
+profile. Double-clicking the AppImage won’t select this beta profile.
 
 ```bash
-sha256sum --check u-forge-*-x86_64.AppImage.sha256 &&
-  chmod +x u-forge-*-x86_64.AppImage &&
-  ./u-forge-*-x86_64.AppImage
+app=u-forge-0.2.0-beta.1-x86_64.AppImage
+beta="$HOME/.local/share/u-forge-beta.1"
+sha256sum --check "$app.sha256" && chmod +x "$app" &&
+  XDG_CONFIG_HOME="$beta/config" XDG_DATA_HOME="$beta/data" "./$app"
 ```
+
+**Feature freeze:** the [v0.2.0 beta](https://github.com/th3raid0r/u-forge.ai/issues/294)
+is for bug fixes and small corrections. [Tell us what broke](https://github.com/th3raid0r/u-forge.ai/issues/new)
+with your Linux distribution, what you tried and what happened.
 
 ## Start a world
 
@@ -72,6 +79,19 @@ Check the answer yourself. Search **Words** for *Witness*. Follow each
 Siv carries **cobalt 17**, Orra’s recording of the ruling.
 [See how to keep that history](docs/sine-nomine.md#keep-a-history-another-gm-can-read).
 
+### Follow an answer back to the graph
+
+*Which of Siv’s objectives targets Eel Gate? How far along is it? Cite the
+records.* In **Code Mode**, the Assistant can write a short script to match
+an objective to the right link. Expand **run_js** to inspect its work, then
+click **Siv** below the answer to open the record in **Details**.
+
+<a href="assets/images/siv-sources.png"><img src="assets/images/siv-sources.png" width="520" alt="The Assistant cites Siv and Eel Gate for the bread-boat objective at 2/2."></a>
+
+[Try the walkthrough](docs/assistant.md) to require Code Mode, check the
+sources and save a script as a **world macro**. Run it again with a different
+name without asking the model to write it again.
+
 You define [what exists, which details matter and what can link to what](.rulesdir/schema-system.mdc).
 In a ghost story, give an oath an expiry date and let it haunt a house.
 Those definitions shape the editor and guide the Assistant’s tools. Ask
@@ -90,12 +110,12 @@ before using an external service or enabling remote chat. Even a local server
 can forward history and tool results to a remote provider.
 
 The default is 24 model calls per message, including the final answer.
-Existing limits are preserved. To change yours, set **Assistant → Tool turns**
-in Backend Settings, save and restart.
+Existing limits are preserved. To change yours, open **File → Settings… →
+Assistant**, adjust **Tool turns**, save and restart.
 
 Reopen saved replies offline. **Copy** takes selected text, or the original
-Markdown if nothing in that reply is selected. Links are inactive; remote
-images aren't fetched.
+Markdown if nothing in that reply is selected. World record buttons still
+open Details. Links in Markdown are inactive; remote images aren’t fetched.
 
 ## Move data
 
