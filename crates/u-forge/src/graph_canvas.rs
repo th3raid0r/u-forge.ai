@@ -556,7 +556,29 @@ impl Render for GraphCanvas {
                         // ── Node labels ──────────────────────────────────────────────
                         let text_system = window.text_system().clone();
                         let sys_font: Font = font(".SystemUIFont");
+                        // Reserve exactly the legend painted on top of the graph.
+                        let canvas_size =
+                            Vec2::new(bounds.size.width.into(), bounds.size.height.into());
+                        let pane = if focused {
+                            bounds.dilate(px(1.))
+                        } else {
+                            bounds
+                        };
+                        let entry_h = 20.0_f32;
+                        let pad = 8.0_f32;
+                        let legend = (!legend_types.is_empty() && panels_fit(pane.size, window))
+                            .then(|| {
+                                let half =
+                                    Vec2::new(80., legend_types.len() as f32 * entry_h * 0.5 + pad);
+                                scene::LabelBox {
+                                    center: canvas_size - half - Vec2::splat(pad),
+                                    half,
+                                }
+                            });
                         let mut placed = Vec::new();
+                        if commands.external_labels {
+                            placed.extend(legend);
+                        }
                         for (index, label) in commands.labels.iter().enumerate() {
                             if label.content.is_empty() {
                                 continue;
@@ -580,8 +602,6 @@ impl Render for GraphCanvas {
                             let line_height = font_size * 1.2;
                             let text_size = Vec2::new(shaped.width.into(), line_height.into());
                             let center = if commands.external_labels {
-                                let canvas_size =
-                                    Vec2::new(bounds.size.width.into(), bounds.size.height.into());
                                 let Some(rect) =
                                     commands.place_label(index, text_size, canvas_size, &placed)
                                 else {
@@ -613,26 +633,14 @@ impl Render for GraphCanvas {
                         }
 
                         // ── Color legend (bottom-right of canvas pane) ───────────────
-                        // Match the overlay's outer bounds, including the focus border.
-                        let pane = if focused {
-                            bounds.dilate(px(1.))
-                        } else {
-                            bounds
-                        };
-                        if !legend_types.is_empty() && panels_fit(pane.size, window) {
-                            let entry_h = 20.0_f32;
+                        if let Some(rect) = legend {
                             let swatch = if legend_icons.is_empty() { 12. } else { 16. };
-                            let pad = 8.0_f32;
-                            let legend_w = 160.0_f32;
-                            let legend_h = legend_types.len() as f32 * entry_h + pad * 2.0;
-                            // Canvas-local bottom-right, then shifted to window coords.
-                            let lx = f32::from(bounds.size.width) - legend_w - pad + ox;
-                            let ly = f32::from(bounds.size.height) - legend_h - pad + oy;
-
+                            let origin = rect.center - rect.half + Vec2::new(ox, oy);
+                            let (lx, ly) = (origin.x, origin.y);
                             window.paint_quad(fill(
                                 Bounds::new(
                                     point(px(lx), px(ly)),
-                                    size(px(legend_w), px(legend_h)),
+                                    size(px(rect.half.x * 2.), px(rect.half.y * 2.)),
                                 ),
                                 rgba(0x1e1e2ed8),
                             ));
