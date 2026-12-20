@@ -143,9 +143,11 @@ After changes check `search_status`. If `projection_pending`, run
 a write to repair search. `search_fts` accepts MATCH syntax such as `"safe house"`
 or `fugit*`. Lower scores rank first. Use `object_id` to inspect the fact.
 
-For models, start MCP with `--inference` and an explicit loopback
-`LEMONADE_URL` in its environment. No probing, downloads or residency-limit
-changes. Optional `--config PATH` selects retrieval settings, not the world
+For models, start MCP with `--inference` and set `LEMONADE_URL` explicitly
+in its environment. The selected server can be on your LAN. It receives
+queries and text for embedding or reranking; [local execution](manual-routing-policy.md#local-models-only)
+means the model runs on that server. No automatic server probing, downloads
+or residency-limit changes. Optional `--config PATH` selects retrieval settings, not the world
 or vector width. Use downloaded compatible models. Queries never repair
 indexes; physical counts don't prove [compatibility](embedding-attestation.md).
 

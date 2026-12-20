@@ -90,7 +90,7 @@ async fn standard_gemma_mixed_device_backfill_and_bidirectional_ann() {
             ProviderFactory::build_with_connection(
                 &selected,
                 Capability::Embedding,
-                service.connection(),
+                service.lan_connection(),
                 1,
                 &[]
             ),
@@ -173,6 +173,22 @@ impl Service {
                 LemonadeTimeouts::default(),
             )
             .unwrap(),
+        )
+    }
+
+    // Exercise an ordinary non-loopback hostname without external DNS or traffic.
+    fn lan_connection(&self) -> Arc<LemonadeConnection> {
+        let address = self.0.local_addr().unwrap();
+        Arc::new(
+            LemonadeConnection::with_credentials(
+                &format!("http://lemonade.test:{}/v1", address.port()),
+                LemonadeOwnership::External,
+                Some("inference-only".into()),
+                None,
+                LemonadeTimeouts::default(),
+            )
+            .unwrap()
+            .resolve_fixture(address),
         )
     }
 
@@ -1545,17 +1561,18 @@ async fn gpu_hq_qwen_backfill_query_and_live_revalidation() {
     let target = EmbeddingTarget::HighQuality;
     let plan = RetrievalPlan::for_startup(&catalog, &config, &graph).unwrap();
     assert_eq!(plan.hq.as_ref().unwrap().model_id, ID);
+    let connection = service.lan_connection();
     catalog.max_models.insert("embedding".into(), 1);
     assert!(matches!(
         futures::poll!(Box::pin(build_hq_embed_queue_with_connection(
             &catalog,
             &config,
-            service.connection()
+            connection.clone()
         ))),
         std::task::Poll::Ready(None)
     ));
     catalog.max_models.insert("embedding".into(), 2);
-    let build = || build_hq_embed_queue_with_connection(&catalog, &config, service.connection());
+    let build = || build_hq_embed_queue_with_connection(&catalog, &config, connection.clone());
     let health = json!({"status":"ok", "max_models":{"embedding":2}, "all_models_loaded":[
         {"model_name":"standard","type":"embedding","recipe":"llamacpp"}
     ]});
@@ -1609,7 +1626,7 @@ async fn gpu_hq_qwen_backfill_query_and_live_revalidation() {
             crate::search::SearchCaller::User,
         )
     };
-    let serving = service.connection().serving_admission();
+    let serving = connection.serving_admission();
     let held = serving
         .owner()
         .admit_exclusive(serving.claim(), &CancellationToken::new())
