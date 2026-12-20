@@ -34,8 +34,10 @@ you’ll get an error instead of a fallback answer.
    `objectives` entry with key `toll` **to** Eel Gate. Its aim is *Exempt
    bread boats*, with progress **2/2**. The retired entry is `proof`,
    *Secure a ruling*. The two keys belong to Siv, not to separate actors.
-3. Check the claim against the records. **Script sources** lists the IDs
-   the program chose to cite, not a guarantee that its conclusion is right.
+   Choose **Collapse tool details** below the result to return to the answer.
+3. Check the claim against the records. The links show which records the
+   script cited, not whether its conclusion is right. Copy the whole
+   answer to include the full list of IDs.
    For edits, check the app’s report of committed changes and refused calls,
    even if the script failed.
 

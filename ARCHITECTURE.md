@@ -337,8 +337,9 @@ return aims("Siv", "Eel Gate");
 
 To cite records without having the model retype UUIDs, return a top-level
 `sourceIds` object mapping distinct labels to UUIDs alongside the facts.
-The Assistant appends **Script sources** to the answer. These are script
-claims, not verified identities or host receipts. The latest such map from
+The Assistant appends **Script sources** to the stored answer. The dock
+renders this list as named links, not a second block of UUIDs. These are
+script claims, not verified identities or host receipts. The latest map from
 a successful script in the current turn replaces any earlier one; other
 reads leave it alone. Return `sourceIds: {}` to clear it. Item keys still
 belong in the answer. A new turn starts without citations.

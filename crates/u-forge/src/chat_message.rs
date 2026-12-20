@@ -579,6 +579,13 @@ impl ChatMessageView {
                         }),
                 );
             }
+            el = el.child(
+                Button::new("tc-collapse")
+                    .ghost()
+                    .small()
+                    .label("Collapse tool details")
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_collapsed(cx))),
+            );
         }
         el
     }
