@@ -56,7 +56,7 @@ jobs:
           test -x squashfs-root/usr/bin/u-forge-js-worker
           test -x squashfs-root/usr/lib/u-forge/lemonade/lemond
           test -f squashfs-root/usr/share/u-forge/defaults/config/u-forge.toml
-          diff -r defaults/example_data/eel-gate squashfs-root/usr/share/u-forge/defaults/example_data/eel-gate
+          diff -r defaults/example_data squashfs-root/usr/share/u-forge/defaults/example_data
 
       - name: Create draft GitHub release
         env:

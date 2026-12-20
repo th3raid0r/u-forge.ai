@@ -189,10 +189,7 @@ impl Snapshot {
     }
 }
 
-/// The bundled examples remain independently pinned, including when selected
-/// through the schema and initial-data workflow.
-pub const EEL_GATE_SHA256: &str =
-    "b4a65412cadddd1b5aa28b6e809d72288b36b5c2b2beab86e6ab89a1bf4a4b68";
+/// The bundled demo remains independently pinned.
 const ASTERION_SHA256: &str = "59d972c55d09123043f104142c8b2183cd4735058dd3aede1d4e2252d9db8d81";
 
 pub fn is_world_manifest(path: &Path) -> bool {
@@ -204,8 +201,7 @@ pub(super) fn starter(
     selected: &crate::SchemaDefinition,
     cancel: &CancellationToken,
 ) -> Result<(Summary, Snapshot)> {
-    let (summary, snapshot, expected) =
-        read_manifest(manifest, Some(&[ASTERION_SHA256, EEL_GATE_SHA256]), cancel)?;
+    let (summary, snapshot, expected) = read_manifest(manifest, Some(ASTERION_SHA256), cancel)?;
     check_desktop_rules(selected, expected)?;
     Ok((summary, snapshot))
 }
@@ -228,7 +224,7 @@ fn check_desktop_rules(
 /// The codec checks the bundled ontology bytes and all manifest entries in either case.
 pub(super) fn read_manifest(
     manifest: &Path,
-    expected: Option<&[&str]>,
+    expected: Option<&str>,
     cancel: &CancellationToken,
 ) -> Result<(Summary, Snapshot, crate::SchemaDefinition)> {
     ensure!(

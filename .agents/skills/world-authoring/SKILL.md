@@ -48,7 +48,7 @@ Use fictional data, verify the package and copy the current `revision` from
   pair. Report existing links. Insert missing records, then connect. Ask before
   displacing a known home unless the move is clear. Use `replace_relationship`
   for a move or change of carrier; preserve ownership and history.
-- **Update Siv's progress.** Verify objective, index, progress and threshold
+- **Update Rhea's progress.** Verify objective, index, progress and threshold
   from `node`. Patch the existing value with `update_properties`; replacement
   deletes omitted fields. Keep occurrences as Events. Progress isn't a
   [completion link](../../../docs/scratch-authoring.md#link-an-event-to-one-objective).

@@ -22,15 +22,16 @@ for rules without facts. Desktop **Import Data** is a different reader.
    facts load together, without a separate schema selection. This is not a merge.
 
 Desktop and MCP use the same handoff format and require u-forge-default-v1.
-Handoffs made before the ontology rename use a different package identity and
-require a matching earlier build. Existing world databases and previously
-seeded copies of Eel Gate are not rewritten. For custom rules, use
+Use the matching earlier build to import a pre-rename handoff or export a
+world still using that package. For the older desktop build, use a separate
+profile and a copy of the world. Existing world databases and previously
+seeded defaults are not rewritten. For custom rules, use
 [a graph checkpoint](graph-checkpoint.md). **Export Data** remains the separate
 JSONL exchange; it cannot export anchored links or relationship metadata.
 Choose a handoff you trust: the desktop checks file hashes against the selected
 manifest, but those hashes do not identify the sender.
 
-## Try Asterion Station or Eel Gate
+## Try Asterion Station
 
 **Demo World** opens [Asterion Station](../defaults/example_data/asterion/), a
 15-item campaign with 36 relationships. The station's air is running out,
@@ -38,15 +39,12 @@ and Bren Kada has heard only part of what Rhea Olos knows. **Demo World**
 verifies the pinned handoff and saves the rules, icons, and facts together.
 Choose **Empty World** to start with just the rules. Existing worlds do not change.
 
-[**Eel Gate**](../defaults/example_data/eel-gate/) remains available for the
-[walkthroughs](../README.md#start-a-world). Select `manifest.json` from the
-whole directory, not a standalone download. The desktop also seeds the Eel Gate
-folder under `$XDG_DATA_HOME/u-forge/defaults/example_data/` (by default,
-`~/.local/share/u-forge/defaults/example_data/`). Eel Gate has 16 items and 31
-relationships. Both worlds use the same eight u-forge-default-v1 definitions
-and icons. Do not feed the individual fact streams to **Import Data**.
+To try the handoff workflow, select `manifest.json` from the complete
+Asterion directory. The desktop seeds a copy under
+`$XDG_DATA_HOME/u-forge/defaults/example_data/asterion/`. Keep the bundle
+together; don't feed its individual fact streams to **Import Data**.
 
-### Import Eel Gate through MCP
+### Import Asterion through MCP
 
 Once built, the Rust server needs neither this checkout nor a model to import it.
 
@@ -56,23 +54,21 @@ choose an unused workspace path under an existing parent and the example's
 absolute directory:
 
 ```text
---create-workspace /home/gm/worlds/first --import-world /path/to/defaults/example_data/eel-gate
+--create-workspace /home/gm/worlds/first --import-world /path/to/defaults/example_data/asterion
 ```
 
 Call **`import_world`** with:
 
 ```json
-{"sha256":"b4a65412cadddd1b5aa28b6e809d72288b36b5c2b2beab86e6ab89a1bf4a4b68"}
+{"sha256":"59d972c55d09123043f104142c8b2183cd4735058dd3aede1d4e2252d9db8d81"}
 ```
 
-This pins [manifest.json](../defaults/example_data/eel-gate/manifest.json), **not** the
-ontology alone. Check the returned counts, package and new revision. Call
-`find` with `{"name":"Witness"}`. Follow `current_recording` to the
-write, then `involves` (role: operator) and `derived_from`. Siv recorded
-the old pledge on ochre 18; Orra recorded the ruling on cobalt 17. The
-current carriers are the other way round. Ask about the two completions on
-Siv, the one promise heard at Eel Gate in the Iron Years, or why a skipped
-fiddler says nothing about the eel seller.
+This pins [manifest.json](../defaults/example_data/asterion/manifest.json),
+**not** the ontology alone. Check the returned counts, package and new revision.
+Call `find` with `{"name":"Union Office Listening Device"}`. Follow `owned_by`
+to Meridian Extraction Holdings and `carried_by` to Nix Copperwake. Then
+check the `shared_with` edge from Rhea Olos to Bren Kada: her warning did
+not include the device's ownership or origin.
 
 The same connection now serves this world. Reconnect with `--workspace
 /home/gm/worlds/first` thereafter. Use [refresh_search](scratch-authoring.md#search-a-scratch-world)
@@ -100,7 +96,7 @@ new destination for a new export. Never retry by deleting an existing path.
 
 ## Format: u-forge.world 1 and 2
 
-The [four example files](../defaults/example_data/eel-gate/) keep records
+The [four example files](../defaults/example_data/asterion/) keep records
 individually inspectable and diffable without coupling readers to SQLite.
 `make compare-handoff` compares containers, not the reader's peak memory.
 The ontology stays at version 1. The writer emits format
@@ -113,7 +109,7 @@ features. Older readers reject the world rather than losing the choices.
 These are closed profiles: reject unknown versions, features, extra or missing
 fields and files. A changed contract needs a new version, not silent defaults.
 
-Both exporters require the exact [initial release](../defaults/example_data/eel-gate/ontology/)
+Both exporters require the exact [initial release](../defaults/example_data/asterion/ontology/)
 and matching definitions in the sole `imported_schemas` namespace. MCP verifies
 its installed package marker; the desktop matches the definition snapshot
 including its icons. Preserve node UUIDs, names, explicit or null

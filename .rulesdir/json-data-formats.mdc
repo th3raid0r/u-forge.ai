@@ -1,5 +1,5 @@
 ---
-globs: defaults/example_data/eel-gate/*.jsonl,defaults/example_data/eel-gate/*.json
+globs: defaults/example_data/asterion/*.jsonl,defaults/example_data/asterion/*.json
 description: Desktop JSONL exchange
 ---
 

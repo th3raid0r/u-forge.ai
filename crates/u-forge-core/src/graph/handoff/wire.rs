@@ -198,22 +198,19 @@ pub(super) fn read(
     expected: &str,
     cancel: &CancellationToken,
 ) -> Result<(Summary, Snapshot, Vec<u8>)> {
-    read_selected(dir, Some(&[expected]), cancel)
+    read_selected(dir, Some(expected), cancel)
 }
 
 pub(super) fn read_selected(
     dir: &Path,
-    expected: Option<&[&str]>,
+    expected: Option<&str>,
     cancel: &CancellationToken,
 ) -> Result<(Summary, Snapshot, Vec<u8>)> {
     cancel.check_cancelled()?;
     directory(dir, &[MANIFEST, ONTOLOGY, NODES, EDGES])?;
     let manifest = read_file(dir, MANIFEST, 4096)?;
     if let Some(expected) = expected {
-        ensure!(
-            expected.contains(&sha(&manifest).as_str()),
-            "Manifest digest mismatch"
-        );
+        ensure!(sha(&manifest) == expected, "Manifest digest mismatch");
     }
     let ontology = dir.join(ONTOLOGY);
     directory(&ontology, &[PACKAGE_FILE])?;

@@ -2705,7 +2705,7 @@ impl AppView {
                         let timestamp = chrono::Utc::now().format("%Y%m%d_%H%M%S_%3f");
                         let out_path = out_dir.join(format!("world_{timestamp}"));
                         let ontology_dir = crate::startup::packaged_defaults_dir()?
-                            .join("example_data/eel-gate/ontology");
+                            .join("example_data/asterion/ontology");
                         let release = u_forge_core::schema::package::load_chain(&ontology_dir, "u-forge-default", 1)?
                             .pop().ok_or_else(|| anyhow::anyhow!("Missing bundled world ontology"))?;
                         let summary = graph.export_desktop_world(&release, &out_path, &CancellationToken::new())?;

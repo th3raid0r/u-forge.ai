@@ -9,29 +9,29 @@
             task: "GM read: resolve exact name before a lookup or relationship join",
             args: "name, offset = 0",
             returns: `{outcome:'missing'|'ambiguous'|'unique', candidates:{items:[{id,object_type}],next_offset}}. Outcome spans all pages. Only unique with a candidate here has .id. ${page}`,
-            example: `return await graph.resolve('Siv');`
+            example: `return await graph.resolve('Rhea Olos');`
         },
         node: {
             task: "GM read: fetch a node's properties by ID",
             args: "ref",
             returns: `{id,name,object_type,schema_name,properties,version,...} or null if missing. ${ref}`,
-            example: `const h = await graph.resolve('Siv');
+            example: `const h = await graph.resolve('Rhea Olos');
 return h.id ? await graph.node(h) : h;`
         },
         items: {
             task: "GM read: keyed collection items for an anchored relationship",
             args: "ref, collection",
             returns: `[{id,anchor:{collection,key},value}] including retired items. id is owner UUID. Empty for absent declared collection, null for missing owner, throws for unknown keyed collection. ${ref}`,
-            example: `const h = await graph.resolve('Siv');
+            example: `const h = await graph.resolve('Rhea Olos');
 return h.id ? await graph.items(h, 'objectives') : h;`
         },
         related: {
             task: "GM read: follow relationship edges, join anchored links",
             args: "ref, offset = 0",
             returns: `{items:[{from,to,edge_type,from_anchor?,to_anchor?,weight,metadata,version,direction:'in'|'out'|'self',other}],next_offset} or null if missing. Anchors are {collection,key}. graph.node(edge.other) fetches the opposite UUID. ${ref} ${page}`,
-            example: `const actor = await graph.resolve('Siv'), place = await graph.resolve('Eel Gate');
-if (!actor.id || !place.id) return {actor, place};
-const items = await graph.items(actor, 'objectives');
+            example: `const actor = await graph.resolve('Rhea Olos'), recipient = await graph.resolve('Bren Kada');
+if (!actor.id || !recipient.id) return {actor, recipient};
+const items = await graph.items(actor, 'secrets');
 if (!items) return null;
 const matches = [];
 let offset = 0;
@@ -39,9 +39,9 @@ do {
   const page = await graph.related(actor, offset);
   if (!page) return null;
   for (const e of page.items) {
-    if (e.edge_type !== 'targets' || e.to !== place.id || !e.from_anchor) continue;
+    if (e.edge_type !== 'shared_with' || e.to !== recipient.id || !e.from_anchor) continue;
     const item = items.find(i => i.id === e.from && i.anchor.collection === e.from_anchor.collection && i.anchor.key === e.from_anchor.key);
-    if (item) matches.push({actor:e.from, key:item.anchor.key, aim:item.value.aim, target:e.to});
+    if (item) matches.push({actor:e.from, key:item.anchor.key, title:item.value.title, target:e.to});
   }
   offset = page.next_offset;
 } while (offset !== null);
@@ -57,7 +57,7 @@ return matches;`
             task: "Projected evidence: personal knowledge, speech and relationships",
             args: "{viewpoint_id, subject_id?, offset?, limit?}",
             returns: "UUIDs, offset starts at 0, positive limit. {records:[{kind,cue,...}],next_offset}; identity, property, relationship or speech. Empty if no visible evidence. Follow next_offset until null. Do not supplement with GM facts.",
-            example: `const h = await graph.resolve('Siv');
+            example: `const h = await graph.resolve('Bren Kada');
 return h.id ? await graph.viewpoint({viewpoint_id:h.id}) : h;`
         },
         upsert_node: {
@@ -71,16 +71,16 @@ return h.outcome === 'missing' ? await graph.upsert_node({name:'North Gate',obje
             task: "Edit: create or update a plain relationship link",
             args: "{source, target, edge_type, weight?}",
             returns: `Endpoints: UUIDs or unique exact names. Use a declared directed relationship, weight 0–1. For anchors use graph.edit. ${receipt}`,
-            example: `return await graph.upsert_edge({source:'The second seal',target:'Flax Gate',edge_type:'located_at'});`
+            example: `return await graph.upsert_edge({source:'Emergency briefing',target:'North Gate',edge_type:'located_at'});`
         },
         edit: {
             task: "Edit: patch or replace properties, set or reset property visibility (public/private), link, update, unlink or move an anchored relationship",
             args: "args",
             returns: `${receipt} Copy version from the node or edge. {op:'patch',id,version,path,value} replaces an existing JSON Pointer relative to properties. {op:'replace',id,version,properties} replaces all properties. {op:'visibility',id,version,property:'objectives',value:'private'} sets one declared top-level property on this node to 'public' or 'private'; use 'default' to remove its override even after Clear Schema. Read visibility_overrides on graph.node (omitted when empty). {op:'link',edge,weight?,metadata?} creates only. {op:'update',edge,version,weight?,metadata?} changes an existing link. {op:'unlink',edge,version} removes it. {op:'move',edge,version,to,metadata?} changes target. edge={from,to,edge_type}; each endpoint {id:UUID,anchor:null or {collection,key}}. Weight 0–1. Metadata is a complete string map; omitted preserves it, required to move disclosures.`,
-            example: `const h = await graph.resolve('Siv');
+            example: `const h = await graph.resolve('Mara');
 if (!h.id) return h;
 const n = await graph.node(h);
-const i = n?.properties.objectives?.findIndex(o => o.id === 'toll');
+const i = n?.properties.objectives?.findIndex(o => o.id === 'repair');
 if (i >= 0) return await graph.edit({op:'patch',id:n.id,version:n.version,path:'/objectives/'+i+'/progress',value:1});`
         },
         search_fts: {task: "GM text search: keyword or phrase", args: "{query, limit?}", returns: search},
@@ -108,7 +108,7 @@ if (i >= 0) return await graph.edit({op:'patch',id:n.id,version:n.version,path:'
                 task: raw ? `JSON text: see graph.${key}` : doc.task,
                 signature: `${name}(${doc.args})`,
                 returns: (raw ? "JSON text encoding: " : "") + doc.returns,
-                example: doc.example?.replace(`graph.${key}(`, `${name}(`) ?? `return await ${name}({query:'Siv', limit:3});`
+                example: doc.example?.replace(`graph.${key}(`, `${name}(`) ?? `return await ${name}({query:'Rhea Olos', limit:3});`
             });
         }
     }

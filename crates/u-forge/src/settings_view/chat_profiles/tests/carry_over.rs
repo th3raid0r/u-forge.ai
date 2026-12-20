@@ -71,7 +71,7 @@ fn desktop_profile_restart(cx: &mut TestAppContext) {
     assert!(
         paths
             .defaults_dir
-            .join("example_data/eel-gate/manifest.json")
+            .join("example_data/asterion/manifest.json")
             .is_file()
     );
     assert!(config.chat.local_models_only);

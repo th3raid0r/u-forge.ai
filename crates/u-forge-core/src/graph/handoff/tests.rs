@@ -5,7 +5,7 @@ use serde_json::json;
 fn package() -> &'static Path {
     Path::new(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../defaults/example_data/eel-gate/ontology"
+        "/../../defaults/example_data/asterion/ontology"
     ))
 }
 
@@ -96,7 +96,7 @@ async fn desktop_starter_commits_only_the_exact_example_with_its_rules() -> Resu
     use crate::{SchemaIngestion, ingest::pipeline::create_world};
     let temp = tempfile::tempdir()?;
     let starter =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../defaults/example_data/eel-gate");
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../defaults/example_data/asterion");
     let manifest = starter.join("manifest.json");
     let rules = SchemaIngestion::load_import_directory(&starter.join("ontology"))?;
     let token = CancellationToken::new();
@@ -133,7 +133,7 @@ async fn desktop_starter_commits_only_the_exact_example_with_its_rules() -> Resu
     let stats = stats?.unwrap();
     assert_eq!(
         (stats.objects_created, stats.relationships_created),
-        (16, 31)
+        (15, 36)
     );
     assert!(stats.chunks_indexed > 0);
     assert!(
@@ -144,7 +144,7 @@ async fn desktop_starter_commits_only_the_exact_example_with_its_rules() -> Resu
     drop(graph);
 
     let graph = KnowledgeGraph::new(&dir)?;
-    let (_, expected, _) = wire::read(&starter, EEL_GATE_SHA256, &token)?;
+    let (_, expected, _) = wire::read(&starter, ASTERION_SHA256, &token)?;
     let mut saved = Snapshot::read_on(&graph.storage.conn.lock().transaction()?, &token)?;
     saved.sort();
     assert_eq!(saved.nodes, expected.nodes);

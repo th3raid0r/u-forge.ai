@@ -1203,7 +1203,7 @@ mod tests {
     #[test]
     fn shipped_schemas_conform_to_external_contract() {
         let schema_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../defaults/example_data/eel-gate/ontology");
+            .join("../../defaults/example_data/asterion/ontology");
         let schema = SchemaIngestion::load_import_directory(&schema_dir).unwrap();
         assert_eq!(schema.object_types.len(), 8);
         assert_eq!(schema.edge_types.len(), 25);

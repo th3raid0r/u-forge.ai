@@ -80,11 +80,7 @@ impl WorldSetupModal {
         }
         let demo = choice == Choice::Demo;
         let starter = match packaged_defaults_dir() {
-            Ok(root) => root.join(if demo {
-                "example_data/asterion"
-            } else {
-                "example_data/eel-gate"
-            }),
+            Ok(root) => root.join("example_data/asterion"),
             Err(error) => return self.set_busy(false, error.to_string(), cx),
         };
         self.welcome.as_mut().unwrap().demo = demo;

@@ -393,7 +393,7 @@ mod tests {
     fn setup_validates_and_keeps_creation_explicit_across_pages(cx: &mut TestAppContext) {
         cx.update(UiTheme::init);
         let schema = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../defaults/example_data/eel-gate/ontology");
+            .join("../../defaults/example_data/asterion/ontology");
         let setup = cx.new(|cx| WorldSetupModal::new("missing-schema", "missing-data", cx));
         let mut requests = cx.events::<WorldCreateRequested, _>(&setup);
         let mut closed = cx.events::<WorldSetupClosed, _>(&setup);

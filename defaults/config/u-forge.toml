@@ -20,8 +20,8 @@ db_path = "./data/db"
 
 [data]
 # Launch rewrites these packaged placeholders to the seeded XDG data directory.
-import_file = "./defaults/example_data/eel-gate/manifest.json"
-schema_dir  = "./defaults/example_data/eel-gate/ontology"
+import_file = "./defaults/example_data/asterion/manifest.json"
+schema_dir  = "./defaults/example_data/asterion/ontology"
 
 [embedding]
 high_quality_embedding = false

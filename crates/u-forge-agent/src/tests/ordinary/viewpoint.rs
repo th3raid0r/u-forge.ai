@@ -22,7 +22,7 @@ impl World {
         let graph = Arc::new(KnowledgeGraph::new(dir.path())?);
         let schema = SchemaIngestion::load_import_directory(
             &Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../defaults/example_data/eel-gate/ontology"),
+                .join("../../defaults/example_data/asterion/ontology"),
         )?;
         let preview = graph.preview_imported_schemas(schema)?;
         graph.activate_schemas(&preview, &CancellationToken::new())?;

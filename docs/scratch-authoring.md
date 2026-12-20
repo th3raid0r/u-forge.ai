@@ -44,7 +44,7 @@ example, from the checkout root, a rules-only installation of u-forge-default-v1
 
 ```bash
 world=$(mktemp -d)/world
-pkg=defaults/example_data/eel-gate/ontology
+pkg=defaults/example_data/asterion/ontology
 source_json=$(jq -c --arg directory "$pkg" '{source:"package",directory:$directory,
   target:{ontology:.release.ontology,version:.release.version,sha256}}' "$pkg/u-forge-default.v1.ontology.json")
 author() { cargo run --locked --quiet -p u-forge-author --bin u-forge-author -- --workspace "$world" "$@"; }
@@ -57,7 +57,7 @@ author relationship '{"edge_type":"completes"}'
 Trust the source before extracting its digest. For loose definitions pass
 `{"source":"legacy","directory":"PATH","ontology":"my-setting"}` instead.
 Use `--workspace` for subsequent MCP access. To include the starter's facts,
-[import Eel Gate](world-handoff.md) into a **different new path**.
+[import Asterion Station](world-handoff.md) into a **different new path**.
 
 ## Update saved facts
 

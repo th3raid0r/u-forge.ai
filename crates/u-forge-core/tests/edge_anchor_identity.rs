@@ -61,7 +61,7 @@ fn world() -> Result<(TempDir, KnowledgeGraph, ObjectId, ObjectId, ObjectId)> {
     let graph = KnowledgeGraph::new(dir.path())?;
     graph.get_schema_manager().save_schema(&definition()?)?;
     let siv = graph.add_object(actor("Siv"))?;
-    let gate = graph.add_object(ObjectMetadata::new("place".into(), "Eel Gate".into()))?;
+    let gate = graph.add_object(ObjectMetadata::new("place".into(), "River Gate".into()))?;
     let seal = graph.add_object(ObjectMetadata::new(
         "event".into(),
         "The second seal".into(),
@@ -102,7 +102,7 @@ fn follow_a_completed_objective_to_its_target() -> Result<()> {
                 && link.from_anchor == completed.to_anchor
         })
         .unwrap();
-    assert_eq!(graph.get_object(target.to)?.unwrap().name, "Eel Gate");
+    assert_eq!(graph.get_object(target.to)?.unwrap().name, "River Gate");
     Ok(())
 }
 
@@ -177,7 +177,7 @@ fn same_event_distinct_objectives_in_both_directions_after_reopen() -> Result<()
         graph.apply_mutation(GraphMutation::UpsertEdge(e.clone()))?;
     }
     let mut edit = graph.begin_patch(siv)?;
-    edit.node.name = "Siv of Eel Gate".into();
+    edit.node.name = "Siv of River Gate".into();
     let items = edit.node.properties["objectives"].as_array_mut().unwrap();
     assert_eq!(items[0]["progress"], "1/2");
     items[0]["aim"] = json!("End the toll");
@@ -404,7 +404,7 @@ fn retyping_cannot_redirect_a_retained_link_to_a_different_item() -> Result<()> 
     node.properties["objectives"][0]["alias"] = json!("winter-supply");
     node.properties["objectives"][1]["alias"] = json!("toll-exemption");
     let siv = graph.add_object(node)?;
-    let gate = graph.add_object(ObjectMetadata::new("place".into(), "Eel Gate".into()))?;
+    let gate = graph.add_object(ObjectMetadata::new("place".into(), "River Gate".into()))?;
     let toll = objective("toll-exemption");
     let target = edge(siv, "targets", gate).with_from_anchor(toll.clone());
     graph.apply_mutation(GraphMutation::UpsertEdge(target.clone()))?;

@@ -1,6 +1,7 @@
 # The u-forge-default-v1 ontology
 
-Start with [Eel Gate](world-handoff.md). The [shipped package](../defaults/example_data/eel-gate/ontology/u-forge-default.v1.ontology.json)
+Start with [Asterion Station](world-handoff.md#try-asterion-station). The
+[shipped package](../defaults/example_data/asterion/ontology/u-forge-default.v1.ontology.json)
 includes the definitions and type icons. The package ID is `u-forge-default`
 and its version is `1`. This is an initial release, not a migration.
 

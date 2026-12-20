@@ -358,7 +358,7 @@ fn encounter_round_trips_and_reflows_offline(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn script_links_reopen_eel_gate_and_reuse_the_exact_draft(cx: &mut TestAppContext) {
+fn script_links_reopen_asterion_and_reuse_the_exact_draft(cx: &mut TestAppContext) {
     use crate::{panel_contracts::PanelId, startup_tests::FakeLemonade, ui::click_control};
     use serde_json::json;
     use u_forge_core::ObjectId;
@@ -368,7 +368,7 @@ fn script_links_reopen_eel_gate_and_reuse_the_exact_draft(cx: &mut TestAppContex
     let graph = KnowledgeGraph::new(config.with_extension("db")).unwrap();
     let starter = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../defaults/example_data/eel-gate"
+        "/../../defaults/example_data/asterion"
     );
     futures::executor::block_on(u_forge_core::setup_and_index(
         &graph,
@@ -376,11 +376,11 @@ fn script_links_reopen_eel_gate_and_reuse_the_exact_draft(cx: &mut TestAppContex
         &format!("{starter}/manifest.json"),
     ))
     .unwrap();
-    let mut duplicate = graph.find_by_name("actor", "Siv").unwrap().remove(0);
-    let siv = duplicate.id;
+    let mut duplicate = graph.find_by_name("actor", "Rhea Olos").unwrap().remove(0);
+    let rhea = duplicate.id;
     duplicate.id = ObjectId::new_v4();
     let other = graph.add_object(duplicate).unwrap();
-    let gate = graph.find_by_name("place", "Eel Gate").unwrap()[0].id;
+    let recycler = graph.find_by_name("place", "The Recycler Core").unwrap()[0].id;
     drop(graph);
 
     cx.update(UiTheme::init);
@@ -398,14 +398,18 @@ fn script_links_reopen_eel_gate_and_reuse_the_exact_draft(cx: &mut TestAppContex
     });
     let missing = ObjectId::new_v4();
     let result = json!({
-        "value": json!({"sourceIds":{"Siv":siv,"Eel Gate":gate,"Gone":missing},"key":"toll"}).to_string(),
+        "value": json!({"sourceIds":{"Rhea Olos":rhea,"The Recycler Core":recycler,"Gone":missing},"key":"fix-recycler"}).to_string(),
         "committed":[], "refused":[]
     }).to_string();
     let answer = format!(
-        "Siv (0000…) is collecting tolls.\n\nScript sources:\n- Eel Gate: `{gate}`\n- Gone: `{missing}`\n- Siv: `{siv}`"
+        "Rhea Olos (0000…) works at the Recycler Core.\n\nScript sources:\n- The Recycler Core: `{recycler}`\n- Gone: `{missing}`\n- Rhea Olos: `{rhea}`"
     );
     let session = panel.update(cx, |p, cx| {
-        p.push_text_message(ChatMessageRole::User, format!("Find Siv. Not {other}"), cx);
+        p.push_text_message(
+            ChatMessageRole::User,
+            format!("Find Rhea Olos. Not {other}"),
+            cx,
+        );
         p.run_reducer.begin();
         p.apply_run_event(
             ChatRunEvent::ToolCallStart {
@@ -459,11 +463,11 @@ fn script_links_reopen_eel_gate_and_reuse_the_exact_draft(cx: &mut TestAppContex
             assert_eq!(editor.tabs[editor.active_tab.unwrap()].node_id, id);
         });
     };
-    follow(cx, "Siv", siv, false);
+    follow(cx, "Rhea Olos", rhea, false);
     let field = editor.read_with(cx, |p, _| p.tabs[0].field_entities["name"].clone());
     cx.update(|window, cx| field.focus_handle(cx).focus(window, cx));
     cx.simulate_keystrokes("ctrl-a");
-    cx.simulate_input("Unsaved Siv");
+    cx.simulate_input("Unsaved Rhea Olos");
     for reopened in [false, true] {
         if reopened {
             panel.update(cx, |p, cx| {
@@ -477,14 +481,14 @@ fn script_links_reopen_eel_gate_and_reuse_the_exact_draft(cx: &mut TestAppContex
             assert_eq!(row.to_stored().text, answer);
             assert_eq!(
                 row.document().unwrap().read(cx).rendered_text().source(),
-                "Siv (0000…) is collecting tolls."
+                "Rhea Olos (0000…) works at the Recycler Core."
             );
         });
-        follow(cx, "Eel Gate", gate, false);
-        follow(cx, "Siv", siv, false);
+        follow(cx, "The Recycler Core", recycler, false);
+        follow(cx, "Rhea Olos", rhea, false);
         click_control(cx, "run_js");
-        follow(cx, "Eel Gate", gate, true);
-        follow(cx, "Siv", siv, true);
+        follow(cx, "The Recycler Core", recycler, true);
+        follow(cx, "Rhea Olos", rhea, true);
         click_control(cx, "Collapse tool details");
         panel.read_with(cx, |p, cx| {
             assert!(
@@ -500,7 +504,7 @@ fn script_links_reopen_eel_gate_and_reuse_the_exact_draft(cx: &mut TestAppContex
             assert_eq!(editor.tabs.len(), 2);
             assert!(editor.tabs[0].dirty);
             assert_eq!(editor.tabs[0].field_entities["name"], field);
-            assert_eq!(field.read(cx).value(cx), "Unsaved Siv");
+            assert_eq!(field.read(cx).value(cx), "Unsaved Rhea Olos");
         });
         panel.read_with(cx, |p, cx| {
             assert_eq!(p.current_session_id.as_ref(), Some(&session));
@@ -517,7 +521,9 @@ fn script_links_reopen_eel_gate_and_reuse_the_exact_draft(cx: &mut TestAppContex
     }
 
     // Deletion invalidates even the cached dock. Keep the original citation.
-    app.read_with(cx, |app, _| app.state.graph.delete_object(gate).unwrap());
+    app.read_with(cx, |app, _| {
+        app.state.graph.delete_object(recycler).unwrap()
+    });
     cx.run_until_parked();
     cx.executor()
         .advance_clock(std::time::Duration::from_millis(16));
@@ -526,7 +532,7 @@ fn script_links_reopen_eel_gate_and_reuse_the_exact_draft(cx: &mut TestAppContex
         let link = |id| {
             gpui::base::test_support::find(window, &[], &format!("chat-reference-{id}").into())
         };
-        assert!(link(gate).is_none() && link(siv).is_some());
+        assert!(link(recycler).is_none() && link(rhea).is_some());
     });
     copy_button(cx, 2);
     assert_eq!(cx.read_from_clipboard().unwrap().text(), Some(answer));

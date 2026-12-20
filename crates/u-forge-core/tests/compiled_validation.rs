@@ -30,7 +30,7 @@ async fn every_default_type_uses_its_rules_in_preview_preflight_and_persistence(
     let temp = TempDir::new().unwrap();
     let graph = KnowledgeGraph::new(temp.path()).unwrap();
     let dir =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../defaults/example_data/eel-gate/ontology");
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../defaults/example_data/asterion/ontology");
     let schema = SchemaIngestion::load_import_directory(&dir).unwrap();
     let manager = graph.get_schema_manager();
     manager.save_schema(&schema).unwrap();

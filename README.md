@@ -1,28 +1,14 @@
 # Universe Forge
 
-**“Bread boats go free. Can we prove it?”**
+**“Someone is listening. Who has the bug now?”**
 
-Six months ago you wrote a rumor about a tollgate. Now the party has a boat
-full of bread. **u-forge.ai** is a local desktop app for building tabletop
-worlds. Follow the links on your canvas or ask the optional AI Assistant
-to trace the evidence for you.
+Asterion Station is running out of air. Rhea Olos warned the strike leader
+that someone was listening, but the device's owner and current carrier are
+two different records. **u-forge.ai** is a local desktop app for building
+tabletop worlds. Follow the links on your canvas or ask the optional AI
+Assistant to trace the evidence.
 
-[Run on Linux](#run-on-linux) · [Eel Gate](#start-a-world) · [Ask the Assistant](#talk-to-your-world)
-
-<a href="assets/images/u-forge-ai.png">
-  <picture>
-    <source media="(max-width: 600px)" srcset="assets/images/eel-gate.png">
-    <img src="assets/images/u-forge-ai.png" alt="Siv’s goal is to exempt bread boats at Eel Gate. The Assistant traces the old pledge to Orra’s shell, not the Witness Siv carries.">
-  </picture>
-</a>
-
-The rumor at Eel Gate says *Nobody promised free passage.* Siv recorded
-the promise on a shell called a Witness. So the party asks Siv to hand
-it over. **Right person, wrong shell.** Orra carries the promise. Siv
-carries the ruling.
-
-Campaigns grow sideways like that. You never wrote an answer to the party’s
-question. You wrote enough of a world to work one out.
+[Run on Linux](#run-on-linux) · [Explore Asterion](#start-a-world) · [Ask the Assistant](#talk-to-your-world)
 
 ## Run on Linux
 
@@ -63,42 +49,24 @@ editing and searching by keyword without waiting for downloads.
 Choose **Demo World → Start exploring** to open [Asterion Station](defaults/example_data/asterion/).
 The miners are on strike, the station is running out of air, and someone is listening.
 
-For the Eel Gate walkthrough below:
-
-1. In a fresh world, use [Import World Handoff](docs/world-handoff.md#export-and-import-in-the-desktop)
-   and select `manifest.json` from the complete [Eel Gate directory](docs/world-handoff.md#try-asterion-station-or-eel-gate).
-2. Open **Search**, choose **Words** and search for *bread*. Open **Old pledge**:
-   “Bread boats shall pass free.” Select the other hit, **Siv**. Open **Relationships** in
-   Details and choose **Viewpoint → Use selected actor** on the canvas.
-   Zoom in. The diamond on the line to Eel Gate ties one particular objective
-   to the gate: *Exempt bread boats*.
-3. Back in **World**, open **The second seal**. It completes that objective.
-   In **Relationships**, click **Edit** beside `adjudicates` to see the verdict
-   on that exact rumor: *refuted*. Click **Cancel** to leave it unchanged.
-   Does the tollkeeper back down or demand the original promise? Your call.
+1. Open **Search**, choose **Words** and search for *listening device*.
+   Open **Union Office Listening Device** in **Details** and inspect
+   **Relationships**. Follow `owned_by` to **Meridian Extraction Holdings**
+   and `carried_by` to **Nix Copperwake**. Rhea's earlier possession is
+   described in the record; it is not the current custody link.
+2. Select **Rhea Olos** on the canvas. Open **Viewpoint**, choose **Bren Kada**
+   and click **Why?** to see exactly what Rhea told him: “Someone is listening.”
+   The disclosure doesn't tell him who owns the device or where it came from.
 
 **Viewpoint is a GM aid, not a player-safe screen.** Private notes remain
 inspectable, including [the source of a shared clue](docs/u-forge-default.md#tell-one-person).
 
 ## Talk to your world
 
-*Who carries the Witness that recorded the old pledge about bread boats?
-Check both shells.* [See the Assistant’s answer](assets/images/witness.png).
-
-Check the answer yourself. Search **Words** for *Witness*. Follow each
-`current_recording` to its event, then `derived_from` to the source and
-`involves` to the operator. Orra carries **ochre 18**, the pledge Siv recorded.
-Siv carries **cobalt 17**, Orra’s recording of the ruling.
-[See how to keep that history](docs/u-forge-default.md#keep-a-history-another-gm-can-read).
-
-### Follow an answer back to the graph
-
-*Which of Siv’s objectives targets Eel Gate? How far along is it? Cite the
-records.* In **Code Mode**, the Assistant can write a short script to match
-an objective to the right link. Expand **run_js** to inspect its work, then
-click **Siv** below the answer to open the record in **Details**.
-
-<a href="assets/images/siv-sources.png"><img src="assets/images/siv-sources.png" width="520" alt="The Assistant cites Siv and Eel Gate for the bread-boat objective at 2/2."></a>
+*Who owns the Union Office Listening Device, and who carries it now?
+Follow both links and cite the records.* In **Code Mode**, the Assistant can
+look up the device and follow each relationship. Expand **run_js** to inspect
+its work, then click a cited name to open the record in **Details**.
 
 [Try the walkthrough](docs/assistant.md) to require Code Mode, check the
 sources and save a script as a **world macro**. Run it again with a different
@@ -133,8 +101,8 @@ open Details. Links in Markdown are inactive; remote images aren’t fetched.
 
 - [Desktop JSONL](.rulesdir/json-data-formats.mdc): import and export simple
   records. Import matches names; this is **not a backup**.
-- [World handoff](docs/world-handoff.md): give another GM a complete Sine
-  Nomine v1 campaign from a package-backed scratch world, including secrets.
+- [World handoff](docs/world-handoff.md): give another GM a complete campaign
+  using u-forge-default-v1, including secrets.
 - [Ontology releases](docs/ontology-packages.md): share rules without facts.
 - [Offline checkpoint](docs/graph-checkpoint.md): recover a committed graph
   or rehearse an upgrade. Back up chat and portraits separately.

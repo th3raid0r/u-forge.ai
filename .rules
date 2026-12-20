@@ -36,7 +36,7 @@ and design decisions. Read the topic guides that apply to the change:
 | Rust, storage, queue lifetimes, or application agent prompts/tools | [Rust patterns](.rulesdir/rust-patterns.mdc) |
 | Wiring inference or changing startup/model selection | [Integration boundaries](.rulesdir/project-structure.mdc) and [Rust patterns](.rulesdir/rust-patterns.mdc) |
 | GPUI rendering, interaction, or window chrome | [GPUI patterns](.rulesdir/gpui-patterns.mdc) |
-| Schemas (`defaults/example_data/eel-gate/ontology/`) and validation | [Schema system](.rulesdir/schema-system.mdc) |
+| Schemas (`defaults/example_data/asterion/ontology/`) and validation | [Schema system](.rulesdir/schema-system.mdc) |
 | Desktop JSONL import or export | [JSON data formats](.rulesdir/json-data-formats.mdc) and [Schema system](.rulesdir/schema-system.mdc) |
 
 `make test` is the canonical full suite; it owns a pinned Lemonade runtime.

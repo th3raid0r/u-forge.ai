@@ -233,7 +233,7 @@ mod tests {
         let body = format!("Keep `{other}` and [id: {id}]");
         let complete = format!("{body}\n\nScript sources:\n- A: B: `{id}`\n- C: `{other}`");
         assert_eq!(prose(&complete), body);
-        let wrapped = format!("{body}\n\nScript sources:\n- Eel\nGate: `{id}`\n- Siv: `{other}`");
+        let wrapped = format!("{body}\n\nScript sources:\n- River\nGate: `{id}`\n- Siv: `{other}`");
         assert_eq!(prose(&wrapped), body);
         assert_eq!(answer(&wrapped), [id, other]);
         let continued = format!("{complete}\nMore about `{id}`");
@@ -276,12 +276,12 @@ mod tests {
         let quoted = format!("{search}\n[2] Other (actor) [id: {unrelated}]");
         assert_eq!(tool("search_fts", &quoted), [a]);
         let multiple = format!(
-            "{}\n\n\n[2] Eel Gate (place) [id: {b}]\n",
+            "{}\n\n\n[2] River Gate (place) [id: {b}]\n",
             search.replace("(1 nodes)", "(2 nodes)")
         );
         assert_eq!(tool("search_fts", &multiple), [a, b]);
         let second = format!(
-            "Hybrid search results for \"y\" (1 nodes):\n\n[1] Eel Gate (place) [id: {b}] — score: 0.9000 FTS\n"
+            "Hybrid search results for \"y\" (1 nodes):\n\n[1] River Gate (place) [id: {b}] — score: 0.9000 FTS\n"
         );
         let combined = json!({"value":json!([{"value":quoted}, second]).to_string()});
         assert_eq!(tool("run_js", &combined.to_string()), [a, b]);

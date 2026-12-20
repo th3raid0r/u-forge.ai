@@ -10,7 +10,7 @@ use u_forge_core::{
 pub fn starter_schema() -> Result<u_forge_core::SchemaDefinition> {
     SchemaIngestion::load_import_directory(Path::new(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../defaults/example_data/eel-gate/ontology"
+        "/../../defaults/example_data/asterion/ontology"
     )))
 }
 

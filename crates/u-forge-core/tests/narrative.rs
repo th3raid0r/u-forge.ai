@@ -15,7 +15,7 @@ use u_forge_core::{
 fn starter() -> &'static Path {
     Path::new(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../defaults/example_data/eel-gate/ontology"
+        "/../../defaults/example_data/asterion/ontology"
     ))
 }
 
