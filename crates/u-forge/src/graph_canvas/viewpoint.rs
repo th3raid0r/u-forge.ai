@@ -119,7 +119,11 @@ impl GraphCanvas {
         cx.notify();
     }
 
-    pub(super) fn viewpoint_controls(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    pub(super) fn viewpoint_controls(
+        &self,
+        panel_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let panel = self.viewpoint_panel(cx);
         // A pin still affects the drawing. Keep it identifiable and reversible.
         let compact = self.lens.pin.and_then(|id| {
@@ -152,7 +156,13 @@ impl GraphCanvas {
             } else {
                 compact
             };
-            div().relative().size_full().children(overlay)
+            div()
+                .relative()
+                .size_full()
+                .on_children_prepainted(move |bounds, _, _| {
+                    panel_bounds.set(bounds.first().copied());
+                })
+                .children(overlay)
         })
         .absolute()
         .top_0()
