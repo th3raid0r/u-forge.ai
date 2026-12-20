@@ -316,6 +316,7 @@ async fn guarded_edits_require_an_exact_key_and_current_read() {
         await refuse({...link,metadata:{invented:'x'}});
         await refuse({...link,edge:key('a','x'.repeat(600))});
         await refuse({...patch,permission:true});
+        await refuse({...link,weight:2});
         await edit(patch);
         await refuse({...patch,value:'stale'});
         await edit(link);
@@ -327,12 +328,14 @@ async fn guarded_edits_require_an_exact_key_and_current_read() {
         return [edge.weight,changed.weight,changed.metadata.reason];
     "#;
     let (result, report) = reported_turn(&graph, &binding, &program).await;
-    assert_eq!(report.len(), 16);
+    assert_eq!(report.len(), 17);
+    assert!(matches!(report[1].status, WriteStatus::Refused(reason) if reason.contains("missing")));
+    assert!(matches!(report[10].status, WriteStatus::Refused(reason) if reason.contains("weight")));
     assert!(matches!(report.last(), Some(WriteAttempt {
         operation: WriteOperation::Unlink, status: WriteStatus::Saved { edges, .. }, ..
     }) if edges.len() == 1 && edges[0].from == from && edges[0].to == to));
     assert_eq!(result["value"], r#"[0.25,0.75,"urgent"]"#, "{result}");
-    assert_eq!(result["refused"].as_array().unwrap().len(), 12);
+    assert_eq!(result["refused"].as_array().unwrap().len(), 13);
     assert_eq!(result["committed"].as_array().unwrap().len(), 4);
     assert_eq!(
         graph.get_object(from).unwrap().unwrap().properties["objectives"][1]["aim"],

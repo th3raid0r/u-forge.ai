@@ -123,6 +123,8 @@ pub(crate) struct Attempt {
     index: usize,
 }
 
+const RETRY_CONFLICT: &str = "This retry would change an earlier operation. Start a new turn.";
+
 impl Attempt {
     fn finish(&self, status: WriteStatus) {
         let entry = &mut self.log.0.lock().unwrap()[self.index];
@@ -145,9 +147,7 @@ impl Attempt {
         let result = graph.lookup_mutation(request);
         match &result {
             Ok(Some(saved)) => self.finish(WriteStatus::saved(saved, Some(true))),
-            Err(EditError::RequestConflict(_)) => {
-                self.refuse("This retry would change an earlier operation. Start a new turn.")
-            }
+            Err(EditError::RequestConflict(_)) => self.refuse(RETRY_CONFLICT),
             Err(_) => self.refuse("Check the original world and whether editing is enabled."),
             Ok(None) => {}
         }
@@ -179,6 +179,7 @@ impl Attempt {
                 EditError::InvalidNode(_) => {
                     "Check the item type and properties against the world rules."
                 }
+                EditError::RequestConflict(_) => RETRY_CONFLICT,
                 EditError::Cancelled(_) => "Stopped before saving.",
                 _ => "Read the current item, links and rules before editing again.",
             }),

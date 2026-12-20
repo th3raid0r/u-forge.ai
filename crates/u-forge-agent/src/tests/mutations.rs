@@ -4,6 +4,42 @@ use crate::tools::mutation::{EdgeWrite, NodeWrite};
 use crate::{MutationDelivery, UpsertEdgeTool, UpsertNodeTool};
 
 #[test]
+fn conflicting_retry_gives_the_same_recovery_before_and_during_commit() -> anyhow::Result<()> {
+    let (graph, _dir, ..) = graph_with_edge_contract();
+    let binding = graph.begin_mutation_run(None, true)?;
+    let request = |name| {
+        binding.request(
+            0,
+            "upsert_node",
+            json!({"name":name,"object_type":"location"}),
+        )
+    };
+    let edit = |name: &str| graph.begin_create(ObjectMetadata::new("location".into(), name.into()));
+    let log = crate::report::WriteLog::default();
+    let retry = request("Dock")?;
+    let attempt = log.begin(crate::WriteOperation::UpsertNode, None);
+    assert!(attempt.lookup(&graph, &retry)?.is_none());
+    let token = CancellationToken::new();
+    graph.commit_mutation(&request("Port")?, &edit("Port"), &token)?;
+    assert!(matches!(
+        attempt.commit(&graph, &retry, &edit("Dock"), &token),
+        Err(u_forge_core::EditError::RequestConflict(_))
+    ));
+    assert!(matches!(
+        log.begin(crate::WriteOperation::UpsertNode, None)
+            .lookup(&graph, &retry),
+        Err(u_forge_core::EditError::RequestConflict(_))
+    ));
+    let entries = log.handle(graph.clone()).resolve();
+    for entry in entries {
+        assert!(
+            matches!(entry.status, crate::WriteStatus::Refused(reason) if reason.contains("new turn"))
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn lost_host_result_reconciles_only_the_issued_slots() -> anyhow::Result<()> {
     let (graph, _dir, ..) = graph_with_edge_contract();
     let binding = graph.begin_mutation_run(None, true)?;

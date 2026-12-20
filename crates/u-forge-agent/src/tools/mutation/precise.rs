@@ -26,8 +26,8 @@ pub(crate) struct Endpoint {
 }
 
 impl Endpoint {
-    fn id(&self) -> Result<ObjectId, ToolError> {
-        ObjectId::parse_str(&self.id).map_err(no_write)
+    fn id(&self) -> Result<ObjectId, &'static str> {
+        ObjectId::parse_str(&self.id).map_err(|_| "Use a complete endpoint UUID.")
     }
 
     fn anchor(&self) -> Option<Box<EdgeAnchor>> {
@@ -46,7 +46,7 @@ pub(crate) struct Relationship {
 }
 
 impl Relationship {
-    fn edge(&self) -> Result<Edge, ToolError> {
+    fn edge(&self) -> Result<Edge, &'static str> {
         let mut edge = Edge::new(
             self.from.id()?,
             self.to.id()?,
@@ -113,10 +113,14 @@ fn existing(edit: &GraphEdit, key: &EdgeKey) -> Option<Edge> {
     edit.original()?.edges().get(key).cloned()
 }
 
-fn guarded(edit: &GraphEdit, key: &EdgeKey, version: Version) -> Result<Edge, ToolError> {
-    let old = existing(edit, key).ok_or_else(|| no_write("Missing relationship"))?;
-    if old.revision_digest().map_err(no_write)? != version {
-        return Err(no_write("Relationship changed"));
+fn guarded(edit: &GraphEdit, key: &EdgeKey, version: Version) -> Result<Edge, &'static str> {
+    let old = existing(edit, key).ok_or("Link missing. Check the endpoints and anchors.")?;
+    if old
+        .revision_digest()
+        .map_err(|_| "Could not verify the link version.")?
+        != version
+    {
+        return Err("Link changed. Read its current version before editing.");
     }
     Ok(old)
 }
@@ -126,10 +130,10 @@ fn put(
     mut edge: Edge,
     weight: Option<f32>,
     metadata: Option<Metadata>,
-) -> Result<(), ToolError> {
+) -> Result<(), &'static str> {
     if let Some(weight) = weight {
         if !(0.0..=1.0).contains(&weight) {
-            return Err(no_write("Invalid weight"));
+            return Err("Use a link weight between 0 and 1.");
         }
         edge.weight = weight;
     }
@@ -141,7 +145,7 @@ fn put(
                 .keys()
                 .any(|key| !selected.definition.properties.contains_key(key))
         {
-            return Err(no_write("Undeclared metadata"));
+            return Err("Use only metadata fields declared for this link.");
         }
         edge.metadata = metadata.into_iter().collect();
     }
@@ -150,10 +154,10 @@ fn put(
 }
 
 impl ExactEdit {
-    fn subject(&self) -> Result<ObjectId, ToolError> {
+    fn subject(&self) -> Result<ObjectId, &'static str> {
         match self {
             Self::Patch { id, .. } | Self::Replace { id, .. } | Self::Visibility { id, .. } => {
-                ObjectId::parse_str(id).map_err(no_write)
+                ObjectId::parse_str(id).map_err(|_| "Use a complete item UUID.")
             }
             Self::Link { edge, .. }
             | Self::Update { edge, .. }
@@ -162,26 +166,31 @@ impl ExactEdit {
         }
     }
 
-    fn apply(self, edit: &mut GraphEdit) -> Result<(), ToolError> {
+    fn apply(self, edit: &mut GraphEdit) -> Result<(), &'static str> {
         if let Self::Patch { version, .. }
         | Self::Replace { version, .. }
         | Self::Visibility { version, .. } = &self
-            && edit.node.revision_digest().map_err(no_write)? != *version
+            && edit
+                .node
+                .revision_digest()
+                .map_err(|_| "Could not verify the item version.")?
+                != *version
         {
-            return Err(no_write("Node changed"));
+            return Err("Item changed. Read its current version before editing.");
         }
         match self {
             Self::Patch { path, value, .. } => {
                 if !path.starts_with('/')
                     || path.split('~').skip(1).any(|s| !s.starts_with(['0', '1']))
                 {
-                    return Err(no_write("Invalid property pointer"));
+                    return Err("Use a valid property path starting with /.");
                 }
                 *edit
                     .node
                     .properties
                     .pointer_mut(&path)
-                    .ok_or_else(|| no_write("Missing property"))? = value;
+                    .ok_or("Property missing. Add it to the original item before patching.")? =
+                    value;
             }
             Self::Replace { properties, .. } => edit.node.properties = Value::Object(properties),
             Self::Visibility {
@@ -197,7 +206,7 @@ impl ExactEdit {
                 let reset_existing = matches!(value, VisibilityChoice::Default)
                     && node.visibility_overrides.contains_key(&property);
                 if !declared && !reset_existing {
-                    return Err(no_write("Undeclared property"));
+                    return Err("Choose a property declared on this item type.");
                 }
                 let visibility = match value {
                     VisibilityChoice::Public => Visibility::Public,
@@ -216,7 +225,7 @@ impl ExactEdit {
             } => {
                 let edge = edge.edge()?;
                 if existing(edit, &EdgeKey::from(&edge)).is_some() {
-                    return Err(no_write("Relationship exists"));
+                    return Err("This link exists. Read it before updating.");
                 }
                 put(edit, edge, weight, metadata)?;
             }
@@ -227,7 +236,7 @@ impl ExactEdit {
                 metadata,
             } => {
                 if weight.is_none() && metadata.is_none() {
-                    return Err(no_write("Missing change"));
+                    return Err("Supply a new weight or metadata for this link.");
                 }
                 let old = guarded(edit, &EdgeKey::from(&edge.edge()?), version)?;
                 put(edit, old, weight, metadata)?;
@@ -243,7 +252,7 @@ impl ExactEdit {
                 old.to = to.id()?;
                 old.to_anchor = to.anchor();
                 if existing(edit, &EdgeKey::from(&old)).is_some() {
-                    return Err(no_write("Destination exists"));
+                    return Err("A link to this destination already exists.");
                 }
                 if metadata.is_none()
                     && edit
@@ -252,7 +261,9 @@ impl ExactEdit {
                         .and_then(|e| e.definition.rule.as_ref())
                         .is_some_and(|rule| rule.disclosure.is_some())
                 {
-                    return Err(no_write("Moving disclosure requires reviewed metadata"));
+                    return Err(
+                        "Review and supply the message metadata before moving a disclosure.",
+                    );
                 }
                 edit.edges.push(EdgeEdit::Remove(key));
                 put(edit, old, None, metadata)?;
@@ -290,7 +301,8 @@ impl UpsertNodeTool {
         }
         let subject = args
             .subject()
-            .inspect_err(|_| attempt.refuse("Use a complete item UUID."))?;
+            .inspect_err(|reason| attempt.refuse(reason))
+            .map_err(no_write)?;
         let mut edit = self
             .graph
             .begin_patch(subject)
@@ -301,20 +313,9 @@ impl UpsertNodeTool {
                 .inspect_err(|_| attempt.refuse("Reload the changed world rules."))
                 .map_err(no_write)?;
         }
-        args.apply(&mut edit).inspect_err(|_| {
-            attempt.refuse(match operation {
-                WriteOperation::Patch => {
-                    "Read the current item version and check the property path."
-                }
-                WriteOperation::Replace => {
-                    "Read the current item version before replacing properties."
-                }
-                WriteOperation::Link => {
-                    "Check for an existing link and verify endpoints and metadata."
-                }
-                _ => "Check the exact link, anchors and current version before editing.",
-            })
-        })?;
+        args.apply(&mut edit)
+            .inspect_err(|reason| attempt.refuse(reason))
+            .map_err(no_write)?;
         self.commit(&request, &edit, "", &attempt).await
     }
 }
