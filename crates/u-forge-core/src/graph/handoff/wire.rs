@@ -5,7 +5,7 @@ use serde::{Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 use std::{fs, io::Read, path::Path};
 
-pub(super) const PACKAGE_FILE: &str = "sine-nomine.v1.ontology.json";
+pub(super) const PACKAGE_FILE: &str = "u-forge-default.v1.ontology.json";
 const MANIFEST: &str = "manifest.json";
 const NODES: &str = "nodes.jsonl";
 const EDGES: &str = "edges.jsonl";
@@ -16,16 +16,16 @@ const MAX_RECORD: usize = 256 << 10;
 
 fn pin() -> Identity {
     Identity {
-        ontology: "sine-nomine".into(),
+        ontology: "u-forge-default".into(),
         version: 1,
-        sha256: "8ac2e93af54ac316df2fcea7b14263147df15baa56298fe14d6e1cea6de19377".into(),
+        sha256: "7570be829f2e27a38340c64b9aeac27f4e33b99be881418a9306b3c01a64f510".into(),
     }
 }
 
 pub(super) fn check_package(identity: &Identity) -> Result<()> {
     ensure!(
         *identity == pin(),
-        "Expected the initial Sine Nomine proposal package"
+        "Expected the u-forge-default-v1 ontology package"
     );
     Ok(())
 }
@@ -96,7 +96,7 @@ impl Files {
         let package = pin();
         let node_count = graph.nodes.len();
         let edge_count = graph.edges.len();
-        // Preserve v1 byte-for-byte unless the world needs the new feature.
+        // Use format 1 unless the world needs property visibility.
         // The reader derives this from the records too, rejecting downgrades.
         let mut requires = vec!["anchored-edges", "edge-rules"];
         let version = if graph
@@ -115,7 +115,7 @@ impl Files {
             "package":package, "namespace":"imported_schemas",
             "node_count":node_count, "edge_count":edge_count,
             "files":{
-                "ontology/sine-nomine.v1.ontology.json":entry(&self.package),
+                (format!("{ONTOLOGY}/{PACKAGE_FILE}")):entry(&self.package),
                 "nodes.jsonl":entry(&self.nodes), "edges.jsonl":entry(&self.edges)
             }
         }))?;
@@ -217,7 +217,7 @@ pub(super) fn read_selected(
     let package = read_file(&ontology, PACKAGE_FILE, MAX_RECORD)?;
     // Never compile untrusted definitions, even with a self-consistent manifest.
     ensure!(
-        sha(&package) == "eacbcdbbbc6aaf6eada34d78d9b272f94f0efdd6c64fc27f97fcd77e5adebf04",
+        sha(&package) == "cb606ebaf9bb21d94a187be56b173f2e6277b4d298a729e1b0b6b0e8e0f96989",
         "Wrong ontology artifact"
     );
     let files = Files {

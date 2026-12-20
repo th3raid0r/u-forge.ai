@@ -11,7 +11,7 @@ fn shipped_world_survives_granted_import_reopen_and_export() -> Result<()> {
         "manifest.json",
         "nodes.jsonl",
         "edges.jsonl",
-        "ontology/sine-nomine.v1.ontology.json",
+        "ontology/u-forge-default.v1.ontology.json",
     ];
     let bundle = tmp.path().join("handoff");
     fs::create_dir_all(bundle.join("ontology"))?;
@@ -32,8 +32,10 @@ fn shipped_world_survives_granted_import_reopen_and_export() -> Result<()> {
     let mut receiver = Client::spawn(command, false);
     receiver.call("import_world", json!({"sha256":"0".repeat(64)}), true);
     assert!(!root.exists());
-    let args = json!({"sha256":"a1e6c81f5c83bdad421e9d6d325ffdf6a99127cc7631e2750d26e2d7405518ad"});
+    let args = json!({"sha256":"b4a65412cadddd1b5aa28b6e809d72288b36b5c2b2beab86e6ab89a1bf4a4b68"});
     let imported = receiver.ok("import_world", args.clone());
+    assert_eq!(imported["package"]["ontology"], "u-forge-default");
+    assert_eq!(imported["package"]["version"], 1);
     receiver.reject("import_world", args.clone(), "already_created");
     assert_eq!(
         receiver.ok("status", json!({}))["revision"],

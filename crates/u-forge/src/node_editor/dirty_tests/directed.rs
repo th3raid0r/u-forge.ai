@@ -889,7 +889,7 @@ fn two_pickers_use_saved_peer_facts_and_enum_and_follow_keys_through_remote_reor
     let g = Arc::new(KnowledgeGraph::new(temp.path()).unwrap());
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../defaults/example_data/eel-gate/ontology");
-    let chain = load_chain(&path, "sine-nomine", 1).unwrap();
+    let chain = load_chain(&path, "u-forge-default", 1).unwrap();
     let mut candidate = chain[0].source().clone();
     let actor = candidate.definitions.get_mut("actor").unwrap();
     actor["properties"]["rumors"]["visibility"] = json!("public");

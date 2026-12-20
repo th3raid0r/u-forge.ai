@@ -10,7 +10,7 @@ fn package() -> &'static Path {
 }
 
 fn release() -> Result<Release> {
-    Ok(load_chain(package(), "sine-nomine", 1)?.remove(0))
+    Ok(load_chain(package(), "u-forge-default", 1)?.remove(0))
 }
 
 fn config(path: &Path) -> StorageConfig {

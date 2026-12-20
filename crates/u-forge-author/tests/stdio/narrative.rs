@@ -366,7 +366,7 @@ fn plume_yard_same_words_different_selectors() -> Result<()> {
 fn starter_world(root: &Path) -> Result<(Client, Value)> {
     let chain = u_forge_core::schema::package::load_chain(
         Path::new("../../defaults/example_data/eel-gate/ontology"),
-        "sine-nomine",
+        "u-forge-default",
         1,
     )?;
     let definitions = &chain[0].source().definitions;

@@ -1,14 +1,15 @@
 # Hand a world to another GM
 
-Use **world handoff** for a playable copy of a committed Sine Nomine campaign.
-It preserves distinct identities even when both assets are named *Witness*.
+Use **world handoff** for a playable copy of a committed campaign using
+u-forge-default-v1. It preserves distinct identities even when both assets
+are named *Witness*.
 It includes private facts. **Do not send this to players as a redacted view.**
 Use [checkpoints](graph-checkpoint.md) for recovery and [ontology packages](ontology-packages.md)
 for rules without facts. Desktop **Import Data** is a different reader.
 
 ## Export and import in the desktop
 
-1. In a world using the bundled Sine Nomine v1 rules, choose **File → Export World…**.
+1. In a world using the bundled u-forge-default-v1 rules, choose **File → Export World…**.
    Pick an existing folder. The desktop creates a new `world_…` directory there
    containing `manifest.json`, both fact streams, and the ontology with its icons.
    Keep the directory together and export beside it, not into it. Only saved
@@ -20,7 +21,10 @@ for rules without facts. Desktop **Import Data** is a different reader.
    `manifest.json`, then choose **Import World → Open world**. The rules and
    facts load together, without a separate schema selection. This is not a merge.
 
-The desktop uses the same Sine Nomine v1 handoff as MCP. For custom rules, use
+Desktop and MCP use the same handoff format and require u-forge-default-v1.
+Handoffs made before the ontology rename use a different package identity and
+require a matching earlier build. Existing world databases and previously
+seeded copies of Eel Gate are not rewritten. For custom rules, use
 [a graph checkpoint](graph-checkpoint.md). **Export Data** remains the separate
 JSONL exchange; it cannot export anchored links or relationship metadata.
 Choose a handoff you trust: the desktop checks file hashes against the selected
@@ -39,8 +43,8 @@ Choose **Empty World** to start with just the rules. Existing worlds do not chan
 whole directory, not a standalone download. The desktop also seeds the Eel Gate
 folder under `$XDG_DATA_HOME/u-forge/defaults/example_data/` (by default,
 `~/.local/share/u-forge/defaults/example_data/`). Eel Gate has 16 items and 31
-relationships. Both worlds use the same eight Sine Nomine definitions and
-icons. Do not feed the individual fact streams to **Import Data**.
+relationships. Both worlds use the same eight u-forge-default-v1 definitions
+and icons. Do not feed the individual fact streams to **Import Data**.
 
 ### Import Eel Gate through MCP
 
@@ -58,7 +62,7 @@ absolute directory:
 Call **`import_world`** with:
 
 ```json
-{"sha256":"a1e6c81f5c83bdad421e9d6d325ffdf6a99127cc7631e2750d26e2d7405518ad"}
+{"sha256":"b4a65412cadddd1b5aa28b6e809d72288b36b5c2b2beab86e6ab89a1bf4a4b68"}
 ```
 
 This pins [manifest.json](../defaults/example_data/eel-gate/manifest.json), **not** the
@@ -76,7 +80,7 @@ to build search data; ID lookups and graph traversal work immediately.
 
 ## Send a campaign
 
-Start the server with **a workspace with the exact Sine Nomine v1 package** and an unused
+Start the server with **a workspace with the exact u-forge-default-v1 package** and an unused
 output path outside it:
 
 ```text
@@ -100,7 +104,7 @@ The [four example files](../defaults/example_data/eel-gate/) keep records
 individually inspectable and diffable without coupling readers to SQLite.
 `make compare-handoff` compares containers, not the reader's peak memory.
 The ontology stays at version 1. The writer emits format
-**1** unchanged for worlds without local visibility choices. If any node has
+**1** for worlds without local visibility choices. If any node has
 a choice, it emits format **2** with `property-visibility` appended to
 `requires`. Only nodes with choices carry `visibility_overrides`, a nonempty
 map from declared top-level property names to `public` or `private`, beside

@@ -40,13 +40,13 @@ reconnect with `--workspace PATH`. The project launcher handles reopening.
 ## Using a selected ruleset
 
 Use CLI `init` for **user-selected** loose files or an existing release. For
-example, from the checkout root, a rules-only Sine Nomine installation:
+example, from the checkout root, a rules-only installation of u-forge-default-v1:
 
 ```bash
 world=$(mktemp -d)/world
 pkg=defaults/example_data/eel-gate/ontology
 source_json=$(jq -c --arg directory "$pkg" '{source:"package",directory:$directory,
-  target:{ontology:.release.ontology,version:.release.version,sha256}}' "$pkg/sine-nomine.v1.ontology.json")
+  target:{ontology:.release.ontology,version:.release.version,sha256}}' "$pkg/u-forge-default.v1.ontology.json")
 author() { cargo run --locked --quiet -p u-forge-author --bin u-forge-author -- --workspace "$world" "$@"; }
 author init "$source_json"
 author status
@@ -129,7 +129,7 @@ automatically resubmit.
 
 ## Narrative facts and viewpoint
 
-For [Mara's tip](sine-nomine.md#tell-one-person),
+For [Mara's tip](u-forge-default.md#tell-one-person),
 inspect `definition.rule.endpoints` and `definition.properties`. Use `connect`
 with the real IDs, revision, request UUID, `from_anchor` and reviewed message.
 Ask `viewpoint` with `{"viewpoint_id":"<Ivo UUID>","subject_id":"<Mara UUID>"}`.

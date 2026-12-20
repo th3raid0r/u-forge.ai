@@ -68,7 +68,7 @@ impl Snapshot {
         cancel.check_cancelled()?;
         let ontology = graph.ontology();
         let mut schemas = ontology.definitions();
-        verify(schemas.next().context("Missing Sine Nomine rules")?)?;
+        verify(schemas.next().context("Missing u-forge-default-v1 rules")?)?;
         ensure!(
             schemas.next().is_none(),
             "Additional namespaces are not portable"
@@ -192,8 +192,8 @@ impl Snapshot {
 /// The bundled examples remain independently pinned, including when selected
 /// through the schema and initial-data workflow.
 pub const EEL_GATE_SHA256: &str =
-    "a1e6c81f5c83bdad421e9d6d325ffdf6a99127cc7631e2750d26e2d7405518ad";
-const ASTERION_SHA256: &str = "2dc05cdc577b65f2f340822282b1e523a9f2029b531dca0b3e97b8fd40ebab0d";
+    "b4a65412cadddd1b5aa28b6e809d72288b36b5c2b2beab86e6ab89a1bf4a4b68";
+const ASTERION_SHA256: &str = "59d972c55d09123043f104142c8b2183cd4735058dd3aede1d4e2252d9db8d81";
 
 pub fn is_world_manifest(path: &Path) -> bool {
     path.file_name().is_some_and(|name| name == "manifest.json")
@@ -219,7 +219,7 @@ fn check_desktop_rules(
     expected.updated_at = installed.updated_at;
     ensure!(
         &expected == installed,
-        "World handoff requires the bundled Sine Nomine v1 rules and icons"
+        "World handoff requires the bundled u-forge-default-v1 rules and icons"
     );
     Ok(())
 }

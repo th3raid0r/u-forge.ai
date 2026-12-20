@@ -10,9 +10,10 @@ use std::process::Command;
 use std::time::Instant;
 use u_forge_core::{Edge, ObjectId, ObjectMetadata};
 
-const RELEASE: &str =
-    include_str!("../../../defaults/example_data/eel-gate/ontology/sine-nomine.v1.ontology.json");
-const PACKAGE: &str = "ontology/sine-nomine.v1.ontology.json";
+const RELEASE: &str = include_str!(
+    "../../../defaults/example_data/eel-gate/ontology/u-forge-default.v1.ontology.json"
+);
+const PACKAGE: &str = "ontology/u-forge-default.v1.ontology.json";
 
 #[derive(Default)]
 struct Graph {

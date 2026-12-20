@@ -51,7 +51,7 @@ with your Linux distribution, what you tried and what happened.
 
 ## Start a world
 
-Choose **Empty World** for the [default schema](docs/sine-nomine.md) without
+Choose **Empty World** for the [default schema](docs/u-forge-default.md) without
 sample data, or **Import Schema/World** for your own schema and optional
 data file. **Create a location** saves a randomly named place and opens it
 in Details. If your schema requires more fields, complete the draft and save.
@@ -78,7 +78,7 @@ For the Eel Gate walkthrough below:
    Does the tollkeeper back down or demand the original promise? Your call.
 
 **Viewpoint is a GM aid, not a player-safe screen.** Private notes remain
-inspectable, including [the source of a shared clue](docs/sine-nomine.md#tell-one-person).
+inspectable, including [the source of a shared clue](docs/u-forge-default.md#tell-one-person).
 
 ## Talk to your world
 
@@ -89,7 +89,7 @@ Check the answer yourself. Search **Words** for *Witness*. Follow each
 `current_recording` to its event, then `derived_from` to the source and
 `involves` to the operator. Orra carries **ochre 18**, the pledge Siv recorded.
 Siv carries **cobalt 17**, Orra’s recording of the ruling.
-[See how to keep that history](docs/sine-nomine.md#keep-a-history-another-gm-can-read).
+[See how to keep that history](docs/u-forge-default.md#keep-a-history-another-gm-can-read).
 
 ### Follow an answer back to the graph
 

@@ -2,7 +2,7 @@
 
 A world is a SQLite graph with its own definitions. **Editing, layout and
 keyword search must work without a model, server or environment override.**
-The [starter](docs/sine-nomine.md) supplies game vocabulary. Core understands
+The [starter](docs/u-forge-default.md) supplies game vocabulary. Core understands
 keys, visibility and cardinality; it doesn't decide whether a rumor is true.
 
 ## Ownership

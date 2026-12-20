@@ -54,7 +54,7 @@ Eel Gate's facts. In `choose.png` the two Ivos have distinct IDs. In `pinned.png
 check the actor silhouettes and place peaks. Caps mark Ivo, Mara and Mill but
 not Yard. Selecting Mara adds a white ring without moving the pin.
 
-Compare [the highlighted tip](sine-nomine.md#tell-one-person) in `why.png`
+Compare [the highlighted tip](u-forge-default.md#tell-one-person) in `why.png`
 and `narrow.png` with `private.png` after scrolling. The other Ivo in
 `stranger.png` has no tip. Turning Viewpoint off keeps selection and lines.
 After the driver removes the disclosure, `unlinked.png` should still show

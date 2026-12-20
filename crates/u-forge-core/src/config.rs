@@ -1980,7 +1980,8 @@ mod tests {
             "# retained\n[storage]\ndb_path = \"template\"\n[data]\nimport_file = \"template\"\nschema_dir = \"template\"\n",
         )
         .unwrap();
-        let schema = packaged.join("example_data/eel-gate/ontology/sine-nomine.v1.ontology.json");
+        let schema =
+            packaged.join("example_data/eel-gate/ontology/u-forge-default.v1.ontology.json");
         std::fs::write(&schema, "{}\n").unwrap();
         std::fs::write(packaged.join("example_data/eel-gate/manifest.json"), "{}\n").unwrap();
 
@@ -2003,7 +2004,7 @@ mod tests {
         );
         let copied_schema = paths
             .defaults_dir
-            .join("example_data/eel-gate/ontology/sine-nomine.v1.ontology.json");
+            .join("example_data/eel-gate/ontology/u-forge-default.v1.ontology.json");
         assert!(copied_schema.is_file());
         assert_eq!(
             std::fs::read_to_string(paths.data_dir.join(".defaults-revision")).unwrap(),

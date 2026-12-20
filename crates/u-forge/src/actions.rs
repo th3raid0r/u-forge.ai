@@ -380,7 +380,7 @@ pub const ACTION_DESCRIPTORS: &[ActionDescriptor] = &[
         ExportWorld,
         "export-world-item",
         "Export World…",
-        "Export a portable Sine Nomine v1 world with its rules and facts",
+        "Export a portable u-forge-default-v1 world with its rules and facts",
         None,
         menu(ActionMenu::File, 2),
         None,

@@ -24,7 +24,7 @@ For an existing world, start with MCP `status`. Check the package and revision
 against the request, then use MCP for discovery, reads, writes, verification and exports.
 Check `types` and `describe` for the world’s rules and use fictional data.
 
-## Hand off a complete Sine Nomine world
+## Hand off a complete world using u-forge-default-v1
 
 Confirm the user intends a full GM copy including private facts. With the
 host's `--export-world` grant, call `export_world` with no arguments. Give the

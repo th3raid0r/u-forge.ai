@@ -2133,9 +2133,9 @@
       }
     },
     "format": 1,
-    "ontology": "sine-nomine",
+    "ontology": "u-forge-default",
     "origin": "initial",
     "version": 1
   },
-  "sha256": "8ac2e93af54ac316df2fcea7b14263147df15baa56298fe14d6e1cea6de19377"
+  "sha256": "7570be829f2e27a38340c64b9aeac27f4e33b99be881418a9306b3c01a64f510"
 }
