@@ -188,6 +188,19 @@ impl FakeLemonade {
     }
 
     pub(crate) fn desktop(&self, path: &Path, cx: &mut TestAppContext) -> gpui::Entity<AppView> {
+        self.desktop_with_ownership(
+            path,
+            u_forge_core::lemonade::LemonadeOwnership::External,
+            cx,
+        )
+    }
+
+    pub(crate) fn desktop_with_ownership(
+        &self,
+        path: &Path,
+        ownership: u_forge_core::lemonade::LemonadeOwnership,
+        cx: &mut TestAppContext,
+    ) -> gpui::Entity<AppView> {
         use gpui::AppContext;
         let mut config = AppConfig::load(path).unwrap();
         config.storage.db_path = path.with_extension("db");
@@ -207,7 +220,7 @@ impl FakeLemonade {
                 Arc::new(config),
                 Arc::new(runtime),
                 StartupTimeline::default(),
-                Some(self.management_connection()),
+                Some(self.connection_with_ownership(ownership)),
                 cx,
             )
         });

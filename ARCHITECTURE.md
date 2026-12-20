@@ -202,8 +202,9 @@ not compacted text; changed results and successful writes are progress.
 ## Assistant scripts
 
 On Linux x86-64, pick a model with tool calling. In **Application Settings →
-Assistant**, turn on **Force Code Mode**, save and restart (or set
-`force_code_mode = true` under `[chat]`). Each message, including a retry,
+Assistant**, set **Force Code Mode** to **Required** and save (or set
+`force_code_mode = true` under `[chat]`). Saving either mode affects the
+next turn, not a queued or running turn. In Required mode each message, including a retry,
 must run a script before the Assistant answers. Only `run_js` is offered,
 including on continuations. A missing or busy helper, a direct-chat-only route
 or a model that skips the call gives an error instead of falling back.

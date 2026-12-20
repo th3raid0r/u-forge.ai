@@ -175,14 +175,8 @@ impl SettingsView {
         options
     }
 
-    fn backend_control(
-        &self,
-        id: LogicalModelId,
-        picker: &ChatPicker,
-        cx: &mut Context<Self>,
-    ) -> gpui::Div {
-        use gpui::component::menu::PopupMenuItem;
-        let label = |value| match value {
+    pub(crate) fn chat_backend_label(value: Option<ChatBackend>) -> &'static str {
+        match value {
             None => "Auto",
             Some(ChatBackend::Flm) => "FLM",
             Some(ChatBackend::Gufo) => "Gufo",
@@ -192,7 +186,17 @@ impl SettingsView {
             Some(ChatBackend::Rocm) => "ROCm",
             Some(ChatBackend::Vulkan) => "Vulkan",
             Some(ChatBackend::Metal) => "Metal",
-        };
+        }
+    }
+
+    fn backend_control(
+        &self,
+        id: LogicalModelId,
+        picker: &ChatPicker,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        use gpui::component::menu::PopupMenuItem;
+        let label = Self::chat_backend_label;
         let current = picker.backends.get(&id).copied();
         let mode = self.draft.chat.mode();
         let key = format!("backend-Chat-{}", id.as_str());

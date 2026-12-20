@@ -56,7 +56,6 @@ pub(crate) fn copy_application(to: &mut AppConfig, from: &AppConfig) {
     to.storage = from.storage.clone();
     to.chat.system_prompt.clone_from(&from.chat.system_prompt);
     to.chat.max_tool_turns = from.chat.max_tool_turns;
-    to.chat.force_code_mode = from.chat.force_code_mode;
     to.chat.agent.repeated_call_limit = from.chat.agent.repeated_call_limit;
 }
 
@@ -65,6 +64,7 @@ pub(crate) fn copy_application(to: &mut AppConfig, from: &AppConfig) {
 pub(crate) fn copy_live_application(to: &mut AppConfig, from: &AppConfig) {
     to.ui = from.ui.clone();
     to.data = from.data.clone();
+    to.chat.force_code_mode = from.chat.force_code_mode;
     to.chat.fts_limit = from.chat.fts_limit;
     to.chat.semantic_limit = from.chat.semantic_limit;
     to.chat.search_limit = from.chat.search_limit;
@@ -865,7 +865,8 @@ impl Render for SettingsView {
                     .gap_2()
                     .child(heading("Assistant"))
                     .child(
-                        Label::new("Restart to apply")
+                        Label::new("Force Code Mode applies next turn. Restart for prompt or tool limit changes.")
+                            .whitespace_normal()
                             .text_sm()
                             .text_color(theme.colors.text_muted),
                     ),

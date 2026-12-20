@@ -90,6 +90,7 @@ struct ProfileReload {
 }
 
 struct QueuedSend {
+    force_code_mode: bool,
     script: Option<ScriptMacro>,
     binding: Option<MutationRun>,
     expected: Option<ChatProfile>,
@@ -534,9 +535,7 @@ impl ChatPanel {
         }];
         self.selected_model_idx = 0;
         self.connecting = false;
-        self.composer_notice = Some(ComposerNotice::Profile(
-            "Verified CPU profile · direct chat only (no tools or thinking).".into(),
-        ));
+        self.apply_selected_chat_profile();
     }
 
     fn has_provider(&self) -> bool {
@@ -570,6 +569,17 @@ impl ChatPanel {
         self.supersede_profile_reload();
     }
 
+    pub(crate) fn set_force_code_mode(&mut self, required: bool) {
+        if self.force_code_mode == required {
+            return;
+        }
+        self.force_code_mode = required;
+        // Recompute a direct-chat notice without hiding connection or retry errors.
+        if matches!(self.composer_notice, Some(ComposerNotice::Profile(_))) {
+            self.apply_selected_chat_profile();
+        }
+    }
+
     fn apply_selected_chat_profile(&mut self) {
         let Some(model) = self.available_models.get(self.selected_model_idx) else {
             return;
@@ -578,6 +588,8 @@ impl ChatPanel {
         if !model.tool_capable {
             notes.push(if self.force_code_mode {
                 "Force Code Mode requires a model with tool calling.".into()
+            } else if self.cpu_only {
+                "Verified CPU profile · direct chat only (no tools or thinking).".into()
             } else {
                 "Selected model does not advertise tool calling; using direct chat.".into()
             });
@@ -775,14 +787,7 @@ impl ChatPanel {
             );
             return;
         }
-        self.start_send_with_text(
-            queued.text,
-            queued.history,
-            queued.cancellation,
-            queued.binding,
-            queued.script,
-            cx,
-        );
+        self.start_send_with_text(queued, cx);
     }
 
     /// Retire both send paths before rediscovery. Keep the shared runtime
@@ -902,8 +907,8 @@ impl ChatPanel {
         }));
     }
 
-    fn code_mode_unavailable(&self) -> bool {
-        self.force_code_mode
+    fn code_mode_unavailable(&self, force_code_mode: bool) -> bool {
+        force_code_mode
             && (self.cpu_only
                 || self.agent.is_none()
                 || !self
@@ -918,7 +923,7 @@ impl ChatPanel {
         !self.controls_locked()
             && !self.connecting
             && self.has_provider()
-            && !self.code_mode_unavailable()
+            && !self.code_mode_unavailable(self.force_code_mode)
     }
 
     /// Re-run the user turn at or before `msg_entity_id`.
@@ -1125,36 +1130,40 @@ impl ChatPanel {
         self.streaming = true;
         cx.notify();
 
+        // A settings save during discovery applies to the next send or retry.
+        let send = QueuedSend {
+            force_code_mode: self.force_code_mode,
+            script,
+            binding,
+            expected: self.demand_target.clone(),
+            remote,
+            text,
+            history,
+            cancellation,
+        };
         if self.capabilities_loading
-            || (self.managed_demand && (script.is_none() || self.agent.is_none()))
+            || (self.managed_demand && (send.script.is_none() || self.agent.is_none()))
         {
             if self.managed_demand && !self.capabilities_loading {
                 cx.emit(ChatDemand);
             }
-            self.queued_send = Some(QueuedSend {
-                script,
-                binding,
-                expected: self.demand_target.clone(),
-                remote,
-                text,
-                history,
-                cancellation,
-            });
+            self.queued_send = Some(send);
             return;
         }
 
-        self.start_send_with_text(text, history, cancellation, binding, script, cx);
+        self.start_send_with_text(send, cx);
     }
 
-    fn start_send_with_text(
-        &mut self,
-        text: String,
-        history: Vec<HistoryMessage>,
-        cancellation: CancellationToken,
-        binding: Option<MutationRun>,
-        script: Option<ScriptMacro>,
-        cx: &mut Context<Self>,
-    ) {
+    fn start_send_with_text(&mut self, send: QueuedSend, cx: &mut Context<Self>) {
+        let QueuedSend {
+            force_code_mode,
+            text,
+            history,
+            cancellation,
+            binding,
+            script,
+            ..
+        } = send;
         if let Some(script) = script {
             let (Some(agent), Some(run)) = (&self.agent, binding) else {
                 self.apply_run_event(
@@ -1178,10 +1187,10 @@ impl ChatPanel {
             self.observe_run(handle, Some(report), cx);
             return;
         }
-        if self.code_mode_unavailable() {
+        if self.code_mode_unavailable(force_code_mode) {
             self.apply_run_event(
                 ChatRunEvent::Terminal(ChatRunTerminal::AgentFailure(
-                    "Force Code Mode requires a tool-capable Assistant. Select a model with tool calling or turn off Force Code Mode and restart.".into(),
+                    "Force Code Mode requires a tool-capable Assistant. Select a model with tool calling or set Force Code Mode to Optional and save.".into(),
                 )),
                 cx,
             );
@@ -1227,7 +1236,7 @@ impl ChatPanel {
                     } else {
                         ReasoningPolicy::Disabled
                     },
-                    params: model.agent_params(self.force_code_mode),
+                    params: model.agent_params(force_code_mode),
                     context,
                 },
                 self.chat_provider.clone(),
@@ -1855,6 +1864,52 @@ mod tests {
         assert!(requests.try_recv().is_err());
         assert!(panel.read_with(cx, |p, _| p.profile_reload_task.is_none()
             && p.selected_model_idx == 0));
+    }
+
+    #[gpui::test]
+    fn changing_code_mode_refreshes_the_direct_chat_notice_but_not_errors(cx: &mut TestAppContext) {
+        cx.update(UiTheme::init);
+        let dir = tempfile::tempdir().unwrap();
+        let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
+        let panel = cx.new(|cx| ChatPanel::new("system".into(), dir.path(), rt, false, cx));
+        panel.update(cx, |panel, _| {
+            let mut model = picker_test_model("Direct");
+            model.tool_capable = false;
+            panel.available_models = vec![model];
+            panel.apply_selected_chat_profile();
+            for (required, expected) in [(true, "Force Code Mode"), (false, "using direct chat")] {
+                panel.set_force_code_mode(required);
+                assert!(matches!(&panel.composer_notice, Some(ComposerNotice::Profile(message)) if message.contains(expected)));
+            }
+            panel.cpu_only = true;
+            panel.set_force_code_mode(true);
+            assert!(matches!(&panel.composer_notice, Some(ComposerNotice::Profile(message)) if message.contains("Force Code Mode")));
+            panel.set_force_code_mode(false);
+            assert!(matches!(&panel.composer_notice, Some(ComposerNotice::Profile(message)) if message.contains("Verified CPU")));
+            panel.set_connect_failed("Disconnected");
+            panel.set_force_code_mode(true);
+            assert!(matches!(&panel.composer_notice, Some(ComposerNotice::Error(message)) if message == "Disconnected"));
+        });
+    }
+
+    #[gpui::test]
+    fn queued_send_keeps_force_code_mode_until_dispatch(cx: &mut TestAppContext) {
+        cx.update(UiTheme::init);
+        let dir = tempfile::tempdir().unwrap();
+        let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
+        let panel = cx.new(|cx| ChatPanel::new("system".into(), dir.path(), rt, false, cx));
+        panel.update(cx, |panel, cx| {
+            for required in [true, false] {
+                panel.begin_capability_initialization();
+                panel.force_code_mode = required;
+                panel.send_with_text("Find Siv".into(), cx);
+                assert!(panel.queued_send.is_some());
+                panel.force_code_mode = !required;
+                panel.finish_capability_initialization(cx);
+                let reply = panel.messages.last().unwrap().read(cx);
+                assert_eq!(reply.text().contains("Force Code Mode"), required);
+            }
+        });
     }
 
     #[gpui::test]
