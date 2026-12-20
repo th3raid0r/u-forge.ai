@@ -119,7 +119,11 @@ pub struct Fixture {
 
 impl Fixture {
     pub fn start() -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        // The mapped address exercises the former hostname veto without DNS
+        // or LAN traffic. Keep the wire test usable on IPv4-only hosts too.
+        let listener = TcpListener::bind("[::ffff:127.0.0.1]:0")
+            .or_else(|_| TcpListener::bind("127.0.0.1:0"))
+            .unwrap();
         let address = listener.local_addr().unwrap();
         let calls = Arc::new(Mutex::new(Vec::new()));
         let log = calls.clone();
@@ -161,11 +165,8 @@ impl Fixture {
 
     pub fn client(&self, root: &Path, config: &Path, create: bool) -> Client {
         let mut cmd = Command::new(BIN);
-        // A mapped address fails the old IpAddr::is_loopback filter but
-        // reaches only our private IPv4 listener, with no DNS or LAN access.
-        let port = self.address.port();
         cmd.env_clear()
-            .env("LEMONADE_URL", format!("http://[::ffff:127.0.0.1]:{port}"))
+            .env("LEMONADE_URL", format!("http://{}", self.address))
             .arg("--inference")
             .arg("--config")
             .arg(config)
