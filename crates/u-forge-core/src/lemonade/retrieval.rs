@@ -74,6 +74,8 @@ impl LiveResidency {
     }
 }
 
+const STANDARD_GEMMA_CONTEXT: usize = 2048;
+
 impl SelectedModel {
     pub(super) fn registered_space(&self) -> Option<EmbeddingSpace> {
         self.registered_profile().map(|(space, _)| space)
@@ -82,7 +84,7 @@ impl SelectedModel {
     // Setup registrations, not a heuristic over model names or vector width.
     fn registered_profile(&self) -> Option<(EmbeddingSpace, usize)> {
         if self.standard_gemma() {
-            return Some((EmbeddingSpace::standard_gemma(), 2048));
+            return Some((EmbeddingSpace::standard_gemma(), STANDARD_GEMMA_CONTEXT));
         }
         let profile = crate::ai::embeddings::QwenProfile::for_model(&self.model_id)?;
         (self.quality_tier == QualityTier::High
@@ -95,10 +97,28 @@ impl SelectedModel {
         .then(|| (profile.space(), profile.context))
     }
 
+    fn standard_gemma_args(&self) -> bool {
+        if self.load_opts.llamacpp_args.is_none() {
+            return true;
+        }
+        // The CPU benchmark spells out the microbatch that /load generates.
+        // Compare the entire argument string, including any injected batch size.
+        self.recipe == "llamacpp"
+            && self.backend.as_deref() == Some("cpu")
+            && build_llamacpp_args(&self.load_opts)
+                == build_llamacpp_args(&ModelLoadOptions {
+                    ctx_size: Some(STANDARD_GEMMA_CONTEXT),
+                    ..Default::default()
+                })
+    }
+
     fn standard_gemma(&self) -> bool {
         self.quality_tier == QualityTier::Standard
-            && self.load_opts.llamacpp_args.is_none()
-            && self.load_opts.ctx_size.is_none_or(|n| n == 2048)
+            && self.standard_gemma_args()
+            && self
+                .load_opts
+                .ctx_size
+                .is_none_or(|n| n == STANDARD_GEMMA_CONTEXT)
             && (matches!(
                 (
                     self.recipe.as_str(),
@@ -561,6 +581,48 @@ mod tests {
     };
     use std::sync::Arc;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[test]
+    fn cpu_gemma_explicit_microbatch_matches_the_generated_profile() {
+        let mut selected = SelectedModel {
+            model_id: "ggml-org/embeddinggemma-300M-GGUF".into(),
+            recipe: "llamacpp".into(),
+            checkpoint: "ggml-org/embeddinggemma-300M-GGUF:Q8_0".into(),
+            backend: Some("cpu".into()),
+            quality_tier: QualityTier::Standard,
+            load_opts: ModelLoadOptions {
+                ctx_size: Some(2048),
+                llamacpp_backend: Some("cpu".into()),
+                ..Default::default()
+            },
+            max_context_window: None,
+            tool_capable: false,
+            reasoning_capable: false,
+            diagnostics: vec![],
+        };
+        let generated = RetrievalProfile::selected(&selected, selected.load_opts.clone());
+        selected.load_opts.llamacpp_args = Some("--ubatch-size 2048".into());
+        let explicit = RetrievalProfile::selected(&selected, selected.load_opts.clone());
+        assert_eq!(explicit.key, generated.key);
+        assert_eq!(
+            explicit.space_for(&selected.model_id),
+            Some(&EmbeddingSpace::standard_gemma())
+        );
+        assert_eq!(explicit.space, generated.space);
+
+        selected.load_opts.batch_size = Some(512);
+        assert!(selected.registered_space().is_none());
+        selected.load_opts.batch_size = None;
+        let mut gpu = selected.clone();
+        gpu.backend = Some("vulkan".into());
+        gpu.load_opts.llamacpp_backend = gpu.backend.clone();
+        assert!(gpu.registered_space().is_none());
+
+        for args in ["--ubatch-size 512", "--threads 1 --ubatch-size 2048"] {
+            selected.load_opts.llamacpp_args = Some(args.into());
+            assert!(selected.registered_space().is_none(), "{args}");
+        }
+    }
 
     async fn reply(
         listener: &tokio::net::TcpListener,
