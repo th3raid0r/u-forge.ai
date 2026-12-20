@@ -838,6 +838,37 @@ fn portable_cache_rechecks_artifact_without_editing_a_legacy_draft(cx: &mut Test
 }
 
 #[gpui::test]
+fn portable_cache_confirms_download_without_system_info(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("u-forge.toml");
+    profile(&path);
+    let before = std::fs::read(&path).unwrap();
+    let server = loom_server();
+    let mut rows = models();
+    server.respond("/v1/models", Some(rows.clone()));
+    let (_app, settings, cx) = open_portable(cx, server.management_connection(), &path);
+    let artifact = "artifact-Chat-gemma-4-E4B-it-gemma-4-E4B-it-Loom";
+    press(cx, artifact);
+    assert!(server.pulls().is_empty());
+
+    // Lose backend discovery before confirmation and keep it down through readback.
+    server.respond("/v1/system-info", None);
+    rows["data"][1]["downloaded"] = json!(true);
+    server.complete_next_pull(rows);
+    press(cx, artifact);
+    assert_eq!(server.pulls(), ["gemma-4-E4B-it-Loom"]);
+    cx.update(|w, _| {
+        assert!(
+            gpui::base::test_support::snapshots(w)
+                .iter()
+                .any(|node| node.label() == Some("Downloaded · gemma-4-E4B-it-Loom"))
+        );
+    });
+    assert!(!settings.read_with(cx, |s, _| s.is_dirty()));
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+}
+
+#[gpui::test]
 fn portable_engine_matrix_preserves_the_profile_choice(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("u-forge.toml");
