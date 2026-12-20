@@ -170,6 +170,7 @@ impl ContextHook {
             input = input.plus(*cost);
         }
         let base = self.base_preamble();
+        let citing = !self.lock().script_sources.is_empty();
         let schema = |messages: &[Option<Cow<'_, Message>>], serialized: &[String], available| {
             if self.ontology.is_empty() {
                 return String::new();
@@ -216,6 +217,15 @@ impl ContextHook {
             if omitted {
                 text.push_str("\n\n");
                 text.push_str(HISTORY_OMISSION_NOTICE);
+            }
+            // Keep task patterns close to the request, after potentially long schema records.
+            text.push_str(&self.script_guidance);
+            if citing {
+                text.push_str(
+                    "\nSource IDs captured for this answer. The app will append them. \
+                    Give the requested facts and item keys without UUIDs or a sources section. \
+                    If the facts are sufficient, answer now.",
+                );
             }
             text
         };

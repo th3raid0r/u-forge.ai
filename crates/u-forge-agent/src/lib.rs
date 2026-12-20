@@ -8,6 +8,8 @@
 
 mod agent;
 mod budget;
+mod macros;
+pub use macros::ScriptMacro;
 #[cfg(target_os = "linux")]
 mod native_search;
 mod stream;

@@ -1,6 +1,7 @@
 #[cfg(feature = "ui-driver")]
 mod driver;
 mod history;
+mod macros;
 mod render;
 mod run;
 
@@ -16,7 +17,7 @@ use gpui::{
     prelude::*, px, relative, rgb, rgba,
 };
 use u_forge_agent::{
-    AgentParams, AgentRunRequest, GraphAgent, HistoryMessage, select_history_window,
+    AgentParams, AgentRunRequest, GraphAgent, HistoryMessage, ScriptMacro, select_history_window,
 };
 use u_forge_core::{
     ChatDeviceConfig, ChatMessage, ChatRequest, EffectiveAgentBudget, KnowledgeGraph,
@@ -88,6 +89,7 @@ struct ProfileReload {
 }
 
 struct QueuedSend {
+    script: Option<ScriptMacro>,
     binding: Option<MutationRun>,
     expected: Option<ChatProfile>,
     remote: Option<u_forge_core::lemonade::catalog::RemoteRoute>,
@@ -102,6 +104,9 @@ enum ComposerNotice {
 }
 
 pub(crate) struct ChatPanel {
+    macros: Arc<[ScriptMacro]>,
+    macro_page: Option<macros::Page>,
+    macro_error: Option<String>,
     focus: FocusHandle,
     zoomed: bool,
     /// The text input field for composing messages.
@@ -438,6 +443,9 @@ impl ChatPanel {
             composer_notice: None,
             agent: None,
             force_code_mode: false,
+            macros: Arc::default(),
+            macro_page: None,
+            macro_error: None,
             workspace: None,
             capabilities_loading: false,
             queued_send: None,
@@ -463,6 +471,12 @@ impl ChatPanel {
         graph: Arc<KnowledgeGraph>,
         selection: Entity<SelectionModel>,
     ) -> Self {
+        if let Some(store) = &self.history_store {
+            match graph.world_id().and_then(|id| store.macros(id)) {
+                Ok(scripts) => self.macros = scripts.into(),
+                Err(error) => self.macro_error = Some(format!("Cannot load macros: {error}")),
+            }
+        }
         self.workspace = Some((graph, selection));
         self
     }
@@ -716,8 +730,9 @@ impl ChatPanel {
 
     /// Called from AppView once the graph, inference queue, and Lemonade URL
     /// are all available. Enables the agent tool-calling path.
-    pub(crate) fn set_agent(&mut self, agent: GraphAgent) {
+    pub(crate) fn set_agent(&mut self, mut agent: GraphAgent) {
         if !self.cpu_only {
+            agent.set_macros(self.macros.clone());
             self.agent = Some(Arc::new(agent));
         }
     }
@@ -762,6 +777,7 @@ impl ChatPanel {
             queued.history,
             queued.cancellation,
             queued.binding,
+            queued.script,
             cx,
         );
     }
@@ -925,6 +941,7 @@ impl ChatPanel {
         } else {
             match (0..msg_idx)
                 .rev()
+                .take_while(|&i| self.messages[i].read(cx).role != ChatMessageRole::Macro)
                 .find(|&i| self.messages[i].read(cx).role == ChatMessageRole::User)
             {
                 Some(idx) => idx,
@@ -950,7 +967,7 @@ impl ChatPanel {
         self.messages.truncate(user_idx);
         self.reset_transcript(cx);
 
-        self.send_turn(user_text, Ok(binding), cx);
+        self.send_turn(user_text, Ok(binding), None, cx);
     }
 
     /// Send the current input. Routes to the agent loop when an agent is
@@ -1001,7 +1018,7 @@ impl ChatPanel {
                 graph.begin_mutation_run(selection.read(cx).selected_node_id, true)
             })
             .transpose();
-        self.send_turn(text, binding, cx);
+        self.send_turn(text, binding, None, cx);
     }
 
     fn turn_history(&self, cx: &App) -> Vec<HistoryMessage> {
@@ -1028,6 +1045,7 @@ impl ChatPanel {
         &mut self,
         text: String,
         binding: anyhow::Result<Option<MutationRun>>,
+        script: Option<ScriptMacro>,
         cx: &mut Context<Self>,
     ) {
         self.history_dropdown_open = false;
@@ -1054,7 +1072,12 @@ impl ChatPanel {
         // Capture prior history before inserting the current turn, then update
         // the UI synchronously. Model/profile acquisition happens afterwards.
         let history = self.turn_history(cx);
-        let user = self.push_text_message(ChatMessageRole::User, text.clone(), cx);
+        let role = if script.is_some() {
+            ChatMessageRole::Macro
+        } else {
+            ChatMessageRole::User
+        };
+        let user = self.push_text_message(role, text.clone(), cx);
         let binding = match binding {
             Ok(binding) => binding,
             Err(error) => {
@@ -1085,11 +1108,14 @@ impl ChatPanel {
         self.streaming = true;
         cx.notify();
 
-        if self.capabilities_loading || self.managed_demand {
+        if self.capabilities_loading
+            || (self.managed_demand && (script.is_none() || self.agent.is_none()))
+        {
             if self.managed_demand && !self.capabilities_loading {
                 cx.emit(ChatDemand);
             }
             self.queued_send = Some(QueuedSend {
+                script,
                 binding,
                 expected: self.demand_target.clone(),
                 remote,
@@ -1100,7 +1126,7 @@ impl ChatPanel {
             return;
         }
 
-        self.start_send_with_text(text, history, cancellation, binding, cx);
+        self.start_send_with_text(text, history, cancellation, binding, script, cx);
     }
 
     fn start_send_with_text(
@@ -1109,8 +1135,32 @@ impl ChatPanel {
         history: Vec<HistoryMessage>,
         cancellation: CancellationToken,
         binding: Option<MutationRun>,
+        script: Option<ScriptMacro>,
         cx: &mut Context<Self>,
     ) {
+        if let Some(script) = script {
+            let (Some(agent), Some(run)) = (&self.agent, binding) else {
+                self.apply_run_event(
+                    ChatRunEvent::Terminal(ChatRunTerminal::AgentFailure(
+                        "Connect a Code Mode Assistant to run macros.".into(),
+                    )),
+                    cx,
+                );
+                return;
+            };
+            let runtime = self.tokio_rt.clone();
+            let _entered = runtime.enter();
+            let handle = agent.clone().start_macro(
+                ChatRunContext {
+                    profile: None,
+                    cancellation,
+                },
+                run,
+                script,
+            );
+            self.observe_run(handle, cx);
+            return;
+        }
         if self.code_mode_unavailable() {
             self.apply_run_event(
                 ChatRunEvent::Terminal(ChatRunTerminal::AgentFailure(

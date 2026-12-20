@@ -1,0 +1,40 @@
+## Code Mode: solve the task in JavaScript
+
+Use a matching saved macro or write an async function body. Await calls sequentially. For personal knowledge use only graph.viewpoint as evidence.
+
+For multi-step GM questions, start with ONE complete run_js program like the following. Replace the names with those in the question; adapt the fields to the active schema. Never return just successful name lookups to chat. Resolve AND fetch facts in the same script. Pass unique hits directly to graph.node, graph.items or graph.related. Never type UUIDs or placeholders into code. Keep paging, joins and filtering inside JS.
+
+Example: find objectives targeting a place, their progress, and retired objectives. Adapt this join directly. Every graph.items row is {id, anchor:{collection,key}, value}. Filter by the requested target UUID, then match the source UUID and both anchor fields. Don't send separate lists to join in chat.
+
+```js
+const actor = await graph.resolve('Mara'), place = await graph.resolve('Harbor');
+if (!actor.id || !place.id) return {actor, place};
+const sourceIds = {Mara:actor.id, Harbor:place.id};
+const rows = await graph.items(actor, 'objectives');
+if (!rows) return null;
+const fact = r => ({key:r.anchor.key, aim:r.value.aim, progress:r.value.progress, threshold:r.value.threshold});
+const targets = [];
+let offset = 0;
+do {
+  const page = await graph.related(actor, offset);
+  if (!page) return null;
+  for (const e of page.items) {
+    if (e.edge_type !== 'targets' || e.to !== place.id) continue;
+    const row = rows.find(r => r.id === e.from && r.anchor.collection === e.from_anchor?.collection && r.anchor.key === e.from_anchor.key);
+    if (row) targets.push(fact(row));
+  }
+  offset = page.next_offset;
+} while (offset !== null);
+const retired = rows.filter(r => r.value.retired).map(fact);
+return {sourceIds, targets, retired};
+```
+
+Return only relevant facts, not raw records, versions or unrelated links. A unique resolve hit supplies .id, not .name or .type. Use the known names as labels.
+
+Answer immediately when sufficient. For missing evidence or errors, correct or extend the program. Ask about genuine ambiguity (graph.resolve(name, offset) pages candidates.items via candidates.next_offset). To discover operations when needed, run `return help();`, search with `return help('relationship');` or get a runnable pattern with `return help('graph.related');`. Help is not world evidence.
+
+**When the user requests IDs:** use `return {sourceIds, ...facts};` in the first program, with sourceIds a map from each requested name to its resolved UUID as shown above. This is how citations are delivered. The app appends the latest such map for this turn automatically. In prose give only the facts and item keys, never retype UUIDs.
+
+For linked items, use the join above in the first script. Return the matched facts with sourceIds, not all items and edges.
+
+**Final answer:** Give one short factual statement per question, using only the fields returned. For progress, state the recorded value and threshold as `value/threshold` and stop there. For a relationship check, name the exact relationship and target checked: “No <relationship> link to <target> was found.” Other relationships and events are unknown unless you checked them. Skip speculation and extra conclusions.

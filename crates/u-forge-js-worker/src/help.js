@@ -1,0 +1,134 @@
+// Generic, local help. Only the script's graph.read calls consult the world.
+((tools, graph, macros) => {
+    const ref = "ref = UUID string, node, candidate or unique resolve result with id.";
+    const page = "Follow next_offset until null (32 rows/page, separate reads).";
+    const receipt = "One object per call → {operation_id,node_id,edges,replayed}. Refusals throw.";
+    const search = "GM plain text results or no-match text, not JSON. query: string, limit: optional count.";
+    const docs = {
+        resolve: {
+            task: "GM read: resolve exact name before a lookup or relationship join",
+            args: "name, offset = 0",
+            returns: `{outcome:'missing'|'ambiguous'|'unique', candidates:{items:[{id,object_type}],next_offset}}. Outcome spans all pages. Only unique with a candidate here has .id. ${page}`,
+            example: `return await graph.resolve('Siv');`
+        },
+        node: {
+            task: "GM read: fetch a node's properties by ID",
+            args: "ref",
+            returns: `{id,name,object_type,schema_name,properties,version,...} or null if missing. ${ref}`,
+            example: `const h = await graph.resolve('Siv');
+return h.id ? await graph.node(h) : h;`
+        },
+        items: {
+            task: "GM read: keyed collection items for an anchored relationship",
+            args: "ref, collection",
+            returns: `[{id,anchor:{collection,key},value}] including retired items. id is owner UUID. Empty for absent declared collection, null for missing owner, throws for unknown keyed collection. ${ref}`,
+            example: `const h = await graph.resolve('Siv');
+return h.id ? await graph.items(h, 'objectives') : h;`
+        },
+        related: {
+            task: "GM read: follow relationship edges, join anchored links",
+            args: "ref, offset = 0",
+            returns: `{items:[{from,to,edge_type,from_anchor?,to_anchor?,weight,metadata,version,direction:'in'|'out'|'self',other}],next_offset} or null if missing. Anchors are {collection,key}. graph.node(edge.other) fetches the opposite UUID. ${ref} ${page}`,
+            example: `const actor = await graph.resolve('Siv'), place = await graph.resolve('Eel Gate');
+if (!actor.id || !place.id) return {actor, place};
+const items = await graph.items(actor, 'objectives');
+if (!items) return null;
+const matches = [];
+let offset = 0;
+do {
+  const page = await graph.related(actor, offset);
+  if (!page) return null;
+  for (const e of page.items) {
+    if (e.edge_type !== 'targets' || e.to !== place.id || !e.from_anchor) continue;
+    const item = items.find(i => i.id === e.from && i.anchor.collection === e.from_anchor.collection && i.anchor.key === e.from_anchor.key);
+    if (item) matches.push({actor:e.from, key:item.anchor.key, aim:item.value.aim, target:e.to});
+  }
+  offset = page.next_offset;
+} while (offset !== null);
+return matches;`
+        },
+        read: {
+            task: "GM read: active world schema definitions or raw graph records",
+            args: "args",
+            returns: `{op:'stats'} → {nodes,relationships}. {op:'object_schema',name,schema?} (type and optional schema_name) or {op:'edge_schema',name} → definition or null. {op:'exact',name,offset?} → resolve result without top-level id. {op:'node',id} → node or null. {op:'edges',id,offset?} → related page without direction/other or null. id: UUID. ${page}`,
+            example: `return await graph.read({op:'edge_schema', name:'targets'});`
+        },
+        viewpoint: {
+            task: "Projected evidence: personal knowledge, speech and relationships",
+            args: "{viewpoint_id, subject_id?, offset?, limit?}",
+            returns: "UUIDs, offset starts at 0, positive limit. {records:[{kind,cue,...}],next_offset}; identity, property, relationship or speech. Empty if no visible evidence. Follow next_offset until null. Do not supplement with GM facts.",
+            example: `const h = await graph.resolve('Siv');
+return h.id ? await graph.viewpoint({viewpoint_id:h.id}) : h;`
+        },
+        upsert_node: {
+            task: "Edit: create or update a node",
+            args: "{name, object_type, properties?, node_id?}",
+            returns: `Use active type and a property object. Supply node_id UUID to update; omitted keys are kept. ${receipt}`,
+            example: `const h = await graph.resolve('North Gate');
+return h.outcome === 'missing' ? await graph.upsert_node({name:'North Gate',object_type:'place'}) : h;`
+        },
+        upsert_edge: {
+            task: "Edit: create or update a plain relationship link",
+            args: "{source, target, edge_type, weight?}",
+            returns: `Endpoints: UUIDs or unique exact names. Use a declared directed relationship, weight 0–1. For anchors use graph.edit. ${receipt}`,
+            example: `return await graph.upsert_edge({source:'The second seal',target:'Flax Gate',edge_type:'located_at'});`
+        },
+        edit: {
+            task: "Edit: patch or replace properties, link, update, unlink or move an anchored relationship",
+            args: "args",
+            returns: `${receipt} Copy version from the node or edge. {op:'patch',id,version,path,value} replaces an existing JSON Pointer relative to properties. {op:'replace',id,version,properties} replaces all properties. {op:'link',edge,weight?,metadata?} creates only. {op:'update',edge,version,weight?,metadata?} changes an existing link. {op:'unlink',edge,version} removes it. {op:'move',edge,version,to,metadata?} changes target. edge={from,to,edge_type}; each endpoint {id:UUID,anchor:null or {collection,key}}. Weight 0–1. Metadata is a complete string map; omitted preserves it, required to move disclosures.`,
+            example: `const h = await graph.resolve('Siv');
+if (!h.id) return h;
+const n = await graph.node(h);
+const i = n?.properties.objectives?.findIndex(o => o.id === 'toll');
+if (i >= 0) return await graph.edit({op:'patch',id:n.id,version:n.version,path:'/objectives/'+i+'/progress',value:1});`
+        },
+        search_fts: {task: "GM text search: keyword or phrase", args: "{query, limit?}", returns: search},
+        search_semantic: {task: "GM text search: similar concepts", args: "{query, limit?}", returns: search},
+        search_hybrid: {
+            task: "GM text search: combine keywords and meaning",
+            args: "{query, limit?, alpha?, rerank?}",
+            returns: search + " alpha: 0–1, rerank: boolean."
+        }
+    };
+
+    // Enumerate the actual bindings, not the documentation keys or arbitrary
+    // proxy properties. Raw counterparts take the same args but return text.
+    const entries = new Map();
+    for (const [prefix, surface] of Object.entries({graph, tools})) {
+        for (const key of Object.keys(surface)) {
+            const name = `${prefix}.${key}`;
+            const doc = docs[key];
+            if (!doc) {
+                entries.set(name, {task: "No details available"});
+                continue;
+            }
+            const raw = prefix === "tools" && Object.hasOwn(graph, key);
+            entries.set(name, {
+                task: raw ? `JSON text: see graph.${key}` : doc.task,
+                signature: `${name}(${doc.args})`,
+                returns: (raw ? "JSON text encoding: " : "") + doc.returns,
+                example: doc.example?.replace(`graph.${key}(`, `${name}(`) ?? `return await ${name}({query:'Siv', limit:3});`
+            });
+        }
+    }
+    for (const {name, description, params, code} of macros) {
+        const args = Object.keys(params).length ? ", " + JSON.stringify(params) : "";
+        const signature = `macro(${JSON.stringify(name)}${args})`;
+        entries.set("macro." + name, {
+            task: description, signature, params, code,
+            example: `return await ${signature};`
+        });
+    }
+    return (query = "") => {
+        const q = query.trim().toLowerCase();
+        const matches = {};
+        for (const [name, doc] of entries) {
+            if (name.toLowerCase() === q) return doc;
+            const summary = `${name} ${doc.task}`.toLowerCase();
+            if (q.split(/\s+/).every(word => summary.includes(word))) matches[name] = doc.task;
+        }
+        if (Object.keys(matches).length) return matches;
+        return {hint: "No match. Try a keyword or pass one full name to help().", alternatives: [...entries.keys()]};
+    };
+})

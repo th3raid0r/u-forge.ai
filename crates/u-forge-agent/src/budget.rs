@@ -489,6 +489,7 @@ pub(crate) struct ContextHook {
     inner: Arc<Mutex<BudgetState>>,
     pub(crate) ontology: Arc<EffectiveOntology>,
     preamble: String,
+    script_guidance: String,
     current_request: String,
     definitions: TokenEstimate,
     pub(crate) force_code_mode: bool,
@@ -508,6 +509,7 @@ struct BudgetState {
     termination: Option<BudgetTermination>,
     tracked_call: Option<TrackedCall>,
     results: working_set::NativeResults,
+    script_sources: String,
 }
 
 fn admit_completion(
@@ -533,38 +535,45 @@ fn admit_completion(
 
 impl ContextHook {
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    pub(crate) fn include_macros(&mut self, macros: &[crate::ScriptMacro]) {
+        if macros.is_empty() {
+            return;
+        }
+        // Only advertise metadata in the budgeted preamble. Full bodies and
+        // default values are available on demand through help.
+        self.script_guidance
+            .push_str("\nWorld macros (name, task, input keys):");
+        for m in macros {
+            let entry =
+                serde_json::json!([m.name, m.description, m.params.keys().collect::<Vec<_>>()]);
+            self.script_guidance.push_str(&format!("\n{entry}"));
+        }
+        self.script_guidance.push_str("\nFor a matching task use the saved macro. In run_js, return help('macro') to list, \
+            return help('macro.NAME') for source and defaults, or call it with the requested inputs. \
+            For example, if characterBrief is listed:\n\
+            const person = await macro('characterBrief', {name:'Mara'});\n\
+            return person?.id ? {id:person.id, name:person.name, type:person.type} : person;");
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     pub(crate) fn include_code_mode(&mut self) {
         if self.force_code_mode {
             self.definitions = TokenEstimate {
                 tokens: 0,
                 used_fallback: false,
             };
-            self.preamble.push_str(
+            self.script_guidance.push_str(
                 "\nCode Mode is required. Start every turn by calling run_js, even for a simple question. \
                  All graph operations above are async tools inside the script, not separate calls. \
                  Answer from the returned result.",
             );
         } else {
-            self.preamble.push_str(
+            self.script_guidance.push_str(
                 "\nPrefer run_js for named records, precise edits and questions needing multiple lookups.",
             );
         }
-        self.preamble.push_str(
-            "\nFor named records, resolve names AND fetch facts in ONE run_js script. \
-             Never type out UUIDs yourself or pass a name as id. Use the IDs from exact directly. \
-             Adapt this example to the question:\n\
-             const read = async args => JSON.parse(await tools.read(args));\n\
-             async function lookup(name) {\n\
-               const hit = await read({op:'exact', name});\n\
-               if (hit.outcome !== 'unique') return hit;\n\
-               const {id} = hit.candidates.items[0];\n\
-               const node = await read({op:'node', id});\n\
-               const links = await read({op:'edges', id});\n\
-               return {id, name, properties:node.properties, links:links.items};\n\
-             }\n\
-             return [await lookup('Mara'), await lookup('Port')];\n\
-             Return relevant fields and IDs, not version arrays. Use viewpoint instead for personal knowledge.",
-        );
+        self.script_guidance.push_str("\n\n");
+        self.script_guidance.push_str(include_str!("code_mode.md"));
         let definition = validation::CODE_MODE.definition();
         let serialized = serde_json::json!({"type":"function","function":definition}).to_string();
         add_estimate(
@@ -588,15 +597,25 @@ impl ContextHook {
                 termination: None,
                 tracked_call: None,
                 results: Default::default(),
+                script_sources: String::new(),
             })),
             ontology,
             preamble,
+            script_guidance: String::new(),
             current_request: current_request.into(),
             definitions,
             force_code_mode: params.force_code_mode,
             generation_ceiling: usize::try_from(params.max_tokens.unwrap_or_default())
                 .unwrap_or(usize::MAX),
         }
+    }
+
+    pub(crate) fn set_script_sources(&self, sources: String) {
+        self.lock().script_sources = sources;
+    }
+
+    pub(crate) fn take_script_sources(&self) -> String {
+        std::mem::take(&mut self.lock().script_sources)
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, BudgetState> {
@@ -1303,6 +1322,7 @@ mod tests {
             termination: None,
             tracked_call: None,
             results: Default::default(),
+            script_sources: String::new(),
         };
         assert!(admit_completion(&mut state, 80, 1, 100).is_ok());
         assert!(admit_completion(&mut state, 100, 2, 100).is_ok());

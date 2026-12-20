@@ -164,6 +164,7 @@ impl GraphAgent {
                     && crate::tools::code_mode::available(path.clone()).await
                 {
                     tools.worker = Some(path.clone());
+                    budget.include_macros(&self.macros);
                     budget.include_code_mode();
                 }
                 tools
@@ -274,6 +275,30 @@ fn agent_error(
     }
 }
 
+// A script can supply its own citations without asking the model to transcribe
+// UUIDs. These are script output, not verified provenance or commit receipts.
+fn script_sources(value: &str) -> Option<String> {
+    #[derive(serde::Deserialize)]
+    struct Cited {
+        #[serde(rename = "sourceIds")]
+        ids: std::collections::BTreeMap<String, u_forge_core::ObjectId>,
+    }
+    // Serde also accepts a positional sequence for a struct. A result such
+    // as [{}] is a list of facts, not an explicit request to clear sources.
+    if !value.trim_start().starts_with('{') {
+        return None;
+    }
+    let cited = serde_json::from_str::<Cited>(value).ok()?;
+    let mut text = String::new();
+    for (label, id) in cited.ids {
+        if text.is_empty() {
+            text.push_str("\n\nScript sources:");
+        }
+        text.push_str(&format!("\n- {label}: `{id}`"));
+    }
+    Some(text)
+}
+
 pub(crate) async fn drive_turns(
     mut stream: StreamingResult,
     sink: &ChatEventSink,
@@ -318,12 +343,17 @@ pub(crate) async fn drive_turns(
                 // Only the host's successful run_js envelope permits an answer.
                 // Let Rig deliver failures too: the model can correct a bad
                 // lookup in another script without switching to typed tools.
-                if awaiting_script
-                    && !tool_result.is_error
-                    && serde_json::from_str::<serde_json::Value>(&content)
-                        .is_ok_and(|result| result["value"].is_string())
+                if !tool_result.is_error
+                    && tool_result.name.as_str() == "run_js"
+                    && let Ok(result) = serde_json::from_str::<serde_json::Value>(&content)
+                    && let Some(value) = result["value"].as_str()
                 {
                     awaiting_script = false;
+                    // Further reads don't discard citations. A later explicit
+                    // map replaces them, including an empty map to clear them.
+                    if let Some(sources) = script_sources(value) {
+                        budget.set_script_sources(sources);
+                    }
                 }
                 sink.send(ChatEvent::ToolResult {
                     internal_id: tool_result.call.to_string(),
@@ -357,7 +387,13 @@ pub(crate) async fn drive_turns(
             MultiTurnStreamItem::FinalResponse(response) => {
                 sink.send(ChatEvent::AgentDiagnostics(budget.diagnostics()))
                     .await?;
-                return Ok(Some(response.output()));
+                let mut answer = response.output();
+                let sources = budget.take_script_sources();
+                if !sources.is_empty() {
+                    answer.push_str(&sources);
+                    sink.send(ChatEvent::TextDelta(sources)).await?;
+                }
+                return Ok(Some(answer));
             }
             _ => (),
         }

@@ -209,37 +209,155 @@ including on continuations. A missing or busy helper, a direct-chat-only route
 or a model that skips the call gives an error instead of falling back.
 Leave the switch off (default) to let the model choose among available tools.
 
-In Eel Gate, try “Which of Siv’s objectives is retired, and how far along is
-the other one?” Expand **run_js** in the transcript to see the JavaScript,
-returned facts and host receipts.
+In Eel Gate, try “What is Siv trying to achieve at Eel Gate, how far along
+is it, and which objective has been retired? Check the world records and
+cite the relevant IDs. Don't change anything.” Expand **run_js** to inspect
+the program, returned facts and host receipts. Check that the script joins
+an objective to its target rather than treating every objective as local.
+
+When scripts are available, the [Code Mode guidance](crates/u-forge-agent/src/code_mode.md)
+and saved macro descriptions follow the schema in the budgeted prompt.
+The Assistant can reuse a matching macro or write a program. Keep paging,
+filtering and intermediate records in JavaScript. Answer from sufficient
+evidence; another call can discover an operation, correct an error or fill
+a gap. The ordinary repeat checks still apply.
 
 The Assistant can combine reads and edits in one `run_js` call.
 Ask, for example, “Find the Guardian, create Port with
 description Harbor, and link the Guardian to Port with protects. Cite IDs.”
 This assumes those types and the relationship are declared. The tool
-accepts an async function body. Nested calls return JSON **text** except
-`tools.search_fts`, `tools.search_semantic` and `tools.search_hybrid`, which
-return plain text. Use `tools.viewpoint` for projected evidence.
+accepts an async function body. Every fresh program has the same `graph`
+functions. Await them for **ordinary JS values**. The raw `tools` calls
+still return text for compatibility. In particular, `tools.search_fts`,
+`tools.search_semantic` and `tools.search_hybrid` return plain search text,
+not JSON.
+
+### Discover script operations
+
+Inside `run_js`, start with `return help();`. It lists graph helpers and
+declared host tools by task, without reading the world. Search with
+`return help('relationship');`, then inspect a full name with
+`return help('graph.related');`. Run the returned `example` as the next
+script body. In Eel Gate it follows the anchored targets edge and returns
+only the owner ID, objective key, aim and target ID. An unknown query
+returns alternative names. Examples use sample data, not facts about the
+open world; edit examples perform real writes.
+
+For the active world's rules, inspect `help('graph.read')` and request the
+relevant definition separately, e.g.
+`return await graph.read({op:'edge_schema', name:'targets'});`.
+
+### Save and run world macros
+
+On a successful **run_js** row, click **Save macro**. Give the script a
+unique name and describe what it does (including writes). Replace literals
+in the JavaScript with e.g. `params.name`, and enter `{"name":"Siv"}` in
+**params**. **Save** stores the body and JSON defaults in the world's
+`chat_history.db`, keyed by world ID, independently of conversation history.
+Open **Macros** to inspect or edit a script. Neither opening nor saving runs it.
+
+Select **characterBrief** and change the inputs, or **worldReport** for a
+no-argument example. **Run** merges inputs over saved defaults for one new
+turn, not a model request or a retry. Expand **run_js** to check results,
+refusals and committed edits. Review the body first: scripts can write.
+
+In Code Mode, `return help('macro');` lists the library. Inspect
+`return help('macro.characterBrief');` for defaults, source and a runnable
+example. Every call uses the current graph. Compose the returned value
+directly in the same worker, sharing the caller's permissions and limits:
 
 ```js
-const found = JSON.parse(await tools.read({op: "exact", name: "Guardian"}));
-if (found.outcome !== "unique") return found;
-const source = found.candidates.items[0].id;
-const existing = JSON.parse(await tools.read({op: "exact", name: "Port"}));
-if (existing.outcome !== "missing") return existing;
-const port = JSON.parse(await tools.upsert_node({
-  object_type: "location", name: "Port", properties: {description: "Harbor"}
-}));
-await tools.upsert_edge({source, target: port.node_id, edge_type: "protects"});
-return {source, target: port.node_id};
+const actor = await macro("characterBrief", {name: "Siv"});
+if (!actor?.id) return actor;
+return {actor, links: await graph.related(actor), report: await macro("worldReport")};
 ```
 
-Use `read` with `node` or `edges` and a UUID `id`; follow `next_offset`
-with `offset` on edges and exact names. These are unprojected GM facts,
-**not** evidence for a viewpoint. Use `viewpoint` separately. Inspect active
-definitions by name with `object_schema` or `edge_schema`. No schema writes.
+### Script graph API
+
+- `graph.resolve(name, offset = 0)` matches an exact name across types.
+  Returns `{outcome, candidates: {items: [{id, object_type}], next_offset}}`.
+  Outcome is `"missing"`, `"ambiguous"` or `"unique"` across **all** pages.
+  Only a unique result with a candidate on this page also has `.id`.
+  A **ref** is a UUID string, a unique hit with that ID, a chosen candidate or a node.
+- `graph.node(ref)` returns the record (including `id`, `name`, `object_type`,
+  `schema_name`, `properties` and `version`) or null for a missing owner.
+- `graph.items(ref, collection)` uses the node you pass or fetches it, then
+  reads its object schema for the literal key field. Returns an array of
+  `{id, anchor: {collection, key}, value}` with the owner's ID and original
+  item, including retired items. Empty for an absent declared collection,
+  null for a missing owner; throws for an unknown keyed collection.
+- `graph.related(ref, offset = 0)` returns null for a missing owner, otherwise
+  `{items, next_offset}`. Each edge retains `from`, `to`, `edge_type`, both
+  anchors when present, metadata, weight and version. `direction` is
+  `"out"`, `"in"` or `"self"` relative to ref. Pass `edge.other` to
+  `graph.node` to fetch the opposite endpoint. Follow non-null offsets on
+  resolve and related (32 rows per page; separate calls aren't a snapshot).
+- `graph.read(args)` decodes the raw read operations: `{op:"stats"}` →
+  `{nodes, relationships}` (counts), `{op:"exact", name, offset?}`,
+  `{op:"node", id}`, `{op:"edges", id, offset?}` (without derived fields),
+  `{op:"object_schema", name, schema?}` or `{op:"edge_schema", name}`
+  (definition or null). These and the helpers above are unprojected GM reads.
+  For personal knowledge use **only** `graph.viewpoint({viewpoint_id,
+  subject_id?, offset?, limit?})` → `{records, next_offset}`.
+- `graph.upsert_node`, `graph.upsert_edge` and `graph.edit` each take one
+  argument object per call (not an array) and return a decoded receipt
+  `{operation_id, node_id, edges, replayed}`. No schema writes.
+
+For example, join by owner, collection and key rather than array position:
+
+```js
+async function aims(actor, place) {
+  const a = await graph.resolve(actor), b = await graph.resolve(place);
+  if (a.outcome !== "unique" || b.outcome !== "unique") return {a, b};
+  const objectives = await graph.items(a, "objectives");
+  if (!objectives) return null;
+  const matches = [];
+  let offset = 0;
+  do {
+    const page = await graph.related(a, offset);
+    if (!page) return null;
+    for (const e of page.items) {
+      if (e.edge_type !== "targets" || e.to !== b.id) continue;
+      const item = objectives.find(i => i.id === e.from &&
+        i.anchor.collection === e.from_anchor?.collection && i.anchor.key === e.from_anchor.key);
+      if (item) {
+        const {aim, progress, threshold} = item.value;
+        matches.push({key: item.anchor.key, aim, progress, threshold});
+      }
+    }
+    offset = page.next_offset;
+  } while (offset !== null);
+  const retired = objectives.filter(i => i.value.retired)
+    .map(i => ({key: i.anchor.key, aim: i.value.aim}));
+  return {sourceIds: {[actor]: a.id, [place]: b.id}, matches, retired};
+}
+return aims("Siv", "Eel Gate");
+```
+
+To cite records without having the model retype UUIDs, return a top-level
+`sourceIds` object mapping distinct labels to UUIDs alongside the facts.
+The Assistant appends **Script sources** to the answer. These are script
+claims, not verified identities or host receipts. The latest such map from
+a successful script in the current turn replaces any earlier one; other
+reads leave it alone. Return `sourceIds: {}` to clear it. Item keys still
+belong in the answer. A new turn starts without citations.
+
+For the Guardian example:
+
+```js
+const found = await graph.resolve("Guardian");
+if (found.outcome !== "unique") return found;
+const existing = await graph.resolve("Port");
+if (existing.outcome !== "missing") return existing;
+const port = await graph.upsert_node({
+  object_type: "location", name: "Port", properties: {description: "Harbor"}
+});
+await graph.upsert_edge({source: found.id, target: port.node_id, edge_type: "protects"});
+return {source: found.id, target: port.node_id};
+```
+
 The ordinary `upsert_node` requires name and type even on update;
-`upsert_edge` writes only plain links. Use `tools.edit` inside a script
+`upsert_edge` writes only plain links. Use `graph.edit` inside a script
 for exact changes. It returns the same JSON receipt as an upsert.
 Copy the opaque `version` from the node or individual edge you read;
 a changed fact invalidates that version. It does not grant permission.
@@ -270,7 +388,7 @@ const edge = {
   to: {id: e.to, anchor: e.to_anchor ?? null},
   edge_type: e.edge_type
 };
-return JSON.parse(await tools.edit({op: "update", edge, version: e.version, weight: 0.5}));
+return await graph.edit({op: "update", edge, version: e.version, weight: 0.5});
 ```
 
 The [host](crates/u-forge-agent/src/tools/code_mode.rs) uses Rig's Bridge

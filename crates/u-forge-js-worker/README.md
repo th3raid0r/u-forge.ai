@@ -18,7 +18,14 @@ Wait for `ready`, send one `exec`, and pass every worker message through
 Rig's Bridge. A call's ID starts at 1 and increments by one. Reply with the
 matching `tool_reply`; success resolves to **text**, rejection throws a
 catchable error. Like the browser bootstrap, the program is an async
-function body with `tools` and `console`. Unlike the browser:
+function body with `tools` and `console`. Each native invocation also gets
+[the `graph` API](../../ARCHITECTURE.md#script-graph-api) for structured
+values. It calls the same tools and decodes their JSON replies in the worker;
+plain search text stays on `tools`. Local [help](src/help.js) enumerates
+the graph bindings and names from `exec.tools`. Use `return help()` to list,
+`return help('relationship')` to search or `return help('graph.related')`
+to inspect. Add details and examples there when adding a binding. Discovery
+doesn't dispatch host calls. Unlike the browser:
 
 - A native call blocks only the helper until its reply. Even `Promise.all`
   serializes; a second call must not supply the first call's answer.
