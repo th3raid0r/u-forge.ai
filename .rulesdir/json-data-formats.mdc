@@ -1,12 +1,12 @@
 ---
-globs: defaults/example_data/eel-gate/*.jsonl,defaults/example_data/eel-gate/*.json
+globs: defaults/example_data/asterion/*.jsonl,defaults/example_data/asterion/*.json
 description: Desktop JSONL exchange
 ---
 
 # Desktop JSONL exchange
 
 **Import Data** matches names, not identities. Use [Export World](../docs/world-handoff.md#export-and-import-in-the-desktop)
-for portable Sine Nomine v1 handoffs or a [graph checkpoint](../docs/graph-checkpoint.md)
+for portable u-forge-default-v1 handoffs or a [graph checkpoint](../docs/graph-checkpoint.md)
 for recovery. Import a handoff by selecting its manifest during world creation,
 never its individual streams.
 

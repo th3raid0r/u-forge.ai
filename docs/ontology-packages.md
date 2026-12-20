@@ -1,9 +1,9 @@
 # Ontology releases
 
 Use a package to distribute **rules and artwork**, a [world handoff](world-handoff.md)
-for a Sine Nomine campaign and a [checkpoint](graph-checkpoint.md) for recovery.
-These have independent versions. A release number is neither the SQLite layout
-nor a concurrency guard for the active world.
+for a campaign using u-forge-default-v1, and a [checkpoint](graph-checkpoint.md)
+for recovery. These have independent versions. A release number is neither the
+SQLite layout nor a concurrency guard for the active world.
 
 ## Publish a lineage
 

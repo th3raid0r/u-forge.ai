@@ -14,9 +14,9 @@ uses absolute XDG bases, not the working directory:
 | `XDG_CACHE_HOME` | `~/.cache` | `u-forge/lemonade/` including models, backends and `config.json` |
 
 First launch rewrites the [template](../defaults/config/u-forge.toml) paths
-for the user. Defaults revision 2 seeds Eel Gate; upgrading revision 1 adds
-missing starter files without replacing existing ones, changing the profile
-or opening a world. The `.defaults-revision` marker prevents reseeding deleted
+for the user. Defaults revision 3 seeds Asterion Station. Upgrading from
+revision 1 or 2 adds missing demo files without replacing existing ones,
+changing the profile or opening a world. The `.defaults-revision` marker prevents reseeding deleted
 files. Require explicit migrations for later revisions.
 
 - `[storage].db_path` contains `knowledge.db`. Obsolete dimension keys don't
@@ -24,7 +24,7 @@ files. Require explicit migrations for later revisions.
 - `[data].schema_dir` and `import_file` prefill setup and import. Choose the
   directory directly containing declarations or a package. `UFORGE_SCHEMA_DIR`
   affects `SchemaIngestion::load_default_schemas()` only; its fallback is
-  `./defaults/example_data/eel-gate/ontology`.
+  `./defaults/example_data/asterion/ontology`.
 - Read [profile ownership](../ARCHITECTURE.md#backend-profile-file) before
   editing model settings. Back up the file before converting flat profiles.
 

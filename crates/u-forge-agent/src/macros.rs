@@ -25,7 +25,7 @@ impl ScriptMacro {
             Self {
                 name: "characterBrief".into(),
                 description: "GM character brief: identity and properties by exact name".into(),
-                params: Map::from_iter([("name".into(), json!("Siv"))]),
+                params: Map::from_iter([("name".into(), json!("Rhea Olos"))]),
                 code: "const hit = await graph.resolve(params.name);\n\
                     if (!hit.id) return hit;\n\
                     const n = await graph.node(hit);\n\

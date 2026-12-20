@@ -74,7 +74,7 @@ fn same_name_siblings_and_unlink_match_subject_reads() -> Result<()> {
     let graph = KnowledgeGraph::new(dir.path())?;
     let schema = SchemaIngestion::load_import_directory(
         &Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../defaults/example_data/eel-gate/ontology"),
+            .join("../../defaults/example_data/asterion/ontology"),
     )?;
     let token = CancellationToken::new();
     graph.activate_schemas(&graph.preview_imported_schemas(schema)?, &token)?;

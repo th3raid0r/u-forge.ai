@@ -37,8 +37,8 @@ pub use backend::{
     ChatLineup, ExactSelection, ExecutionTarget, RemoteChat, SearchAdmission, WorkloadPlan,
 };
 
-const DEFAULTS_REVISION: u32 = 2;
-const STARTER: &str = "example_data/eel-gate";
+const DEFAULTS_REVISION: u32 = 3;
+const STARTER: &str = "example_data/asterion";
 
 /// Canonical per-user paths used by the desktop application.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -121,9 +121,9 @@ impl UserPaths {
             if revision == DEFAULTS_REVISION {
                 return Ok(());
             }
-            // Revision 2 adds a new self-contained directory. Never remove
-            // personal files, rewrite an existing profile, or open a world.
-            if revision != 1 {
+            // Revision 3 seeds Asterion as a new directory. Never remove
+            // existing defaults, rewrite an existing profile, or open a world.
+            if !matches!(revision, 1 | 2) {
                 bail!("no defaults migration is defined from revision {revision}");
             }
         }
@@ -1086,7 +1086,7 @@ impl Default for StorageConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DataConfig {
-    /// Initial setup data: the bundled Eel Gate manifest or a custom JSONL file.
+    /// Initial setup data: the bundled Asterion Station manifest or a custom JSONL file.
     ///
     /// # Example
     /// ```toml
@@ -1963,7 +1963,7 @@ mod tests {
         let stats = load().await?;
         assert_eq!(
             (stats.objects_created, stats.relationships_created),
-            (16, 31)
+            (15, 36)
         );
         assert!(!load().await?.fresh_import);
         Ok(())
@@ -1974,15 +1974,16 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let packaged = temp.path().join("package/defaults");
         std::fs::create_dir_all(packaged.join("config")).unwrap();
-        std::fs::create_dir_all(packaged.join("example_data/eel-gate/ontology")).unwrap();
+        std::fs::create_dir_all(packaged.join(STARTER).join("ontology")).unwrap();
         std::fs::write(
             packaged.join("config/u-forge.toml"),
             "# retained\n[storage]\ndb_path = \"template\"\n[data]\nimport_file = \"template\"\nschema_dir = \"template\"\n",
         )
         .unwrap();
-        let schema = packaged.join("example_data/eel-gate/ontology/sine-nomine.v1.ontology.json");
+        let package_file = "ontology/u-forge-default.v1.ontology.json";
+        let schema = packaged.join(STARTER).join(package_file);
         std::fs::write(&schema, "{}\n").unwrap();
-        std::fs::write(packaged.join("example_data/eel-gate/manifest.json"), "{}\n").unwrap();
+        std::fs::write(packaged.join(STARTER).join("manifest.json"), "{}\n").unwrap();
 
         let paths = UserPaths::from_bases(
             temp.path().join("config"),
@@ -1994,20 +1995,13 @@ mod tests {
         let text = std::fs::read_to_string(&paths.config_file).unwrap();
         assert!(text.contains("# retained"));
         assert!(text.contains(&path_text(&paths.db_dir)));
-        assert!(
-            text.contains(&path_text(
-                &paths
-                    .defaults_dir
-                    .join("example_data/eel-gate/manifest.json")
-            ))
-        );
-        let copied_schema = paths
-            .defaults_dir
-            .join("example_data/eel-gate/ontology/sine-nomine.v1.ontology.json");
+        let starter = paths.defaults_dir.join(STARTER);
+        assert!(text.contains(&path_text(&starter.join("manifest.json"))));
+        let copied_schema = starter.join(package_file);
         assert!(copied_schema.is_file());
         assert_eq!(
             std::fs::read_to_string(paths.data_dir.join(".defaults-revision")).unwrap(),
-            "2\n"
+            "3\n"
         );
 
         std::fs::remove_file(&copied_schema).unwrap();
@@ -2022,6 +2016,37 @@ mod tests {
                 .unwrap()
                 .contains("custom")
         );
+    }
+
+    #[test]
+    fn revision_two_profiles_get_asterion_without_rewriting_saved_files() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let paths = UserPaths::from_bases(
+            temp.path().join("config"),
+            temp.path().join("data"),
+            temp.path().join("cache"),
+        );
+        std::fs::create_dir_all(&paths.config_dir)?;
+        std::fs::create_dir_all(&paths.defaults_dir)?;
+        let marker = paths.data_dir.join(".defaults-revision");
+        std::fs::write(&marker, "2\n")?;
+        let custom = "[data]\nschema_dir = \"my-campaign\"\n";
+        std::fs::write(&paths.config_file, custom)?;
+        let local_file = paths.defaults_dir.join("personal.json");
+        std::fs::write(&local_file, "{}\n")?;
+
+        let packaged = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../defaults");
+        paths.initialize(&packaged)?;
+
+        let manifest = Path::new(STARTER).join("manifest.json");
+        assert_eq!(
+            std::fs::read(paths.defaults_dir.join(&manifest))?,
+            std::fs::read(packaged.join(&manifest))?
+        );
+        assert_eq!(std::fs::read_to_string(marker)?, "3\n");
+        assert_eq!(std::fs::read_to_string(&paths.config_file)?, custom);
+        assert_eq!(std::fs::read_to_string(local_file)?, "{}\n");
+        Ok(())
     }
 
     #[test]

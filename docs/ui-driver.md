@@ -48,13 +48,13 @@ control doesn't prove its text fits.
 
 ### Viewpoint
 
-`make test-ui-viewpoint` uses the [shipped ontology](../defaults/example_data/eel-gate/ontology/)
+`make test-ui-viewpoint` uses the [shipped ontology](../defaults/example_data/asterion/ontology/)
 with a [five-item fixture](../crates/u-forge/src/ui_driver/viewpoint.rs), not
-Eel Gate's facts. In `choose.png` the two Ivos have distinct IDs. In `pinned.png`
+the demo world's facts. In `choose.png` the two Ivos have distinct IDs. In `pinned.png`
 check the actor silhouettes and place peaks. Caps mark Ivo, Mara and Mill but
 not Yard. Selecting Mara adds a white ring without moving the pin.
 
-Compare [the highlighted tip](sine-nomine.md#tell-one-person) in `why.png`
+Compare [the highlighted tip](u-forge-default.md#tell-one-person) in `why.png`
 and `narrow.png` with `private.png` after scrolling. The other Ivo in
 `stranger.png` has no tip. Turning Viewpoint off keeps selection and lines.
 After the driver removes the disclosure, `unlinked.png` should still show
@@ -101,8 +101,8 @@ models and allow time for startup. The driver connects to the runner's
 server, so Backend Settings calls it **External**. Turn on **Execution
 details** there for the actual session route.
 
-Import the Eel Gate handoff for this prompt. Substitute the absolute path
-to `defaults/example_data/eel-gate/manifest.json` below. Continue with
+Import the Asterion Station handoff for this prompt. Substitute the absolute
+path to `defaults/example_data/asterion/manifest.json` below. Continue with
 **Open world** once it appears. Check that the dialog closes before opening
 Search with Ctrl+Shift+F:
 
@@ -112,7 +112,7 @@ click id:world-import
 frame 3
 click id:world-import-handoff
 frame 3
-type /path/to/defaults/example_data/eel-gate/manifest.json
+type /path/to/defaults/example_data/asterion/manifest.json
 click id:world-handoff-confirm
 frame 3
 find id:world-start
@@ -129,10 +129,10 @@ Once indexing finishes and **Meaning** is enabled, try:
 ```text
 click label:Meaning
 click role:textinput within=search-panel
-type toll exemption
+type air recycler
 key enter
 frame 4
-find label:Siv within=search-panel
+find label:The Recycler Core within=search-panel
 screenshot meaning.png
 click id:status-assistant
 frame 3
@@ -140,12 +140,12 @@ find id:model-selector-btn
 find id:send-btn
 ```
 
-Check that **Siv** appears. If search is limited during generation, retry
+Check that **The Recycler Core** appears. If search is limited during generation, retry
 when the turn finishes. When the button reads **Send**, submit a question:
 
 ```text
 click role:multilinetextinput within=chat-panel
-type What happened to Siv at Eel Gate?
+type What does the world record say about the air recycler on Asterion Station?
 key enter
 frame 3
 find id:send-btn

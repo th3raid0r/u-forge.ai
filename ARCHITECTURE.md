@@ -2,7 +2,7 @@
 
 A world is a SQLite graph with its own definitions. **Editing, layout and
 keyword search must work without a model, server or environment override.**
-The [starter](docs/sine-nomine.md) supplies game vocabulary. Core understands
+The [starter](docs/u-forge-default.md) supplies game vocabulary. Core understands
 keys, visibility and cardinality; it doesn't decide whether a rumor is true.
 
 ## Ownership
@@ -210,11 +210,11 @@ including on continuations. A missing or busy helper, a direct-chat-only route
 or a model that skips the call gives an error instead of falling back.
 Leave the switch off (default) to let the model choose among available tools.
 
-In Eel Gate, try “What is Siv trying to achieve at Eel Gate, how far along
-is it, and which objective has been retired? Check the world records and
-cite the relevant IDs. Don't change anything.” Expand **run_js** to inspect
-the program, returned facts and host receipts. Check that the script joins
-an objective to its target rather than treating every objective as local.
+In Asterion Station, try “Which secret did Rhea Olos reference in her
+warning to Bren Kada, and what did she actually say? Check the world records
+and cite the relevant IDs. Don't change anything.” Expand **run_js** to
+inspect the program, returned facts and host receipts. Check that the script
+uses the anchored disclosure rather than treating every secret as shared.
 
 When scripts are available, the [Code Mode guidance](crates/u-forge-agent/src/code_mode.md)
 and saved macro descriptions follow the schema in the budgeted prompt.
@@ -239,8 +239,8 @@ Inside `run_js`, start with `return help();`. It lists graph helpers and
 declared host tools by task, without reading the world. Search with
 `return help('relationship');`, then inspect a full name with
 `return help('graph.related');`. Run the returned `example` as the next
-script body. In Eel Gate it follows the anchored targets edge and returns
-only the owner ID, objective key, aim and target ID. An unknown query
+script body. In Asterion it follows the anchored `shared_with` edge and
+returns the owner ID, secret key, title and recipient ID. An unknown query
 returns alternative names. Examples use sample data, not facts about the
 open world; edit examples perform real writes.
 
@@ -252,7 +252,7 @@ relevant definition separately, e.g.
 
 On a successful **run_js** row, click **Save macro**. Give the script a
 unique name and describe what it does (including writes). Replace literals
-in the JavaScript with e.g. `params.name`, and enter `{"name":"Siv"}` in
+in the JavaScript with e.g. `params.name`, and enter `{"name":"Rhea Olos"}` in
 **params**. **Save** stores the body and JSON defaults in the world's
 `chat_history.db`, keyed by world ID, independently of conversation history.
 Open **Macros** to inspect or edit a script. Neither opening nor saving runs it.
@@ -268,7 +268,7 @@ example. Every call uses the current graph. Compose the returned value
 directly in the same worker, sharing the caller's permissions and limits:
 
 ```js
-const actor = await macro("characterBrief", {name: "Siv"});
+const actor = await macro("characterBrief", {name: "Rhea Olos"});
 if (!actor?.id) return actor;
 return {actor, links: await graph.related(actor), report: await macro("worldReport")};
 ```
@@ -332,7 +332,7 @@ async function aims(actor, place) {
     .map(i => ({key: i.anchor.key, aim: i.value.aim}));
   return {sourceIds: {[actor]: a.id, [place]: b.id}, matches, retired};
 }
-return aims("Siv", "Eel Gate");
+return aims("Mara", "Harbor");
 ```
 
 To cite records without having the model retype UUIDs, return a top-level

@@ -15,12 +15,12 @@ use u_forge_core::{
 fn starter() -> &'static Path {
     Path::new(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../defaults/example_data/eel-gate/ontology"
+        "/../../defaults/example_data/asterion/ontology"
     ))
 }
 
 fn candidate() -> Result<Candidate> {
-    let chain = u_forge_core::schema::package::load_chain(starter(), "sine-nomine", 1)?;
+    let chain = u_forge_core::schema::package::load_chain(starter(), "u-forge-default", 1)?;
     Ok(chain[0].source().clone())
 }
 
@@ -118,7 +118,7 @@ fn a_loose_declaration_can_have_a_package_like_filename() -> Result<()> {
 #[test]
 fn desktop_import_keeps_the_icon_not_a_package_installation() -> Result<()> {
     let files = TempDir::new()?;
-    let name = "sine-nomine.v1.ontology.json";
+    let name = "u-forge-default.v1.ontology.json";
     let package = files.path().join(name);
     fs::copy(starter().join(name), &package)?;
     let load = || SchemaIngestion::load_import_directory(files.path());

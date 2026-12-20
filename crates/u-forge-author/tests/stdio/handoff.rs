@@ -1,17 +1,16 @@
 use super::fact_edits::{edges, node};
 use super::*;
 use std::fs;
-use uuid::Uuid;
 
 #[test]
 fn shipped_world_survives_granted_import_reopen_and_export() -> Result<()> {
     let tmp = tempdir()?;
-    let example = Path::new("../../defaults/example_data/eel-gate");
+    let example = Path::new("../../defaults/example_data/asterion");
     let files = [
         "manifest.json",
         "nodes.jsonl",
         "edges.jsonl",
-        "ontology/sine-nomine.v1.ontology.json",
+        "ontology/u-forge-default.v1.ontology.json",
     ];
     let bundle = tmp.path().join("handoff");
     fs::create_dir_all(bundle.join("ontology"))?;
@@ -32,8 +31,10 @@ fn shipped_world_survives_granted_import_reopen_and_export() -> Result<()> {
     let mut receiver = Client::spawn(command, false);
     receiver.call("import_world", json!({"sha256":"0".repeat(64)}), true);
     assert!(!root.exists());
-    let args = json!({"sha256":"a1e6c81f5c83bdad421e9d6d325ffdf6a99127cc7631e2750d26e2d7405518ad"});
+    let args = json!({"sha256":"59d972c55d09123043f104142c8b2183cd4735058dd3aede1d4e2252d9db8d81"});
     let imported = receiver.ok("import_world", args.clone());
+    assert_eq!(imported["package"]["ontology"], "u-forge-default");
+    assert_eq!(imported["package"]["version"], 1);
     receiver.reject("import_world", args.clone(), "already_created");
     assert_eq!(
         receiver.ok("status", json!({}))["revision"],
@@ -58,21 +59,27 @@ fn shipped_world_survives_granted_import_reopen_and_export() -> Result<()> {
         .arg("--export-world")
         .arg(&bundle);
     let mut sender = Client::spawn(command, false);
-    // The two assets are both named Witness. Follow their actual IDs through MCP.
-    let id = |n: u128| json!(Uuid::from_u128(0x4000_8000_0000_0000_0000_u128 + n));
-    for (shell, mark, recording) in [(17, "cobalt 17", 14), (18, "ochre 18", 13)] {
-        let witness = id(shell);
-        assert_eq!(node(&mut sender, &witness)["name"], "Witness");
-        assert_eq!(node(&mut sender, &witness)["properties"]["mark"], mark);
-        let links = edges(&mut sender, &witness);
-        let current: Vec<_> = links
+    // Ownership and current custody are distinct, even though the device
+    // description says Rhea originally pocketed it.
+    let device = json!("5e24023c-585b-4d94-bd7e-5b9049e76f64");
+    assert_eq!(
+        node(&mut sender, &device)["name"],
+        "Union Office Listening Device"
+    );
+    let links = edges(&mut sender, &device);
+    for (label, name) in [
+        ("owned_by", "Meridian Extraction Holdings"),
+        ("carried_by", "Nix Copperwake"),
+    ] {
+        let targets: Vec<_> = links
             .as_array()
             .unwrap()
             .iter()
-            .filter(|e| e["edge_type"] == "current_recording" && e["from"] == witness)
-            .map(|e| e["to"].clone())
+            .filter(|e| e["edge_type"] == label && e["from"] == device)
+            .map(|e| &e["to"])
             .collect();
-        assert_eq!(current, [id(recording)]);
+        assert_eq!(targets.len(), 1);
+        assert_eq!(node(&mut sender, targets[0])["name"], name);
     }
     let redirected = tmp.path().join("not-granted");
     let denied = sender.request(
@@ -84,8 +91,8 @@ fn shipped_world_survives_granted_import_reopen_and_export() -> Result<()> {
     let exported = sender.ok("export_world", json!({}));
     sender.finish();
     assert_eq!(exported["sha256"], args["sha256"]);
-    assert_eq!(exported["node_count"], 16);
-    assert_eq!(exported["edge_count"], 31);
+    assert_eq!(exported["node_count"], 15);
+    assert_eq!(exported["edge_count"], 36);
     for key in ["package", "node_count", "edge_count"] {
         assert_eq!(exported[key], imported[key]);
     }

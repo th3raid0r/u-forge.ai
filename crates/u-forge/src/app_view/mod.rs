@@ -2225,7 +2225,7 @@ impl AppView {
             let mut picker =
                 PathPickerModal::new(mode, title, label, initial_path, return_focus.clone(), cx);
             picker.offer_previous = schema && self.previous_schemas.is_some();
-            picker.description = handoff.then_some("Choose a folder. Export World saves the committed Sine Nomine v1 rules and facts, including secrets, in a new subfolder.");
+            picker.description = handoff.then_some("Choose a folder. Export World saves the committed u-forge-default-v1 rules and facts, including secrets, in a new subfolder.");
             picker
         });
 
@@ -2705,8 +2705,8 @@ impl AppView {
                         let timestamp = chrono::Utc::now().format("%Y%m%d_%H%M%S_%3f");
                         let out_path = out_dir.join(format!("world_{timestamp}"));
                         let ontology_dir = crate::startup::packaged_defaults_dir()?
-                            .join("example_data/eel-gate/ontology");
-                        let release = u_forge_core::schema::package::load_chain(&ontology_dir, "sine-nomine", 1)?
+                            .join("example_data/asterion/ontology");
+                        let release = u_forge_core::schema::package::load_chain(&ontology_dir, "u-forge-default", 1)?
                             .pop().ok_or_else(|| anyhow::anyhow!("Missing bundled world ontology"))?;
                         let summary = graph.export_desktop_world(&release, &out_path, &CancellationToken::new())?;
                         return Ok((out_path, summary.node_count, summary.edge_count));

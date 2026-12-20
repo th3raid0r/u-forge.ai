@@ -5,12 +5,12 @@ use serde_json::json;
 fn package() -> &'static Path {
     Path::new(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../defaults/example_data/eel-gate/ontology"
+        "/../../defaults/example_data/asterion/ontology"
     ))
 }
 
 fn release() -> Result<Release> {
-    Ok(load_chain(package(), "sine-nomine", 1)?.remove(0))
+    Ok(load_chain(package(), "u-forge-default", 1)?.remove(0))
 }
 
 fn config(path: &Path) -> StorageConfig {
@@ -96,7 +96,7 @@ async fn desktop_starter_commits_only_the_exact_example_with_its_rules() -> Resu
     use crate::{SchemaIngestion, ingest::pipeline::create_world};
     let temp = tempfile::tempdir()?;
     let starter =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../defaults/example_data/eel-gate");
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../defaults/example_data/asterion");
     let manifest = starter.join("manifest.json");
     let rules = SchemaIngestion::load_import_directory(&starter.join("ontology"))?;
     let token = CancellationToken::new();
@@ -133,7 +133,7 @@ async fn desktop_starter_commits_only_the_exact_example_with_its_rules() -> Resu
     let stats = stats?.unwrap();
     assert_eq!(
         (stats.objects_created, stats.relationships_created),
-        (16, 31)
+        (15, 36)
     );
     assert!(stats.chunks_indexed > 0);
     assert!(
@@ -144,7 +144,7 @@ async fn desktop_starter_commits_only_the_exact_example_with_its_rules() -> Resu
     drop(graph);
 
     let graph = KnowledgeGraph::new(&dir)?;
-    let (_, expected, _) = wire::read(&starter, EEL_GATE_SHA256, &token)?;
+    let (_, expected, _) = wire::read(&starter, ASTERION_SHA256, &token)?;
     let mut saved = Snapshot::read_on(&graph.storage.conn.lock().transaction()?, &token)?;
     saved.sort();
     assert_eq!(saved.nodes, expected.nodes);
@@ -235,9 +235,24 @@ async fn desktop_handoff_round_trips_disclosure_and_custody() -> Result<()> {
     let bundle = temp.path().join("export");
     let exported = graph.export_desktop_world(&release, &bundle, &cancel)?;
     assert_eq!((exported.node_count, exported.edge_count), (5, 3));
-    // Adding entries inside an existing bundle (including its ontology dir)
-    // would make the closed-format reader reject the original handoff.
-    for parent in [&bundle, &bundle.join("ontology")] {
+    // Export must leave earlier handoffs intact as well. Only their layout
+    // matters to the destination check; it does not parse the old package.
+    let legacy = temp.path().join("legacy");
+    fs::create_dir_all(legacy.join("ontology"))?;
+    for file in [
+        "manifest.json",
+        "nodes.jsonl",
+        "edges.jsonl",
+        "ontology/sine-nomine.v1.ontology.json",
+    ] {
+        fs::File::create(legacy.join(file))?;
+    }
+    for parent in [
+        &bundle,
+        &bundle.join("ontology"),
+        &legacy,
+        &legacy.join("ontology"),
+    ] {
         let nested = parent.join("nested-export");
         let error = graph
             .export_desktop_world(&release, &nested, &cancel)

@@ -10,9 +10,10 @@ use std::process::Command;
 use std::time::Instant;
 use u_forge_core::{Edge, ObjectId, ObjectMetadata};
 
-const RELEASE: &str =
-    include_str!("../../../defaults/example_data/eel-gate/ontology/sine-nomine.v1.ontology.json");
-const PACKAGE: &str = "ontology/sine-nomine.v1.ontology.json";
+const RELEASE: &str = include_str!(
+    "../../../defaults/example_data/asterion/ontology/u-forge-default.v1.ontology.json"
+);
+const PACKAGE: &str = "ontology/u-forge-default.v1.ontology.json";
 
 #[derive(Default)]
 struct Graph {
@@ -22,11 +23,11 @@ struct Graph {
 
 fn fixture(copies: usize) -> Result<Graph> {
     let mut graph = Graph::default();
-    let nodes = include_str!("../../../defaults/example_data/eel-gate/nodes.jsonl")
+    let nodes = include_str!("../../../defaults/example_data/asterion/nodes.jsonl")
         .lines()
         .map(serde_json::from_str)
         .collect::<serde_json::Result<Vec<ObjectMetadata>>>()?;
-    let edges = include_str!("../../../defaults/example_data/eel-gate/edges.jsonl")
+    let edges = include_str!("../../../defaults/example_data/asterion/edges.jsonl")
         .lines()
         .map(serde_json::from_str)
         .collect::<serde_json::Result<Vec<Edge>>>()?;
@@ -296,7 +297,7 @@ fn main() -> Result<()> {
     for copies in [1, 1000] {
         for format in ["jsonl", "json", "sqlite"] {
             let dir = tempfile::tempdir()?;
-            println!("{copies} x Eel Gate, {format}");
+            println!("{copies} x Asterion Station, {format}");
             for phase in ["encode", "validate", "load"] {
                 ensure!(
                     Command::new(std::env::current_exe()?)

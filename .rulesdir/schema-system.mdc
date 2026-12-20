@@ -4,7 +4,7 @@ description: World definitions, validation, directed relationships and viewpoint
 
 # World schemas
 
-A world chooses its vocabulary. [Sine Nomine](../docs/sine-nomine.md)
+A world chooses its vocabulary. [u-forge-default-v1](../docs/u-forge-default.md)
 supplies the starter's actors, places and rules. Core enforces declarations,
 not the truth of a claim or the outcome of a game.
 
@@ -57,9 +57,10 @@ persisted schema, core permits open data, **not** undeclared anchors.
 ## Exact narrative relationships
 
 Declare `edgeRules` on the **source** type. Compare `event` and `actor`
-in the [starter package](../defaults/example_data/eel-gate/ontology/sine-nomine.v1.ontology.json). Each `endpoints` entry is one legal combination of `targetType`
-and optional `sourceCollection` and `targetCollection`. Omission means the node
-itself. Both endpoints must resolve in the selected rule's namespace.
+in the [starter package](../defaults/example_data/asterion/ontology/u-forge-default.v1.ontology.json).
+Each `endpoints` entry is one legal combination of `targetType` and optional
+`sourceCollection` and `targetCollection`. Omission means the node itself.
+Both endpoints must resolve in the selected rule's namespace.
 
 All sources of a label must agree on description, display-only `inverseLabel`,
 `properties`, `cardinality`, `visibility` and `disclosure`. Don't mix the label
@@ -132,7 +133,7 @@ also supports a public baseline without a viewpoint.
    declare `disclosure.message` (required, nonblank) and optional `when` on
    distinct metadata fields. The exact recipient gets attributed speech from a
    publicly named sender, not the selector, private note or other metadata.
-   [Example](../docs/sine-nomine.md#tell-one-person).
+   [Example](../docs/u-forge-default.md#tell-one-person).
 
 In **Details → Properties**, choose Public, Private or Use schema default,
 then save the tab. An explicit choice survives clearing a value and even a

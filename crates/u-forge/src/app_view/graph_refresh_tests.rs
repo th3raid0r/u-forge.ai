@@ -1228,7 +1228,7 @@ fn graph_refresh_resolves_icons_after_rebinding_and_restore(cx: &mut TestAppCont
     let fixture = Fixture::new();
     let graph = &fixture.graph;
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../defaults/example_data/eel-gate/ontology");
+        .join("../../defaults/example_data/asterion/ontology");
     let mut other = SchemaDefinition::new("other".into(), "1".into(), String::new());
     other.add_object_type(
         "actor".into(),
@@ -1267,7 +1267,7 @@ fn graph_refresh_resolves_icons_after_rebinding_and_restore(cx: &mut TestAppCont
         });
     };
     check(cx, true, true);
-    let release = u_forge_core::schema::package::load_chain(&dir, "sine-nomine", 1).unwrap();
+    let release = u_forge_core::schema::package::load_chain(&dir, "u-forge-default", 1).unwrap();
     let previous = activate(release[0].definition().clone());
     check(cx, false, false);
     let restore = graph.preview_previous_schemas(&previous).unwrap();

@@ -794,7 +794,7 @@ fn onboarding_retries_initial_defaults_after_discovery_failure(cx: &mut TestAppC
             window.simulate_path_prompt_response(|_| {
                 Some(vec![
                     Path::new(env!("CARGO_MANIFEST_DIR"))
-                        .join("../../defaults/example_data/eel-gate/ontology"),
+                        .join("../../defaults/example_data/asterion/ontology"),
                 ])
             });
             window.run_until_parked();
