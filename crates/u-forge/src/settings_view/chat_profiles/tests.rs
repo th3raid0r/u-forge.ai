@@ -1751,6 +1751,16 @@ fn sampling_save_during_chat_keeps_the_turn_and_updates_the_next_request(cx: &mu
                 .map(|path| server.request_count(path))
         };
         let before_save = counts();
+        // Age the live observation while the displayed preview is still
+        // actionable, as it can be during an in-progress turn.
+        app.update(cx, |a, _| {
+            a.state
+                .lemonade_catalog
+                .as_mut()
+                .unwrap()
+                .topology_observation
+                .expire_for_test();
+        });
         settings.update(cx, |s, cx| {
             s.draft.chat.gpu.temperature = Some(0.5);
             s.draft.chat.gpu.top_p = Some(0.75);

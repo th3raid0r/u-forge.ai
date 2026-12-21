@@ -29,6 +29,7 @@ use crate::ui::theme::UiTheme;
 use u_forge_core::routing_activation::{RoutingControl, RoutingPhase};
 
 mod chat_profiles;
+pub(crate) use chat_profiles::{copy_backend_chat_request_options, copy_chat_request_options};
 mod routing;
 mod workload;
 
@@ -233,7 +234,9 @@ impl SettingsView {
     fn mark_dirty(&mut self, cx: &mut Context<Self>) {
         if self.backend {
             self.dirty = true;
-            self.project_profile(cx);
+            if !self.request_only_backend_edit() {
+                self.project_profile(cx);
+            }
         } else {
             self.application_dirty = true;
         }
@@ -373,6 +376,7 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) {
         if self.backend {
+            let request_only = self.request_only_backend_edit();
             self.chooser.mark_saved(&config);
             self.draft = if self.application_dirty {
                 self.candidate(&config, false)
@@ -380,8 +384,10 @@ impl SettingsView {
                 config
             };
             self.dirty = false;
-            self.rebuild_chat_choices();
-            self.project_profile(cx);
+            if !request_only {
+                self.rebuild_chat_choices();
+                self.project_profile(cx);
+            }
         } else {
             copy_application(&mut self.draft, &config);
             self.application_dirty = false;

@@ -864,7 +864,7 @@ impl AppView {
             Ok(review) => review,
             Err(error) => {
                 settings.update(cx, |view, cx| {
-                    view.recheck_expired_catalog(cx);
+                    view.recheck_route_draft_catalog(cx);
                     view.set_error(error.into(), cx);
                 });
                 return;
@@ -949,6 +949,10 @@ impl AppView {
             if external_limit {
                 active.lemonade.max_loaded_models = next_config.lemonade.max_loaded_models;
             }
+            crate::settings_view::copy_chat_request_options(&mut active.chat, &next_config.chat);
+            self.chat_panel.update(cx, |panel, _| {
+                panel.set_request_config(self.state.app_config.clone());
+            });
         }
         self.search_panel.update(cx, |panel, _| {
             panel.set_app_config(self.state.app_config.clone())
@@ -1309,6 +1313,7 @@ impl AppView {
                 )
                 .with_workspace(graph.clone(), selection.clone());
                 panel.force_code_mode = app_config.chat.force_code_mode;
+                panel.set_request_config(app_config.clone());
                 panel.model_owner = Some(model_owner);
                 panel
             })
