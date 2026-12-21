@@ -311,7 +311,7 @@ impl NodeEditorPanel {
 
         for spec in &specs {
             match &spec.field_kind {
-                PropertyType::Array(_) if new_tab.anchor(&spec.key).is_some() => continue,
+                PropertyType::Array(kind) if new_tab.uses_item_form(&spec.key, kind) => continue,
                 PropertyType::Array(_) => {
                     let items = edited_values
                         .get(&spec.key)
