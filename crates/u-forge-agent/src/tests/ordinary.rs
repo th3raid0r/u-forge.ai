@@ -132,6 +132,75 @@ fn start_reported(
 }
 
 #[tokio::test]
+async fn rig_sampling_overrides_follow_each_request_through_tool_continuation() {
+    let (graph, _temp, ..) = graph_with_edge_contract();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let queue = Arc::new(InferenceQueueBuilder::new().build());
+    let agent = Arc::new(GraphAgent::new(&url, graph, queue, None, "system").unwrap());
+
+    for temperature in [None, Some(0.25), Some(0.0), None] {
+        timeout(WAIT, async {
+            let run = agent.clone().start_run(AgentRunRequest {
+                model_id: "model".into(),
+                prompt: "Search for amber".into(),
+                history: vec![],
+                reasoning: ReasoningPolicy::Disabled,
+                params: AgentParams {
+                    temperature,
+                    ..Default::default()
+                },
+                context: ChatRunContext {
+                    profile: None,
+                    cancellation: Default::default(),
+                },
+            });
+
+            let tool = call(0, "search_fts", json!({"query":"amber"}));
+            for (message, finish) in [
+                (
+                    json!({"role":"assistant","tool_calls":[tool]}),
+                    "tool_calls",
+                ),
+                (json!({"role":"assistant","content":"Done."}), "stop"),
+            ] {
+                let (mut socket, request) = receive(&listener, "/v1/chat/completions").await;
+                if finish == "stop" {
+                    assert_eq!(
+                        request["messages"].as_array().unwrap().last().unwrap()["tool_call_id"],
+                        "call-0"
+                    );
+                }
+                assert_eq!(request["enable_thinking"], false);
+                assert_eq!(
+                    request.get("temperature"),
+                    temperature.map(Value::from).as_ref()
+                );
+                for key in [
+                    "top_p",
+                    "top_k",
+                    "min_p",
+                    "frequency_penalty",
+                    "presence_penalty",
+                    "repeat_penalty",
+                    "seed",
+                    "stop",
+                ] {
+                    assert!(request.get(key).is_none(), "unexpected field {key}");
+                }
+                let body = delta(message, Value::Null)
+                    + &delta(json!({}), json!(finish))
+                    + "data: [DONE]\n\n";
+                reply(&mut socket, "text/event-stream", &body, 0).await;
+            }
+            assert_eq!(run.completion.await.unwrap().as_deref(), Some("Done."));
+        })
+        .await
+        .unwrap();
+    }
+}
+
+#[tokio::test]
 async fn tool_turns_count_model_calls_including_the_final_answer() {
     for limit in [None, Some(5), Some(7)] {
         timeout(WAIT, async {
