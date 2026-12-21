@@ -252,6 +252,127 @@ async fn tool_turns_count_model_calls_including_the_final_answer() {
 }
 
 #[tokio::test]
+async fn per_run_prompt_and_tool_limits_stay_with_rig_continuations() {
+    timeout(WAIT, async {
+        let (graph, _temp, _, _, _) = graph_with_edge_contract();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/v1", listener.local_addr().unwrap());
+        let queue = Arc::new(InferenceQueueBuilder::new().build());
+        let agent = Arc::new(GraphAgent::new(&url, graph, queue, None, "Default prompt").unwrap());
+
+        let start = |params, history| {
+            agent.clone().start_run(AgentRunRequest {
+                model_id: "model".into(),
+                prompt: "Search the world".into(),
+                history,
+                reasoning: ReasoningPolicy::Default,
+                params,
+                context: ChatRunContext {
+                    profile: None,
+                    cancellation: Default::default(),
+                },
+            })
+        };
+        let mut params = AgentParams {
+            max_tool_turns: 3,
+            ..Default::default()
+        };
+        params.budget.repeated_call_limit = 2;
+        let mut first = start(params.clone(), vec![]);
+        let (mut socket, request) = receive(&listener, "/v1/chat/completions").await;
+        assert_system_prompt(&request, "Default prompt\n\n## Tool-use guidelines");
+
+        // Prepare the next run's settings after the first request is on the wire.
+        params.system_prompt = Some("Updated prompt".into());
+        params.max_tool_turns = 2;
+        params.budget.repeated_call_limit = 0;
+
+        reply_search(&mut socket, 0, "amber").await;
+        for round in [1, 2] {
+            let (mut socket, request) = receive(&listener, "/v1/chat/completions").await;
+            assert_system_prompt(&request, "Default prompt\n\n## Tool-use guidelines");
+            let last = request["messages"].as_array().unwrap().last().unwrap();
+            assert_eq!(last["tool_call_id"], format!("search-{}", round - 1));
+            if round == 1 {
+                reply_search(&mut socket, round, "amber").await;
+            } else {
+                let body = delta(
+                    json!({"role":"assistant","content":"Searched the world."}),
+                    Value::Null,
+                ) + &delta(json!({}), json!("stop"))
+                    + "data: [DONE]\n\n";
+                reply(&mut socket, "text/event-stream", &body, 0).await;
+            }
+        }
+        while first.events.recv().await.is_some() {}
+        assert_eq!(
+            first.completion.await.unwrap().as_deref(),
+            Some("Searched the world.")
+        );
+
+        let history = vec![crate::HistoryMessage {
+            role: "assistant".into(),
+            content: "Searched the world.".into(),
+        }];
+        // With the new prompt and repeat limit, the same unchanged call stops
+        // the next run, before it would ask the model a third time.
+        let mut second = start(params.clone(), history.clone());
+        for round in 0..2 {
+            let (mut socket, request) = receive(&listener, "/v1/chat/completions").await;
+            assert_system_prompt(&request, "Updated prompt\n\n## Tool-use guidelines");
+            assert!(
+                request["messages"]
+                    .to_string()
+                    .contains("Searched the world.")
+            );
+            reply_search(&mut socket, round, "amber").await;
+        }
+        while second.events.recv().await.is_some() {}
+        assert!(matches!(
+            second.completion.await,
+            Err(ChatRunError::RepeatStop { .. })
+        ));
+
+        // An empty prompt still leaves graph/tool guidance. Use a different
+        // search on the second call so the max-turn limit, not repeat, stops it.
+        params.system_prompt = Some(String::new());
+        let mut third = start(params, history);
+        for round in 0..2 {
+            let (mut socket, request) = receive(&listener, "/v1/chat/completions").await;
+            assert_system_prompt(&request, "## Tool-use guidelines");
+            reply_search(&mut socket, round, ["amber", "bronze"][round]).await;
+        }
+        while third.events.recv().await.is_some() {}
+        assert!(matches!(
+            third.completion.await,
+            Err(ChatRunError::TurnLimit { max_turns: 2 })
+        ));
+    })
+    .await
+    .unwrap();
+}
+
+fn assert_system_prompt(request: &Value, expected_prefix: &str) {
+    let message = &request["messages"][0];
+    assert_eq!(message["role"], "system");
+    let content = message["content"][0]["text"].as_str().unwrap();
+    assert!(
+        content.starts_with(expected_prefix),
+        "expected preamble starting with {expected_prefix:?}, got {:?}",
+        content.lines().next(),
+    );
+}
+
+async fn reply_search(socket: &mut TcpStream, round: usize, query: &str) {
+    let mut tool = call(0, "search_fts", json!({"query":query}));
+    tool["id"] = json!(format!("search-{round}"));
+    let body = delta(json!({"role":"assistant","tool_calls":[tool]}), Value::Null)
+        + &delta(json!({}), json!("tool_calls"))
+        + "data: [DONE]\n\n";
+    reply(socket, "text/event-stream", &body, 0).await;
+}
+
+#[tokio::test]
 async fn lost_rig_delivery_replays_after_restart_with_new_provider_correlation() {
     timeout(WAIT, async {
         let (graph, dir, guardian, _, _) = graph_with_edge_contract();

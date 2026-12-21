@@ -274,6 +274,7 @@ impl AvailableModel {
 
     pub(crate) fn agent_params(&self, force_code_mode: bool) -> AgentParams {
         AgentParams {
+            system_prompt: None,
             force_code_mode,
             temperature: self.sampling.temperature.map(f64::from),
             max_tokens: self

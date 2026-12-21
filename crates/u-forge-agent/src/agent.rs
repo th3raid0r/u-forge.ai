@@ -37,9 +37,12 @@ pub fn select_history_window(
     budget::select_history_window(history, system_prompt, current_msg, 0, max_context_tokens)
 }
 
-/// Sampling and generation parameters for one agent configuration.
+/// Prompt, tool and generation settings for one agent run.
 #[derive(Debug, Clone)]
 pub struct AgentParams {
+    /// Override the GraphAgent's default system prompt for this run. An empty
+    /// override omits the base prompt, not the graph/tool guidance.
+    pub system_prompt: Option<String>,
     /// Sampling temperature. `None` defers to the server/model default.
     pub temperature: Option<f64>,
     /// Maximum generation tokens.
@@ -71,6 +74,7 @@ pub struct AgentParams {
 impl Default for AgentParams {
     fn default() -> Self {
         Self {
+            system_prompt: None,
             temperature: None,
             max_tokens: None,
             top_p: None,
@@ -208,10 +212,11 @@ impl GraphAgent {
         user_message: &str,
         params: &AgentParams,
     ) -> budget::ContextHook {
+        let base_prompt = params.system_prompt.as_deref().unwrap_or(&self.base_prompt);
         budget::ContextHook::new(
             params,
             self.graph.ontology(),
-            budget::compose_preamble(&self.base_prompt, &self.tool_guidance, ""),
+            budget::compose_preamble(base_prompt, &self.tool_guidance, ""),
             user_message,
             self.tool_definition_tokens,
         )
