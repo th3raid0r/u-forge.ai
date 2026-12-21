@@ -1823,6 +1823,76 @@ fn sampling_save_during_chat_keeps_the_turn_and_updates_the_next_request(cx: &mu
 }
 
 #[gpui::test]
+fn sampling_save_keeps_queued_settings_and_does_not_publish_a_rejected_draft(
+    cx: &mut TestAppContext,
+) {
+    use std::time::Duration;
+
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("u-forge.toml");
+    std::fs::write(&path, "[lemonade]\nhardware_profile_initialized=true\n[chat]\npreferred_device='gpu'\n[chat.gpu]\nmodel='Chat-GGUF'\ntemperature=0.25\nmax_tokens=512\n").unwrap();
+    let server = cpu_gpu_server();
+    let turns = server.hold_turns();
+    let (app, settings, cx) = open_existing(cx, &server, &path);
+    let (panel, rt) = app.read_with(cx, |a, _| (a.chat_panel.clone(), a.state.tokio_rt.clone()));
+    let save = |cx: &mut VisualTestContext, temperature, max_tokens| {
+        settings.update(cx, |s, cx| {
+            s.draft.chat.gpu.temperature = Some(temperature);
+            s.draft.chat.gpu.max_tokens = Some(max_tokens);
+            s.mark_dirty(cx);
+            cx.emit(SettingsSaveRequested);
+        });
+    };
+    let join_request =
+        |completion: u_forge_core::lemonade::ChatRunCompletion, temperature, max_tokens| {
+            let turn = turns.recv_timeout(Duration::from_secs(3)).unwrap();
+            assert_eq!(turn.request["model"], "Chat-GGUF");
+            assert_eq!(turn.request["temperature"], temperature);
+            assert_eq!(turn.request["max_tokens"], max_tokens);
+            turn.reply.send(done("Chat-GGUF")).unwrap();
+            rt.block_on(completion).unwrap();
+        };
+    panel.update(cx, |p, cx| {
+        p.begin_capability_initialization();
+        p.queue_startup_turn(cx);
+    });
+    save(cx, 0.5, 768);
+    settings.read_with(cx, |s, _| assert!(!s.is_dirty(), "{:?}", s.status));
+    let queued = panel.update(cx, |p, cx| {
+        p.finish_capability_initialization(cx);
+        p.test_completion().expect("released queued turn")
+    });
+    join_request(queued, 0.25, 512);
+    cx.run_until_parked();
+
+    // A competing write to the same backend makes the next Save fail under
+    // the file lock. The draft survives and neither change enters this session.
+    let saved = AppConfig::load(&path).unwrap();
+    let mut pair = saved.backend_profiles();
+    pair.get_mut(pair.active).chat.gpu.temperature = Some(0.125);
+    saved.persist_backend_profiles(&pair).unwrap();
+    save(cx, 1.0, 1024);
+    settings.read_with(cx, |s, _| {
+        assert!(s.is_dirty());
+        assert_eq!(s.draft.chat.gpu.temperature, Some(1.0));
+        assert!(
+            s.status
+                .as_deref()
+                .unwrap()
+                .starts_with("Could not save settings:")
+        );
+        assert!(!s.chooser.live_pending);
+    });
+    assert_eq!(
+        AppConfig::load(&path).unwrap().chat.gpu.temperature,
+        Some(0.125)
+    );
+    let next = panel.update(cx, |p, cx| p.send_cpu_test_message("Hello again", cx));
+    join_request(next, 0.5, 768);
+    cx.run_until_parked();
+}
+
+#[gpui::test]
 fn live_save_drains_direct_and_rig_resume_then_uses_the_last_model(cx: &mut TestAppContext) {
     use serde_json::json;
     use std::time::Duration;
