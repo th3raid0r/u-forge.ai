@@ -40,11 +40,29 @@ impl Item {
     }
 }
 
+/// Match the form's one-based row numbers without changing schema validation.
+pub(super) fn validation_message(
+    issue: &u_forge_core::schema::PropertyIssue,
+    schema: Option<&u_forge_core::ObjectTypeSchema>,
+) -> String {
+    if let u_forge_core::schema::PropertyIssue::MissingRequired { key } = issue
+        && let Some(index) = key
+            .strip_prefix("situations[")
+            .and_then(|s| s.strip_suffix("].issue"))
+        && let Ok(index) = index.parse::<usize>()
+        && schema.is_some_and(|s| s.name == "place" && !s.anchors.contains_key("situations"))
+    {
+        return format!("Situation {}: Enter a nonempty issue.", index + 1);
+    }
+    issue.to_string()
+}
+
 impl EditorTab {
     pub(super) fn uses_item_form(&self, collection: &str, kind: &PropertyType) -> bool {
         self.anchor(collection).is_some()
-            || matches!(kind, PropertyType::Object(fields)
-            if !fields.is_empty() && fields.values().all(|field| matches!(field.property_type, PropertyType::String | PropertyType::Text)))
+            || (self.object_type == "place"
+                && collection == "situations"
+                && matches!(kind, PropertyType::Object(_)))
     }
 
     pub(super) fn anchor(&self, collection: &str) -> Option<&AnchorDefinition> {
@@ -128,9 +146,14 @@ impl EditorTab {
                     links.len()
                 )
             } else {
-                let mut caption = format!("{id}. {}", summary(row, &fields));
+                let issue = row["issue"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("Missing issue");
+                let mut caption = format!("{id}. {issue}");
                 if let Some(status) = row["status"].as_str().filter(|s| !s.is_empty()) {
-                    caption.push_str(&format!(" · {status}"));
+                    caption.push_str(" · ");
+                    caption.push_str(status);
                 }
                 caption
             };
@@ -300,7 +323,7 @@ impl EditorTab {
                         n => format!(" · Keeps {n} links"),
                     };
                     let hint = if definition.is_none() {
-                        format!("{collection} · Row {id} · Tab or scroll · Ctrl+S to save")
+                        format!("Situation {id} · Tab or scroll · Ctrl+S to save")
                     } else {
                         format!(
                             "{collection}{linked} · {} fields · Tab or scroll · Ctrl+S to save",

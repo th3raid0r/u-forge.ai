@@ -917,7 +917,9 @@ fn persist_editor_values(
             stage: EditorSaveFailureStage::SchemaValidation,
             message: issues
                 .iter()
-                .map(ToString::to_string)
+                .map(|issue| {
+                    items::validation_message(issue, schema.as_ref().map(|s| s.definition))
+                })
                 .collect::<Vec<_>>()
                 .join("; "),
         });
