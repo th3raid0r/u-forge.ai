@@ -18,15 +18,15 @@ Assistant to trace the evidence.
 > and leave the original untouched. Startup can upgrade the database before
 > the window opens. Test old data only on a disposable copy in a separate profile.
 
-Get the **v0.2.0-beta.1** [Linux x86_64 AppImage](COMPAT.md) and its `.sha256`
+Get the **v0.2.0-beta.2** [Linux x86_64 AppImage](COMPAT.md) and its `.sha256`
 file from [GitHub Releases](https://github.com/th3raid0r/u-forge.ai/releases)
 or [build from source](BUILD.md). In the download directory, run the block
 below each time to keep beta settings and worlds separate from your usual
 profile. Double-clicking the AppImage won’t select this beta profile.
 
 ```bash
-app=u-forge-0.2.0-beta.1-x86_64.AppImage
-beta="$HOME/.local/share/u-forge-beta.1"
+app=u-forge-0.2.0-beta.2-x86_64.AppImage
+beta="$HOME/.local/share/u-forge-beta.2"
 sha256sum --check "$app.sha256" && chmod +x "$app" &&
   XDG_CONFIG_HOME="$beta/config" XDG_DATA_HOME="$beta/data" "./$app"
 ```
