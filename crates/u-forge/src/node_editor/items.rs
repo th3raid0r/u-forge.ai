@@ -47,7 +47,7 @@ impl EditorTab {
         let owner = self.node_id;
         let form = self.item_forms.get(collection);
         let add = EdgeAnchor::new(collection, "");
-        let add_focus = trigger(owner, &add, window, cx);
+        let add_focus = trigger(owner, &add, "add", window, cx);
         let occasions = self.occasions(incident.keys());
         let fields = self.fields(collection);
         let mut list = div().flex().flex_col().min_w_0().gap_2();
@@ -75,7 +75,8 @@ impl EditorTab {
                 .w_full()
                 .whitespace_normal(),
             );
-            let focus = trigger(owner, &item, window, cx);
+            let focus = trigger(owner, &item, "inspect", window, cx);
+            let edit_focus = trigger(owner, &item, "edit", window, cx);
             if let Some(open) = form.filter(|f| f.item == item) {
                 let cancel = item.clone();
                 let target = focus.clone();
@@ -210,8 +211,18 @@ impl EditorTab {
                 }
             } else if form.is_none() {
                 card = card.child(
-                    item_button(owner, &item, "Inspect", Action::Inspect, &focus, cx)
-                        .track_focus(&focus),
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_1()
+                        .child(
+                            item_button(owner, &item, "Edit", Action::Edit, &edit_focus, cx)
+                                .track_focus(&edit_focus),
+                        )
+                        .child(
+                            item_button(owner, &item, "Inspect", Action::Inspect, &focus, cx)
+                                .track_focus(&focus),
+                        ),
                 );
             }
             list = list.child(card);
@@ -229,13 +240,16 @@ impl EditorTab {
 fn trigger(
     owner: ObjectId,
     item: &EdgeAnchor,
+    action: &str,
     window: &mut Window,
     cx: &mut Context<NodeEditorPanel>,
 ) -> FocusHandle {
     window
-        .use_keyed_state(format!("item-trigger-{owner}-{item:?}"), cx, |_, cx| {
-            cx.focus_handle()
-        })
+        .use_keyed_state(
+            format!("item-trigger-{owner}-{item:?}-{action}"),
+            cx,
+            |_, cx| cx.focus_handle(),
+        )
         .read(cx)
         .clone()
 }

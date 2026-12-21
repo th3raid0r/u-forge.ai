@@ -341,8 +341,7 @@ fn correct_reorder_cancel_and_retire_keep_exact_links(cx: &mut TestAppContext) {
     cx.simulate_resize(gpui::size(gpui::px(440.), gpui::px(1200.)));
     cx.run_until_parked();
     let before = graph.get_object(id).unwrap().unwrap();
-    click_control(cx, "Inspect secrets a");
-    click_control(cx, "Correct secrets a");
+    click_control(cx, "Edit secrets a");
     cx.simulate_keystrokes("ctrl-a");
     cx.simulate_input("First");
     click_control(cx, "Down secrets a");
@@ -352,8 +351,12 @@ fn correct_reorder_cancel_and_retire_keep_exact_links(cx: &mut TestAppContext) {
     });
     click_control(cx, "Cancel secrets a");
     panel.read_with(cx, |p, _| assert!(!p.tabs[0].dirty));
-    click_control(cx, "Inspect secrets a");
-    click_control(cx, "Correct secrets a");
+    assert!(cx.update(|window, _| {
+        gpui::base::test_support::snapshots(window)
+            .iter()
+            .any(|s| s.label() == Some("Edit secrets a") && s.focused() == Some(true))
+    }));
+    click_control(cx, "Edit secrets a");
     click_control(cx, "Down secrets a");
     // Keep typing in the same live control after the row moves.
     click(cx, "item-secrets-a-fact");

@@ -22,6 +22,7 @@ pub(super) enum Control {
 #[derive(Clone, Copy)]
 pub(super) enum Action {
     Inspect,
+    Edit,
     Correct,
     Add,
     Replace,
@@ -121,15 +122,15 @@ impl EditorTab {
         };
         let index = self.index(&item);
         let current = self.item_forms.get(&collection);
-        if matches!(action, Action::Add | Action::Inspect) {
-            if current.is_some() {
+        if matches!(action, Action::Add | Action::Inspect | Action::Edit) {
+            if current.is_some() || (matches!(action, Action::Edit) && index.is_none()) {
                 return;
             }
         } else if current.is_none_or(|f| f.item != item) {
             return;
         }
         match action {
-            Action::Inspect | Action::Add => {
+            Action::Inspect | Action::Add | Action::Edit => {
                 self.item_forms.insert(
                     collection.clone(),
                     ItemForm {
