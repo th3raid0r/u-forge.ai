@@ -936,15 +936,15 @@ impl Render for SettingsView {
 
         let expert_toggle = {
             let target = handle.clone();
+            let (icon, label) = if self.show_expert {
+                (gpui::assets::IconName::ChevronDown, "Hide expert settings")
+            } else {
+                (gpui::assets::IconName::ChevronRight, "Show expert settings")
+            };
             Button::new("settings-expert")
                 .small()
-                .icon(gpui::assets::IconName::SlidersHorizontal)
-                .label("Expert")
-                .tooltip(if self.show_expert {
-                    "Hide expert settings"
-                } else {
-                    "Show expert settings"
-                })
+                .icon(icon)
+                .label(label)
                 .aria_expanded(self.show_expert)
                 .selected(self.show_expert)
                 .on_click(move |_, _, cx| {
