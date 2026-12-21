@@ -1889,6 +1889,19 @@ mod tests {
         assert!(!config.lemonade.hardware_profile_initialized);
         assert!(!config.ui.show_advanced_controls);
         assert!(config.chat.gpu.model.is_none());
+        let profiles = config.backend_profiles();
+        for chat in [profiles.performance.chat, profiles.power_saver.chat] {
+            for slot in [chat.gpu, chat.npu, chat.cpu] {
+                assert_eq!(
+                    slot,
+                    ChatDeviceConfig {
+                        model: slot.model.clone(),
+                        max_tokens: slot.max_tokens,
+                        ..Default::default()
+                    }
+                );
+            }
+        }
     }
 
     #[test]

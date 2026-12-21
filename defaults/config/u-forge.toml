@@ -75,9 +75,10 @@ repeated_call_limit = 1              # unchanged repeats allowed per canonical c
 [chat.gpu]
 # Leave model unset for hardware-aware chat selection. Set an exact ID to pin it.
 max_tokens = 262144
-temperature = 0.3               # low for reliable tool calling
-top_p = 0.9                     # nucleus sampling — mild focus
-frequency_penalty = 0.3         # discourage repetitive tool-call loops
+# Leave sampling keys unset to use Lemonade defaults for each slot.
+# temperature = 0.3
+# top_p = 0.9
+# frequency_penalty = 0.3
 # top_k = 40                    # top-k sampling (llama.cpp only)
 # min_p = 0.05                  # min-p sampling (llama.cpp only)
 # presence_penalty = 0.0        # encourage topic diversity
@@ -88,9 +89,6 @@ frequency_penalty = 0.3         # discourage repetitive tool-call loops
 [chat.npu]
 model = "gemma4-it-e4b-FLM"
 max_tokens = 262144
-temperature = 0.3
-top_p = 0.9
-frequency_penalty = 0.3
 
 # [chat.cpu]
 # model = "some-cpu-model-GGUF"
