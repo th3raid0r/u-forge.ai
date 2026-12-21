@@ -1819,6 +1819,35 @@ fn sampling_save_during_chat_keeps_the_turn_and_updates_the_next_request(cx: &mu
         held.reply.send(done("Chat-GGUF")).unwrap();
         rt.block_on(next).unwrap();
         cx.run_until_parked();
+
+        // Real Expert actions must reach the existing session, including
+        // transitions from an explicit zero back to an omitted field.
+        press(cx, "settings-expert");
+        for (action, temperature) in [
+            ("settings-sampling-defaults", None),
+            ("settings-gpu-temp-minus", Some(0.0)),
+            ("settings-gpu-temp-clear", None),
+        ] {
+            let before = counts();
+            press(cx, action);
+            click(cx, "settings-save");
+            assert_eq!(counts(), before);
+            assert_eq!(
+                AppConfig::load(&path).unwrap().chat.gpu.temperature,
+                temperature
+            );
+            let next = send(cx);
+            let held = receive();
+            assert_eq!(held.request["model"], "Chat-GGUF");
+            assert_eq!(
+                held.request.get("temperature"),
+                temperature.map(serde_json::Value::from).as_ref()
+            );
+            assert!(held.request.get("top_p").is_none());
+            held.reply.send(done("Chat-GGUF")).unwrap();
+            rt.block_on(next).unwrap();
+            cx.run_until_parked();
+        }
     }
 }
 

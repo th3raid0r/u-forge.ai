@@ -732,6 +732,56 @@ fn inline_inventory_rechecks_the_exact_registration_before_showing_a_check(
 }
 
 #[gpui::test]
+fn sampling_overrides_survive_save_and_clear_without_changing_generation(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("u-forge.toml");
+    let legacy = r#"[lemonade]
+hardware_profile_initialized = true
+[chat.gpu]
+model = "Chat-GGUF"
+max_tokens = 321
+temperature = 0.3
+top_p = 0.9
+frequency_penalty = 0.3
+stop = ["END"]
+[chat.npu]
+top_k = 0
+min_p = 0.05
+presence_penalty = -0.5
+repetition_penalty = 1.1
+seed = 0
+"#;
+    std::fs::write(&path, legacy).unwrap();
+    let server = cpu_gpu_server();
+    let (_, settings, cx) = open_existing(cx, &server, &path);
+    let mut expected = AppConfig::load(&path).unwrap().backend_profiles();
+    press(cx, "settings-expert");
+    press(cx, "settings-expert");
+    assert_eq!(
+        settings.read_with(cx, |s, _| s.draft.backend_profiles()),
+        expected
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), legacy);
+
+    press(cx, "settings-expert");
+    press(cx, "settings-cpu-temp-minus");
+    press(cx, "settings-gpu-top-p-clear");
+    click(cx, "settings-save");
+    expected.performance.chat.cpu.temperature = Some(0.0);
+    expected.performance.chat.gpu.top_p = None;
+    assert_eq!(AppConfig::load(&path).unwrap().backend_profiles(), expected);
+
+    press(cx, "settings-sampling-defaults");
+    click(cx, "settings-save");
+    let chat = &mut expected.performance.chat;
+    chat.gpu.temperature = None;
+    chat.gpu.frequency_penalty = None;
+    chat.npu = Default::default();
+    chat.cpu.temperature = None;
+    assert_eq!(AppConfig::load(&path).unwrap().backend_profiles(), expected);
+}
+
+#[gpui::test]
 fn edit_both_profiles_save_once_reopen_and_change_only_inactive(cx: &mut TestAppContext) {
     use u_forge_core::lemonade::LemonadeOwnership;
     let dir = tempfile::tempdir().unwrap();

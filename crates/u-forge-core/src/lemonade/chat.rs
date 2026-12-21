@@ -35,7 +35,8 @@ struct LemonadeChatReq<'a> {
     model: &'a str,
     messages: &'a [ChatMessage],
     max_completion_tokens: u32,
-    temperature: f32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    temperature: Option<f32>,
     #[serde(flatten)]
     sampling: ChatSampling<'a, f32>,
     stream: bool,
@@ -261,7 +262,7 @@ pub struct ChatRequest {
     pub messages: Vec<ChatMessage>,
     /// Overrides `LemonadeChatProvider::default_max_tokens`.
     pub max_tokens: Option<u32>,
-    /// Overrides `LemonadeChatProvider::default_temperature`.
+    /// Omit to use Lemonade’s sampling temperature.
     pub temperature: Option<f32>,
     /// Optional sampling controls shared by direct and agent chat adapters.
     pub top_p: Option<f32>,
@@ -351,8 +352,6 @@ pub struct LemonadeChatProvider {
     pub model: String,
     /// Default token limit used when no per-request override is given.
     pub default_max_tokens: u32,
-    /// Default sampling temperature used when no per-request override is given.
-    pub default_temperature: f32,
 }
 
 /// A leased request cannot override the model whose profile was acquired.
@@ -391,7 +390,6 @@ impl LemonadeChatProvider {
             client: LemonadeHttpClient::from_connection(connection),
             model: model.to_string(),
             default_max_tokens: 2048,
-            default_temperature: 0.7,
         }
     }
 
@@ -413,12 +411,6 @@ impl LemonadeChatProvider {
     /// Override the default max tokens ceiling.
     pub fn with_max_tokens(mut self, n: u32) -> Self {
         self.default_max_tokens = n;
-        self
-    }
-
-    /// Override the default sampling temperature.
-    pub fn with_temperature(mut self, t: f32) -> Self {
-        self.default_temperature = t;
         self
     }
 
@@ -649,7 +641,7 @@ impl LemonadeChatProvider {
             model: req.model.as_deref().unwrap_or(&self.model),
             messages: &req.messages,
             max_completion_tokens: req.max_tokens.unwrap_or(self.default_max_tokens),
-            temperature: req.temperature.unwrap_or(self.default_temperature),
+            temperature: req.temperature,
             sampling: ChatSampling {
                 top_p: req.top_p,
                 top_k: req.top_k,
@@ -993,7 +985,7 @@ mod ordinary_tests;
 mod tests {
     use super::*;
     use crate::lemonade::LemonadeTimeouts;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::io::AsyncWriteExt;
 
     #[test]
     fn compatibility_credentials_follow_only_valid_urls() {
@@ -1057,7 +1049,10 @@ mod tests {
     pub(super) async fn mock_stream_provider(
         writes: Vec<(std::time::Duration, &[u8])>,
         timeouts: LemonadeTimeouts,
-    ) -> (LemonadeChatProvider, tokio::task::JoinHandle<()>) {
+    ) -> (
+        LemonadeChatProvider,
+        tokio::task::JoinHandle<serde_json::Value>,
+    ) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let writes: Vec<_> = writes
@@ -1066,19 +1061,12 @@ mod tests {
             .collect();
         let server = tokio::spawn(async move {
             use crate::lemonade::model_fixture;
-            let mut socket = model_fixture::accept(&listener, |path| {
+            let socket = model_fixture::accept(&listener, |path| {
                 model_fixture::direct(path, "llamacpp", "chat")
             })
             .await;
-            let mut request = Vec::new();
-            let mut buffer = [0_u8; 1024];
-            while !request.windows(4).any(|window| window == b"\r\n\r\n") {
-                let read = socket.read(&mut buffer).await.unwrap();
-                if read == 0 {
-                    return;
-                }
-                request.extend_from_slice(&buffer[..read]);
-            }
+            let (mut socket, request) =
+                model_fixture::read_request(socket, "/v1/chat/completions").await;
             socket
                 .write_all(
                     b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
@@ -1091,6 +1079,7 @@ mod tests {
                     break;
                 }
             }
+            request
         });
         let connection = Arc::new(
             LemonadeConnection::with_credentials(
@@ -1162,6 +1151,7 @@ mod tests {
         let value = serde_json::to_value(provider.request_body(&req, false)).unwrap();
         for field in [
             "stream_options",
+            "temperature",
             "top_p",
             "top_k",
             "min_p",
@@ -1173,6 +1163,41 @@ mod tests {
             "enable_thinking",
         ] {
             assert!(value.get(field).is_none(), "unexpected field {field}");
+        }
+    }
+
+    #[tokio::test]
+    async fn direct_chat_sends_only_explicit_sampling_overrides() {
+        let mut sampling = crate::ChatDeviceConfig::default();
+        for temperature in [None, Some(0.25), Some(0.0), None] {
+            let (provider, server) = mock_stream_provider(
+                vec![(std::time::Duration::ZERO,
+                    b"data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")],
+                LemonadeTimeouts::default(),
+            ).await;
+            sampling.temperature = temperature;
+            let req = ChatRequest::new(vec![ChatMessage::user("hello")]).with_sampling(&sampling);
+            let mut stream = provider.complete_stream(req);
+            while let Some(token) = stream.recv().await {
+                token.unwrap();
+            }
+            let body = server.await.unwrap();
+            assert_eq!(
+                body.get("temperature"),
+                temperature.map(serde_json::Value::from).as_ref()
+            );
+            for key in [
+                "top_p",
+                "top_k",
+                "min_p",
+                "frequency_penalty",
+                "presence_penalty",
+                "repeat_penalty",
+                "seed",
+                "stop",
+            ] {
+                assert!(body.get(key).is_none(), "unexpected field {key}");
+            }
         }
     }
 
