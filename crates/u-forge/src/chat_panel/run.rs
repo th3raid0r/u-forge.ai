@@ -159,7 +159,7 @@ impl ChatRunTerminal {
             )),
             Self::TurnLimit { max_turns } => Some(format!(
                 "\n[Assistant reached the model call limit ({max_turns}). Adjust it in \
-                 File → Settings… → Assistant → Tool turns, then save and restart. \
+                 File → Settings… → Assistant → Tool turns and save to apply it on the next turn. \
                  Review any changes before continuing.]"
             )),
             Self::RepeatStop {

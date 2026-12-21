@@ -91,7 +91,8 @@ can forward history and tool results to a remote provider.
 
 The default is 24 model calls per message, including the final answer.
 Existing limits are preserved. To change yours, open **File → Settings… →
-Assistant**, adjust **Tool turns**, save and restart.
+Assistant**, adjust **Tool turns**, and save. The change takes effect on your
+next Assistant turn.
 
 Reopen saved replies offline. **Copy** takes selected text, or the original
 Markdown if nothing in that reply is selected. World record buttons still

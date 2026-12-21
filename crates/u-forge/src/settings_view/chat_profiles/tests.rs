@@ -505,26 +505,6 @@ fn force_code_mode_applies_on_save_in_both_directions(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn first_run_settings_agent_edits_require_restart(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let path = temp.path().join("u-forge.toml");
-    let server = FakeLemonade::configured();
-    let (app, settings, cx) = open(cx, &server, &path);
-    cx.update(|window, cx| app.update(cx, |app, cx| app.open_settings(window, cx)));
-    settings.update(cx, |view, cx| {
-        view.draft.chat.system_prompt.push_str(" Test");
-        view.draft.chat.force_code_mode = true;
-        view.mark_dirty(cx);
-        cx.emit(SettingsSaveRequested);
-    });
-    assert!(AppConfig::load(&path).unwrap().chat.force_code_mode);
-    assert!(app.read_with(cx, |app, cx| app.chat_panel.read(cx).force_code_mode));
-    settings.read_with(cx, |view, _| {
-        assert!(view.status.as_deref().unwrap().contains("Restart to apply"));
-    });
-}
-
-#[gpui::test]
 fn preview_apply_and_save_reopen_the_logical_preference(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("u-forge.toml");
@@ -1702,6 +1682,237 @@ fn done(model: &str) -> String {
         json!(null),
     ) + &delta(model, json!({}), json!("stop"))
         + "data: [DONE]\n\n"
+}
+
+fn assistant_save_fixture(path: &std::path::Path, rig: bool) -> FakeLemonade {
+    use serde_json::json;
+
+    std::fs::write(path, "[lemonade]\nhardware_profile_initialized=true\n[chat]\npreferred_device='cpu'\nsystem_prompt='Original fixture prompt'\nmax_tool_turns=3\n[chat.agent]\nrepeated_call_limit=2\n[chat.cpu]\nmodel='Chat-GGUF'\n").unwrap();
+    let server = FakeLemonade::configured();
+    let labels = if rig {
+        vec!["chat", "tool-calling"]
+    } else {
+        vec!["chat"]
+    };
+    server.respond(
+        "/v1/models",
+        Some(json!({"data":[{
+            "id":"Chat-GGUF", "recipe":"llamacpp", "labels":labels,
+            "checkpoint":"Chat-GGUF", "downloaded":true
+        }]})),
+    );
+    server
+}
+
+#[gpui::test]
+fn assistant_application_save_keeps_running_limits_and_updates_next_tool_run(
+    cx: &mut TestAppContext,
+) {
+    use serde_json::json;
+    use std::time::Duration;
+    use u_forge_core::lemonade::ChatRunError;
+
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("u-forge.toml");
+    let server = assistant_save_fixture(&path, true);
+    let turns = server.hold_turns();
+    let (app, settings, cx) = open_existing(cx, &server, &path);
+    cx.update(|window, cx| app.update(cx, |app, cx| app.open_settings(window, cx)));
+    let (panel, rt) = app.read_with(cx, |a, _| (a.chat_panel.clone(), a.state.tokio_rt.clone()));
+    let send = |cx: &mut VisualTestContext, text| {
+        panel.update(cx, |panel, cx| panel.send_cpu_test_message(text, cx))
+    };
+    let receive = |prompt: &str, completion: &u_forge_core::lemonade::ChatRunCompletion| {
+        let turn = turns
+            .recv_timeout(Duration::from_secs(3))
+            .unwrap_or_else(|error| {
+                panic!("Rig request: {error}; completion: {:?}", completion.peek());
+            });
+        assert_eq!(turn.request["model"], "Chat-GGUF");
+        assert!(turn.request["tools"].is_array());
+        let system = &turn.request["messages"][0];
+        assert_eq!(system["role"], "system");
+        let content = system["content"][0]["text"].as_str().unwrap();
+        assert!(
+            content.starts_with(prompt),
+            "expected {prompt:?}, got {content:?}"
+        );
+        assert!(content.contains("## Tool-use guidelines"));
+        turn
+    };
+    let search = |id, query| {
+        let tool = json!({"index":0,"id":format!("search-{id}"),"type":"function",
+            "function":{"name":"search_fts","arguments":json!({"query":query}).to_string()}});
+        delta(
+            "Chat-GGUF",
+            json!({"role":"assistant","tool_calls":[tool]}),
+            json!(null),
+        ) + &delta("Chat-GGUF", json!({}), json!("tool_calls"))
+            + "data: [DONE]\n\n"
+    };
+    let counts = || {
+        ["/v1/models?show_all=true", "/v1/load", "/v1/unload"]
+            .map(|path| server.request_count(path))
+    };
+
+    let first = send(cx, "Search for amber");
+    let held = receive("Original fixture prompt", &first);
+    let before_save = counts();
+    let active_db = app.read_with(cx, |app, _| app.state.app_config.storage.db_path.clone());
+    let next_db = temp.path().join("next-launch-db");
+    settings.update(cx, |view, cx| {
+        view.draft.chat.system_prompt = "Saved fixture prompt".into();
+        view.draft.chat.max_tool_turns = 2;
+        view.draft.chat.agent.repeated_call_limit = 0;
+        view.draft.storage.db_path = next_db.clone();
+        view.mark_dirty(cx);
+        cx.emit(SettingsSaveRequested);
+    });
+    let saved = AppConfig::load(&path).unwrap();
+    assert_eq!(saved.chat.system_prompt, "Saved fixture prompt");
+    assert_eq!(saved.chat.max_tool_turns, 2);
+    assert_eq!(saved.chat.agent.repeated_call_limit, 0);
+    assert_eq!(saved.storage.db_path, next_db);
+    assert_eq!(
+        app.read_with(cx, |app, _| app.state.app_config.storage.db_path.clone()),
+        active_db
+    );
+
+    held.reply.send(search(0, "amber")).unwrap();
+    receive("Original fixture prompt", &first)
+        .reply
+        .send(search(1, "amber"))
+        .unwrap();
+    receive("Original fixture prompt", &first)
+        .reply
+        .send(done("Chat-GGUF"))
+        .unwrap();
+    rt.block_on(first).unwrap();
+    cx.run_until_parked();
+
+    for (question, query) in [
+        ("Search amber again", "amber"),
+        ("Search amber and bronze", "bronze"),
+    ] {
+        let run = send(cx, question);
+        let turn = receive("Saved fixture prompt", &run);
+        assert!(
+            turn.request["messages"]
+                .to_string()
+                .contains("Search for amber")
+        );
+        turn.reply.send(search(0, "amber")).unwrap();
+        receive("Saved fixture prompt", &run)
+            .reply
+            .send(search(1, query))
+            .unwrap();
+        let result = rt
+            .block_on(async { tokio::time::timeout(Duration::from_secs(3), run).await })
+            .expect("expected the tool run to stop without another request");
+        if query == "amber" {
+            assert!(
+                matches!(result, Err(ChatRunError::RepeatStop { .. })),
+                "{result:?}"
+            );
+        } else {
+            assert!(
+                matches!(result, Err(ChatRunError::TurnLimit { max_turns: 2 })),
+                "{result:?}"
+            );
+        }
+        cx.run_until_parked();
+    }
+    assert_eq!(
+        counts(),
+        before_save,
+        "Assistant Save triggered provider work"
+    );
+    settings.read_with(cx, |view, _| {
+        let status = view.status.as_deref().unwrap();
+        assert!(status.contains("Restart to use the new database directory."));
+        assert!(status.contains("System prompt and tool limit changes apply on the next turn."));
+    });
+}
+
+#[gpui::test]
+fn assistant_application_save_keeps_queued_prompt_and_failed_or_discarded_draft_inactive(
+    cx: &mut TestAppContext,
+) {
+    use std::time::Duration;
+    use u_forge_core::lemonade::ChatRunCompletion;
+
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("u-forge.toml");
+    let server = assistant_save_fixture(&path, false);
+    let turns = server.hold_turns();
+    let (app, settings, cx) = open_existing(cx, &server, &path);
+    cx.update(|window, cx| app.update(cx, |app, cx| app.open_settings(window, cx)));
+    let (panel, rt) = app.read_with(cx, |a, _| (a.chat_panel.clone(), a.state.tokio_rt.clone()));
+    let assert_request =
+        |cx: &mut VisualTestContext, completion: ChatRunCompletion, prompt: &str, has_history| {
+            let turn = turns
+                .recv_timeout(Duration::from_secs(3))
+                .expect("direct request");
+            assert_eq!(turn.request["model"], "Chat-GGUF");
+            assert!(turn.request.get("tools").is_none());
+            assert_eq!(turn.request["messages"][0]["role"], "system");
+            assert_eq!(turn.request["messages"][0]["content"], prompt);
+            if has_history {
+                assert_eq!(turn.request["messages"][1]["content"], "Hello");
+            }
+            turn.reply.send(done("Chat-GGUF")).unwrap();
+            rt.block_on(completion).unwrap();
+            cx.run_until_parked();
+        };
+
+    panel.update(cx, |panel, cx| {
+        panel.begin_capability_initialization();
+        panel.queue_startup_turn(cx);
+    });
+    settings.update(cx, |view, cx| {
+        view.draft.chat.system_prompt = "Saved fixture prompt".into();
+        view.mark_dirty(cx);
+        cx.emit(SettingsSaveRequested);
+    });
+    settings.read_with(cx, |view, _| assert!(!view.is_dirty(), "{:?}", view.status));
+    let queued = panel.update(cx, |panel, cx| {
+        panel.finish_capability_initialization(cx);
+        panel.test_completion().expect("released queued turn")
+    });
+    assert_request(cx, queued, "Original fixture prompt", false);
+
+    // A save with an unreadable TOML baseline must not publish any of its values.
+    let saved = std::fs::read(&path).unwrap();
+    std::fs::write(&path, "[broken").unwrap();
+    settings.update(cx, |view, cx| {
+        view.draft.chat.system_prompt = "Failed fixture prompt".into();
+        view.draft.chat.max_tool_turns = 1;
+        view.draft.chat.agent.repeated_call_limit = 0;
+        view.mark_dirty(cx);
+        cx.emit(SettingsSaveRequested);
+    });
+    std::fs::write(&path, saved).unwrap();
+    settings.read_with(cx, |view, _| {
+        assert!(view.is_dirty());
+        assert!(
+            view.status
+                .as_deref()
+                .unwrap()
+                .starts_with("Could not save settings:")
+        );
+    });
+    let next = panel.update(cx, |p, cx| p.send_cpu_test_message("After failed Save", cx));
+    assert_request(cx, next, "Saved fixture prompt", true);
+
+    cx.update(|window, cx| app.update(cx, |app, cx| app.request_close_settings(window, cx)));
+    click_control(cx, "Discard");
+    settings.read_with(cx, |view, _| assert!(!view.is_dirty()));
+    let next = panel.update(cx, |p, cx| p.send_cpu_test_message("After Discard", cx));
+    assert_request(cx, next, "Saved fixture prompt", true);
+    app.read_with(cx, |app, _| {
+        assert_eq!(app.state.app_config.chat.max_tool_turns, 3);
+        assert_eq!(app.state.app_config.chat.agent.repeated_call_limit, 2);
+    });
 }
 
 #[gpui::test]

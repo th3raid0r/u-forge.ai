@@ -925,16 +925,12 @@ impl AppView {
         self.node_panel.update(cx, |_panel, cx| cx.notify());
         self.search_panel.update(cx, |_panel, cx| cx.notify());
         self.node_editor.update(cx, |_panel, cx| cx.notify());
-        self.chat_panel.update(cx, |panel, cx| {
-            panel.set_force_code_mode(next_config.chat.force_code_mode);
-            cx.notify();
-        });
         self.setup_panel.update(cx, |_panel, cx| cx.notify());
         self.show_advanced_controls = next_config.ui.show_advanced_controls;
         self.window_controls_left = next_config.ui.window_controls_left;
         self.state.data_file = next_config.data.import_file.clone();
         self.state.schema_dir = next_config.data.schema_dir.clone();
-        if backend || self.saved_config.is_some() || restart_required || agent_changed {
+        if backend || self.saved_config.is_some() || restart_required {
             self.saved_config = Some(next_config.clone());
         }
         let active = Arc::make_mut(&mut self.state.app_config);
@@ -950,10 +946,12 @@ impl AppView {
                 active.lemonade.max_loaded_models = next_config.lemonade.max_loaded_models;
             }
             crate::settings_view::copy_chat_request_options(&mut active.chat, &next_config.chat);
-            self.chat_panel.update(cx, |panel, _| {
-                panel.set_request_config(self.state.app_config.clone());
-            });
         }
+        self.chat_panel.update(cx, |panel, cx| {
+            panel.set_request_config(self.state.app_config.clone());
+            panel.set_force_code_mode(next_config.chat.force_code_mode);
+            cx.notify();
+        });
         self.search_panel.update(cx, |panel, _| {
             panel.set_app_config(self.state.app_config.clone())
         });
@@ -966,7 +964,7 @@ impl AppView {
             message.push_str(" Force Code Mode changes apply on the next turn.");
         }
         if agent_changed {
-            message.push_str(" Restart to apply system prompt or tool limit changes.");
+            message.push_str(" System prompt and tool limit changes apply on the next turn.");
         }
         if external_limit {
             message.push_str(" The external Lemonade server was not changed; manage its max_loaded_models setting on that server.");
