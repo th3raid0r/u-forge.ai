@@ -865,7 +865,7 @@ impl Render for SettingsView {
                     .gap_2()
                     .child(heading("Assistant"))
                     .child(
-                        Label::new("Force Code Mode applies next turn. Restart for prompt or tool limit changes.")
+                        Label::new("Restart to apply system prompt or tool limit changes.")
                             .whitespace_normal()
                             .text_sm()
                             .text_color(theme.colors.text_muted),
@@ -902,6 +902,12 @@ impl Render for SettingsView {
                 self.draft.chat.force_code_mode,
                 Box::new(|v| v.draft.chat.force_code_mode = !v.draft.chat.force_code_mode),
             ))
+            .child(
+                Label::new("Save to apply Force Code Mode on your next Assistant turn.")
+                    .whitespace_normal()
+                    .text_sm()
+                    .text_color(theme.colors.text_muted),
+            )
             .child(stepper(
                 "Tool turns",
                 "settings-tool-turns",
