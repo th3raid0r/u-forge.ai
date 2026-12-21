@@ -4,7 +4,7 @@ use super::*;
 
 mod assistant;
 
-fn profile_changed(old: &AppConfig, new: &AppConfig) -> bool {
+fn route_changed(old: &AppConfig, new: &AppConfig) -> bool {
     // Compare effective intent, not whether this is the first edit of a
     // legacy shared picker. Limit changes are applied separately from acquisition.
     let active = |config: &AppConfig| {
@@ -15,6 +15,7 @@ fn profile_changed(old: &AppConfig, new: &AppConfig) -> bool {
     let (mut previous, old_shared) = active(old);
     let (requested, new_shared) = active(new);
     previous.max_loaded_models = requested.max_loaded_models;
+    crate::settings_view::copy_backend_chat_request_options(&mut previous.chat, &requested.chat);
     old.chat.mode() != new.chat.mode() || previous != requested || old_shared != new_shared
 }
 
@@ -43,7 +44,7 @@ impl AppView {
             return Ok(None);
         }
         let current = self.saved_settings();
-        let switch = profile_changed(current, candidate);
+        let switch = route_changed(current, candidate);
         let catalog = self.chat_catalog();
         let preview = settings.validate_chat_profiles(current, catalog, switch)?;
         if !switch {
@@ -278,6 +279,7 @@ impl AppView {
             cx.notify();
         });
         self.chat_panel.update(cx, |panel, cx| {
+            panel.set_request_config(self.state.app_config.clone());
             panel.set_profile_pending(false);
             cx.notify();
         });
@@ -311,9 +313,9 @@ mod tests {
         pair.logical.chat = Some(pair.logical.lineup[0].clone());
         let before = pair.project(&app);
         pair.picker_mut(PowerSaver).lineup.reverse();
-        assert!(!profile_changed(&before, &pair.project(&app)));
+        assert!(!route_changed(&before, &pair.project(&app)));
         pair.picker_mut(Performance).lineup.reverse();
-        assert!(profile_changed(&before, &pair.project(&app)));
+        assert!(route_changed(&before, &pair.project(&app)));
     }
 
     #[test]
@@ -323,17 +325,24 @@ mod tests {
         pair.power_saver.chat.max_context_tokens += 1;
         pair.performance.max_loaded_models += 1;
         let staged = pair.project(&launch);
-        assert!(!profile_changed(&launch, &staged));
+        assert!(!route_changed(&launch, &staged));
+        pair.performance.chat.gpu.temperature = Some(0.5);
+        pair.performance.chat.gpu.top_p = Some(0.75);
+        pair.performance.chat.npu.max_tokens = Some(128);
+        assert!(!route_changed(&staged, &pair.project(&launch)));
+        pair.performance.chat.gpu.model = Some("explicit".into());
+        assert!(route_changed(&staged, &pair.project(&launch)));
+        pair.performance.chat.gpu.model = None;
         pair.performance.chat.response_reserve += 1;
-        assert!(profile_changed(&staged, &pair.project(&launch)));
+        assert!(route_changed(&staged, &pair.project(&launch)));
         let mut selection = staged.clone();
         selection.selections.standard = Some(ExactSelection {
             model: "same".into(),
             target: ExecutionTarget::Cpu,
         });
-        assert!(profile_changed(&staged, &selection));
+        assert!(route_changed(&staged, &selection));
         let mut gpu = selection.clone();
         gpu.selections.standard.as_mut().unwrap().target = ExecutionTarget::Gpu;
-        assert!(profile_changed(&selection, &gpu));
+        assert!(route_changed(&selection, &gpu));
     }
 }

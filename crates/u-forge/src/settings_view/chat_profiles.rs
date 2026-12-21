@@ -3,7 +3,7 @@
 use super::*;
 mod inventory;
 use crate::setup_panel::SetupChatTarget;
-use u_forge_core::config::BackendProfiles;
+use u_forge_core::config::{BackendChat, BackendProfiles};
 use u_forge_core::{
     ChatConfig,
     lemonade::{
@@ -14,6 +14,26 @@ use u_forge_core::{
     },
     routing_policy::ManualRoutingPreference::{self, Performance, PowerSaver},
 };
+
+// The model pin is the only part of a device slot used for routing. Keep
+// it intact when comparing route intent or publishing local request options.
+pub(crate) fn copy_device_request_options(to: &mut ChatDeviceConfig, from: &ChatDeviceConfig) {
+    let model = to.model.take();
+    to.clone_from(from);
+    to.model = model;
+}
+
+pub(crate) fn copy_chat_request_options(to: &mut ChatConfig, from: &ChatConfig) {
+    copy_device_request_options(&mut to.gpu, &from.gpu);
+    copy_device_request_options(&mut to.npu, &from.npu);
+    copy_device_request_options(&mut to.cpu, &from.cpu);
+}
+
+pub(crate) fn copy_backend_chat_request_options(to: &mut BackendChat, from: &BackendChat) {
+    copy_device_request_options(&mut to.gpu, &from.gpu);
+    copy_device_request_options(&mut to.npu, &from.npu);
+    copy_device_request_options(&mut to.cpu, &from.cpu);
+}
 
 pub(crate) struct RefreshChatProfiles;
 impl EventEmitter<RefreshChatProfiles> for SettingsView {}
@@ -177,6 +197,12 @@ impl SettingsView {
         }
     }
 
+    pub(crate) fn recheck_route_draft_catalog(&mut self, cx: &mut Context<Self>) {
+        if !self.request_only_backend_edit() {
+            self.recheck_expired_catalog(cx);
+        }
+    }
+
     fn request_catalog_refresh(&mut self, cx: &mut Context<Self>) {
         if !self.chooser.refreshing {
             self.status = None;
@@ -213,6 +239,21 @@ impl SettingsView {
         cx.notify();
     }
 
+    pub(super) fn request_only_backend_edit(&self) -> bool {
+        let draft = self.draft.backend_profiles();
+        let mut baseline = self.chooser.baseline.clone();
+        if draft == baseline {
+            return false;
+        }
+        for mode in [Performance, PowerSaver] {
+            copy_backend_chat_request_options(
+                &mut baseline.get_mut(mode).chat,
+                &draft.get(mode).chat,
+            );
+        }
+        baseline == draft
+    }
+
     pub(crate) fn validate_chat_profiles(
         &self,
         current: &AppConfig,
@@ -245,6 +286,9 @@ impl SettingsView {
             return Err(
                 "The profile changed outside Settings. Discard this draft and reopen Settings.",
             );
+        }
+        if !switch && self.request_only_backend_edit() {
+            return Ok(()); // No choice to revalidate; persistence still checks the saved baseline.
         }
         let stale = "Model choices changed or expired. Recheck and select again.";
         let pair = self.draft.backend_profiles();
