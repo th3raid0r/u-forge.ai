@@ -29,6 +29,7 @@ use crate::ui::theme::UiTheme;
 use u_forge_core::routing_activation::{RoutingControl, RoutingPhase};
 
 mod chat_profiles;
+pub(crate) use chat_profiles::{copy_backend_chat_request_options, copy_chat_request_options};
 mod routing;
 mod workload;
 
@@ -360,7 +361,9 @@ impl SettingsView {
     }
 
     fn project_profile(&mut self, cx: &mut Context<Self>) {
-        self.recheck_expired_catalog(cx);
+        // Keep the setup controls on the current draft (including a reverted
+        // route edit) without turning request-only edits into inventory reads.
+        self.recheck_route_draft_catalog(cx);
         if let Some(service) = &self.service {
             service.update(cx, |state, _| state.set_profile(self.draft.clone()));
         }
@@ -373,6 +376,7 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) {
         if self.backend {
+            let request_only = self.request_only_backend_edit();
             self.chooser.mark_saved(&config);
             self.draft = if self.application_dirty {
                 self.candidate(&config, false)
@@ -380,8 +384,10 @@ impl SettingsView {
                 config
             };
             self.dirty = false;
-            self.rebuild_chat_choices();
-            self.project_profile(cx);
+            if !request_only {
+                self.rebuild_chat_choices();
+                self.project_profile(cx);
+            }
         } else {
             copy_application(&mut self.draft, &config);
             self.application_dirty = false;
@@ -936,15 +942,15 @@ impl Render for SettingsView {
 
         let expert_toggle = {
             let target = handle.clone();
+            let (icon, label) = if self.show_expert {
+                (gpui::assets::IconName::ChevronDown, "Hide expert settings")
+            } else {
+                (gpui::assets::IconName::ChevronRight, "Show expert settings")
+            };
             Button::new("settings-expert")
                 .small()
-                .icon(gpui::assets::IconName::SlidersHorizontal)
-                .label("Expert")
-                .tooltip(if self.show_expert {
-                    "Hide expert settings"
-                } else {
-                    "Show expert settings"
-                })
+                .icon(icon)
+                .label(label)
                 .aria_expanded(self.show_expert)
                 .selected(self.show_expert)
                 .on_click(move |_, _, cx| {

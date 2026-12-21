@@ -21,8 +21,9 @@ use u_forge_agent::{
     AgentParams, AgentRunRequest, GraphAgent, HistoryMessage, ScriptMacro, select_history_window,
 };
 use u_forge_core::{
-    ChatDeviceConfig, ChatMessage, ChatRequest, EffectiveAgentBudget, KnowledgeGraph,
-    LemonadeRuntime, LemonadeRuntimeProfile, ModelLoadOptions, MutationRun, ReasoningPolicy,
+    AppConfig, ChatConfig, ChatDeviceConfig, ChatMessage, ChatRequest, EffectiveAgentBudget,
+    KnowledgeGraph, LemonadeRuntime, LemonadeRuntimeProfile, ModelLoadOptions, MutationRun,
+    ReasoningPolicy,
     config::ReasoningControl,
     lemonade::{
         ChatRunCompletion, ChatRunContext, ChatRunHandle, EffectiveChatLimits,
@@ -91,6 +92,7 @@ struct ProfileReload {
 
 struct QueuedSend {
     force_code_mode: bool,
+    request_config: Option<Arc<AppConfig>>,
     script: Option<ScriptMacro>,
     binding: Option<MutationRun>,
     expected: Option<ChatProfile>,
@@ -184,6 +186,7 @@ pub(crate) struct ChatPanel {
     /// When present, messages are routed through the agent loop instead of direct streaming.
     agent: Option<Arc<GraphAgent>>,
     pub(crate) force_code_mode: bool,
+    request_config: Option<Arc<AppConfig>>,
     workspace: Option<(Arc<KnowledgeGraph>, Entity<SelectionModel>)>,
     /// Metadata makes the chrome usable immediately, but sends wait here until
     /// retrieval and reranking finish activating so tool-capable models do not
@@ -215,6 +218,17 @@ pub(crate) struct ChatPanel {
     /// CPU time (µs) spent building the element tree in the last render call.
     pub(crate) last_render_us: u64,
     context_menu: Option<Popup>,
+}
+
+pub(crate) fn device_sampling<'a>(
+    chat: &'a ChatConfig,
+    slot: Option<&str>,
+) -> &'a ChatDeviceConfig {
+    match slot {
+        Some("gpu") => &chat.gpu,
+        Some("npu") => &chat.npu,
+        _ => &chat.cpu,
+    }
 }
 
 /// One resolved Assistant profile, including the sampling settings for its device.
@@ -270,6 +284,24 @@ impl AvailableModel {
         self.max_tool_turns = max_tool_turns;
         self.agent_budget = agent_budget;
         self
+    }
+
+    /// Fit the saved request ceiling to the resolved context, not the loaded
+    /// model identity. Remote registrations keep their existing settings.
+    fn apply_request_settings(&mut self, chat: &ChatConfig) {
+        if self.recipe == "cloud" {
+            return;
+        }
+        let sampling = device_sampling(chat, self.device_slot());
+        self.sampling.clone_from(sampling);
+        if let Some(limits) = &mut self.effective_limits {
+            let generation = sampling
+                .max_tokens
+                .map_or(chat.response_reserve, |n| n as usize)
+                .min(limits.context);
+            limits.direct_generation = generation;
+            limits.agent_generation = generation;
+        }
     }
 
     pub(crate) fn agent_params(&self, force_code_mode: bool) -> AgentParams {
@@ -448,6 +480,7 @@ impl ChatPanel {
             composer_notice: None,
             agent: None,
             force_code_mode: false,
+            request_config: None,
             macros: Arc::default(),
             macro_page: None,
             macro_error: None,
@@ -537,6 +570,10 @@ impl ChatPanel {
         self.selected_model_idx = 0;
         self.connecting = false;
         self.apply_selected_chat_profile();
+    }
+
+    pub(crate) fn set_request_config(&mut self, config: Arc<AppConfig>) {
+        self.request_config = Some(config);
     }
 
     pub(crate) fn has_provider(&self) -> bool {
@@ -1134,6 +1171,7 @@ impl ChatPanel {
         // A settings save during discovery applies to the next send or retry.
         let send = QueuedSend {
             force_code_mode: self.force_code_mode,
+            request_config: self.request_config.clone(),
             script,
             binding,
             expected: self.demand_target.clone(),
@@ -1158,6 +1196,7 @@ impl ChatPanel {
     fn start_send_with_text(&mut self, send: QueuedSend, cx: &mut Context<Self>) {
         let QueuedSend {
             force_code_mode,
+            request_config,
             text,
             history,
             cancellation,
@@ -1197,10 +1236,12 @@ impl ChatPanel {
             );
             return;
         }
+        let mut selected = self.available_models.get(self.selected_model_idx).cloned();
         if self.cpu_only {
             let terminal = match &self.cpu_chat {
                 Some(chat) => {
-                    match chat.start_run(self.direct_request(text, history), cancellation) {
+                    match chat.start_run(self.direct_request(text, history, selected), cancellation)
+                    {
                         Ok(handle) => {
                             self.observe_run(handle, None, cx);
                             return;
@@ -1215,14 +1256,18 @@ impl ChatPanel {
             self.apply_run_event(ChatRunEvent::Terminal(terminal), cx);
             return; // No legacy or Rig fallback, including retries.
         }
-        let selected = self.available_models.get(self.selected_model_idx);
+        if let (Some(model), Some(config)) = (&mut selected, request_config) {
+            model.apply_request_settings(&config.chat);
+        }
         let context = ChatRunContext {
             profile: self.runtime.clone().zip(self.selected_runtime_profile()),
             cancellation,
         };
         let runtime = self.tokio_rt.clone();
         let _entered = runtime.enter();
-        if let (Some(agent), Some(model)) = (&self.agent, selected.filter(|m| m.tool_capable)) {
+        if let (Some(agent), Some(model)) =
+            (&self.agent, selected.as_ref().filter(|m| m.tool_capable))
+        {
             let Some(binding) = binding else {
                 self.apply_run_event(ChatRunEvent::Terminal(ChatRunTerminal::AgentFailure("No original edit binding. Send a new message instead of retrying this turn.".into())),cx);
                 return;
@@ -1245,7 +1290,7 @@ impl ChatPanel {
             );
             self.observe_run(handle, Some(report), cx);
         } else if let Some(provider) = &self.chat_provider {
-            let handle = provider.start_run(self.direct_request(text, history), context);
+            let handle = provider.start_run(self.direct_request(text, history, selected), context);
             self.observe_run(handle, None, cx);
         } else {
             self.apply_run_event(ChatRunEvent::Terminal(ChatRunTerminal::Unavailable), cx);
@@ -1266,8 +1311,12 @@ impl ChatPanel {
             .expect("desktop did not start a chat run")
     }
 
-    fn direct_request(&self, text: String, history: Vec<HistoryMessage>) -> ChatRequest {
-        let selected_model = self.available_models.get(self.selected_model_idx).cloned();
+    fn direct_request(
+        &self,
+        text: String,
+        history: Vec<HistoryMessage>,
+        selected_model: Option<AvailableModel>,
+    ) -> ChatRequest {
         let active_context = selected_model
             .as_ref()
             .and_then(|model| model.effective_limits.as_ref())
