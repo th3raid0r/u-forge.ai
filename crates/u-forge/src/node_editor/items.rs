@@ -5,7 +5,10 @@ pub(super) use editor::ItemForm;
 use editor::{Action, Control};
 use gpui::{
     Window,
-    component::{Sizable, button::Button, checkbox::Checkbox, label::Label, select::Select},
+    component::{
+        Sizable, button::Button, checkbox::Checkbox, label::Label, scroll::ScrollableElement,
+        select::Select,
+    },
     div,
 };
 use serde_json::Value;
@@ -33,6 +36,13 @@ impl EditorTab {
             }
         }
         result
+    }
+
+    pub(super) fn editing_collection(&self) -> Option<&str> {
+        self.item_forms
+            .values()
+            .find(|form| form.controls.is_some())
+            .map(|form| form.item.collection.as_str())
     }
 
     pub(super) fn render_items(
@@ -80,7 +90,7 @@ impl EditorTab {
             if let Some(open) = form.filter(|f| f.item == item) {
                 let cancel = item.clone();
                 let target = focus.clone();
-                card = card.on_key_down(cx.listener(
+                let shell = div().on_key_down(cx.listener(
                     move |panel, event: &gpui::KeyDownEvent, window, cx| {
                         if event.keystroke.key == "escape"
                             && let Some(tab) = panel.item_tab(owner)
@@ -144,10 +154,6 @@ impl EditorTab {
                             cx,
                         ));
                     }
-                } else {
-                    actions = actions
-                        .child(button("Done", Action::Done))
-                        .child(button("Cancel", Action::Cancel));
                 }
                 if index > 0 {
                     actions = actions.child(button("Up", Action::Move(-1)));
@@ -156,6 +162,11 @@ impl EditorTab {
                     actions = actions.child(button("Down", Action::Move(1)));
                 }
                 card = card.child(actions);
+                let editing = open.controls.is_some();
+                let mut inputs = div()
+                    .flex()
+                    .when(editing, |grid| grid.flex_wrap().gap_2())
+                    .when(!editing, |column| column.flex_col().gap_1());
                 for &(name, field) in &fields {
                     let value = &row[name];
                     let required = field.validation.as_ref().is_some_and(|v| v.required);
@@ -165,23 +176,30 @@ impl EditorTab {
                         name.clone()
                     };
                     let control = open.controls.as_ref().and_then(|map| map.get(name));
-                    card =
+                    let cell = div()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .when(editing, |cell| {
+                            cell.flex_grow(1.)
+                                .flex_basis(gpui::px(field_spec::COLUMN_W))
+                        });
+                    let cell =
                         match control {
-                            Some(Control::Text { field, .. }) => card.child(label).child(
+                            Some(Control::Text { field, .. }) => cell.child(label).child(
                                 div()
                                     .debug_selector(|| format!("item-{collection}-{id}-{name}"))
                                     .min_w_0()
                                     .child(field.clone()),
                             ),
-                            Some(Control::Choice((state, _))) => card
+                            Some(Control::Choice((state, _))) => cell
                                 .child(label.clone())
                                 .child(Select::new(state).accessibility_label(label)),
-                            None if open.controls.is_some()
-                                && field.property_type == PropertyType::Boolean =>
-                            {
+                            None if editing && field.property_type == PropertyType::Boolean => {
                                 let key = name.clone();
                                 let item = item.clone();
-                                card.child(
+                                cell.child(
                                     Checkbox::new(gpui::SharedString::from(format!(
                                         "item-{item:?}-{name}"
                                     )))
@@ -201,14 +219,55 @@ impl EditorTab {
                                     Value::Null => "—".into(),
                                     _ => value.to_string(),
                                 };
-                                card.child(
+                                cell.child(
                                     Label::new(format!("{label}: {text}"))
                                         .w_full()
                                         .whitespace_normal(),
                                 )
                             }
                         };
+                    inputs = inputs.child(cell);
                 }
+                if editing {
+                    // Start with the inputs, not the (possibly very long) list of
+                    // linked occasions. Keep the exit actions outside the viewport.
+                    let linked = match links.len() {
+                        0 => String::new(),
+                        1 => " · Keeps 1 link".into(),
+                        n => format!(" · Keeps {n} links"),
+                    };
+                    let hint = format!(
+                        "{collection}{linked} · {} fields · Tab or scroll · Ctrl+S to save",
+                        fields.len()
+                    );
+                    let body = div()
+                        .id("item-fields")
+                        .flex_1()
+                        .min_h_0()
+                        .relative()
+                        .overflow_y_scroll()
+                        .track_scroll(&open.scroll)
+                        .child(div().px_3().child(inputs).child(card))
+                        .vertical_scrollbar(&open.scroll);
+                    let footer = div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .px_2()
+                        .py_1()
+                        .child(button("Done", Action::Done).tooltip("Keep changes in the draft"))
+                        .child(button("Cancel", Action::Cancel))
+                        .child(div().flex_1().min_w_0().truncate().child(hint));
+                    return shell
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_h_0()
+                        .child(body)
+                        .child(footer);
+                }
+                card = shell.child(card.child(inputs));
             } else if form.is_none() {
                 card = card.child(
                     div()

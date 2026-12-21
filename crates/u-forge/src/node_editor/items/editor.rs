@@ -8,6 +8,7 @@ pub(in crate::node_editor) struct ItemForm {
     pub(super) item: EdgeAnchor,
     before: Option<Value>,
     return_to: FocusHandle,
+    pub(super) scroll: ScrollHandle,
     pub(super) controls: Option<HashMap<String, Control>>,
 }
 
@@ -137,6 +138,7 @@ impl EditorTab {
                         item: item.clone(),
                         before: self.edited_values.get(&collection).cloned(),
                         return_to: trigger,
+                        scroll: ScrollHandle::new(),
                         controls: None,
                     },
                 );
@@ -245,6 +247,7 @@ impl EditorTab {
                         .map(|i| gpui::component::IndexPath::default().row(i));
                     let state =
                         cx.new(|cx| SelectState::new(choices.clone(), selected, window, cx));
+                    first.get_or_insert_with(|| state.focus_handle(cx));
                     let item = item.clone();
                     let name = name.clone();
                     let sub = cx.subscribe(&state, move |panel, source, event, cx| {
@@ -272,7 +275,9 @@ impl EditorTab {
                     let multiline = matches!(field.property_type, PropertyType::Text)
                         || text.contains(['\n', '\r', '\t']);
                     let entity = cx.new(|cx| {
-                        let mut field = TextFieldView::new(multiline, name, cx);
+                        // Keep the caret inside the shallow dock as prose grows.
+                        // Base scrolls within the text area after the second line.
+                        let mut field = TextFieldView::new(multiline, name, cx).with_rows(2, 2);
                         field.set_content(&text, cx);
                         field
                     });
