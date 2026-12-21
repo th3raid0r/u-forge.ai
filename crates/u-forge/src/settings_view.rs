@@ -30,6 +30,7 @@ use u_forge_core::routing_activation::{RoutingControl, RoutingPhase};
 
 mod chat_profiles;
 mod routing;
+mod sampling;
 mod workload;
 
 fn help_label(id: &'static str, label: String, help: &'static str) -> impl IntoElement {
@@ -1077,58 +1078,12 @@ impl Render for SettingsView {
                         .flex_none()
                         .child(runtime)
                         .child(reasoning)
-                        .child(stepper(
-                            "GPU temperature",
-                            "settings-gpu-temp",
-                            format!("{:.1}", self.draft.chat.gpu.temperature.unwrap_or(0.3)),
-                            Box::new(|v| {
-                                v.draft.chat.gpu.temperature = Some(
-                                    (v.draft.chat.gpu.temperature.unwrap_or(0.3) - 0.1).max(0.0),
-                                )
-                            }),
-                            Box::new(|v| {
-                                v.draft.chat.gpu.temperature = Some(
-                                    (v.draft.chat.gpu.temperature.unwrap_or(0.3) + 0.1).min(2.0),
-                                )
-                            }),
-                        ))
-                        .child(stepper(
-                            "NPU temperature",
-                            "settings-npu-temp",
-                            format!("{:.1}", self.draft.chat.npu.temperature.unwrap_or(0.3)),
-                            Box::new(|v| {
-                                v.draft.chat.npu.temperature = Some(
-                                    (v.draft.chat.npu.temperature.unwrap_or(0.3) - 0.1).max(0.0),
-                                )
-                            }),
-                            Box::new(|v| {
-                                v.draft.chat.npu.temperature = Some(
-                                    (v.draft.chat.npu.temperature.unwrap_or(0.3) + 0.1).min(2.0),
-                                )
-                            }),
-                        ))
-                        .child(stepper(
-                            "CPU temperature",
-                            "settings-cpu-temp",
-                            format!("{:.1}", self.draft.chat.cpu.temperature.unwrap_or(0.3)),
-                            Box::new(|v| {
-                                v.draft.chat.cpu.temperature = Some(
-                                    (v.draft.chat.cpu.temperature.unwrap_or(0.3) - 0.1).max(0.0),
-                                )
-                            }),
-                            Box::new(|v| {
-                                v.draft.chat.cpu.temperature = Some(
-                                    (v.draft.chat.cpu.temperature.unwrap_or(0.3) + 0.1).min(2.0),
-                                )
-                            }),
-                        ))
-                        .child(div().text_size(theme.typography.body).child(
-                            if self.draft.chat.preferred_device == ChatDevice::Auto {
-                                "GPU slot sampling (Auto does not force GPU)"
-                            } else {
-                                "Selected-device sampling"
-                            },
-                        ))
+                        .child(heading(match self.draft.chat.preferred_device {
+                            ChatDevice::Auto => "GPU slot generation (Auto does not force GPU)",
+                            ChatDevice::Gpu => "GPU slot generation",
+                            ChatDevice::Npu => "NPU slot generation",
+                            ChatDevice::Cpu => "CPU slot generation",
+                        }))
                         .child(stepper(
                             "Generation maximum",
                             "settings-active-max-tokens",
@@ -1148,90 +1103,7 @@ impl Render for SettingsView {
                                     Some(device.max_tokens.unwrap_or(768).saturating_add(256));
                             }),
                         ))
-                        .child(stepper(
-                            "Top-p",
-                            "settings-active-top-p",
-                            format!("{:.2}", active_device.top_p.unwrap_or(0.9)),
-                            Box::new(|v| {
-                                let device = v.active_device_mut();
-                                device.top_p = Some((device.top_p.unwrap_or(0.9) - 0.05).max(0.0));
-                            }),
-                            Box::new(|v| {
-                                let device = v.active_device_mut();
-                                device.top_p = Some((device.top_p.unwrap_or(0.9) + 0.05).min(1.0));
-                            }),
-                        ))
-                        .child(stepper(
-                            "Top-k",
-                            "settings-active-top-k",
-                            active_device.top_k.unwrap_or(0).to_string(),
-                            Box::new(|v| {
-                                let device = v.active_device_mut();
-                                device.top_k = Some(device.top_k.unwrap_or(0).saturating_sub(5));
-                            }),
-                            Box::new(|v| {
-                                let device = v.active_device_mut();
-                                device.top_k = Some(device.top_k.unwrap_or(0).saturating_add(5));
-                            }),
-                        ))
-                        .child(stepper(
-                            "Min-p",
-                            "settings-active-min-p",
-                            format!("{:.2}", active_device.min_p.unwrap_or(0.05)),
-                            Box::new(|v| {
-                                let device = v.active_device_mut();
-                                device.min_p = Some((device.min_p.unwrap_or(0.05) - 0.01).max(0.0));
-                            }),
-                            Box::new(|v| {
-                                let device = v.active_device_mut();
-                                device.min_p = Some((device.min_p.unwrap_or(0.05) + 0.01).min(1.0));
-                            }),
-                        ))
-                        .child(stepper(
-                            "Frequency penalty",
-                            "settings-active-frequency",
-                            format!("{:.1}", active_device.frequency_penalty.unwrap_or(0.0)),
-                            Box::new(|v| {
-                                let device = v.active_device_mut();
-                                device.frequency_penalty =
-                                    Some((device.frequency_penalty.unwrap_or(0.0) - 0.1).max(-2.0));
-                            }),
-                            Box::new(|v| {
-                                let device = v.active_device_mut();
-                                device.frequency_penalty =
-                                    Some((device.frequency_penalty.unwrap_or(0.0) + 0.1).min(2.0));
-                            }),
-                        ))
-                        .child(stepper(
-                            "Presence penalty",
-                            "settings-active-presence",
-                            format!("{:.1}", active_device.presence_penalty.unwrap_or(0.0)),
-                            Box::new(|v| {
-                                let device = v.active_device_mut();
-                                device.presence_penalty =
-                                    Some((device.presence_penalty.unwrap_or(0.0) - 0.1).max(-2.0));
-                            }),
-                            Box::new(|v| {
-                                let device = v.active_device_mut();
-                                device.presence_penalty =
-                                    Some((device.presence_penalty.unwrap_or(0.0) + 0.1).min(2.0));
-                            }),
-                        ))
-                        .child(stepper(
-                            "Repetition penalty",
-                            "settings-active-repetition",
-                            format!("{:.1}", active_device.repetition_penalty.unwrap_or(1.0)),
-                            Box::new(|v| {
-                                let device = v.active_device_mut();
-                                device.repetition_penalty =
-                                    Some((device.repetition_penalty.unwrap_or(1.0) - 0.1).max(0.0));
-                            }),
-                            Box::new(|v| {
-                                let device = v.active_device_mut();
-                                device.repetition_penalty =
-                                    Some((device.repetition_penalty.unwrap_or(1.0) + 0.1).min(3.0));
-                            }),
-                        ))
+                        .child(self.sampling_section(cx))
                         .child(
                             div()
                                 .flex()
