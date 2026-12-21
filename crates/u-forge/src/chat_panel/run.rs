@@ -492,7 +492,8 @@ mod tests {
         let message = terminal.assistant_text().unwrap();
         assert!(message.contains("model call limit (5)"));
         assert!(message.contains("File → Settings… → Assistant → Tool turns"));
-        assert!(message.contains("save and restart"));
+        assert!(message.contains("save to apply it on the next turn"));
+        assert!(!message.to_lowercase().contains("restart"));
     }
 
     #[test]
