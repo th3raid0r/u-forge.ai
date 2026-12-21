@@ -123,6 +123,111 @@ fn keyboard_and_narrow_item_errors_keep_the_draft(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn shallow_item_form_reveals_inputs_and_keeps_actions_in_reach(cx: &mut TestAppContext) {
+    use gpui::{base::test_support::snapshots, px, size};
+
+    let (_temp, graph, id, _) = world();
+    let (panel, cx) = open_panel(graph, id, cx);
+    let resize = |cx: &mut VisualTestContext, width| {
+        cx.simulate_resize(size(px(width), px(200.)));
+        cx.run_until_parked();
+        panel.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+    };
+    let check = |cx: &mut VisualTestContext, field: &str| {
+        cx.update(|window, _| {
+            let controls = snapshots(window);
+            let input = controls
+                .iter()
+                .find(|s| s.label() == Some(field))
+                .unwrap_or_else(|| panic!("missing {field}"));
+            assert!(input.visible() && input.focused() == Some(true), "{field}");
+            for action in ["Done secrets ", "Cancel secrets "] {
+                let button = controls
+                    .iter()
+                    .find(|s| s.label().is_some_and(|label| label.starts_with(action)))
+                    .unwrap();
+                assert!(button.visible() && button.bounds().bottom() <= px(200.));
+                assert!(input.bounds().bottom() <= button.bounds().top());
+            }
+        });
+    };
+    resize(cx, 1360.);
+    click_control(cx, "Edit secrets a");
+    check(cx, "fact");
+    resize(cx, 420.);
+    cx.simulate_keystrokes("tab");
+    cx.run_until_parked();
+    check(cx, "title");
+    resize(cx, 1360.);
+    click_control(cx, "Cancel secrets a");
+    // From Edit, tab past Inspect and the other row to the offscreen Add button.
+    cx.simulate_keystrokes("tab tab tab tab");
+    cx.run_until_parked();
+    assert!(cx.update(|window, _| {
+        snapshots(window).iter().any(|s| {
+            s.label() == Some("Add item secrets") && s.focused() == Some(true) && s.visible()
+        })
+    }));
+    click_control(cx, "Add item secrets");
+    check(cx, "fact");
+    cx.simulate_input("New secret");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(!panel.read_with(cx, |panel, _| panel.tabs[0].dirty));
+}
+
+#[gpui::test]
+fn item_form_keeps_tab_context_menu_and_input_accessible(cx: &mut TestAppContext) {
+    use gpui::{MouseButton, base::test_support::snapshots, px, size};
+
+    let (_temp, graph, id, _) = world();
+    let (panel, cx) = open_panel(graph, id, cx);
+    cx.simulate_resize(size(px(1000.), px(800.)));
+    cx.run_until_parked();
+    for (open, cancel) in [
+        ("Edit secrets a", "Cancel secrets a"),
+        ("Add item secrets", "Cancel secrets "),
+    ] {
+        click_control(cx, open);
+        let position = cx.debug_bounds("details-tab-0").unwrap().center();
+        cx.simulate_mouse_down(position, MouseButton::Right, Default::default());
+        cx.simulate_mouse_up(position, MouseButton::Right, Default::default());
+        cx.run_until_parked();
+        cx.update(|window, _| {
+            let controls = snapshots(window);
+            assert!(
+                controls.iter().any(|s| matches!(
+                    s.label(),
+                    Some("Keep Open" | "Allow Preview Replacement")
+                ) && s.visible()),
+                "{controls:?}"
+            );
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        let input = cx.update(|window, _| {
+            snapshots(window)
+                .into_iter()
+                .find(|s| s.label() == Some("fact") && s.visible())
+                .unwrap()
+                .bounds()
+                .center()
+        });
+        cx.simulate_mouse_down(input, MouseButton::Left, Default::default());
+        cx.simulate_mouse_up(input, MouseButton::Left, Default::default());
+        cx.simulate_input(" accessible");
+        assert!(panel.read_with(cx, |p, _| p.tabs[0].dirty));
+        if cancel == "Cancel secrets " {
+            cx.simulate_keystrokes("escape");
+        } else {
+            click_control(cx, cancel);
+        }
+        cx.run_until_parked();
+    }
+}
+
+#[gpui::test]
 fn stale_item_edit_stays_in_its_own_tab(cx: &mut TestAppContext) {
     let (_temp, graph, id, edge) = world();
     let (panel, cx) = open_panel(graph.clone(), id, cx);
@@ -341,8 +446,7 @@ fn correct_reorder_cancel_and_retire_keep_exact_links(cx: &mut TestAppContext) {
     cx.simulate_resize(gpui::size(gpui::px(440.), gpui::px(1200.)));
     cx.run_until_parked();
     let before = graph.get_object(id).unwrap().unwrap();
-    click_control(cx, "Inspect secrets a");
-    click_control(cx, "Correct secrets a");
+    click_control(cx, "Edit secrets a");
     cx.simulate_keystrokes("ctrl-a");
     cx.simulate_input("First");
     click_control(cx, "Down secrets a");
@@ -352,8 +456,12 @@ fn correct_reorder_cancel_and_retire_keep_exact_links(cx: &mut TestAppContext) {
     });
     click_control(cx, "Cancel secrets a");
     panel.read_with(cx, |p, _| assert!(!p.tabs[0].dirty));
-    click_control(cx, "Inspect secrets a");
-    click_control(cx, "Correct secrets a");
+    assert!(cx.update(|window, _| {
+        gpui::base::test_support::snapshots(window)
+            .iter()
+            .any(|s| s.label() == Some("Edit secrets a") && s.focused() == Some(true))
+    }));
+    click_control(cx, "Edit secrets a");
     click_control(cx, "Down secrets a");
     // Keep typing in the same live control after the row moves.
     click(cx, "item-secrets-a-fact");

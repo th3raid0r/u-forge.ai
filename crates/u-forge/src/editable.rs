@@ -27,6 +27,7 @@ enum Editor {
 
 pub(crate) struct TextFieldView {
     multiline: bool,
+    textarea_rows: (usize, usize),
     placeholder: SharedString,
     pub(crate) submit_on_enter: bool,
     // Panels and their drafts can be created without a window. Only stage
@@ -49,6 +50,7 @@ impl TextFieldView {
     pub(crate) fn new(multiline: bool, placeholder: &str, cx: &mut Context<Self>) -> Self {
         Self {
             multiline,
+            textarea_rows: (1, 5),
             placeholder: placeholder.to_owned().into(),
             submit_on_enter: false,
             pending: None,
@@ -58,6 +60,11 @@ impl TextFieldView {
             events: None,
             menu: None,
         }
+    }
+
+    pub(crate) fn with_rows(mut self, min: usize, max: usize) -> Self {
+        self.textarea_rows = (min, max);
+        self
     }
 
     pub(crate) fn new_path(path: &str, cx: &mut Context<Self>) -> Self {
@@ -130,7 +137,7 @@ impl TextFieldView {
             self.editor = Some(if self.multiline {
                 let s = cx.new(|cx| {
                     TextareaState::new(window, cx)
-                        .auto_grow(1, 5)
+                        .auto_grow(self.textarea_rows.0, self.textarea_rows.1)
                         .placeholder(self.placeholder.clone())
                         .submit_on_enter(self.submit_on_enter)
                 });

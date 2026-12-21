@@ -356,6 +356,29 @@ impl Render for NodeEditorPanel {
         );
 
         let incident = self.incident(active_idx);
+        // Keep the page's scroll position while the item uses the full dock width.
+        let property_scroll = window
+            .use_keyed_state(
+                format!("properties-scroll-{}-{}", tab.node_id, tab.current_page),
+                cx,
+                |_, _| gpui::ScrollHandle::new(),
+            )
+            .read(cx)
+            .clone();
+        if active_subtab == SubTab::Properties
+            && let Some(collection) = tab.editing_collection()
+        {
+            let root = outer.child(subtab_bar).child(tab.render_items(
+                collection,
+                &incident,
+                &self.snapshot,
+                window,
+                cx,
+            ));
+            return root.when_some(self.tab_context_menu.as_ref(), |root, menu| {
+                root.child(menu.layer(window))
+            });
+        }
         let specs = tab.field_specs();
         // Compute column/page layout using measured panel dimensions.
         let panel_w = f32::from(self.panel_size.width);
@@ -687,6 +710,7 @@ impl Render for NodeEditorPanel {
 
             let mut form_area = div()
                 .id("form-area")
+                .track_scroll(&property_scroll)
                 .flex()
                 .flex_col()
                 .overflow_y_scroll()
@@ -699,7 +723,8 @@ impl Render for NodeEditorPanel {
             form_area = form_area
                 .children(tab.inactive_visibility_controls(cx))
                 .children(self.relationship_fields(active_idx, window, cx))
-                .child(columns_div);
+                .child(columns_div)
+                .vertical_scrollbar(&property_scroll);
 
             // Keep navigation outside the scrollable fields and their hit targets.
             let mut navigation = div().flex_none().flex().justify_end().gap_2().px_2();
