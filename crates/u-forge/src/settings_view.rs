@@ -874,7 +874,8 @@ impl Render for SettingsView {
                     .gap_2()
                     .child(heading("Assistant"))
                     .child(
-                        Label::new("Save to apply system prompt and tool limit changes on your next Assistant turn.")
+                        Label::new("Save to apply prompt and tool limits on the next turn.")
+                            .min_w_0()
                             .whitespace_normal()
                             .text_sm()
                             .text_color(theme.colors.text_muted),
