@@ -1141,10 +1141,21 @@ impl AppView {
             }
             let effective_config = Arc::new(effective_config);
             let metadata_for_ui = metadata.clone();
-            let config_for_ui = effective_config.clone();
+            let mut config_for_ui = effective_config.clone();
             let Ok(Some(chat)) = this.update(cx, move |view: &mut AppView, cx| {
                 if view.lemonade_init_generation != generation {
                     return None;
+                }
+                // A request-only Save does not supersede discovery. Rebase its
+                // settings over this earlier metadata snapshot before publishing.
+                if !Arc::ptr_eq(&app_config, &view.state.app_config) {
+                    let active = &view.state.app_config;
+                    let next = Arc::make_mut(&mut config_for_ui);
+                    crate::settings_view::copy_chat_request_options(&mut next.chat, &active.chat);
+                    if active.inactive_backend.is_some() {
+                        next.inactive_backend.clone_from(&active.inactive_backend);
+                        next.chat.routing_preference = active.chat.routing_preference;
+                    }
                 }
                 if profile_changed {
                     view.bootstrap.hq_after_discovery = false;
@@ -1415,6 +1426,7 @@ impl AppView {
         );
         let owned = metadata.connection.ownership() == LemonadeOwnership::Embedded;
         self.chat_panel.update(cx, |panel, _| {
+            panel.set_request_config(self.state.app_config.clone());
             panel.managed_demand = owned;
             panel.demand_target = chat.expected_profile().cloned();
         });
@@ -1591,20 +1603,14 @@ impl AppView {
     }
 }
 
-fn selected_model_device(model: &u_forge_core::lemonade::SelectedModel) -> &'static str {
-    u_forge_core::lemonade::selector::chat_device_slot(&model.recipe, model.backend.as_deref())
-        .unwrap_or("cpu")
-}
-
 fn chat_device_config_for_model<'a>(
     chat: &'a u_forge_core::ChatConfig,
     model: &u_forge_core::lemonade::SelectedModel,
 ) -> &'a u_forge_core::ChatDeviceConfig {
-    match selected_model_device(model) {
-        "gpu" => &chat.gpu,
-        "npu" => &chat.npu,
-        _ => &chat.cpu,
-    }
+    crate::chat_panel::device_sampling(
+        chat,
+        u_forge_core::lemonade::selector::chat_device_slot(&model.recipe, model.backend.as_deref()),
+    )
 }
 
 async fn provision_lemonade(
