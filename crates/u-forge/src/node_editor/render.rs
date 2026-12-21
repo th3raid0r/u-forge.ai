@@ -368,13 +368,16 @@ impl Render for NodeEditorPanel {
         if active_subtab == SubTab::Properties
             && let Some(collection) = tab.editing_collection()
         {
-            return outer.child(subtab_bar).child(tab.render_items(
+            let root = outer.child(subtab_bar).child(tab.render_items(
                 collection,
                 &incident,
                 &self.snapshot,
                 window,
                 cx,
             ));
+            return root.when_some(self.tab_context_menu.as_ref(), |root, menu| {
+                root.child(menu.layer(window))
+            });
         }
         let specs = tab.field_specs();
         // Compute column/page layout using measured panel dimensions.

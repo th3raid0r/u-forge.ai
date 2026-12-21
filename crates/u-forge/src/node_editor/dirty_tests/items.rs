@@ -178,6 +178,56 @@ fn shallow_item_form_reveals_inputs_and_keeps_actions_in_reach(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn item_form_keeps_tab_context_menu_and_input_accessible(cx: &mut TestAppContext) {
+    use gpui::{MouseButton, base::test_support::snapshots, px, size};
+
+    let (_temp, graph, id, _) = world();
+    let (panel, cx) = open_panel(graph, id, cx);
+    cx.simulate_resize(size(px(1000.), px(800.)));
+    cx.run_until_parked();
+    for (open, cancel) in [
+        ("Edit secrets a", "Cancel secrets a"),
+        ("Add item secrets", "Cancel secrets "),
+    ] {
+        click_control(cx, open);
+        let position = cx.debug_bounds("details-tab-0").unwrap().center();
+        cx.simulate_mouse_down(position, MouseButton::Right, Default::default());
+        cx.simulate_mouse_up(position, MouseButton::Right, Default::default());
+        cx.run_until_parked();
+        cx.update(|window, _| {
+            let controls = snapshots(window);
+            assert!(
+                controls.iter().any(|s| matches!(
+                    s.label(),
+                    Some("Keep Open" | "Allow Preview Replacement")
+                ) && s.visible()),
+                "{controls:?}"
+            );
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        let input = cx.update(|window, _| {
+            snapshots(window)
+                .into_iter()
+                .find(|s| s.label() == Some("fact") && s.visible())
+                .unwrap()
+                .bounds()
+                .center()
+        });
+        cx.simulate_mouse_down(input, MouseButton::Left, Default::default());
+        cx.simulate_mouse_up(input, MouseButton::Left, Default::default());
+        cx.simulate_input(" accessible");
+        assert!(panel.read_with(cx, |p, _| p.tabs[0].dirty));
+        if cancel == "Cancel secrets " {
+            cx.simulate_keystrokes("escape");
+        } else {
+            click_control(cx, cancel);
+        }
+        cx.run_until_parked();
+    }
+}
+
+#[gpui::test]
 fn stale_item_edit_stays_in_its_own_tab(cx: &mut TestAppContext) {
     let (_temp, graph, id, edge) = world();
     let (panel, cx) = open_panel(graph.clone(), id, cx);
