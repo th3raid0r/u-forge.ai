@@ -530,7 +530,7 @@ impl Render for NodeEditorPanel {
                         self.enum_fields.insert(key, (state, sub));
                         select.into_any_element()
                     }
-                    PropertyType::Array(_) if tab.anchor(&spec.key).is_some() => tab
+                    PropertyType::Array(kind) if tab.uses_item_form(&spec.key, kind) => tab
                         .render_items(&spec.key, &incident, &self.snapshot, window, cx)
                         .into_any_element(),
                     PropertyType::Array(kind) => {

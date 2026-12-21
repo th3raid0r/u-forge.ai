@@ -2,6 +2,126 @@ use super::*;
 use u_forge_core::{EdgeAnchor, EdgeType, SchemaIngestion};
 
 #[gpui::test]
+fn situations_edit_only_the_selected_row_in_the_properties_draft(cx: &mut TestAppContext) {
+    let (_temp, graph) = directed::shipped();
+    let mut place = ObjectMetadata::new("place".into(), "Airlock".into());
+    place.properties = json!({"situations": [
+        {"issue":"Leak", "status":"contained"},
+        {"issue":"Leak", "stakes":"Air", "if_ignored":"Evacuate"}
+    ]});
+    let id = graph.add_object(place.clone()).unwrap();
+    let (panel, cx) = open_panel(graph.clone(), id, cx);
+    cx.simulate_resize(gpui::size(gpui::px(1100.), gpui::px(2400.)));
+    cx.run_until_parked();
+    panel.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+
+    click_control(cx, "Edit situations 2");
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("Discard");
+    click_control(cx, "Cancel situations 2");
+    panel.read_with(cx, |p, _| assert!(!p.tabs[0].dirty));
+
+    click_control(cx, "Entire list for situations: Private");
+    click_control(cx, "Public · entire list");
+    click_control(cx, "Edit situations 2");
+    click(cx, "item-situations-2-status");
+    cx.simulate_input("active");
+    click_control(cx, "Done situations 2");
+    click_control(cx, "Add item situations");
+    cx.simulate_input("Power failure");
+    click_control(cx, "Done situations 3");
+    assert_eq!(
+        graph.get_object(id).unwrap().unwrap().properties,
+        place.properties
+    );
+
+    let mut expected = place.properties["situations"].clone();
+    expected[1]["status"] = json!("active");
+    expected
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"issue":"Power failure"}));
+    panel.update(cx, |p, cx| {
+        let result = p.save_active_tab(cx);
+        assert_eq!(result.saved_ids, [id], "{result:?}");
+        p.close_tab(0, cx);
+        p.open_or_focus_tab(id, cx);
+        assert_eq!(p.tabs[0].edited_values["situations"], expected);
+        assert_eq!(p.tabs[0].visibility("situations"), "Public");
+    });
+    cx.run_until_parked();
+    click_control(cx, "Remove situations 2");
+    panel.update(cx, |p, cx| {
+        assert_eq!(p.save_active_tab(cx).saved_ids, [id]);
+    });
+    let saved = graph.get_object(id).unwrap().unwrap();
+    assert_eq!(
+        saved.properties["situations"],
+        json!([expected[0], expected[2]])
+    );
+}
+
+#[gpui::test]
+fn first_situation_can_be_reverted_or_corrected_after_failed_save(cx: &mut TestAppContext) {
+    let (_temp, graph) = directed::shipped();
+    let id = graph
+        .add_object(ObjectMetadata::new("place".into(), "Vault".into()))
+        .unwrap();
+    let (panel, cx) = open_panel(graph.clone(), id, cx);
+    cx.simulate_resize(gpui::size(gpui::px(1100.), gpui::px(2400.)));
+    cx.run_until_parked();
+    panel.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+
+    for undo in ["Cancel situations 1", "Remove situations 1"] {
+        click_control(cx, "Add item situations");
+        cx.simulate_input("Draft");
+        if undo.starts_with("Remove") {
+            click_control(cx, "Done situations 1");
+        }
+        click_control(cx, undo);
+        panel.read_with(cx, |p, _| {
+            assert!(!p.tabs[0].dirty);
+            assert!(!p.tabs[0].edited_values.contains_key("situations"));
+        });
+    }
+
+    click_control(cx, "Add item situations");
+    panel.update(cx, |p, cx| {
+        assert!(p.save_active_tab(cx).has_failures());
+        assert!(
+            p.tabs[0]
+                .save_error
+                .as_deref()
+                .unwrap()
+                .contains("Situation 1: Enter a nonempty issue")
+        );
+    });
+    assert!(
+        graph
+            .get_object(id)
+            .unwrap()
+            .unwrap()
+            .properties
+            .get("situations")
+            .is_none()
+    );
+    cx.simulate_input("Smoke");
+    click(cx, "item-situations-1-if_ignored");
+    cx.simulate_input("Shelves burn");
+    panel.update(cx, |p, cx| {
+        assert_eq!(p.save_active_tab(cx).saved_ids, [id]);
+        p.close_tab(0, cx);
+        p.open_or_focus_tab(id, cx);
+        assert_eq!(
+            p.tabs[0].edited_values["situations"],
+            json!([{"issue":"Smoke","if_ignored":"Shelves burn"}])
+        );
+    });
+}
+
+#[gpui::test]
 fn keyboard_and_narrow_item_errors_keep_the_draft(cx: &mut TestAppContext) {
     use gpui::{
         base::test_support::{snapshots, texts},

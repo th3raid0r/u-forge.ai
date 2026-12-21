@@ -5,7 +5,7 @@ use gpui::component::select::{SelectEvent, SelectState};
 /// normal tab draft. Cancel rolls back this collection (including order and
 /// any paired retirement), not changes elsewhere in the tab.
 pub(in crate::node_editor) struct ItemForm {
-    pub(super) item: EdgeAnchor,
+    pub(super) item: Item,
     before: Option<Value>,
     return_to: FocusHandle,
     pub(super) scroll: ScrollHandle,
@@ -51,11 +51,11 @@ impl EditorTab {
     }
 
     pub(super) fn fields(&self, collection: &str) -> Vec<(&String, &u_forge_core::PropertySchema)> {
-        let anchor = self.anchor(collection).unwrap();
+        let anchor = self.anchor(collection);
         let mut fields: Vec<_> = self
             .item_schema(collection)
             .iter()
-            .filter(|(k, _)| **k != anchor.key && Some(*k) != anchor.retired.as_ref())
+            .filter(|(k, _)| anchor.is_none_or(|a| **k != a.key && Some(*k) != a.retired.as_ref()))
             .collect();
         fields.sort_by_key(|(name, field)| {
             (
@@ -66,39 +66,38 @@ impl EditorTab {
         fields
     }
 
-    fn index(&self, item: &EdgeAnchor) -> Option<usize> {
-        let key = &self.anchor(&item.collection)?.key;
-        self.edited_values
-            .get(&item.collection)?
-            .as_array()?
-            .iter()
-            .position(|row| row[key] == item.key)
+    fn index(&self, item: &Item, rows: Option<&Value>) -> Option<usize> {
+        let rows = rows?.as_array()?;
+        match item {
+            Item::Anchored(anchor) => {
+                let key = &self.anchor(&anchor.collection)?.key;
+                rows.iter().position(|row| row[key] == anchor.key)
+            }
+            Item::Row { index, .. } => rows.get(*index)?.is_object().then_some(*index),
+            Item::Add(_) => None,
+        }
     }
 
-    pub(super) fn set_item_field(&mut self, item: &EdgeAnchor, name: &str, value: Value) {
-        let Some(form) = self.item_forms.get(&item.collection) else {
+    pub(super) fn set_item_field(&mut self, item: &Item, name: &str, value: Value) {
+        let collection = item.collection();
+        let Some(form) = self.item_forms.get(collection) else {
             return;
         };
         if form.item != *item || form.controls.is_none() {
             return;
         }
-        let Some(index) = self.index(item) else {
+        let Some(index) = self.index(item, self.edited_values.get(collection)) else {
             return;
         };
-        let key = &self.anchor(&item.collection).unwrap().key;
         let original = form
             .before
             .as_ref()
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .find(|v| v[key] == item.key)
-            .and_then(|v| v.get(name));
+            .and_then(|before| before[self.index(item, Some(before))?].get(name));
         let value = match original {
             Some(Value::Number(n)) if value == n.to_string() => Value::Number(n.clone()),
             _ => value,
         };
-        let row = self.edited_values.get_mut(&item.collection).unwrap()[index]
+        let row = self.edited_values.get_mut(collection).unwrap()[index]
             .as_object_mut()
             .unwrap();
         if value == "" && !original.is_some_and(|v| v == "") {
@@ -111,19 +110,18 @@ impl EditorTab {
 
     pub(super) fn item_action(
         &mut self,
-        mut item: EdgeAnchor,
+        mut item: Item,
         action: Action,
         trigger: FocusHandle,
         window: &mut Window,
         cx: &mut Context<NodeEditorPanel>,
     ) {
-        let collection = item.collection.clone();
-        let Some(definition) = self.anchor(&collection).cloned() else {
-            return;
-        };
-        let index = self.index(&item);
+        let collection = item.collection().to_owned();
+        let definition = self.anchor(&collection).cloned();
+        let index = self.index(&item, self.edited_values.get(&collection));
         let current = self.item_forms.get(&collection);
-        if matches!(action, Action::Add | Action::Inspect | Action::Edit) {
+        let direct_remove = matches!(action, Action::Delete) && matches!(item, Item::Row { .. });
+        if direct_remove || matches!(action, Action::Add | Action::Inspect | Action::Edit) {
             if current.is_some() || (matches!(action, Action::Edit) && index.is_none()) {
                 return;
             }
@@ -147,16 +145,27 @@ impl EditorTab {
                     return;
                 }
             }
-            Action::Done | Action::Cancel | Action::Delete => {
-                if matches!(action, Action::Delete) {
-                    let Some(index) = index else { return };
-                    self.edited_values
-                        .get_mut(&collection)
-                        .unwrap()
-                        .as_array_mut()
-                        .unwrap()
-                        .remove(index);
+            Action::Delete => {
+                let Some(index) = index else { return };
+                let rows = self
+                    .edited_values
+                    .get_mut(&collection)
+                    .unwrap()
+                    .as_array_mut()
+                    .unwrap();
+                rows.remove(index);
+                if direct_remove
+                    && rows.is_empty()
+                    && self.baseline.node.properties.get(&collection).is_none()
+                {
+                    self.edited_values.remove(&collection);
                 }
+                self.item_forms.remove(&collection);
+                self.recompute_dirty();
+                trigger.focus(window, cx);
+                return;
+            }
+            Action::Done | Action::Cancel => {
                 let form = self.item_forms.remove(&collection).unwrap();
                 if matches!(action, Action::Cancel) {
                     if let Some(snapshot) = form.before {
@@ -164,15 +173,9 @@ impl EditorTab {
                     } else {
                         self.edited_values.remove(&collection);
                     }
-                }
-                if matches!(action, Action::Delete) {
-                    trigger.focus(window, cx);
-                } else {
-                    form.return_to.focus(window, cx);
-                }
-                if !matches!(action, Action::Done) {
                     self.recompute_dirty();
                 }
+                form.return_to.focus(window, cx);
                 return;
             }
             Action::Move(delta) => {
@@ -193,7 +196,9 @@ impl EditorTab {
                 return;
             }
             Action::Replace => {
-                let (Some(index), Some(flag)) = (index, definition.retired.as_ref()) else {
+                let (Some(index), Some(flag)) =
+                    (index, definition.as_ref().and_then(|a| a.retired.as_ref()))
+                else {
                     return;
                 };
                 self.edited_values.get_mut(&collection).unwrap()[index][flag] = true.into();
@@ -201,15 +206,19 @@ impl EditorTab {
             Action::Correct => {}
         }
         if matches!(action, Action::Add | Action::Replace) {
-            item.key = uuid::Uuid::new_v4().to_string();
-            let mut row = serde_json::json!({(definition.key): item.key});
-            if let Some(flag) = definition.retired
-                && self.item_schema(&collection)[&flag]
-                    .validation
-                    .as_ref()
-                    .is_some_and(|v| v.required)
-            {
-                row[flag] = false.into();
+            let mut row = serde_json::json!({});
+            if let Some(definition) = definition {
+                let key = uuid::Uuid::new_v4().to_string();
+                row[definition.key] = key.clone().into();
+                item = Item::Anchored(EdgeAnchor::new(&collection, key));
+                if let Some(flag) = definition.retired
+                    && self.item_schema(&collection)[&flag]
+                        .validation
+                        .as_ref()
+                        .is_some_and(|v| v.required)
+                {
+                    row[flag] = false.into();
+                }
             }
             let rows = self
                 .edited_values
@@ -217,10 +226,17 @@ impl EditorTab {
                 .or_insert_with(|| Value::Array(vec![]))
                 .as_array_mut()
                 .unwrap();
-            rows.insert(index.map_or(rows.len(), |i| i + 1), row);
+            let position = index.map_or(rows.len(), |i| i + 1);
+            if matches!(item, Item::Add(_)) {
+                item = Item::Row {
+                    collection: collection.clone(),
+                    index: position,
+                };
+            }
+            rows.insert(position, row);
             self.recompute_dirty();
         }
-        let Some(index) = self.index(&item) else {
+        let Some(index) = self.index(&item, self.edited_values.get(&collection)) else {
             return;
         };
         self.mount_item_fields(item, index, window, cx);
@@ -228,12 +244,12 @@ impl EditorTab {
 
     fn mount_item_fields(
         &mut self,
-        item: EdgeAnchor,
+        item: Item,
         index: usize,
         window: &mut Window,
         cx: &mut Context<NodeEditorPanel>,
     ) {
-        let collection = item.collection.clone();
+        let collection = item.collection().to_owned();
         let row = &self.edited_values[&collection][index];
         let mut controls = HashMap::new();
         let mut first = None;
@@ -277,7 +293,8 @@ impl EditorTab {
                     let entity = cx.new(|cx| {
                         // Keep the caret inside the shallow dock as prose grows.
                         // Base scrolls within the text area after the second line.
-                        let mut field = TextFieldView::new(multiline, name, cx).with_rows(2, 2);
+                        let mut field = TextFieldView::new(multiline, &item.field_label(name), cx)
+                            .with_rows(2, 2);
                         field.set_content(&text, cx);
                         field
                     });
@@ -315,7 +332,7 @@ impl EditorTab {
 impl NodeEditorPanel {
     fn input_changed(
         &mut self,
-        item: &EdgeAnchor,
+        item: &Item,
         name: &str,
         source: gpui::EntityId,
         value: Value,
@@ -327,7 +344,7 @@ impl NodeEditorPanel {
         // Ignore events from a closed form or a different tab with the same keys.
         let Some(control) = tab
             .item_forms
-            .get(&item.collection)
+            .get(item.collection())
             .and_then(|form| form.controls.as_ref())
             .and_then(|controls| controls.get(name))
         else {

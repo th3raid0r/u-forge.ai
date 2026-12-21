@@ -5,7 +5,7 @@ use gpui::{
 };
 use u_forge_core::{EdgeAnchor, EdgeKey, EdgeType, SchemaIngestion};
 
-fn shipped() -> (TempDir, Arc<KnowledgeGraph>) {
+pub(super) fn shipped() -> (TempDir, Arc<KnowledgeGraph>) {
     let temp = TempDir::new().unwrap();
     let graph = Arc::new(KnowledgeGraph::new(temp.path()).unwrap());
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
