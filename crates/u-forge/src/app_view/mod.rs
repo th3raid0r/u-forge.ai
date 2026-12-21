@@ -962,7 +962,7 @@ impl AppView {
             message.push_str(" Force Code Mode changes apply on the next turn.");
         }
         if agent_changed {
-            message.push_str(" Restart to apply Assistant prompt or budget changes.");
+            message.push_str(" Restart to apply system prompt or tool limit changes.");
         }
         if external_limit {
             message.push_str(" The external Lemonade server was not changed; manage its max_loaded_models setting on that server.");
