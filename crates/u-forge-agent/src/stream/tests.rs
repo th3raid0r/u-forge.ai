@@ -86,6 +86,20 @@ async fn irreducible_context_is_not_a_provider_failure() {
 }
 
 #[tokio::test]
+async fn per_run_prompt_counts_against_the_context_window() {
+    let mut params = AgentParams {
+        system_prompt: Some("override ".repeat(20_000)),
+        max_tokens: Some(64),
+        ..Default::default()
+    };
+    params.budget.context_tokens = 16_384;
+    let result = run_request("http://127.0.0.1:1/v1", params).await;
+    assert!(
+        matches!(result, Err(ChatRunError::ContextOverflow { diagnostics, .. }) if diagnostics.model_calls == 0)
+    );
+}
+
+#[tokio::test]
 async fn oversized_ceiling_still_stops_when_no_generation_space_remains() {
     let mut params = AgentParams {
         max_tokens: Some(32_768),

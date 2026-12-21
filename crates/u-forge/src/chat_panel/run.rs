@@ -159,7 +159,7 @@ impl ChatRunTerminal {
             )),
             Self::TurnLimit { max_turns } => Some(format!(
                 "\n[Assistant reached the model call limit ({max_turns}). Adjust it in \
-                 File → Settings… → Assistant → Tool turns, then save and restart. \
+                 File → Settings… → Assistant → Tool turns and save to apply it on the next turn. \
                  Review any changes before continuing.]"
             )),
             Self::RepeatStop {
@@ -492,7 +492,8 @@ mod tests {
         let message = terminal.assistant_text().unwrap();
         assert!(message.contains("model call limit (5)"));
         assert!(message.contains("File → Settings… → Assistant → Tool turns"));
-        assert!(message.contains("save and restart"));
+        assert!(message.contains("save to apply it on the next turn"));
+        assert!(!message.to_lowercase().contains("restart"));
     }
 
     #[test]

@@ -21,12 +21,12 @@ fn route_changed(old: &AppConfig, new: &AppConfig) -> bool {
 
 impl AppView {
     /// Rebase at publication too: paths and Application may have been saved
-    /// while a provider was loading. Never copy staged storage/agent/server
-    /// fields into the session or write the activation snapshot back to disk.
+    /// while a provider was loading. Never copy the restart-scoped storage path
+    /// into the session or write the activation snapshot back to disk.
     fn live_config(&self) -> Arc<AppConfig> {
         let mut next = self.saved_settings().clone();
         let active = &self.state.app_config;
-        crate::settings_view::copy_application(&mut next, active);
+        crate::settings_view::copy_live_application(&mut next, active);
         next.storage = active.storage.clone();
         next.lemonade = active.lemonade.clone();
         next.lemonade.max_loaded_models = self.saved_settings().lemonade.max_loaded_models;

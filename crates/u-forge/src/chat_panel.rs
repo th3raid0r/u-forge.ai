@@ -306,6 +306,7 @@ impl AvailableModel {
 
     pub(crate) fn agent_params(&self, force_code_mode: bool) -> AgentParams {
         AgentParams {
+            system_prompt: None,
             force_code_mode,
             temperature: self.sampling.temperature.map(f64::from),
             max_tokens: self
@@ -1235,12 +1236,18 @@ impl ChatPanel {
             );
             return;
         }
+        let chat = request_config.as_ref().map(|config| &config.chat);
+        let system_prompt = chat.map_or(self.system_prompt.as_str(), |chat| {
+            chat.system_prompt.as_str()
+        });
         let mut selected = self.available_models.get(self.selected_model_idx).cloned();
         if self.cpu_only {
             let terminal = match &self.cpu_chat {
                 Some(chat) => {
-                    match chat.start_run(self.direct_request(text, history, selected), cancellation)
-                    {
+                    match chat.start_run(
+                        self.direct_request(text, history, selected, system_prompt),
+                        cancellation,
+                    ) {
                         Ok(handle) => {
                             self.observe_run(handle, None, cx);
                             return;
@@ -1255,8 +1262,8 @@ impl ChatPanel {
             self.apply_run_event(ChatRunEvent::Terminal(terminal), cx);
             return; // No legacy or Rig fallback, including retries.
         }
-        if let (Some(model), Some(config)) = (&mut selected, request_config) {
-            model.apply_request_settings(&config.chat);
+        if let (Some(model), Some(chat)) = (&mut selected, chat) {
+            model.apply_request_settings(chat);
         }
         let context = ChatRunContext {
             profile: self.runtime.clone().zip(self.selected_runtime_profile()),
@@ -1271,6 +1278,12 @@ impl ChatPanel {
                 self.apply_run_event(ChatRunEvent::Terminal(ChatRunTerminal::AgentFailure("No original edit binding. Send a new message instead of retrying this turn.".into())),cx);
                 return;
             };
+            let mut params = model.agent_params(force_code_mode);
+            if let Some(chat) = chat {
+                params.system_prompt = Some(chat.system_prompt.clone());
+                params.max_tool_turns = chat.max_tool_turns;
+                params.budget.repeated_call_limit = chat.agent.repeated_call_limit;
+            }
             let (handle, report) = agent.clone().start_bound_reported(
                 AgentRunRequest {
                     model_id: model.model_id.clone(),
@@ -1281,7 +1294,7 @@ impl ChatPanel {
                     } else {
                         ReasoningPolicy::Disabled
                     },
-                    params: model.agent_params(force_code_mode),
+                    params,
                     context,
                 },
                 self.chat_provider.clone(),
@@ -1289,7 +1302,10 @@ impl ChatPanel {
             );
             self.observe_run(handle, Some(report), cx);
         } else if let Some(provider) = &self.chat_provider {
-            let handle = provider.start_run(self.direct_request(text, history, selected), context);
+            let handle = provider.start_run(
+                self.direct_request(text, history, selected, system_prompt),
+                context,
+            );
             self.observe_run(handle, None, cx);
         } else {
             self.apply_run_event(ChatRunEvent::Terminal(ChatRunTerminal::Unavailable), cx);
@@ -1315,17 +1331,18 @@ impl ChatPanel {
         text: String,
         history: Vec<HistoryMessage>,
         selected_model: Option<AvailableModel>,
+        system_prompt: &str,
     ) -> ChatRequest {
         let active_context = selected_model
             .as_ref()
             .and_then(|model| model.effective_limits.as_ref())
             .map_or(usize::MAX, |limits| limits.context);
-        let history = select_history_window(&history, &self.system_prompt, &text, active_context);
+        let history = select_history_window(&history, system_prompt, &text, active_context);
 
         // Build the message list for the API (system prompt + windowed history).
         let mut api_messages = Vec::new();
-        if !self.system_prompt.is_empty() {
-            api_messages.push(ChatMessage::system(&self.system_prompt));
+        if !system_prompt.is_empty() {
+            api_messages.push(ChatMessage::system(system_prompt));
         }
         for msg in &history {
             match msg.role.as_str() {

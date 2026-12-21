@@ -18,8 +18,8 @@ use gpui::{
     prelude::*, px,
 };
 use u_forge_core::{
-    AppConfig, ChatDevice, ChatDeviceConfig, EmbeddingTarget, GpuRuntimePreference, LlamaCppDevice,
-    ReasoningControl,
+    AppConfig, ChatConfig, ChatDevice, ChatDeviceConfig, EmbeddingTarget, GpuRuntimePreference,
+    LlamaCppDevice, ReasoningControl,
 };
 
 use crate::editable::{TextChanged, TextFieldView};
@@ -56,16 +56,19 @@ use u_forge_core::lemonade::SetupRole;
 pub(crate) fn copy_application(to: &mut AppConfig, from: &AppConfig) {
     copy_live_application(to, from);
     to.storage = from.storage.clone();
-    to.chat.system_prompt.clone_from(&from.chat.system_prompt);
-    to.chat.max_tool_turns = from.chat.max_tool_turns;
-    to.chat.agent.repeated_call_limit = from.chat.agent.repeated_call_limit;
 }
 
-// The direct panel and GraphAgent retain their launch prompt and budgets,
-// and the open graph retains its own storage configuration.
+pub(crate) fn copy_prompt_and_tool_limits(to: &mut ChatConfig, from: &ChatConfig) {
+    to.system_prompt.clone_from(&from.system_prompt);
+    to.max_tool_turns = from.max_tool_turns;
+    to.agent.repeated_call_limit = from.agent.repeated_call_limit;
+}
+
+// The open graph retains its own storage configuration.
 pub(crate) fn copy_live_application(to: &mut AppConfig, from: &AppConfig) {
     to.ui = from.ui.clone();
     to.data = from.data.clone();
+    copy_prompt_and_tool_limits(&mut to.chat, &from.chat);
     to.chat.force_code_mode = from.chat.force_code_mode;
     to.chat.fts_limit = from.chat.fts_limit;
     to.chat.semantic_limit = from.chat.semantic_limit;
@@ -872,7 +875,8 @@ impl Render for SettingsView {
                     .gap_2()
                     .child(heading("Assistant"))
                     .child(
-                        Label::new("Restart to apply system prompt or tool limit changes.")
+                        Label::new("Save to apply prompt and tool limits on the next turn.")
+                            .min_w_0()
                             .whitespace_normal()
                             .text_sm()
                             .text_color(theme.colors.text_muted),
