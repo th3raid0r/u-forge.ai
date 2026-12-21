@@ -293,7 +293,8 @@ impl EditorTab {
                     let entity = cx.new(|cx| {
                         // Keep the caret inside the shallow dock as prose grows.
                         // Base scrolls within the text area after the second line.
-                        let mut field = TextFieldView::new(multiline, name, cx).with_rows(2, 2);
+                        let mut field = TextFieldView::new(multiline, &item.field_label(name), cx)
+                            .with_rows(2, 2);
                         field.set_content(&text, cx);
                         field
                     });

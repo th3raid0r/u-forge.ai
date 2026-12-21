@@ -31,6 +31,13 @@ impl Item {
         }
     }
 
+    fn field_label(&self, name: &str) -> String {
+        match self {
+            Self::Row { .. } => name.replace('_', " "),
+            _ => name.to_owned(),
+        }
+    }
+
     fn label(&self) -> String {
         match self {
             Self::Anchored(a) => a.key.clone(),
@@ -110,7 +117,12 @@ impl EditorTab {
         let add_focus = trigger(owner, &add, "add", window, cx);
         let occasions = self.occasions(incident.keys());
         let fields = self.fields(collection);
-        let mut list = div().flex().flex_col().min_w_0().gap_2();
+        let mut list = div()
+            .flex()
+            .flex_col()
+            .min_w_0()
+            .gap_1()
+            .when(definition.is_some(), |list| list.gap_2());
         let rows = self
             .edited_values
             .get(collection)
@@ -253,11 +265,7 @@ impl EditorTab {
                 for &(name, field) in &fields {
                     let value = &row[name];
                     let required = field.validation.as_ref().is_some_and(|v| v.required);
-                    let mut label = if definition.is_some() {
-                        name.clone()
-                    } else {
-                        name.replace('_', " ")
-                    };
+                    let mut label = item.field_label(name);
                     if required {
                         label.push_str(" *");
                     }
