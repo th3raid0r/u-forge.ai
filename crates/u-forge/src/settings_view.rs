@@ -234,9 +234,7 @@ impl SettingsView {
     fn mark_dirty(&mut self, cx: &mut Context<Self>) {
         if self.backend {
             self.dirty = true;
-            if !self.request_only_backend_edit() {
-                self.project_profile(cx);
-            }
+            self.project_profile(cx);
         } else {
             self.application_dirty = true;
         }
@@ -363,7 +361,9 @@ impl SettingsView {
     }
 
     fn project_profile(&mut self, cx: &mut Context<Self>) {
-        self.recheck_expired_catalog(cx);
+        // Keep the setup controls on the current draft (including a reverted
+        // route edit) without turning request-only edits into inventory reads.
+        self.recheck_route_draft_catalog(cx);
         if let Some(service) = &self.service {
             service.update(cx, |state, _| state.set_profile(self.draft.clone()));
         }
