@@ -2,6 +2,57 @@ use super::*;
 use u_forge_core::{EdgeAnchor, EdgeType, SchemaIngestion};
 
 #[gpui::test]
+fn situations_edit_only_the_selected_row_in_the_properties_draft(cx: &mut TestAppContext) {
+    let (_temp, graph) = directed::shipped();
+    let mut place = ObjectMetadata::new("place".into(), "Airlock".into());
+    place.properties = json!({"situations": [
+        {"issue":"Leak", "status":"contained"},
+        {"issue":"Leak", "stakes":"Air", "if_ignored":"Evacuate"}
+    ]});
+    let id = graph.add_object(place.clone()).unwrap();
+    let (panel, cx) = open_panel(graph.clone(), id, cx);
+    cx.simulate_resize(gpui::size(gpui::px(1100.), gpui::px(2400.)));
+    cx.run_until_parked();
+    panel.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+
+    click_control(cx, "Edit situations 2");
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("Discard");
+    click_control(cx, "Cancel situations 2");
+    panel.read_with(cx, |p, _| assert!(!p.tabs[0].dirty));
+
+    click_control(cx, "Entire list for situations: Private");
+    click_control(cx, "Public · entire list");
+    click_control(cx, "Edit situations 2");
+    click(cx, "item-situations-2-status");
+    cx.simulate_input("active");
+    click_control(cx, "Done situations 2");
+    click_control(cx, "Add item situations");
+    cx.simulate_input("Power failure");
+    click_control(cx, "Done situations 3");
+    assert_eq!(
+        graph.get_object(id).unwrap().unwrap().properties,
+        place.properties
+    );
+
+    let mut expected = place.properties["situations"].clone();
+    expected[1]["status"] = json!("active");
+    expected
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"issue":"Power failure"}));
+    panel.update(cx, |p, cx| {
+        let result = p.save_active_tab(cx);
+        assert_eq!(result.saved_ids, [id], "{result:?}");
+        p.close_tab(0, cx);
+        p.open_or_focus_tab(id, cx);
+        assert_eq!(p.tabs[0].edited_values["situations"], expected);
+        assert_eq!(p.tabs[0].visibility("situations"), "Public");
+    });
+}
+
+#[gpui::test]
 fn keyboard_and_narrow_item_errors_keep_the_draft(cx: &mut TestAppContext) {
     use gpui::{
         base::test_support::{snapshots, texts},
