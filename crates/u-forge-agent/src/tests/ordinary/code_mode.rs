@@ -59,20 +59,36 @@ async fn begin(
     code: &str,
     force_code_mode: bool,
 ) -> (ChatRunHandle, TcpListener, crate::WriteReportHandle, Value) {
+    begin_with_params(
+        graph,
+        binding,
+        code,
+        AgentParams {
+            force_code_mode,
+            ..Default::default()
+        },
+    )
+    .await
+}
+
+async fn begin_with_params(
+    graph: Arc<KnowledgeGraph>,
+    binding: MutationRun,
+    code: &str,
+    params: AgentParams,
+) -> (ChatRunHandle, TcpListener, crate::WriteReportHandle, Value) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/v1", listener.local_addr().unwrap());
     let agent = script_agent(&url, graph);
     let runtime = Arc::new(LemonadeRuntime::from_connection(agent.connection.clone()));
+    let force_code_mode = params.force_code_mode;
     let (mut run, report) = agent.start_bound_reported(
         AgentRunRequest {
             model_id: "model".into(),
             prompt: "edit and cite".into(),
             history: vec![],
             reasoning: ReasoningPolicy::Default,
-            params: AgentParams {
-                force_code_mode,
-                ..Default::default()
-            },
+            params,
             context: ChatRunContext {
                 profile: Some((runtime, profile())),
                 cancellation: Default::default(),

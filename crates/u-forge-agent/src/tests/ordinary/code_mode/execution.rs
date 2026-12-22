@@ -118,18 +118,20 @@ const ENROLL: &str = r#"
     }
 "#;
 
+fn enroll_and_count() -> String {
+    format!("{ENROLL} return (await graph.related(watch.node_id)).items.length;")
+}
+
 #[tokio::test]
 #[ignore = "make test-rig-code-mode builds the trusted sibling"]
 async fn one_program_creates_a_faction_and_twenty_memberships() {
     let (graph, _dir) = authoring::world();
     let binding = graph.begin_mutation_run(None, true).unwrap();
-    let code = format!("{ENROLL} return (await graph.related(watch.node_id)).items.length;");
-    let result = turn(&graph, &binding, &code).await;
+    let (result, report) = reported_turn(&graph, &binding, &enroll_and_count()).await;
     assert_eq!(result["value"], "20", "{result}");
     assert_eq!(result["refused"], json!([]));
-    let commits = result["committed"].as_array().unwrap();
-    assert_eq!(commits.len(), 41);
-    assert!(commits.iter().all(|c| c["replayed"] == false));
+    assert_faction_receipts(&result, &report, false);
+    assert_eq!(graph.get_all_objects().unwrap().len(), 21);
     let watch = graph.find_by_name_only("Haven Watch").unwrap()[0].id;
     let links = graph.get_all_edges().unwrap();
     assert_eq!(links.len(), 20);
@@ -141,6 +143,65 @@ async fn one_program_creates_a_faction_and_twenty_memberships() {
                 .any(|e| e.from == member && e.to == watch && e.edge_type.as_str() == "member_of")
         );
     }
+}
+
+fn assert_faction_receipts(result: &Value, report: &[WriteAttempt], replayed: bool) {
+    let commits = result["committed"].as_array().unwrap();
+    assert_eq!(commits.len(), 41);
+    assert_eq!(report.len(), commits.len());
+    for (attempt, commit) in report.iter().zip(commits) {
+        let WriteStatus::Saved {
+            operation_id,
+            node,
+            edges,
+            ..
+        } = &attempt.status
+        else {
+            panic!("lost committed write: {attempt:?}");
+        };
+        assert_eq!(commit["operation_id"], *operation_id);
+        assert_eq!(commit["node_id"], json!(node));
+        assert_eq!(commit["edges"], json!(edges));
+        assert_eq!(commit["replayed"], replayed);
+    }
+}
+
+#[tokio::test]
+#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+async fn receipt_pressure_stops_the_continuation_without_losing_commits() {
+    timeout(WAIT, async {
+        let (graph, _dir) = authoring::world();
+        let binding = graph.begin_mutation_run(None, true).unwrap();
+        let mut params = AgentParams {
+            force_code_mode: true,
+            max_tokens: Some(1024),
+            ..Default::default()
+        };
+        params.budget.context_tokens = 4096;
+        let (mut run, _listener, report, _) =
+            begin_with_params(graph, binding, &enroll_and_count(), params).await;
+        let Some(ChatEvent::ToolResult { content, .. }) = run.events.recv().await else {
+            panic!("missing script result")
+        };
+        let result: Value = serde_json::from_str(&content).unwrap();
+        assert_eq!(result["value"], "20", "{result}");
+        let Err(ChatRunError::ContextOverflow { diagnostics, .. }) = run.completion.await else {
+            panic!("expected a context stop before the second model call")
+        };
+        assert_eq!(diagnostics.model_calls, 1);
+        assert_eq!(
+            diagnostics.tool_output_tokens,
+            crate::budget::count_tokens(&content)
+        );
+        assert_faction_receipts(&result, &report.resolve(), false);
+        eprintln!(
+            "Count and 41 receipts: {} bytes, {} estimated tool output tokens",
+            content.len(),
+            diagnostics.tool_output_tokens
+        );
+    })
+    .await
+    .unwrap();
 }
 
 #[tokio::test]
@@ -173,46 +234,69 @@ async fn worker_limits_are_distinct_from_exceptions_and_keep_commits() {
 
 #[tokio::test]
 #[ignore = "make test-rig-code-mode builds the trusted sibling"]
-async fn stop_after_long_loop_then_replay_at_call_limit_preserves_receipt() {
+async fn stop_then_replay_at_call_limit_preserves_all_receipts_and_refusals() {
     timeout(WAIT, async {
-        let (graph, _dir, ..) = graph_with_edge_contract();
+        let (graph, _dir) = authoring::world();
         let binding = graph.begin_mutation_run(None, true).unwrap();
         let mut events = graph.subscribe_changes();
-        let code = format!("for (let i=0; i<999; i++) await graph.read({{op:'stats'}}); {CREATE}");
-        let (run, _, report, _) = begin(
+        // Leave room for a caught refusal and all 41 writes, but no more calls.
+        let code = format!(
+            r#"
+            for (let i = 0; i < 958; i++) await graph.read({{op:'stats'}});
+            try {{
+                await graph.upsert_edge({{
+                    source: 'Missing', target: 'Haven Watch', edge_type: 'member_of'
+                }});
+            }} catch {{}}
+            {ENROLL}
+            "#
+        );
+        let (run, _listener, report, _) = begin(
             graph.clone(),
             binding.clone(),
             &format!("{code} for (;;) {{}}"),
             false,
         )
         .await;
-        events.recv().await.unwrap();
+        for _ in 0..41 {
+            events.recv().await.unwrap();
+        }
         run.cancellation.cancel();
-        assert!(run.completion.await.is_err());
+        assert!(matches!(
+            run.completion.await,
+            Err(ChatRunError::Interrupted(InferenceError::Cancelled))
+        ));
         let report = report.resolve();
         let [
             WriteAttempt {
-                script_call: Some(1000),
-                status: WriteStatus::Saved { operation_id, .. },
-                ..
+                script_call: Some(959),
+                operation: WriteOperation::UpsertEdge,
+                status: WriteStatus::Refused(reason),
             },
+            saved @ ..,
         ] = report.as_slice()
         else {
-            panic!("lost committed write: {report:?}")
+            panic!("lost write refusal: {report:?}")
         };
+        assert_eq!(saved.last().unwrap().script_call, Some(1000));
+
         let result = turn(
             &graph,
             &binding,
-            &format!("{code} await graph.resolve('Port');"),
+            &format!("{code} await graph.resolve('Haven Watch');"),
         )
         .await;
-        assert_eq!(result["committed"][0]["operation_id"], *operation_id);
-        assert_eq!(result["committed"][0]["replayed"], true);
         assert!(
             result["error"].as_str().unwrap().contains("1,000"),
             "{result}"
         );
-        assert!(events.try_recv().is_err());
+        assert_eq!(result["refused"], json!([959]));
+        assert_eq!(result["write_refusals"]["959"]["operation"], "upsert_edge");
+        assert_eq!(result["write_refusals"]["959"]["reason"], *reason);
+        assert_faction_receipts(&result, saved, true);
+        assert_eq!(graph.get_all_objects().unwrap().len(), 21);
+        assert_eq!(graph.get_all_edges().unwrap().len(), 20);
+        assert!(events.is_empty());
     })
     .await
     .unwrap();
