@@ -12,11 +12,28 @@
             example: `return await graph.resolve('Rhea Olos');`
         },
         node: {
-            task: "GM read: fetch a node's properties by ID",
+            task: "GM read: fetch a node's properties by ID; count distinct matches with examples",
             args: "ref",
             returns: `{id,name,object_type,schema_name,properties,version,...} or null if missing. ${ref}`,
-            example: `const h = await graph.resolve('Rhea Olos');
-return h.id ? await graph.node(h) : h;`
+            example: `const event = await graph.resolve('The Night Shift Strike');
+if (!event.id) return event;
+const seen = new Set(), sourceIds = {};
+let count = 0, offset = 0;
+do {
+  const page = await graph.related(event, offset);
+  if (!page) return {incomplete: 'Event missing'};
+  for (const edge of page.items) {
+    if (edge.edge_type !== 'involves' || edge.from !== event.id || seen.has(edge.to)) continue;
+    seen.add(edge.to);
+    const node = await graph.node(edge.to);
+    if (!node) return {incomplete: 'Participant missing'};
+    if (node.object_type !== 'actor') continue;
+    count++;
+    if (count <= 2) sourceIds[count + '. ' + node.name] = node.id;
+  }
+  offset = page.next_offset;
+} while (offset !== null);
+return {count, sourceIds};`
         },
         items: {
             task: "GM read: keyed collection items for an anchored relationship",

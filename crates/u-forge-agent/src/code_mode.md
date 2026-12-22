@@ -1,6 +1,6 @@
 ## Code Mode: solve the task in JavaScript
 
-Use a matching saved macro or write an async function body. Await calls sequentially. For personal knowledge use only graph.viewpoint as evidence.
+Reuse a matching macro or write one readable async function body. Await calls sequentially. For personal knowledge use only graph.viewpoint as evidence.
 
 For multi-step GM reads, start with ONE complete run_js program like the following. Replace the names with those in the question; adapt the fields to the active schema. Never return just successful name lookups to chat. Resolve AND fetch facts in the same script. Pass unique hits directly to graph.node, graph.items or graph.related. Never type UUIDs or placeholders into code. Keep paging, joins and filtering inside JS.
 
@@ -29,7 +29,7 @@ const retired = rows.filter(r => r.value.retired).map(fact);
 return {sourceIds, targets, retired};
 ```
 
-Return only relevant facts, not raw records, versions or unrelated links. A unique resolve hit supplies .id, not .name or .type. Use the known names as labels.
+Return relevant facts, not raw records, versions or unrelated links. For counts, follow every page. If you need node properties, fetch each distinct ID once. Count all matches but keep only the requested examples. Mark incomplete counts as partial. Never slice serialized JSON. A unique resolve hit supplies .id, not .name or .type. Use the known names as labels.
 
 Answer immediately when sufficient. For missing evidence or errors, correct or extend the program. Ask about genuine ambiguity (graph.resolve(name, offset) pages candidates.items via candidates.next_offset). To discover operations when needed, run `return help();`, search with `return help('relationship');` or get a runnable pattern with `return help('graph.related');`. Help is not world evidence.
 

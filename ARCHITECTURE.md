@@ -244,6 +244,12 @@ returns the owner ID, secret key, title and recipient ID. An unknown query
 returns alternative names. Examples use sample data, not facts about the
 open world; edit examples perform real writes.
 
+For a count with examples, inspect `help('graph.node')`. In Asterion the
+example follows every outgoing `involves` link from The Night Shift Strike.
+It counts three distinct actors (not the faction) and cites two. It keeps
+reading after finding the examples, without sending the other records back
+to the model. A missing participant makes the count incomplete.
+
 For the active world's rules, inspect `help('graph.read')` and request the
 relevant definition separately, e.g.
 `return await graph.read({op:'edge_schema', name:'targets'});`.
