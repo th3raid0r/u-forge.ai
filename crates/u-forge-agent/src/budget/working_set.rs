@@ -147,6 +147,45 @@ impl ContextHook {
         desired.min(context.saturating_sub(input).max(1))
     }
 
+    /// Diagnose a rejected continuation only. Keep the generated calls, host
+    /// receipts, failures and sibling results; never dispatch this probe.
+    pub(super) fn fits_without_script_values(
+        &self,
+        prompt: &Message,
+        history: &[impl std::borrow::Borrow<Message>],
+        context: usize,
+    ) -> bool {
+        let Message::User { content } = prompt else {
+            return false;
+        };
+        if user_turn(prompt) {
+            return false;
+        }
+        let mut content = content.clone();
+        let mut changed = false;
+        for part in &mut content {
+            if let UserContent::ToolResult(result) = part
+                && result.name.as_str() == "run_js"
+                && !result.is_error
+                && let [ToolResultContent::Json { value }] = result.content.as_mut_slice()
+                && value.get("error").is_none()
+                && let Some(serde_json::Value::String(raw)) = value.get_mut("value")
+                && !raw.is_empty()
+            {
+                raw.clear();
+                changed = true;
+            }
+        }
+        if !changed {
+            return false;
+        }
+        let input = self
+            .fit(&Message::User { content }, history, context)
+            .estimate
+            .tokens;
+        fits_context(input, self.generation_reserve(context, input), context)
+    }
+
     pub(super) fn fit(
         &self,
         prompt: &Message,

@@ -552,16 +552,20 @@ struct BudgetState {
     script_sources: String,
 }
 
+fn fits_context(input: usize, reserve: usize, context: usize) -> bool {
+    input <= context.saturating_sub(reserve)
+}
+
 fn admit_completion(
     state: &mut BudgetState,
     request_tokens: usize,
     turn: usize,
     reserve: usize,
 ) -> Result<(), String> {
-    if request_tokens > state.limits.context_tokens.saturating_sub(reserve) {
+    if !fits_context(request_tokens, reserve, state.limits.context_tokens) {
         let unit = if reserve == 1 { "token" } else { "tokens" };
         return Err(format!(
-            "Agent stopped before model call {turn}: the estimated {request_tokens}-token input plus {reserve} response {unit} exceeds the active model's {}-token context window. Shorten the request or select a larger context.",
+            "Agent stopped before model call {turn}: the estimated {request_tokens}-token input plus {reserve} response {unit} exceeds the active model's {}-token context window.",
             state.limits.context_tokens
         ));
     }
@@ -821,8 +825,16 @@ impl ContextHook {
         let mut state = self.lock();
         state.diagnostics.estimation_fallback |= fitted.estimate.used_fallback;
         let reserve = self.generation_reserve(context_tokens, fitted.estimate.tokens);
-        if let Err(reason) = admit_completion(&mut state, fitted.estimate.tokens, turn, reserve) {
-            Self::set_termination(&mut state, BudgetTermination::Budget(reason.clone()));
+        if let Err(mut reason) = admit_completion(&mut state, fitted.estimate.tokens, turn, reserve)
+        {
+            drop(state);
+            if self.fits_without_script_values(prompt, history, context_tokens) {
+                reason.push_str(" The script result does not fit. ");
+                reason.push_str(SCRIPT_RESULT_GUIDANCE);
+            } else {
+                reason.push_str(" Shorten the request or select a larger context.");
+            }
+            Self::set_termination(&mut self.lock(), BudgetTermination::Budget(reason.clone()));
             return CompletionCallAction::stop(reason);
         }
         let mut patch = RequestPatch::new().preamble(fitted.preamble);
@@ -1675,9 +1687,9 @@ mod tests {
         ))
     }
 
-    fn script_result(envelope: serde_json::Value) -> UserContent {
+    fn script_result(id: &str, envelope: serde_json::Value) -> UserContent {
         UserContent::tool_result(
-            CallId::from_wire("js"),
+            CallId::from_wire(id),
             ToolName::new("run_js").unwrap(),
             vec![rig::completion::message::ToolResultContent::json(envelope)],
         )
@@ -1692,9 +1704,10 @@ mod tests {
             calls(&[("js", "run_js")]),
         ];
         let prompt = Message::User {
-            content: vec![script_result(json!({
-                "value": "tower lore ".repeat(150), "committed": [], "refused": []
-            }))],
+            content: vec![script_result(
+                "js",
+                json!({"value": "tower lore ".repeat(150), "committed": [], "refused": []}),
+            )],
         };
         let mut budget = controller(Some(schema()), 1000);
         budget.script_guidance = "\nUse run_js".into();
@@ -1713,6 +1726,54 @@ mod tests {
         assert_eq!(budget.diagnostics().request_tokens, input);
         assert_eq!(patch.max_tokens, Some(128));
         assert!(input + 128 <= 1000);
+    }
+
+    #[test]
+    fn only_blame_script_values_if_the_rest_of_the_transaction_fits() {
+        let history = [
+            Message::user("Inspect and update"),
+            Message::Assistant(AssistantMessage::new(
+                [
+                    ("js", "/* RAW_SENTINEL */ ".repeat(100)),
+                    ("bad", "for(;;){}".into()),
+                ]
+                .map(|(id, code)| {
+                    AssistantContent::ToolCall(MessageToolCall::new(
+                        CallId::from_wire(id),
+                        ToolFunction::new(ToolName::new("run_js").unwrap(), json!({"code":code})),
+                    ))
+                })
+                .to_vec(),
+            )),
+        ];
+        let batch = |value: &str| Message::User {
+            content: vec![
+                script_result(
+                    "js",
+                    json!({"value":value, "committed":[{"node_id":"821"}], "refused":[2]}),
+                ),
+                script_result(
+                    "bad",
+                    json!({"error":"deadline exceeded", "retry":false, "committed":[], "refused":[]}),
+                ),
+            ],
+        };
+        let minimum = request_tokens("system\n\nguidance", &batch(""), &history, 10).tokens;
+        let prompt = batch(&"evidence ".repeat(100));
+        // Leave exactly one response token, then not even that. The latter
+        // would overflow on generated code, receipts and the failure alone.
+        for context in [minimum + 1, minimum] {
+            let mut budget = controller(None, context);
+            budget.generation_ceiling = 64;
+            let CompletionCallAction::Stop(reason) = budget.completion_call(&prompt, &history, 2)
+            else {
+                panic!("expected a context stop")
+            };
+            assert_eq!(reason.contains(SCRIPT_RESULT_GUIDANCE), context > minimum);
+            assert!(!reason.contains("RAW_SENTINEL"));
+            assert_eq!(budget.diagnostics().model_calls, 0);
+            assert_eq!(budget.diagnostics().request_tokens, 0);
+        }
     }
 
     #[test]

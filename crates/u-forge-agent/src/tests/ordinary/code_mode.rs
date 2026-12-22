@@ -371,29 +371,74 @@ async fn unknown_window_counts_escaping_and_keeps_write_outcomes() {
     assert!(error.contains("counts") && error.contains("examples") && error.contains("fields"));
     assert_eq!(result["retry"], false);
     assert!(result.get("value").is_none());
+    assert_partial_write(&graph, &result, &report);
+}
+
+fn assert_partial_write(graph: &KnowledgeGraph, result: &Value, report: &[WriteAttempt]) {
     let port = graph.find_by_name_only("Port").unwrap()[0].id;
     assert_eq!(result["committed"][0]["node_id"], port.to_string());
     assert_eq!(result["refused"], json!([2]));
     assert_eq!(result["write_refusals"]["2"]["operation"], "upsert_edge");
-    assert!(matches!(report.as_slice(), [
+    assert!(matches!(report, [
         WriteAttempt { script_call: Some(1), status: WriteStatus::Saved { node, replayed: Some(false), .. }, .. },
         WriteAttempt { script_call: Some(2), status: WriteStatus::Refused(_), .. },
     ] if *node == port));
+}
+
+fn known_window(context_tokens: usize) -> AgentParams {
+    let mut params = AgentParams {
+        max_tokens: Some(4096),
+        force_code_mode: true,
+        ..Default::default()
+    };
+    params.budget.context_tokens = context_tokens;
+    params
 }
 
 #[tokio::test]
 #[ignore = "make test-rig-code-mode builds the trusted sibling"]
 async fn large_known_window_sends_the_whole_escaped_result() {
     let (graph, _dir, ..) = graph_with_edge_contract();
-    let binding = graph.begin_mutation_run(None, false).unwrap();
-    let mut params = AgentParams {
-        max_tokens: Some(4096),
-        force_code_mode: true,
-        ..Default::default()
-    };
-    params.budget.context_tokens = 512_000;
-    let (result, _) = reported_with_params(&graph, &binding, ESCAPED_RESULT, params).await;
+    let binding = graph.begin_mutation_run(None, true).unwrap();
+    let code = partial_write(ESCAPED_RESULT);
+    let (result, report) =
+        reported_with_params(&graph, &binding, &code, known_window(512_000)).await;
     assert!(result["value"].as_str() == Some(&"1\n\n".repeat(70_000)));
+    assert_partial_write(&graph, &result, &report);
+}
+
+#[tokio::test]
+#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+async fn script_overflow_stops_before_continuation_and_preserves_write_outcomes() {
+    timeout(WAIT, async {
+        let (graph, _dir, ..) = graph_with_edge_contract();
+        let binding = graph.begin_mutation_run(None, true).unwrap();
+        let code = partial_write(ESCAPED_RESULT);
+        let (mut run, _listener, report, _) =
+            begin_with_params(graph.clone(), binding, &code, known_window(16_384)).await;
+        let Some(ChatEvent::ToolResult { content, .. }) = run.events.recv().await else {
+            panic!("missing script result")
+        };
+        let result: Value = serde_json::from_str(&content).unwrap();
+        assert!(result["value"].as_str() == Some(&"1\n\n".repeat(70_000)));
+        let Err(ChatRunError::ContextOverflow {
+            reason,
+            diagnostics,
+        }) = run.completion.await
+        else {
+            panic!("expected a typed stop before the second model call")
+        };
+        assert_partial_write(&graph, &result, &report.resolve());
+        assert_eq!(diagnostics.model_calls, 1);
+        assert!(diagnostics.tool_output_tokens > 200_000);
+        assert!(reason.contains("script result"), "{reason}");
+        assert!(
+            reason.contains("counts") && reason.contains("examples") && reason.contains("fields")
+        );
+        assert!(!reason.contains("Shorten the request"));
+    })
+    .await
+    .unwrap()
 }
 
 #[tokio::test]
