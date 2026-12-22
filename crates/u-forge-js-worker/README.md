@@ -48,12 +48,17 @@ doesn't dispatch host calls. Unlike the browser:
 | Kernel hard CPU, address space, stack | 2 CPU seconds, 96 MiB, 2 MiB |
 | QuickJS memory, JS stack setting | 8 MiB, 512 KiB |
 | Each JSON frame on either pipe | 8 MiB UTF-8 plus 4-byte big-endian length |
-| Source, declared names | 64 KiB, 64 names of at most 128 bytes each |
-| Nested calls | 32 attempts, one pending, 128-byte name, object arguments |
+| Source, declared names | 64 KiB UTF-8 per body, 64 names of at most 128 bytes each |
+| Host calls | 1,000 attempts, one pending, 128-byte name, object arguments |
 | Console | 16 messages, 4 KiB of text total |
 | Queues | 1 host command, 18 worker events |
 
-Frame limits include JSON escaping. Smaller Rig limits still apply. The
+Reads, searches and writes share the 1,000 attempts, including refused calls.
+Nested macros run in the same worker and share the caller's remaining attempts
+and deadline. Each body has its own source limit. Each successful write commits
+immediately; a later failure or Stop does not roll it back.
+
+Frame limits include JSON escaping. The
 controller checks lengths before allocating inbound frames. The host must
 bound graph work, concurrency, and reply construction **before** serialization.
 Abrupt exits, including a kernel kill, can surface simply as `Gone`; no

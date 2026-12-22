@@ -1,5 +1,6 @@
 //! make test-rig-code-mode passes Cargo's exact helper artifact to this test only.
 mod authoring;
+mod execution;
 mod precise;
 use super::*;
 use crate::{WriteAttempt, WriteOperation, WriteStatus};

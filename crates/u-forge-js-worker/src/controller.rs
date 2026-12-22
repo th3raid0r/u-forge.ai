@@ -11,7 +11,7 @@ use std::{
 use async_channel::{Receiver, Sender, bounded};
 use serde::Deserialize;
 
-use super::{Failure, wire};
+use super::{Failure, MAX_CALLS, MAX_CODE_BYTES, wire};
 use Failure::*;
 
 /// The monitor owns the process, never the pipes. Neither a blocked write,
@@ -107,7 +107,7 @@ impl Worker {
     /// One Rig HostToWorker JSON text. Termination never queues behind a reply.
     pub fn post(&mut self, message: String) -> Result<(), Failure> {
         if message.len() > wire::FRAME {
-            return Err(self.finish(Limit));
+            return Err(self.finish(FrameLimit));
         }
         if Instant::now() >= self.deadline {
             return Err(self.finish(Timeout));
@@ -224,7 +224,8 @@ fn exchange(
     else {
         return Err(Protocol);
     };
-    if code.len() > 64 * 1024 || tools.len() > 64 || tools.iter().any(|name| name.len() > 128) {
+    if code.len() > MAX_CODE_BYTES || tools.len() > 64 || tools.iter().any(|name| name.len() > 128)
+    {
         return Err(Limit);
     }
     wire::write(&mut stdin, &exec).map_err(|_| Gone)?;
@@ -239,13 +240,16 @@ fn exchange(
                 logs += 1;
                 bytes += text.len();
                 if logs > 16 || bytes > 4096 {
-                    return Err(Limit);
+                    return Err(ConsoleLimit);
                 }
                 events.try_send(frame).map_err(|_| Limit)?;
             }
             Event::CallTool { id, name, args } => {
                 calls += 1;
-                if calls > 32 || name.len() > 128 {
+                if calls > u64::from(MAX_CALLS) {
+                    return Err(CallLimit);
+                }
+                if name.len() > 128 {
                     return Err(Limit);
                 }
                 if id != calls || !args.is_object() {

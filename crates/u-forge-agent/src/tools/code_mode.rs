@@ -12,8 +12,11 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::Semaphore;
-use u_forge_core::{KnowledgeGraph, ObjectId, queue::CancellationToken};
-use u_forge_js_worker::{Failure, Worker};
+use u_forge_core::{
+    KnowledgeGraph, ObjectId,
+    queue::{CancellationToken, InferenceError, TimeoutClass},
+};
+use u_forge_js_worker::{Failure, OUTPUT_LIMIT_ERROR, Worker};
 
 use super::{
     FtsSearchTool, HybridSearchTool, SemanticSearchTool, ToolError, UpsertEdgeTool, UpsertNodeTool,
@@ -22,8 +25,8 @@ use super::{
 use crate::stream::AgentTools;
 
 const LIMITS: Limits = Limits {
-    max_code_bytes: 16 * 1024,
-    max_calls: 32,
+    max_code_bytes: u_forge_js_worker::MAX_CODE_BYTES,
+    max_calls: u_forge_js_worker::MAX_CALLS,
     max_in_flight: 1,
     max_output_bytes: u_forge_js_worker::FRAME,
     max_message_bytes: u_forge_js_worker::FRAME,
@@ -161,7 +164,7 @@ impl CodeMode {
         params: Option<serde_json::Map<String, Value>>,
     ) -> Result<Value, ToolError> {
         let bridge = Bridge::new(LIMITS, code, NAMES.map(String::from).into())
-            .map_err(|e| ToolError::Input(e.to_string()))?;
+            .map_err(|e| ToolError::Input(format!("Not started: {e}; shorten the UTF-8 source")))?;
         let permit = WORKERS
             .try_acquire()
             .map_err(|_| ToolError::Input("Not started: Code Mode workers busy".into()))?;
@@ -181,7 +184,8 @@ impl CodeMode {
         let result = tokio::select! {
             result = &mut job => result,
             _ = tokio::time::sleep(LIMITS.timeout) => {
-                stop.0.cancel(); // fence publication, then collect any winning commit
+                // Fence publication, then collect any winning commit.
+                stop.0.time_out(TimeoutClass::Operation);
                 job.await
             }
         };
@@ -244,13 +248,14 @@ impl CodeMode {
         refused: &mut Vec<u64>,
     ) -> Result<String, String> {
         let token = &self.tools.cancellation;
-        token.check_cancelled().map_err(|_| "cancelled")?;
+        token.check_cancelled().map_err(stopped)?;
         let mut worker = Worker::spawn(&self.path, LIMITS.timeout).map_err(|e| e.to_string())?;
         let mut boot = true;
+        let mut last_refusal = None;
         loop {
             let raw = tokio::select! {
                 biased;
-                _ = token.cancelled() => return Err("cancelled or deadline exceeded".into()),
+                _ = token.cancelled() => return Err(stopped(token.error())),
                 frame = worker.next() => frame.map_err(|e| e.to_string())?,
                 _ = tokio::time::sleep(LIMITS.boot_timeout), if boot => return Err(Failure::Unavailable.to_string()),
             };
@@ -282,18 +287,39 @@ impl CodeMode {
                         worker.post(frame).map_err(|e| e.to_string())?;
                     }
                     Action::CallTool { id, name, args } => {
-                        token.check_cancelled().map_err(|_| "cancelled")?;
+                        token.check_cancelled().map_err(stopped)?;
                         let reply = match self.dispatch(id, &name, args, committed).await {
                             Ok(text) => ToolReply::Ok { text },
-                            Err(reason) => ToolReply::Error {
-                                message: reason.into(),
-                            },
+                            Err(reason) => {
+                                last_refusal = Some((id, reason));
+                                ToolReply::Error {
+                                    message: reason.into(),
+                                }
+                            }
                         };
                         actions.extend(bridge.on_reply(id, reply));
                     }
                     // Bridge::result includes console text. Never forward logs or exceptions.
                     Action::End(Ended::Returned(value)) => return Ok(value),
-                    Action::End(_) => return Err("script failed or call refused".into()),
+                    Action::End(Ended::Threw(error)) if error == OUTPUT_LIMIT_ERROR => {
+                        return Err(
+                            "Worker result exceeds the 8 MiB frame; return fewer facts".into()
+                        );
+                    }
+                    Action::End(Ended::Threw(_)) => {
+                        // A refusal might have been caught. Report it separately
+                        // from the exception, using only fixed host guidance.
+                        return Err(match last_refusal {
+                            Some((id, reason)) => {
+                                format!("JavaScript failed; call {id} was refused: {reason}")
+                            }
+                            None if !refused.is_empty() => {
+                                "JavaScript failed; check refused tool names with help()".into()
+                            }
+                            None => "JavaScript failed; check syntax, inputs and memory use".into(),
+                        });
+                    }
+                    Action::End(_) => return Err(Failure::Protocol.to_string()),
                 }
             }
         }
@@ -383,7 +409,7 @@ impl CodeMode {
         };
         let text = read.map_err(|_| "read refused")?;
         if text.len() > u_forge_js_worker::FRAME {
-            return Err("reply too large");
+            return Err(REPLY_TOO_LARGE);
         }
         Ok(text)
     }
@@ -395,13 +421,7 @@ impl CodeMode {
         args: Value,
         committed: &mut Vec<MutationOutcome>,
     ) -> Result<String, &'static str> {
-        use crate::WriteOperation;
-        let operation = match name {
-            EDIT => WriteOperation::Edit,
-            validation::UPSERT_NODE_NAME => WriteOperation::UpsertNode,
-            validation::UPSERT_EDGE_NAME => WriteOperation::UpsertEdge,
-            _ => return Err("unknown operation"),
-        };
+        let operation = write_operation(name).ok_or("unknown operation")?;
         let refuse = |reason| {
             self.tools
                 .writes
@@ -413,17 +433,16 @@ impl CodeMode {
                 .map(|value| value.len())
                 .inspect_err(|_| refuse("The link selector is too large."))
         };
-        // Bound the authoritative outcome list before issuing a slot. Each
-        // move yields at most two directed keys. Bound the serialized selectors
-        // (including escaping), not the unrelated property/metadata payload.
-        if committed.len() >= 8
-            || (name == EDIT && (selector_size("edge")? > 512 || selector_size("to")? > 192))
+        // Bound the serialized selectors (including escaping), not the
+        // unrelated property/metadata payload.
+        if (name == EDIT && (selector_size("edge")? > 512 || selector_size("to")? > 192))
             || args["edge_type"]
                 .as_str()
                 .is_some_and(|label| label.len() > 128)
         {
-            refuse("The script reached a write or selector size limit.");
-            return Err("write limit exceeded");
+            let reason = "The link selector or type is too large.";
+            refuse(reason);
+            return Err(reason);
         }
         let outcome = match name {
             EDIT => {
@@ -473,12 +492,31 @@ impl CodeMode {
     }
 }
 
+fn stopped(error: InferenceError) -> String {
+    match error {
+        InferenceError::TimedOut { .. } => Failure::Timeout.to_string(),
+        _ => "cancelled".into(),
+    }
+}
+
+fn write_operation(name: &str) -> Option<crate::WriteOperation> {
+    use crate::WriteOperation;
+    match name {
+        EDIT => Some(WriteOperation::Edit),
+        validation::UPSERT_NODE_NAME => Some(WriteOperation::UpsertNode),
+        validation::UPSERT_EDGE_NAME => Some(WriteOperation::UpsertEdge),
+        _ => None,
+    }
+}
+
+const REPLY_TOO_LARGE: &str = "Host reply exceeds 8 MiB; request less data at once.";
+
 // Fail closed on overflow, without allocating an unbounded JSON string or
 // truncating a fact. The worker also checks the final escaped frame.
 fn encode(value: &impl Serialize) -> Result<String, &'static str> {
     use bytes::BufMut;
     let mut bytes = Vec::new();
     let writer = (&mut bytes).limit(u_forge_js_worker::FRAME).writer();
-    serde_json::to_writer(writer, value).map_err(|_| "reply too large")?;
+    serde_json::to_writer(writer, value).map_err(|_| REPLY_TOO_LARGE)?;
     String::from_utf8(bytes).map_err(|_| "invalid reply")
 }

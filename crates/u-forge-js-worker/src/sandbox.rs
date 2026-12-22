@@ -110,7 +110,10 @@ fn evaluate(
             }
         })?;
         let help: Function = ctx.eval(include_str!("help.js"))?;
-        let result: Promise = run.call((code, invoke, log, tools, help, bindings))?;
+        let fits_source = Function::new(ctx.clone(), |body: String| {
+            body.len() <= u_forge_js_worker::MAX_CODE_BYTES
+        })?;
+        let result: Promise = run.call((code, invoke, log, tools, help, bindings, fits_source))?;
         result.finish()
     })
 }
@@ -130,7 +133,7 @@ pub fn run() -> Result<()> {
             if frame.len() <= wire::FRAME {
                 return Ok(wire::write(stdout(), &frame)?);
             }
-            json!({"type":"done","ok":false,"value":null,"error":"output limit exceeded"})
+            json!({"type":"done","ok":false,"value":null,"error":u_forge_js_worker::OUTPUT_LIMIT_ERROR})
         }
         Err(_) => {
             json!({"type":"done","ok":false,"value":null,"error":"JavaScript execution failed"})

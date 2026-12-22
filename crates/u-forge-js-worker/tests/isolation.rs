@@ -140,20 +140,20 @@ fn transport_and_diagnostics_fail_closed() {
     let (mut worker, _) = spawn(MAX);
     assert_eq!(
         worker.post("x".repeat(u_forge_js_worker::FRAME + 1)),
-        Err(Failure::Limit)
+        Err(Failure::FrameLimit)
     );
     let (mut worker, _) = spawn(MAX);
     exec(&mut worker, &" ".repeat(65537));
     assert_eq!(recv(&mut worker), Err(Failure::Limit));
     let (mut worker, _) = spawn(MAX);
     exec(&mut worker, "console.log('x'.repeat(4097));");
-    assert_eq!(recv(&mut worker), Err(Failure::Limit));
+    assert_eq!(recv(&mut worker), Err(Failure::ConsoleLimit));
     let (mut worker, _) = spawn(MAX);
     exec(&mut worker, "for(let i=0;i<17;i++) console.log('');");
     for _ in 0..16 {
         assert_eq!(recv(&mut worker).unwrap()["type"], "log");
     }
-    assert_eq!(recv(&mut worker), Err(Failure::Limit));
+    assert_eq!(recv(&mut worker), Err(Failure::ConsoleLimit));
 }
 
 #[test]
@@ -161,9 +161,9 @@ fn serialize_fanout_and_bound_total_calls() {
     let (mut worker, _) = spawn(MAX);
     exec(
         &mut worker,
-        "await Promise.all(Array.from({length:33}, () => tools.lookup({})));",
+        "await Promise.all(Array.from({length:1001}, () => tools.lookup({})));",
     );
-    for id in 1..=32 {
+    for id in 1..=1000 {
         assert_eq!(recv(&mut worker).unwrap()["id"], id);
         assert!(block_on(poll_once(worker.next())).is_none());
         worker
@@ -173,7 +173,7 @@ fn serialize_fanout_and_bound_total_calls() {
             )
             .unwrap();
     }
-    assert_eq!(recv(&mut worker), Err(Failure::Limit));
+    assert_eq!(recv(&mut worker), Err(Failure::CallLimit));
 }
 
 #[test]
@@ -182,8 +182,8 @@ fn oversized_reply_never_resumes_js() {
     exec(&mut worker, "return await tools.lookup({});");
     assert_eq!(recv(&mut worker).unwrap()["id"], 1);
     let reply = json!({"type":"tool_reply","id":1,"result":{"status":"ok","text":"x".repeat(u_forge_js_worker::FRAME)}});
-    assert_eq!(worker.post(reply.to_string()), Err(Failure::Limit));
-    assert_eq!(recv(&mut worker), Err(Failure::Limit));
+    assert_eq!(worker.post(reply.to_string()), Err(Failure::FrameLimit));
+    assert_eq!(recv(&mut worker), Err(Failure::FrameLimit));
 }
 
 #[test]
