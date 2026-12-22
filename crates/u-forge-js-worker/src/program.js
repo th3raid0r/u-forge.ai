@@ -1,7 +1,7 @@
 // Native counterpart of Rig's worker_bootstrap.js. The synchronous pipe
 // rendezvous keeps even Promise.all at one outstanding host call. Tool
 // replies are text, not implicitly parsed JSON. Authority stays in Rig.
-(async (source, invoke, log, names, makeHelp, bindings) => {
+(async (source, invoke, log, names, makeHelp, bindings, fitsSource) => {
     "use strict";
     const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
     const encode = JSON.stringify;
@@ -84,6 +84,8 @@
     globalThis.macro = async (name, input = {}) => {
         const saved = macros.find(m => m.name === name);
         if (!saved) throw new Error("Unknown macro: " + name);
+        // Nested bodies arrive as data, not as the checked exec source.
+        if (!fitsSource(saved.code)) throw new Error("Macro exceeds 64 KiB of UTF-8 JavaScript");
         return runMacro(saved.code, {...decode(encode(saved.params)), ...input});
     };
     const value = params == null

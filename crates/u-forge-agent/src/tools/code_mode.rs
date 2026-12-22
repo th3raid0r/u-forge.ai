@@ -12,8 +12,11 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::Semaphore;
-use u_forge_core::{KnowledgeGraph, ObjectId, queue::CancellationToken};
-use u_forge_js_worker::{Failure, Worker};
+use u_forge_core::{
+    KnowledgeGraph, ObjectId,
+    queue::{CancellationToken, InferenceError, TimeoutClass},
+};
+use u_forge_js_worker::{Failure, OUTPUT_LIMIT_ERROR, Worker};
 
 use super::{
     FtsSearchTool, HybridSearchTool, SemanticSearchTool, ToolError, UpsertEdgeTool, UpsertNodeTool,
@@ -22,8 +25,8 @@ use super::{
 use crate::stream::AgentTools;
 
 const LIMITS: Limits = Limits {
-    max_code_bytes: 16 * 1024,
-    max_calls: 32,
+    max_code_bytes: u_forge_js_worker::MAX_CODE_BYTES,
+    max_calls: u_forge_js_worker::MAX_CALLS,
     max_in_flight: 1,
     max_output_bytes: u_forge_js_worker::FRAME,
     max_message_bytes: u_forge_js_worker::FRAME,
@@ -52,7 +55,8 @@ Discover saved macros with help('macro'); await macro(name, params) returns a co
 Await graph.* for JS values (exact names, node facts, edges, active object_schema and edge_schema via graph.read); tools.* returns text. \
 For personal knowledge use only graph.viewpoint for evidence, never GM reads or search. \
 Only when asked to write: inspect graph.upsert_node, graph.upsert_edge or graph.edit first. No schema edits. Refusals throw and are reported by call number even if caught. Commits survive failure; never retry writes. \
-Return relevant facts with source IDs; aim for at most 32K tokens (200K maximum). Logs discarded. 5 seconds, 32 calls, 8 writes.";
+Return only the facts needed for the answer. Script, result and receipts must fit the model context. Intermediate reads and logs stay local. \
+64 KiB UTF-8 per body. A script and its nested macros share 5 seconds and 1,000 sequential host calls (reads, searches and writes combined).";
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -160,7 +164,7 @@ impl CodeMode {
         params: Option<serde_json::Map<String, Value>>,
     ) -> Result<Value, ToolError> {
         let bridge = Bridge::new(LIMITS, code, NAMES.map(String::from).into())
-            .map_err(|e| ToolError::Input(e.to_string()))?;
+            .map_err(|e| ToolError::Input(format!("Not started: {e}; shorten the UTF-8 source")))?;
         let permit = WORKERS
             .try_acquire()
             .map_err(|_| ToolError::Input("Not started: Code Mode workers busy".into()))?;
@@ -180,7 +184,8 @@ impl CodeMode {
         let result = tokio::select! {
             result = &mut job => result,
             _ = tokio::time::sleep(LIMITS.timeout) => {
-                stop.0.cancel(); // fence publication, then collect any winning commit
+                // Fence publication, then collect any winning commit.
+                stop.0.time_out(TimeoutClass::Operation);
                 job.await
             }
         };
@@ -205,25 +210,13 @@ impl CodeMode {
         if !details.is_empty() {
             reply["write_refusals"] = Value::Object(details);
         }
-        let error = match result {
-            Ok(value) => {
-                // Count the actual model-visible JSON, including escaping and
-                // receipts. The continuation still has to fit the model window.
-                const MAX_RESULT_TOKENS: usize = 200_000;
-                reply["value"] = Value::String(value);
-                let text = reply.to_string();
-                if text.len() <= MAX_RESULT_TOKENS
-                    || crate::budget::count_tokens(&text) <= MAX_RESULT_TOKENS
-                {
-                    return reply;
-                }
-                reply.as_object_mut().unwrap().remove("value");
-                "script result exceeds 200,000 tokens; return fewer facts".into()
+        match result {
+            Ok(value) => reply["value"] = Value::String(value),
+            Err(error) => {
+                reply["error"] = Value::String(error);
+                reply["retry"] = Value::Bool(false);
             }
-            Err(error) => error,
-        };
-        reply["error"] = Value::String(error);
-        reply["retry"] = Value::Bool(false);
+        }
         reply
     }
 
@@ -235,13 +228,14 @@ impl CodeMode {
         refused: &mut Vec<u64>,
     ) -> Result<String, String> {
         let token = &self.tools.cancellation;
-        token.check_cancelled().map_err(|_| "cancelled")?;
+        token.check_cancelled().map_err(stopped)?;
         let mut worker = Worker::spawn(&self.path, LIMITS.timeout).map_err(|e| e.to_string())?;
         let mut boot = true;
+        let mut last_refusal = None;
         loop {
             let raw = tokio::select! {
                 biased;
-                _ = token.cancelled() => return Err("cancelled or deadline exceeded".into()),
+                _ = token.cancelled() => return Err(stopped(token.error())),
                 frame = worker.next() => frame.map_err(|e| e.to_string())?,
                 _ = tokio::time::sleep(LIMITS.boot_timeout), if boot => return Err(Failure::Unavailable.to_string()),
             };
@@ -273,18 +267,39 @@ impl CodeMode {
                         worker.post(frame).map_err(|e| e.to_string())?;
                     }
                     Action::CallTool { id, name, args } => {
-                        token.check_cancelled().map_err(|_| "cancelled")?;
+                        token.check_cancelled().map_err(stopped)?;
                         let reply = match self.dispatch(id, &name, args, committed).await {
                             Ok(text) => ToolReply::Ok { text },
-                            Err(reason) => ToolReply::Error {
-                                message: reason.into(),
-                            },
+                            Err(reason) => {
+                                last_refusal = Some((id, reason));
+                                ToolReply::Error {
+                                    message: reason.into(),
+                                }
+                            }
                         };
                         actions.extend(bridge.on_reply(id, reply));
                     }
                     // Bridge::result includes console text. Never forward logs or exceptions.
                     Action::End(Ended::Returned(value)) => return Ok(value),
-                    Action::End(_) => return Err("script failed or call refused".into()),
+                    Action::End(Ended::Threw(error)) if error == OUTPUT_LIMIT_ERROR => {
+                        return Err(
+                            "Worker result exceeds the 8 MiB frame; return fewer facts".into()
+                        );
+                    }
+                    Action::End(Ended::Threw(_)) => {
+                        // A refusal might have been caught. Report it separately
+                        // from the exception, using only fixed host guidance.
+                        return Err(match last_refusal {
+                            Some((id, reason)) => {
+                                format!("JavaScript failed; call {id} was refused: {reason}")
+                            }
+                            None if !refused.is_empty() => {
+                                "JavaScript failed; check refused tool names with help()".into()
+                            }
+                            None => "JavaScript failed; check syntax, inputs and memory use".into(),
+                        });
+                    }
+                    Action::End(_) => return Err(Failure::Protocol.to_string()),
                 }
             }
         }
@@ -298,7 +313,12 @@ impl CodeMode {
         committed: &mut Vec<MutationOutcome>,
     ) -> Result<String, &'static str> {
         if name == READ {
-            let read = validation::decode_read(args).ok_or("invalid read")?;
+            let guidance = if args["op"] == "edges" && args["offset"].is_string() {
+                "graph.related(ref, offset) takes a numeric offset starting at 0, not a label. Filter page.items by edge_type and direction in JS."
+            } else {
+                "invalid read"
+            };
+            let read = validation::decode_read(args).ok_or(guidance)?;
             let graph = &self.graph;
             let ontology = &self.tools.ontology;
             let id = |s: &str| ObjectId::parse_str(s).map_err(|_| "invalid UUID");
@@ -374,7 +394,7 @@ impl CodeMode {
         };
         let text = read.map_err(|_| "read refused")?;
         if text.len() > u_forge_js_worker::FRAME {
-            return Err("reply too large");
+            return Err(REPLY_TOO_LARGE);
         }
         Ok(text)
     }
@@ -386,13 +406,7 @@ impl CodeMode {
         args: Value,
         committed: &mut Vec<MutationOutcome>,
     ) -> Result<String, &'static str> {
-        use crate::WriteOperation;
-        let operation = match name {
-            EDIT => WriteOperation::Edit,
-            validation::UPSERT_NODE_NAME => WriteOperation::UpsertNode,
-            validation::UPSERT_EDGE_NAME => WriteOperation::UpsertEdge,
-            _ => return Err("unknown operation"),
-        };
+        let operation = write_operation(name).ok_or("unknown operation")?;
         let refuse = |reason| {
             self.tools
                 .writes
@@ -404,17 +418,16 @@ impl CodeMode {
                 .map(|value| value.len())
                 .inspect_err(|_| refuse("The link selector is too large."))
         };
-        // Bound the authoritative outcome list before issuing a slot. Each
-        // move yields at most two directed keys. Bound the serialized selectors
-        // (including escaping), not the unrelated property/metadata payload.
-        if committed.len() >= 8
-            || (name == EDIT && (selector_size("edge")? > 512 || selector_size("to")? > 192))
+        // Bound the serialized selectors (including escaping), not the
+        // unrelated property/metadata payload.
+        if (name == EDIT && (selector_size("edge")? > 512 || selector_size("to")? > 192))
             || args["edge_type"]
                 .as_str()
                 .is_some_and(|label| label.len() > 128)
         {
-            refuse("The script reached a write or selector size limit.");
-            return Err("write limit exceeded");
+            let reason = "The link selector or type is too large.";
+            refuse(reason);
+            return Err(reason);
         }
         let outcome = match name {
             EDIT => {
@@ -442,16 +455,25 @@ impl CodeMode {
                     .await
             }
             validation::UPSERT_EDGE_NAME => {
-                let guidance = if args.get("metadata").is_some() {
-                    "Only graph.edit supports link metadata. See help('graph.edit') for the link format."
+                // JSON omits both receipt.id after a create and hit.node_id after a lookup.
+                let missing_endpoint = args["edge_type"].is_string()
+                    && (args.get("source").is_none() || args.get("target").is_none());
+                let guidance = match (missing_endpoint, args.get("metadata").is_some()) {
+                    (true, true) => "Only graph.edit supports link metadata. Use receipt.node_id for committed creates or hit.id for unique matches and read nodes. Don't recreate saved nodes.",
+                    (true, false) => "Use receipt.node_id for committed creates or hit.id for unique matches and read nodes. Check saved nodes and add only the missing link; don't recreate them.",
+                    (false, true) => "Only graph.edit supports link metadata. See help('graph.edit') for the link format.",
+                    (false, false) => "Check the required source, target and link type.",
+                };
+                let error = if missing_endpoint {
+                    "invalid edge: missing source or target. Use receipt.node_id after create, hit.id after unique resolve or node read."
                 } else {
-                    "Check the required source, target and link type."
+                    "invalid edge"
                 };
                 self.edges
                     .upsert(
                         args.try_into()
                             .inspect_err(|_| refuse(guidance))
-                            .map_err(|_| "invalid edge")?,
+                            .map_err(|_| error)?,
                         Some(call),
                     )
                     .await
@@ -464,12 +486,31 @@ impl CodeMode {
     }
 }
 
+fn stopped(error: InferenceError) -> String {
+    match error {
+        InferenceError::TimedOut { .. } => Failure::Timeout.to_string(),
+        _ => "cancelled".into(),
+    }
+}
+
+fn write_operation(name: &str) -> Option<crate::WriteOperation> {
+    use crate::WriteOperation;
+    match name {
+        EDIT => Some(WriteOperation::Edit),
+        validation::UPSERT_NODE_NAME => Some(WriteOperation::UpsertNode),
+        validation::UPSERT_EDGE_NAME => Some(WriteOperation::UpsertEdge),
+        _ => None,
+    }
+}
+
+const REPLY_TOO_LARGE: &str = "Host reply exceeds 8 MiB; request less data at once.";
+
 // Fail closed on overflow, without allocating an unbounded JSON string or
 // truncating a fact. The worker also checks the final escaped frame.
 fn encode(value: &impl Serialize) -> Result<String, &'static str> {
     use bytes::BufMut;
     let mut bytes = Vec::new();
     let writer = (&mut bytes).limit(u_forge_js_worker::FRAME).writer();
-    serde_json::to_writer(writer, value).map_err(|_| "reply too large")?;
+    serde_json::to_writer(writer, value).map_err(|_| REPLY_TOO_LARGE)?;
     String::from_utf8(bytes).map_err(|_| "invalid reply")
 }

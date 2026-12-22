@@ -1,3 +1,5 @@
+mod receipt_overflow;
+
 use super::*;
 use u_forge_core::{Edge, EdgeAnchor, EdgeType, SchemaIngestion};
 

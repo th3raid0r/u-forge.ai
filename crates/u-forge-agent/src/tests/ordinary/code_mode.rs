@@ -1,5 +1,6 @@
 //! make test-rig-code-mode passes Cargo's exact helper artifact to this test only.
 mod authoring;
+mod execution;
 mod precise;
 use super::*;
 use crate::{WriteAttempt, WriteOperation, WriteStatus};
@@ -36,13 +37,16 @@ async fn macro_report_ignores_script_claims_and_keeps_caught_refusals() {
     let binding = graph.begin_mutation_run(None, true).unwrap();
     let agent = script_agent("http://127.0.0.1:1/v1", graph);
     let (run, report) = agent.start_macro_reported(
-        ChatRunContext { profile: None, cancellation: Default::default() },
+        ChatRunContext {
+            profile: None,
+            cancellation: Default::default(),
+        },
         binding,
         crate::ScriptMacro {
             name: "mixed".into(),
             description: String::new(),
             params: Default::default(),
-            code: format!("{CREATE} try {{ await tools.upsert_edge({{source:'Missing', target:'Port', edge_type:'protects'}}); }} catch {{}} return {{committed:[]}};"),
+            code: partial_write("return {committed:[]};"),
         },
     );
     run.completion.await.unwrap();
@@ -58,20 +62,36 @@ async fn begin(
     code: &str,
     force_code_mode: bool,
 ) -> (ChatRunHandle, TcpListener, crate::WriteReportHandle, Value) {
+    begin_with_params(
+        graph,
+        binding,
+        code,
+        AgentParams {
+            force_code_mode,
+            ..Default::default()
+        },
+    )
+    .await
+}
+
+async fn begin_with_params(
+    graph: Arc<KnowledgeGraph>,
+    binding: MutationRun,
+    code: &str,
+    params: AgentParams,
+) -> (ChatRunHandle, TcpListener, crate::WriteReportHandle, Value) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/v1", listener.local_addr().unwrap());
     let agent = script_agent(&url, graph);
     let runtime = Arc::new(LemonadeRuntime::from_connection(agent.connection.clone()));
+    let force_code_mode = params.force_code_mode;
     let (mut run, report) = agent.start_bound_reported(
         AgentRunRequest {
             model_id: "model".into(),
             prompt: "edit and cite".into(),
             history: vec![],
             reasoning: ReasoningPolicy::Default,
-            params: AgentParams {
-                force_code_mode,
-                ..Default::default()
-            },
+            params,
             context: ChatRunContext {
                 profile: Some((runtime, profile())),
                 cancellation: Default::default(),
@@ -135,9 +155,18 @@ async fn reported_turn(
     binding: &MutationRun,
     code: &str,
 ) -> (Value, Vec<WriteAttempt>) {
+    reported_with_params(graph, binding, code, AgentParams::default()).await
+}
+
+async fn reported_with_params(
+    graph: &Arc<KnowledgeGraph>,
+    binding: &MutationRun,
+    code: &str,
+    params: AgentParams,
+) -> (Value, Vec<WriteAttempt>) {
     timeout(WAIT, async {
         let (mut run, listener, report, _) =
-            begin(graph.clone(), binding.clone(), code, false).await;
+            begin_with_params(graph.clone(), binding.clone(), code, params).await;
         let Some(ChatEvent::ToolResult { content, .. }) = run.events.recv().await else {
             panic!("missing script result")
         };
@@ -318,14 +347,130 @@ async fn large_read_and_return_reach_the_model_intact() {
         &format!("return JSON.parse(await tools.read({{op:'node',id:'{sanctum}'}})).properties.description;"),
     ).await;
     assert_eq!(result["value"].as_str(), Some(description.as_str()));
-    // The raw text fits, but the escaped string delivered to Rig does not.
-    assert!(crate::budget::count_tokens(&"1\n\n".repeat(70_000)) < 200_000);
-    let too_large = turn(&graph, &binding, r"return '1\n\n'.repeat(70000)").await;
-    assert!(
-        too_large["error"]
-            .as_str()
-            .is_some_and(|error| error.contains("200,000 tokens"))
+}
+
+const ESCAPED_RESULT: &str = r"return '1\n\n'.repeat(70000);";
+
+fn partial_write(result: &str) -> String {
+    format!(
+        "{CREATE} try {{ await tools.upsert_edge({{source:'Missing', target:'Port', edge_type:'protects'}}); }} catch {{}} {result}"
+    )
+}
+
+#[tokio::test]
+#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+async fn unknown_window_counts_escaping_and_keeps_write_outcomes() {
+    let (graph, _dir, ..) = graph_with_edge_contract();
+    let binding = graph.begin_mutation_run(None, true).unwrap();
+    let raw = "1\n\n".repeat(70_000);
+    assert!(crate::budget::count_tokens(&raw) < 200_000);
+    assert!(crate::budget::count_tokens(&json!(raw).to_string()) > 200_000);
+    let code = partial_write(ESCAPED_RESULT);
+    let (result, report) = reported_turn(&graph, &binding, &code).await;
+    let error = result["error"].as_str().unwrap();
+    assert!(error.contains("200,000"));
+    assert!(error.contains("counts") && error.contains("examples") && error.contains("fields"));
+    assert_eq!(result["retry"], false);
+    assert!(result.get("value").is_none());
+    assert_partial_write(&graph, &result, &report);
+}
+
+fn assert_partial_write(graph: &KnowledgeGraph, result: &Value, report: &[WriteAttempt]) {
+    let port = graph.find_by_name_only("Port").unwrap()[0].id;
+    assert_eq!(result["committed"][0]["node_id"], port.to_string());
+    assert_eq!(result["refused"], json!([2]));
+    assert_eq!(result["write_refusals"]["2"]["operation"], "upsert_edge");
+    assert!(matches!(report, [
+        WriteAttempt { script_call: Some(1), status: WriteStatus::Saved { node, replayed: Some(false), .. }, .. },
+        WriteAttempt { script_call: Some(2), status: WriteStatus::Refused(_), .. },
+    ] if *node == port));
+}
+
+fn known_window(context_tokens: usize) -> AgentParams {
+    let mut params = AgentParams {
+        max_tokens: Some(4096),
+        force_code_mode: true,
+        ..Default::default()
+    };
+    params.budget.context_tokens = context_tokens;
+    params
+}
+
+#[tokio::test]
+#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+async fn large_known_window_sends_the_whole_escaped_result() {
+    let (graph, _dir, ..) = graph_with_edge_contract();
+    let binding = graph.begin_mutation_run(None, true).unwrap();
+    let code = partial_write(ESCAPED_RESULT);
+    let (result, report) =
+        reported_with_params(&graph, &binding, &code, known_window(512_000)).await;
+    assert!(result["value"].as_str() == Some(&"1\n\n".repeat(70_000)));
+    assert_partial_write(&graph, &result, &report);
+}
+
+#[tokio::test]
+#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+async fn script_overflow_stops_before_continuation_and_preserves_write_outcomes() {
+    timeout(WAIT, async {
+        let (graph, _dir, ..) = graph_with_edge_contract();
+        let binding = graph.begin_mutation_run(None, true).unwrap();
+        let code = partial_write(ESCAPED_RESULT);
+        let (mut run, _listener, report, _) =
+            begin_with_params(graph.clone(), binding, &code, known_window(16_384)).await;
+        let Some(ChatEvent::ToolResult { content, .. }) = run.events.recv().await else {
+            panic!("missing script result")
+        };
+        let result: Value = serde_json::from_str(&content).unwrap();
+        assert!(result["value"].as_str() == Some(&"1\n\n".repeat(70_000)));
+        let Err(ChatRunError::ContextOverflow {
+            reason,
+            diagnostics,
+        }) = run.completion.await
+        else {
+            panic!("expected a typed stop before the second model call")
+        };
+        assert_partial_write(&graph, &result, &report.resolve());
+        assert_eq!(diagnostics.model_calls, 1);
+        assert!(diagnostics.tool_output_tokens > 200_000);
+        assert!(reason.contains("script result"), "{reason}");
+        assert!(
+            reason.contains("counts") && reason.contains("examples") && reason.contains("fields")
+        );
+        assert!(!reason.contains("Shorten the request"));
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+async fn direct_macro_returns_large_results_without_a_model_window() {
+    let (graph, _dir, ..) = graph_with_edge_contract();
+    let binding = graph.begin_mutation_run(None, false).unwrap();
+    let agent = script_agent("http://127.0.0.1:1/v1", graph);
+    let mut run = agent.start_macro(
+        ChatRunContext {
+            profile: None,
+            cancellation: Default::default(),
+        },
+        binding,
+        crate::ScriptMacro {
+            name: "large".into(),
+            description: String::new(),
+            params: Default::default(),
+            code: ESCAPED_RESULT.into(),
+        },
     );
+    assert!(matches!(
+        run.events.recv().await,
+        Some(ChatEvent::ToolCallStart { .. })
+    ));
+    let Some(ChatEvent::ToolResult { content, .. }) = run.events.recv().await else {
+        panic!("missing macro result")
+    };
+    let result: Value = serde_json::from_str(&content).unwrap();
+    assert!(result["value"].as_str() == Some(&"1\n\n".repeat(70_000)));
+    assert_eq!(run.completion.await.unwrap(), None);
 }
 
 #[tokio::test]

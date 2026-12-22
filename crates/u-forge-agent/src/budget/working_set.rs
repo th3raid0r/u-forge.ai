@@ -147,11 +147,62 @@ impl ContextHook {
         desired.min(context.saturating_sub(input).max(1))
     }
 
+    /// Diagnose a rejected continuation only. Keep the generated calls, host
+    /// receipts, failures and sibling results; never dispatch this probe.
+    pub(super) fn fits_without_script_values(
+        &self,
+        prompt: &Message,
+        history: &[impl std::borrow::Borrow<Message>],
+        context: usize,
+    ) -> bool {
+        let Message::User { content } = prompt else {
+            return false;
+        };
+        if user_turn(prompt) {
+            return false;
+        }
+        let mut content = content.clone();
+        let mut changed = false;
+        for part in &mut content {
+            if let UserContent::ToolResult(result) = part
+                && result.name.as_str() == "run_js"
+                && !result.is_error
+                && let [ToolResultContent::Json { value }] = result.content.as_mut_slice()
+                && value.get("error").is_none()
+                && let Some(serde_json::Value::String(raw)) = value.get_mut("value")
+                && !raw.is_empty()
+            {
+                raw.clear();
+                changed = true;
+            }
+        }
+        if !changed {
+            return false;
+        }
+        let citing = self.lock().citing_before_batch;
+        let input = self
+            .fit_with_citations(&Message::User { content }, history, context, citing)
+            .estimate
+            .tokens;
+        fits_context(input, self.generation_reserve(context, input), context)
+    }
+
     pub(super) fn fit(
         &self,
         prompt: &Message,
         history: &[impl std::borrow::Borrow<Message>],
         context: usize,
+    ) -> Fit {
+        let citing = !self.lock().script_sources.is_empty();
+        self.fit_with_citations(prompt, history, context, citing)
+    }
+
+    fn fit_with_citations(
+        &self,
+        prompt: &Message,
+        history: &[impl std::borrow::Borrow<Message>],
+        context: usize,
+        citing: bool,
     ) -> Fit {
         let reserve = self.fitting_reserve(context);
         let target = pressure(context).saturating_sub(1).saturating_sub(reserve);
@@ -170,7 +221,6 @@ impl ContextHook {
             input = input.plus(*cost);
         }
         let base = self.base_preamble();
-        let citing = !self.lock().script_sources.is_empty();
         let schema = |messages: &[Option<Cow<'_, Message>>], serialized: &[String], available| {
             if self.ontology.is_empty() {
                 return String::new();
@@ -207,7 +257,7 @@ impl ContextHook {
             .iter()
             .map(|m| Some(Cow::Borrowed(m.borrow())))
             .collect::<Vec<_>>();
-        let full = schema(&messages, &serialized, usize::MAX);
+        let mut records = schema(&messages, &serialized, usize::MAX);
         let preamble = |records: &str, omitted: bool| {
             let mut text = base.to_owned();
             if !records.is_empty() {
@@ -229,12 +279,12 @@ impl ContextHook {
             }
             text
         };
-        let mut text = preamble(&full, false);
-        let mut overhead = estimate_tokens(&text);
+        let original_preamble = preamble(&records, false);
+        let mut overhead = estimate_tokens(&original_preamble);
         let original = input.plus(overhead);
         if original.tokens <= target {
             return Fit {
-                preamble: text,
+                preamble: original_preamble,
                 history: None,
                 estimate: original,
             };
@@ -261,7 +311,7 @@ impl ContextHook {
             {
                 // Prefer keeping the newest turn over filling the window with
                 // less relevant schema. Only reclaim it if needed to fit.
-                if end == history.len() && !full.is_empty() {
+                if end == history.len() && !records.is_empty() {
                     let notice = omission_notice(
                         self.ontology.object_names().len(),
                         self.ontology.edge_names().len(),
@@ -276,10 +326,7 @@ impl ContextHook {
                 }
                 let savings = costs[start..end].iter().map(|c| c.tokens).sum::<usize>();
                 if !omitted {
-                    let notice = preamble(&full, true);
-                    let cost = estimate_tokens(&notice);
-                    text = notice;
-                    overhead = cost;
+                    overhead = estimate_tokens(&preamble(&records, true));
                     omitted = true;
                 }
                 input.tokens = input.tokens.saturating_sub(savings);
@@ -307,13 +354,12 @@ impl ContextHook {
                 }
             }
         }
-        if input.plus(overhead).tokens > target && !full.is_empty() {
+        if input.plus(overhead).tokens > target && !records.is_empty() {
             let fixed = input.plus(estimate_tokens(&preamble("", omitted)));
             let summary = schema(&messages, &serialized, target.saturating_sub(fixed.tokens));
-            let candidate = preamble(&summary, omitted);
-            let cost = estimate_tokens(&candidate);
+            let cost = estimate_tokens(&preamble(&summary, omitted));
             if cost.tokens < overhead.tokens {
-                text = candidate;
+                records = summary;
                 overhead = cost;
             }
             if input.plus(overhead).tokens > limit {
@@ -321,10 +367,9 @@ impl ContextHook {
                     self.ontology.object_names().len(),
                     self.ontology.edge_names().len(),
                 );
-                let candidate = preamble(&notice, omitted);
-                let cost = estimate_tokens(&candidate);
+                let cost = estimate_tokens(&preamble(&notice, omitted));
                 if cost.tokens < overhead.tokens {
-                    text = candidate;
+                    records = notice;
                     overhead = cost;
                 }
             }
@@ -338,13 +383,9 @@ impl ContextHook {
                 .zip(&costs)
                 .filter_map(|(message, cost)| message.is_none().then_some(cost.tokens))
                 .sum::<usize>();
-            let without_notice = text
-                .strip_suffix(HISTORY_OMISSION_NOTICE)
-                .and_then(|s| s.strip_suffix("\n\n"))
-                .expect("omission notice is last");
-            let restored = estimate_tokens(without_notice);
+            // Script and citation guidance can follow the history notice.
+            let restored = estimate_tokens(&preamble(&records, false));
             if restored.tokens.saturating_add(removed) <= overhead.tokens {
-                text = without_notice.to_owned();
                 overhead = restored;
                 input.tokens = input.tokens.saturating_add(removed);
                 omitted = false;
@@ -356,7 +397,7 @@ impl ContextHook {
         let estimate = input.plus(overhead);
         if estimate.tokens >= original.tokens {
             return Fit {
-                preamble: preamble(&full, false),
+                preamble: original_preamble,
                 history: None,
                 estimate: original,
             };
@@ -374,7 +415,7 @@ impl ContextHook {
             "compacted agent request"
         );
         Fit {
-            preamble: text,
+            preamble: preamble(&records, omitted),
             history: (omitted || projected_read).then(|| {
                 messages
                     .into_iter()

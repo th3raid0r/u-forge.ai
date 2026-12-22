@@ -5,17 +5,29 @@ use std::{path::Path, time::Duration};
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub use wire::FRAME;
 
+/// Per script, including calls from nested macros and refused attempts.
+pub const MAX_CALLS: u32 = 1_000;
+pub const MAX_CODE_BYTES: usize = 64 * 1024;
+/// Fixed failure sent in a Rig `done` frame, never a user exception.
+pub const OUTPUT_LIMIT_ERROR: &str = "output limit exceeded";
+
 #[derive(Debug, thiserror::Error, PartialEq, Eq, Clone, Copy)]
 pub enum Failure {
     #[error("native JavaScript isolation unavailable")]
     Unavailable,
-    #[error("worker deadline exceeded")]
+    #[error("worker deadline exceeded; reduce the work, including time spent awaiting calls")]
     Timeout,
     #[error("worker protocol violation")]
     Protocol,
+    #[error("worker reached 1,000 host calls; narrow the query or reuse earlier reads")]
+    CallLimit,
+    #[error("worker console limit exceeded; use at most 16 messages and 4 KiB total")]
+    ConsoleLimit,
+    #[error("worker frame exceeds 8 MiB; send less data at once")]
+    FrameLimit,
     #[error("worker budget exceeded")]
     Limit,
-    #[error("worker stopped")]
+    #[error("worker stopped unexpectedly; try reducing CPU and memory use")]
     Gone,
 }
 

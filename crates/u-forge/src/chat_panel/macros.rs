@@ -28,6 +28,10 @@ impl Draft {
             !name.is_empty() && !description.is_empty() && !code.trim().is_empty(),
             "Enter a name, description and JavaScript."
         );
+        anyhow::ensure!(
+            code.len() <= 64 * 1024,
+            "Code Mode accepts up to 64 KiB of UTF-8 JavaScript."
+        );
         let input = self.params.read(cx).value(cx);
         let params = if input.trim().is_empty() {
             Default::default()
@@ -126,10 +130,6 @@ impl ChatPanel {
                         && m.name.to_lowercase() == script.name.to_lowercase()),
                 "That name is already in use."
             );
-            anyhow::ensure!(
-                script.code.len() <= 16 * 1024,
-                "Code Mode accepts up to 16 KiB of JavaScript."
-            );
             let mut library = self.macros.to_vec();
             if let Some(index) = draft.index {
                 library[index] = script;
@@ -213,7 +213,7 @@ impl ChatPanel {
                     ("macro-description", "Description", &draft.description),
                     (
                         "macro-source",
-                        "JavaScript · use params.name for a name input",
+                        "JavaScript · 64 KiB UTF-8 · use params.name for a name input",
                         &draft.code,
                     ),
                     (
@@ -278,4 +278,56 @@ impl ChatPanel {
             }
         }
     }
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn macro_editor_saves_64_kib_utf8_but_not_one_byte_more(cx: &mut gpui::TestAppContext) {
+    cx.update(UiTheme::init);
+    let dir = tempfile::tempdir().unwrap();
+    let graph = Arc::new(KnowledgeGraph::new(dir.path()).unwrap());
+    let snapshot = u_forge_graph_view::build_snapshot(&graph).unwrap();
+    let selection = cx.new(|_| SelectionModel::new(Arc::new(parking_lot::RwLock::new(snapshot))));
+    let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
+    let panel = cx.new(|cx| {
+        ChatPanel::new("system".into(), dir.path(), rt, false, cx)
+            .with_workspace(graph.clone(), selection)
+    });
+    let (_, cx) =
+        cx.add_window_view(|window, cx| gpui::component::Root::new(panel.clone(), window, cx));
+    cx.simulate_resize(gpui::size(px(900.), px(720.)));
+    let code = format!("// {}\n", "é".repeat(62)).repeat(511)
+        + &format!("return 1; // {}\n", "é".repeat(57));
+    assert_eq!(code.len(), 64 * 1024);
+    panel.update(cx, |panel, cx| {
+        let mut script = panel.macros[0].clone();
+        script.code = code.clone();
+        panel.edit_macro(Some(0), script, cx);
+    });
+    cx.run_until_parked();
+    crate::ui::click_control(cx, "Save");
+    let stored = || {
+        ChatHistoryStore::open(dir.path())
+            .unwrap()
+            .macros(graph.world_id().unwrap())
+            .unwrap()
+    };
+    assert_eq!(stored()[0].code.len(), code.len());
+    crate::ui::click_control(cx, &stored()[0].name);
+    cx.update(|window, cx| {
+        let Some(Page::Editor(draft)) = &panel.read(cx).macro_page else {
+            panic!("expected the saved macro")
+        };
+        draft.code.clone().update(cx, |field, cx| {
+            field.insert_at_cursor(" ", window, cx);
+        });
+    });
+    cx.run_until_parked();
+    crate::ui::click_control(cx, "Save");
+    panel.read_with(cx, |panel, _| {
+        assert!(matches!(&panel.macro_page, Some(Page::Editor(draft))
+            if draft.error.as_deref().is_some_and(|error| error.contains("64 KiB"))));
+        assert!(panel.messages.is_empty());
+    });
+    assert_eq!(stored()[0].code, code);
 }
