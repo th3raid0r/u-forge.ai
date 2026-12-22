@@ -110,7 +110,10 @@ fn evaluate(
             }
         })?;
         let help: Function = ctx.eval(include_str!("help.js"))?;
-        let result: Promise = run.call((code, invoke, log, tools, help, bindings))?;
+        let fits_source = Function::new(ctx.clone(), |body: String| {
+            body.len() <= u_forge_js_worker::MAX_CODE_BYTES
+        })?;
+        let result: Promise = run.call((code, invoke, log, tools, help, bindings, fits_source))?;
         result.finish()
     })
 }

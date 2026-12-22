@@ -13,15 +13,15 @@ pub const MAX_CODE_BYTES: usize = 64 * 1024;
 pub enum Failure {
     #[error("native JavaScript isolation unavailable")]
     Unavailable,
-    #[error("worker deadline exceeded")]
+    #[error("worker deadline exceeded; reduce the work, including time spent awaiting calls")]
     Timeout,
     #[error("worker protocol violation")]
     Protocol,
     #[error("worker reached 1,000 host calls; narrow the query or reuse earlier reads")]
     CallLimit,
-    #[error("worker budget exceeded")]
+    #[error("worker budget exceeded; check frame size (8 MiB) and console output (16 logs, 4 KiB)")]
     Limit,
-    #[error("worker stopped")]
+    #[error("worker stopped unexpectedly; try reducing CPU and memory use")]
     Gone,
 }
 
