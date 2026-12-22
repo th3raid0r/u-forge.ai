@@ -36,13 +36,16 @@ async fn macro_report_ignores_script_claims_and_keeps_caught_refusals() {
     let binding = graph.begin_mutation_run(None, true).unwrap();
     let agent = script_agent("http://127.0.0.1:1/v1", graph);
     let (run, report) = agent.start_macro_reported(
-        ChatRunContext { profile: None, cancellation: Default::default() },
+        ChatRunContext {
+            profile: None,
+            cancellation: Default::default(),
+        },
         binding,
         crate::ScriptMacro {
             name: "mixed".into(),
             description: String::new(),
             params: Default::default(),
-            code: format!("{CREATE} try {{ await tools.upsert_edge({{source:'Missing', target:'Port', edge_type:'protects'}}); }} catch {{}} return {{committed:[]}};"),
+            code: partial_write("return {committed:[]};"),
         },
     );
     run.completion.await.unwrap();
@@ -58,20 +61,36 @@ async fn begin(
     code: &str,
     force_code_mode: bool,
 ) -> (ChatRunHandle, TcpListener, crate::WriteReportHandle, Value) {
+    begin_with_params(
+        graph,
+        binding,
+        code,
+        AgentParams {
+            force_code_mode,
+            ..Default::default()
+        },
+    )
+    .await
+}
+
+async fn begin_with_params(
+    graph: Arc<KnowledgeGraph>,
+    binding: MutationRun,
+    code: &str,
+    params: AgentParams,
+) -> (ChatRunHandle, TcpListener, crate::WriteReportHandle, Value) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/v1", listener.local_addr().unwrap());
     let agent = script_agent(&url, graph);
     let runtime = Arc::new(LemonadeRuntime::from_connection(agent.connection.clone()));
+    let force_code_mode = params.force_code_mode;
     let (mut run, report) = agent.start_bound_reported(
         AgentRunRequest {
             model_id: "model".into(),
             prompt: "edit and cite".into(),
             history: vec![],
             reasoning: ReasoningPolicy::Default,
-            params: AgentParams {
-                force_code_mode,
-                ..Default::default()
-            },
+            params,
             context: ChatRunContext {
                 profile: Some((runtime, profile())),
                 cancellation: Default::default(),
@@ -318,14 +337,37 @@ async fn large_read_and_return_reach_the_model_intact() {
         &format!("return JSON.parse(await tools.read({{op:'node',id:'{sanctum}'}})).properties.description;"),
     ).await;
     assert_eq!(result["value"].as_str(), Some(description.as_str()));
-    // The raw text fits, but the escaped string delivered to Rig does not.
-    assert!(crate::budget::count_tokens(&"1\n\n".repeat(70_000)) < 200_000);
-    let too_large = turn(&graph, &binding, r"return '1\n\n'.repeat(70000)").await;
-    assert!(
-        too_large["error"]
-            .as_str()
-            .is_some_and(|error| error.contains("200,000 tokens"))
-    );
+}
+
+const ESCAPED_RESULT: &str = r"return '1\n\n'.repeat(70000);";
+
+fn partial_write(result: &str) -> String {
+    format!(
+        "{CREATE} try {{ await tools.upsert_edge({{source:'Missing', target:'Port', edge_type:'protects'}}); }} catch {{}} {result}"
+    )
+}
+
+#[tokio::test]
+#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+async fn unknown_window_counts_escaping_and_keeps_write_outcomes() {
+    let (graph, _dir, ..) = graph_with_edge_contract();
+    let binding = graph.begin_mutation_run(None, true).unwrap();
+    let raw = "1\n\n".repeat(70_000);
+    assert!(crate::budget::count_tokens(&raw) < 200_000);
+    assert!(crate::budget::count_tokens(&json!(raw).to_string()) > 200_000);
+    let code = partial_write(ESCAPED_RESULT);
+    let (result, report) = reported_turn(&graph, &binding, &code).await;
+    assert!(result["error"].as_str().unwrap().contains("200,000"));
+    assert_eq!(result["retry"], false);
+    assert!(result.get("value").is_none());
+    let port = graph.find_by_name_only("Port").unwrap()[0].id;
+    assert_eq!(result["committed"][0]["node_id"], port.to_string());
+    assert_eq!(result["refused"], json!([2]));
+    assert_eq!(result["write_refusals"]["2"]["operation"], "upsert_edge");
+    assert!(matches!(report.as_slice(), [
+        WriteAttempt { script_call: Some(1), status: WriteStatus::Saved { node, replayed: Some(false), .. }, .. },
+        WriteAttempt { script_call: Some(2), status: WriteStatus::Refused(_), .. },
+    ] if *node == port));
 }
 
 #[tokio::test]
