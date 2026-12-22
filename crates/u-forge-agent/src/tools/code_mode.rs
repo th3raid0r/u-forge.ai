@@ -313,7 +313,12 @@ impl CodeMode {
         committed: &mut Vec<MutationOutcome>,
     ) -> Result<String, &'static str> {
         if name == READ {
-            let read = validation::decode_read(args).ok_or("invalid read")?;
+            let guidance = if args["op"] == "edges" && args["offset"].is_string() {
+                "graph.related(ref, offset) takes a numeric offset starting at 0, not a label. Filter page.items by edge_type and direction in JS."
+            } else {
+                "invalid read"
+            };
+            let read = validation::decode_read(args).ok_or(guidance)?;
             let graph = &self.graph;
             let ontology = &self.tools.ontology;
             let id = |s: &str| ObjectId::parse_str(s).map_err(|_| "invalid UUID");
@@ -450,16 +455,25 @@ impl CodeMode {
                     .await
             }
             validation::UPSERT_EDGE_NAME => {
-                let guidance = if args.get("metadata").is_some() {
-                    "Only graph.edit supports link metadata. See help('graph.edit') for the link format."
+                // JSON omits undefined endpoints (e.g. receipt.id after a create).
+                let missing_endpoint = args["edge_type"].is_string()
+                    && (args.get("source").is_none() || args.get("target").is_none());
+                let guidance = match (missing_endpoint, args.get("metadata").is_some()) {
+                    (true, true) => "Only graph.edit supports link metadata. Use committed node_id values for endpoints; check saved nodes, don't recreate them.",
+                    (true, false) => "Use committed node_id values for source and target. Check saved nodes and add only the missing link; don't recreate them.",
+                    (false, true) => "Only graph.edit supports link metadata. See help('graph.edit') for the link format.",
+                    (false, false) => "Check the required source, target and link type.",
+                };
+                let error = if missing_endpoint {
+                    "invalid edge: missing source or target. Use receipt.node_id, not receipt.id."
                 } else {
-                    "Check the required source, target and link type."
+                    "invalid edge"
                 };
                 self.edges
                     .upsert(
                         args.try_into()
                             .inspect_err(|_| refuse(guidance))
-                            .map_err(|_| "invalid edge")?,
+                            .map_err(|_| error)?,
                         Some(call),
                     )
                     .await

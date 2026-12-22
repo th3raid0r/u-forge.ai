@@ -88,6 +88,56 @@ async fn plain_link_with_metadata_points_to_graph_edit_without_echoing_values() 
 
 #[tokio::test]
 #[ignore = "make test-rig-code-mode builds the trusted sibling"]
+async fn missing_link_endpoints_can_be_repaired_without_recreating_nodes() {
+    let (graph, _dir) = world();
+    let failed = turn(
+        &graph,
+        &graph.begin_mutation_run(None, true).unwrap(),
+        r#"
+        const a = await graph.upsert_node({name:'Mara',object_type:'actor'});
+        const f = await graph.upsert_node({name:'Guild',object_type:'faction'});
+        const link = {source:a.id,target:f.id,edge_type:'member_of'};
+        try { await graph.upsert_edge({...link,metadata:{role:'Archivist'}}); } catch {}
+        await graph.upsert_edge(link);
+        "#,
+    )
+    .await;
+    assert_eq!(failed["committed"].as_array().unwrap().len(), 2, "{failed}");
+    assert_eq!(failed["refused"], json!([3, 4]));
+    assert_eq!(failed["retry"], false);
+    let hint = failed["error"].as_str().unwrap();
+    assert!(hint.contains("receipt.node_id"), "{hint}");
+    assert!(graph.get_all_edges().unwrap().is_empty());
+    for call in ["3", "4"] {
+        let reason = failed["write_refusals"][call]["reason"].as_str().unwrap();
+        assert!(
+            reason.contains("node_id") && reason.contains("committed"),
+            "{reason}"
+        );
+        assert_eq!(reason.contains("graph.edit"), call == "3");
+    }
+    assert!(!failed.to_string().contains("Archivist"));
+
+    let repair = turn(
+        &graph,
+        &graph.begin_mutation_run(None, true).unwrap(),
+        r#"
+        const a = await graph.resolve('Mara'), f = await graph.resolve('Guild');
+        if (!a.id || !f.id) return {a,f};
+        return await graph.upsert_edge({source:a.id,target:f.id,edge_type:'member_of'});
+        "#,
+    )
+    .await;
+    assert_eq!(repair["committed"].as_array().unwrap().len(), 1, "{repair}");
+    assert_eq!(graph.get_all_objects().unwrap().len(), 2);
+    let links = graph.get_all_edges().unwrap();
+    assert_eq!(links.len(), 1);
+    assert_eq!(json!(links[0].from), failed["committed"][0]["node_id"]);
+    assert_eq!(json!(links[0].to), failed["committed"][1]["node_id"]);
+}
+
+#[tokio::test]
+#[ignore = "make test-rig-code-mode builds the trusted sibling"]
 async fn membership_readback_distinguishes_missing_roles_and_agendas() {
     let (graph, _dir) = world();
     let binding = graph.begin_mutation_run(None, true).unwrap();
@@ -112,15 +162,29 @@ async fn membership_readback_distinguishes_missing_roles_and_agendas() {
     "#).await;
     assert_eq!(edits["committed"].as_array().unwrap().len(), 6, "{edits}");
     assert!(edits["error"].is_string());
+    let read = graph.begin_mutation_run(None, false).unwrap();
+    let failed = turn(
+        &graph,
+        &read,
+        "const hit = await graph.resolve('Guild'); return await graph.related(hit.id, 'member_of', 0);",
+    )
+    .await;
+    assert_eq!(failed["refused"], json!([2]));
+    let hint = failed["error"].as_str().unwrap();
+    assert!(
+        hint.contains("graph.related") && hint.contains("offset") && hint.contains("edge_type"),
+        "{hint}"
+    );
+    assert!(!hint.contains("member_of"));
     let verify = turn(
         &graph,
-        &graph.begin_mutation_run(None, false).unwrap(),
+        &read,
         r#"
         const facts = [];
         for (const name of ['Guild','Council']) {
           const f = await graph.node(await graph.resolve(name));
-          for (const e of (await graph.related(f)).items) {
-            if (e.edge_type !== 'member_of' || e.to !== f.id) continue;
+          for (const e of (await graph.related(f, 0)).items) {
+            if (e.edge_type !== 'member_of' || e.direction !== 'in') continue;
             const person = await graph.node(e.from);
             facts.push({name,member:person.name,job:person.properties.role ?? 'missing',
               role:e.metadata.role ?? 'missing',agenda:f.properties.agenda ?? 'missing'});

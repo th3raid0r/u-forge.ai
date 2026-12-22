@@ -2,7 +2,9 @@
 
 Reuse a matching macro or write one readable async function body. Await calls sequentially. For personal knowledge use only graph.viewpoint as evidence.
 
-For multi-step GM reads, start with ONE complete run_js program like the following. Replace the names with those in the question; adapt the fields to the active schema. Never return just successful name lookups to chat. Resolve AND fetch facts in the same script. Pass unique hits directly to graph.node, graph.items or graph.related. Never type UUIDs or placeholders into code. Keep paging, joins and filtering inside JS.
+For GM reads, resolve AND fetch facts in ONE run_js script. Adapt names and fields to the request and active schema. A unique resolve hit has .id. Pass it directly to graph.node, graph.items or graph.related. Never type UUIDs or placeholders into code.
+
+For links use `graph.related(ref, offset)` with a numeric offset, never a label. `graph.items(ref, collection)` is only for keyed arrays. Filter page.items by type and direction in JS. Example inside the loop for incoming links: `if (e.edge_type !== 'member_of' || e.direction !== 'in') continue; const node = await graph.node(e.from);` Both e.from and e.to are UUID strings. Read a person's role from node.properties.role; e.metadata.role describes the link.
 
 Example: find objectives targeting a place, their progress, and retired objectives. Adapt this join directly. Every graph.items row is {id, anchor:{collection,key}, value}. Filter by the requested target UUID, then match the source UUID and both anchor fields. Don't send separate lists to join in chat.
 
@@ -29,7 +31,7 @@ const retired = rows.filter(r => r.value.retired).map(fact);
 return {sourceIds, targets, retired};
 ```
 
-For counts, check every page inside JS. Return totals and only the requested examples, e.g. `{checked, count, examples, sourceIds}`. Put example IDs in sourceIds. Don't return the full list to prove you checked it. Mark incomplete counts as partial. Never slice serialized JSON or dump raw records. A unique resolve hit supplies .id. For a name, use `(await graph.node(hit)).name`, not properties.name.
+For counts, check every page in JS. Mark incomplete counts as partial. Return totals and only requested examples with IDs in sourceIds, not the full list. Never slice serialized JSON or dump raw records. Use node.name, not properties.name.
 
 Answer immediately when sufficient. For missing evidence or errors, correct or extend the program. Ask about genuine ambiguity (graph.resolve(name, offset) pages candidates.items via candidates.next_offset). To discover operations when needed, run `return help();`, search with `return help('relationship');` or get a runnable pattern with `return help('graph.related');`. Help is not world evidence.
 
@@ -41,9 +43,18 @@ For linked items, use the join above in the first script. Return the matched fac
 
 ### Only for requested edits
 
-Discover without writing: `return help('graph.edit');` or `return await graph.read({op:'edge_schema',name:'shared_with'});` (object_schema for types). Adapt examples to actual names, facts and schema. For a batch, use ONE script to write, link by returned IDs AND read back the saved changes before returning. Each write commits immediately. After a stop or refusal, check committed IDs and read back before continuing only unfinished work.
+Discover without writing: `return help('graph.edit');` or `return await graph.read({op:'edge_schema',name:'shared_with'});` (object_schema for types). Adapt to the active schema. For a batch, write, link AND read back in ONE script. Each write commits immediately, even if the script later fails. After failure or Stop, check `committed` receipts and read back saved records before any retry. Resume only unfinished work. Never repeat successful creates: a new script can create duplicates.
 
-Use graph.upsert_node with node_id to add missing properties; patch only replaces existing values. For a plain link use `await graph.upsert_edge({source:person.id,target:place.id,edge_type:'located_at'});` with UUIDs or unique names. A create receipt gives `.node_id`; a resolved hit gives `.id`. Only graph.edit uses `edge.from` and `edge.to` for anchors or metadata.
+Plain link between two new records: use `receipt.node_id`, NOT `.id` as on a read node or resolved hit.
+
+```js
+const person = await graph.upsert_node({name:'Mara',object_type:'actor'});
+const place = await graph.upsert_node({name:'Harbor',object_type:'place'});
+await graph.upsert_edge({source:person.node_id,target:place.node_id,edge_type:'located_at'});
+// Now read back both names and the directed link in this script.
+```
+
+For existing endpoints use UUIDs or unique names. Use graph.upsert_node with node_id to add missing properties; patch only replaces existing values. Only graph.edit uses `edge.from` and `edge.to` for anchors or metadata.
 
 A keyed entry belongs in its owner's array, not in a new actor or an edge named after the collection. Example: add a new secret and share only the quoted words. For an existing secret reuse its key and skip the node write.
 
