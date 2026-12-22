@@ -116,6 +116,7 @@ pub(crate) async fn available(path: PathBuf) -> bool {
 pub(crate) struct CodeMode {
     pub(crate) macros: Arc<[crate::ScriptMacro]>,
     pub(crate) path: PathBuf,
+    pub(crate) unknown_model_window: bool,
     pub(crate) graph: Arc<KnowledgeGraph>,
     pub(crate) tools: AgentTools,
     pub(crate) hybrid: HybridSearchTool,
@@ -207,18 +208,26 @@ impl CodeMode {
         }
         let error = match result {
             Ok(value) => {
-                // Count the actual model-visible JSON, including escaping and
-                // receipts. The continuation still has to fit the model window.
-                const MAX_RESULT_TOKENS: usize = 200_000;
                 reply["value"] = Value::String(value);
+                // Known windows fit the entire next request in ContextHook.
+                // Direct macro runs have no next request.
+                if !self.unknown_model_window {
+                    return reply;
+                }
+                // Only the fallback needs a separate estimate, including
+                // JSON escaping, receipts and refusals.
+                const FALLBACK_TOKENS: usize = 200_000;
                 let text = reply.to_string();
-                if text.len() <= MAX_RESULT_TOKENS
-                    || crate::budget::count_tokens(&text) <= MAX_RESULT_TOKENS
+                if text.len() <= FALLBACK_TOKENS
+                    || crate::budget::count_tokens(&text) <= FALLBACK_TOKENS
                 {
                     return reply;
                 }
                 reply.as_object_mut().unwrap().remove("value");
-                "script result exceeds 200,000 tokens; return fewer facts".into()
+                format!(
+                    "Script result exceeds 200,000 estimated tokens (model context unknown). {}",
+                    crate::budget::SCRIPT_RESULT_GUIDANCE
+                )
             }
             Err(error) => error,
         };

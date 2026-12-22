@@ -18,6 +18,9 @@ use u_forge_core::{
 
 use crate::{HistoryMessage, tools::validation};
 
+pub(crate) const SCRIPT_RESULT_GUIDANCE: &str =
+    "Return counts, a few examples and only the relevant fields from the script.";
+
 const TOKENS_PER_MESSAGE: usize = 4;
 const REPLY_PRIMING_TOKENS: usize = 3;
 const REQUEST_ENVELOPE_TOKENS: usize = 32;

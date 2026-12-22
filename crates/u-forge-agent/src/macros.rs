@@ -90,7 +90,7 @@ impl GraphAgent {
                     .worker
                     .as_ref()
                     .ok_or_else(|| ChatRunError::Agent("Code Mode worker unavailable".into()))?;
-                let host = self.code_host(path, &tools);
+                let host = self.code_host(path, &tools, None);
                 let internal_id = script.name.clone();
                 sink.send(ChatEvent::ToolCallStart {
                     internal_id: internal_id.clone(),

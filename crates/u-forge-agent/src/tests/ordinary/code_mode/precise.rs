@@ -183,7 +183,7 @@ async fn script_write_feedback_is_local_to_each_execution() {
         CancellationToken::new(),
     );
     let agent = script_agent("http://127.0.0.1:1/v1", graph.clone());
-    let host = agent.code_host(agent.worker.as_ref().unwrap(), &tools);
+    let host = agent.code_host(agent.worker.as_ref().unwrap(), &tools, None);
     let first = host.run(r#"
         const put = objectives => tools.upsert_node({name:'Port',object_type:'actor',properties:{objectives}});
         try { await put([{aim:'RAW_SENTINEL'}]); } catch {}

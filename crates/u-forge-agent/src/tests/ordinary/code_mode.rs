@@ -154,9 +154,18 @@ async fn reported_turn(
     binding: &MutationRun,
     code: &str,
 ) -> (Value, Vec<WriteAttempt>) {
+    reported_with_params(graph, binding, code, AgentParams::default()).await
+}
+
+async fn reported_with_params(
+    graph: &Arc<KnowledgeGraph>,
+    binding: &MutationRun,
+    code: &str,
+    params: AgentParams,
+) -> (Value, Vec<WriteAttempt>) {
     timeout(WAIT, async {
         let (mut run, listener, report, _) =
-            begin(graph.clone(), binding.clone(), code, false).await;
+            begin_with_params(graph.clone(), binding.clone(), code, params).await;
         let Some(ChatEvent::ToolResult { content, .. }) = run.events.recv().await else {
             panic!("missing script result")
         };
@@ -357,7 +366,9 @@ async fn unknown_window_counts_escaping_and_keeps_write_outcomes() {
     assert!(crate::budget::count_tokens(&json!(raw).to_string()) > 200_000);
     let code = partial_write(ESCAPED_RESULT);
     let (result, report) = reported_turn(&graph, &binding, &code).await;
-    assert!(result["error"].as_str().unwrap().contains("200,000"));
+    let error = result["error"].as_str().unwrap();
+    assert!(error.contains("200,000"));
+    assert!(error.contains("counts") && error.contains("examples") && error.contains("fields"));
     assert_eq!(result["retry"], false);
     assert!(result.get("value").is_none());
     let port = graph.find_by_name_only("Port").unwrap()[0].id;
@@ -368,6 +379,52 @@ async fn unknown_window_counts_escaping_and_keeps_write_outcomes() {
         WriteAttempt { script_call: Some(1), status: WriteStatus::Saved { node, replayed: Some(false), .. }, .. },
         WriteAttempt { script_call: Some(2), status: WriteStatus::Refused(_), .. },
     ] if *node == port));
+}
+
+#[tokio::test]
+#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+async fn large_known_window_sends_the_whole_escaped_result() {
+    let (graph, _dir, ..) = graph_with_edge_contract();
+    let binding = graph.begin_mutation_run(None, false).unwrap();
+    let mut params = AgentParams {
+        max_tokens: Some(4096),
+        force_code_mode: true,
+        ..Default::default()
+    };
+    params.budget.context_tokens = 512_000;
+    let (result, _) = reported_with_params(&graph, &binding, ESCAPED_RESULT, params).await;
+    assert!(result["value"].as_str() == Some(&"1\n\n".repeat(70_000)));
+}
+
+#[tokio::test]
+#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+async fn direct_macro_returns_large_results_without_a_model_window() {
+    let (graph, _dir, ..) = graph_with_edge_contract();
+    let binding = graph.begin_mutation_run(None, false).unwrap();
+    let agent = script_agent("http://127.0.0.1:1/v1", graph);
+    let mut run = agent.start_macro(
+        ChatRunContext {
+            profile: None,
+            cancellation: Default::default(),
+        },
+        binding,
+        crate::ScriptMacro {
+            name: "large".into(),
+            description: String::new(),
+            params: Default::default(),
+            code: ESCAPED_RESULT.into(),
+        },
+    );
+    assert!(matches!(
+        run.events.recv().await,
+        Some(ChatEvent::ToolCallStart { .. })
+    ));
+    let Some(ChatEvent::ToolResult { content, .. }) = run.events.recv().await else {
+        panic!("missing macro result")
+    };
+    let result: Value = serde_json::from_str(&content).unwrap();
+    assert!(result["value"].as_str() == Some(&"1\n\n".repeat(70_000)));
+    assert_eq!(run.completion.await.unwrap(), None);
 }
 
 #[tokio::test]
