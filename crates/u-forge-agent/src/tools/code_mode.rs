@@ -242,7 +242,6 @@ impl CodeMode {
         token.check_cancelled().map_err(stopped)?;
         let mut worker = Worker::spawn(&self.path, LIMITS.timeout).map_err(|e| e.to_string())?;
         let mut boot = true;
-        let mut searches_and_writes = 0;
         let mut last_refusal = None;
         loop {
             let raw = tokio::select! {
@@ -280,10 +279,7 @@ impl CodeMode {
                     }
                     Action::CallTool { id, name, args } => {
                         token.check_cancelled().map_err(stopped)?;
-                        let reply = match self
-                            .dispatch(id, &name, args, committed, &mut searches_and_writes)
-                            .await
-                        {
+                        let reply = match self.dispatch(id, &name, args, committed).await {
                             Ok(text) => ToolReply::Ok { text },
                             Err(reason) => {
                                 last_refusal = Some((id, reason));
@@ -326,23 +322,7 @@ impl CodeMode {
         name: &str,
         args: Value,
         committed: &mut Vec<MutationOutcome>,
-        searches_and_writes: &mut u32,
     ) -> Result<String, &'static str> {
-        // Charge before validation. Local reads and viewpoint paging consume
-        // only the worker's total allowance. Nested macros use this same loop.
-        if !matches!(name, READ | validation::VIEWPOINT_NAME) {
-            *searches_and_writes += 1;
-            if *searches_and_writes > 32 {
-                let reason = "Limit of 32 search and write attempts combined; use local reads.";
-                if let Some(operation) = write_operation(name) {
-                    self.tools
-                        .writes
-                        .begin(operation, Some(call))
-                        .refuse(reason);
-                }
-                return Err(reason);
-            }
-        }
         if name == READ {
             let read = validation::decode_read(args).ok_or("invalid read")?;
             let graph = &self.graph;
@@ -444,14 +424,8 @@ impl CodeMode {
                 .map(|value| value.len())
                 .inspect_err(|_| refuse("The link selector is too large."))
         };
-        // Bound the authoritative outcome list before issuing a slot. Each
-        // move yields at most two directed keys. Bound the serialized selectors
-        // (including escaping), not the unrelated property/metadata payload.
-        if committed.len() >= 8 {
-            let reason = "The script reached 8 committed writes; check the receipts.";
-            refuse(reason);
-            return Err(reason);
-        }
+        // Bound the serialized selectors (including escaping), not the
+        // unrelated property/metadata payload.
         if (name == EDIT && (selector_size("edge")? > 512 || selector_size("to")? > 192))
             || args["edge_type"]
                 .as_str()

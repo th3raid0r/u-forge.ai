@@ -53,11 +53,10 @@ doesn't dispatch host calls. Unlike the browser:
 | Console | 16 messages, 4 KiB of text total |
 | Queues | 1 host command, 18 worker events |
 
-The Assistant counts at most 32 search and mutation attempts **combined**
-within those 1,000 calls, including invalid arguments, and at most 8 committed
-writes. Local reads (including viewpoint and paging) use only the larger
-allowance. Nested macros run in the same worker and share all of the caller's
-execution limits; their source isn't added to the caller's source length.
+Reads, searches and writes share the 1,000 attempts, including refused calls.
+Nested macros run in the same worker and share the caller's remaining attempts
+and deadline. Each body has its own source limit. Each successful write commits
+immediately; a later failure or Stop does not roll it back.
 
 Frame limits include JSON escaping. The
 controller checks lengths before allocating inbound frames. The host must

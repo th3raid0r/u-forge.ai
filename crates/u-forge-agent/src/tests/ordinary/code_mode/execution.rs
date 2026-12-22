@@ -49,72 +49,98 @@ async fn utf8_source_limit_applies_to_each_body() {
 
 #[tokio::test]
 #[ignore = "make test-rig-code-mode builds the trusted sibling"]
-async fn nested_search_and_mutation_attempts_share_one_allowance_but_paging_does_not() {
+async fn nested_macros_share_one_limit_across_reads_searches_and_writes() {
     let (graph, _dir) = authoring::world();
     let guardian = graph
         .add_object(ObjectMetadata::new("actor".into(), "Guardian".into()))
         .unwrap();
     let mut host = host(&graph);
-    host.macros = [script(
-        "search",
-        r#"
-        for (let i = 0; i < 28; i++) await tools.search_fts({query: 'Guardian'});
-        for (const name of ['search_semantic', 'search_hybrid', 'edit']) {
-            try { await tools[name]({}); } catch {}
-        }
-        "#,
-    )]
+    host.macros = [
+        script(
+            "search",
+            r#"
+            for (let i = 0; i < 40; i++) await tools.search_fts({query: 'Guardian'});
+            for (const name of ['search_semantic', 'search_hybrid', 'edit']) {
+                try { await tools[name]({}); } catch {}
+            }
+            "#,
+        ),
+        script(
+            "inspect",
+            r#"
+            await macro('search');
+            for (let i = 0; i < 915; i++) await graph.read({op:'stats'});
+            "#,
+        ),
+    ]
     .into();
+    // 41 reads + 40 searches + 3 refusals + 915 reads leave exactly one call.
     let result = host
         .run(
             format!(
                 r#"
                 for (let i = 0; i < 40; i++) await graph.related('{guardian}', i);
                 await graph.viewpoint({{viewpoint_id: '{guardian}'}});
-                await macro('search');
+                await macro('inspect');
                 const made = await graph.upsert_node({{name:'Port', object_type:'faction', properties:{{}}}});
-                try {{ await graph.upsert_edge({{source:'{guardian}', target:made.node_id, edge_type:'member_of'}}); }} catch {{}}
-                try {{ await tools.search_fts({{query:'Guardian'}}); }} catch {{}}
-                return (await graph.node(made.node_id)).name;
+                await graph.upsert_edge({{source:'{guardian}', target:made.node_id, edge_type:'member_of'}});
                 "#
             ),
             None,
         )
         .await
         .unwrap();
-    assert_eq!(result["value"], "Port", "{result}");
-    assert_eq!(result["refused"], json!([70, 71, 72, 74, 75]));
+    assert!(
+        result["error"].as_str().unwrap().contains("1,000"),
+        "{result}"
+    );
+    assert_eq!(result["refused"], json!([82, 83, 84]));
     assert_eq!(result["committed"].as_array().unwrap().len(), 1);
     assert!(graph.get_all_edges().unwrap().is_empty());
     let report = host.tools.writes.handle(graph).resolve();
     assert!(matches!(report.as_slice(), [
-        WriteAttempt { script_call: Some(72), status: WriteStatus::Refused(_), .. },
-        WriteAttempt { script_call: Some(73), status: WriteStatus::Saved { .. }, .. },
-        WriteAttempt { script_call: Some(74), status: WriteStatus::Refused(reason), .. },
-    ] if reason.contains("32") && result["write_refusals"]["74"]["reason"] == *reason));
+        WriteAttempt { script_call: Some(84), status: WriteStatus::Refused(reason), .. },
+        WriteAttempt { script_call: Some(1000), status: WriteStatus::Saved { .. }, .. },
+    ] if result["write_refusals"]["84"]["reason"] == *reason));
 }
+
+const ENROLL: &str = r#"
+    const watch = await graph.upsert_node({
+        name: 'Haven Watch', object_type: 'faction', properties: {}
+    });
+    for (let i = 1; i <= 20; i++) {
+        const member = await graph.upsert_node({
+            name: 'Crew ' + i, object_type: 'actor', properties: {}
+        });
+        await graph.upsert_edge({
+            source: member.node_id, target: watch.node_id, edge_type: 'member_of'
+        });
+    }
+"#;
 
 #[tokio::test]
 #[ignore = "make test-rig-code-mode builds the trusted sibling"]
-async fn ninth_write_across_nested_macros_keeps_eight_receipts() {
-    let (graph, _dir, ..) = graph_with_edge_contract();
-    let mut host = host(&graph);
-    host.macros = [script(
-        "add",
-        "return graph.upsert_node({name:params.name, object_type:'location', properties:{description:'Harbor'}});",
-    )]
-    .into();
-    let result = host
-        .run(
-            "for (let i=1; i<=9; i++) await macro('add', {name:'Port '+i});".into(),
-            None,
-        )
-        .await
-        .unwrap();
-    assert_eq!(result["refused"], json!([9]));
-    assert_eq!(result["committed"].as_array().unwrap().len(), 8);
-    assert!(result["error"].as_str().unwrap().contains("8"), "{result}");
-    assert!(graph.find_by_name_only("Port 9").unwrap().is_empty());
+async fn one_program_creates_a_faction_and_twenty_memberships() {
+    let (graph, _dir) = authoring::world();
+    let binding = graph.begin_mutation_run(None, true).unwrap();
+    let code = format!("{ENROLL} return (await graph.related(watch.node_id)).items.length;");
+    let result = turn(&graph, &binding, &code).await;
+    assert_eq!(result["value"], "20", "{result}");
+    assert_eq!(result["refused"], json!([]));
+    let commits = result["committed"].as_array().unwrap();
+    assert_eq!(commits.len(), 41);
+    assert!(commits.iter().all(|c| c["replayed"] == false));
+    let watch = graph.find_by_name_only("Haven Watch").unwrap()[0].id;
+    let links = graph.get_all_edges().unwrap();
+    assert_eq!(links.len(), 20);
+    for i in 1..=20 {
+        let member = graph.find_by_name_only(&format!("Crew {i}")).unwrap()[0].id;
+        assert!(
+            links
+                .iter()
+                .any(|e| e.from == member && e.to == watch && e.edge_type.as_str() == "member_of")
+        );
+    }
 }
 
 #[tokio::test]
@@ -125,10 +151,6 @@ async fn worker_limits_are_distinct_from_exceptions_and_keep_commits() {
     for (code, expected) in [
         ("throw Error('RAW_SENTINEL');", "JavaScript failed"),
         ("console.log('RAW_SENTINEL'.repeat(400));", "console"),
-        (
-            "for (let i=0; i<33; i++) await tools.search_fts({query:'Guardian'});",
-            "32 search",
-        ),
     ] {
         let result = host.run(code.into(), None).await.unwrap();
         let error = result["error"].as_str().unwrap();
