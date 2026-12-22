@@ -108,15 +108,37 @@ async fn missing_link_endpoints_can_be_repaired_without_recreating_nodes() {
     let hint = failed["error"].as_str().unwrap();
     assert!(hint.contains("receipt.node_id"), "{hint}");
     assert!(graph.get_all_edges().unwrap().is_empty());
-    for call in ["3", "4"] {
-        let reason = failed["write_refusals"][call]["reason"].as_str().unwrap();
+    assert!(!failed.to_string().contains("Archivist"));
+
+    // Using receipt fields on unique hits omits the same two JSON keys.
+    let wrong_fields = turn(
+        &graph,
+        &graph.begin_mutation_run(None, true).unwrap(),
+        r#"
+        const a = await graph.resolve('Mara'), f = await graph.resolve('Guild');
+        return await graph.upsert_edge({source:a.node_id,target:f.node_id,edge_type:'member_of'});
+        "#,
+    )
+    .await;
+    assert_eq!(wrong_fields["committed"], json!([]));
+    assert_eq!(wrong_fields["refused"], json!([3]));
+    let hint = wrong_fields["error"].as_str().unwrap();
+    assert!(
+        hint.contains("receipt.node_id") && hint.contains("hit.id"),
+        "{hint}"
+    );
+    for (reply, call, metadata) in [
+        (&failed, "3", true),
+        (&failed, "4", false),
+        (&wrong_fields, "3", false),
+    ] {
+        let reason = reply["write_refusals"][call]["reason"].as_str().unwrap();
         assert!(
-            reason.contains("node_id") && reason.contains("committed"),
+            reason.contains("node_id") && reason.contains("committed") && reason.contains("hit.id"),
             "{reason}"
         );
-        assert_eq!(reason.contains("graph.edit"), call == "3");
+        assert_eq!(reason.contains("graph.edit"), metadata);
     }
-    assert!(!failed.to_string().contains("Archivist"));
 
     let repair = turn(
         &graph,
