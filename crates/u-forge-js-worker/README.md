@@ -49,7 +49,7 @@ doesn't dispatch host calls. Unlike the browser:
 | QuickJS memory, JS stack setting | 8 MiB, 512 KiB |
 | Each JSON frame on either pipe | 8 MiB UTF-8 plus 4-byte big-endian length |
 | Source, declared names | 64 KiB, 64 names of at most 128 bytes each |
-| Nested calls | 32 attempts, one pending, 128-byte name, object arguments |
+| Host calls | 1,000 attempts, one pending, 128-byte name, object arguments |
 | Console | 16 messages, 4 KiB of text total |
 | Queues | 1 host command, 18 worker events |
 

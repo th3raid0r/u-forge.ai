@@ -5,6 +5,10 @@ use std::{path::Path, time::Duration};
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub use wire::FRAME;
 
+/// Per script, including calls from nested macros and refused attempts.
+pub const MAX_CALLS: u32 = 1_000;
+pub const MAX_CODE_BYTES: usize = 64 * 1024;
+
 #[derive(Debug, thiserror::Error, PartialEq, Eq, Clone, Copy)]
 pub enum Failure {
     #[error("native JavaScript isolation unavailable")]
@@ -13,6 +17,8 @@ pub enum Failure {
     Timeout,
     #[error("worker protocol violation")]
     Protocol,
+    #[error("worker reached 1,000 host calls; narrow the query or reuse earlier reads")]
+    CallLimit,
     #[error("worker budget exceeded")]
     Limit,
     #[error("worker stopped")]

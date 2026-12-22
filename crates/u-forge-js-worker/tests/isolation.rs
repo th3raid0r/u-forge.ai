@@ -161,9 +161,9 @@ fn serialize_fanout_and_bound_total_calls() {
     let (mut worker, _) = spawn(MAX);
     exec(
         &mut worker,
-        "await Promise.all(Array.from({length:33}, () => tools.lookup({})));",
+        "await Promise.all(Array.from({length:1001}, () => tools.lookup({})));",
     );
-    for id in 1..=32 {
+    for id in 1..=1000 {
         assert_eq!(recv(&mut worker).unwrap()["id"], id);
         assert!(block_on(poll_once(worker.next())).is_none());
         worker
@@ -173,7 +173,7 @@ fn serialize_fanout_and_bound_total_calls() {
             )
             .unwrap();
     }
-    assert_eq!(recv(&mut worker), Err(Failure::Limit));
+    assert_eq!(recv(&mut worker), Err(Failure::CallLimit));
 }
 
 #[test]
