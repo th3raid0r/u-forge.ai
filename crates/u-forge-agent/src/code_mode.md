@@ -41,7 +41,7 @@ For linked items, use the join above in the first script. Return the matched fac
 
 ### Only for requested edits
 
-Discover without writing: `return help('graph.edit');` or `return await graph.read({op:'edge_schema',name:'shared_with'});` (object_schema for types). Adapt examples to actual names, facts and schema. Each write commits immediately. Plan batches of at most 8 writes per script, counting links too. After a refusal, check committed IDs and read back before continuing only unfinished work.
+Discover without writing: `return help('graph.edit');` or `return await graph.read({op:'edge_schema',name:'shared_with'});` (object_schema for types). Adapt examples to actual names, facts and schema. For a batch, loop over the requested records in one script and use returned IDs for any requested links. Each write commits immediately. After a stop or refusal, check committed IDs and read back before continuing only unfinished work.
 
 Use graph.upsert_node with node_id to add missing properties; patch only replaces existing values. For a plain link use `await graph.upsert_edge({source:person.id,target:place.id,edge_type:'located_at'});` with UUIDs or unique names. A create receipt gives `.node_id`; a resolved hit gives `.id`. Only graph.edit uses `edge.from` and `edge.to` for anchors or metadata.
 

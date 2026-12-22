@@ -55,7 +55,8 @@ Discover saved macros with help('macro'); await macro(name, params) returns a co
 Await graph.* for JS values (exact names, node facts, edges, active object_schema and edge_schema via graph.read); tools.* returns text. \
 For personal knowledge use only graph.viewpoint for evidence, never GM reads or search. \
 Only when asked to write: inspect graph.upsert_node, graph.upsert_edge or graph.edit first. No schema edits. Refusals throw and are reported by call number even if caught. Commits survive failure; never retry writes. \
-Return relevant facts with source IDs; aim for at most 32K tokens (200K maximum). Logs discarded. 5 seconds, 32 calls, 8 writes.";
+Return only the facts needed for the answer. Script, result and receipts must fit the model context. Intermediate reads and logs stay local. \
+64 KiB UTF-8 per body. A script and its nested macros share 5 seconds and 1,000 sequential host calls (reads, searches and writes combined).";
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

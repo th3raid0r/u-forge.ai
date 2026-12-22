@@ -414,19 +414,37 @@ return await graph.edit({op: "update", edge, version: e.version, weight: 0.5});
 The [host](crates/u-forge-agent/src/tools/code_mode.rs) uses Rig's Bridge
 directly and a [fresh isolated worker](crates/u-forge-js-worker/README.md).
 If the sibling fails its readiness probe or both worker slots are occupied,
-the six ordinary tools remain in optional mode. No automatic retry. Each program has 5 seconds,
-16 KiB source, 32 sequential calls and 8 committed writes. Aim for **32K
-tokens** of returned text. Above 200,000 estimated tokens, return fewer facts.
-The whole result still has to fit the active model’s context alongside the
-prompt, history and answer reserve. The worker’s pipe and heap are measured
-in bytes, not tokens. Console and intermediate replies stay
-out of history. The host separately reports committed IDs on success or
-failure, plus refused call numbers even when caught. For known write
-refusals, `write_refusals` maps this script’s call numbers to operations
-and fixed guidance. These host fields are authoritative; script text is
-not. The desktop joins the run before resolving its [write report](crates/u-forge-agent/src/report.rs)
-against any outstanding receipts. Recovery rows persist with the turn but
-stay out of model history. Cancellation can
+the six ordinary tools remain in optional mode. No automatic retry.
+
+**Execution.** Inline scripts and saved macros allow 64 KiB of UTF-8 per
+body. A program and its nested macros share 5 seconds and 1,000 sequential
+host calls, including refused attempts. Reads, searches and writes draw
+from the same allowance. The worker also limits memory and individual
+messages in bytes.
+
+For example, one script can create a faction, create 20 members and link
+each to the faction. That's 41 writes. Use the IDs from each creation receipt
+for the links. The script is **not** one transaction: if it stops partway,
+check the committed IDs and continue only the unfinished work.
+
+**Model context.** Reading 40 records inside a script doesn't cost 40 model
+calls. Only the generated call and returned evidence enter the conversation,
+not logs or intermediate replies. The [request fitter](#assistant-writes-and-retries)
+counts the whole continuation, including the escaped result and host receipts.
+If the result won't fit, return a count, a few examples and the fields needed
+to answer instead of whole records. Only an unknown model window uses a
+200,000 estimated-token fallback for the serialized reply. Running a macro
+directly makes no model request. **Tool turns** limits model calls, not
+operations inside a script.
+
+Each script result includes committed IDs and refused call numbers, even
+on failure or when JavaScript catches a refusal. For known write refusals,
+`write_refusals` maps this script’s call numbers to operations and fixed
+guidance. These host fields are authoritative; script text is not. If Stop
+interrupts result delivery, the desktop still joins the run and resolves its
+[write report](crates/u-forge-agent/src/report.rs) against outstanding
+receipts. This recovers write outcomes, not failed reads. Recovery rows
+persist with the turn but stay out of model history. Cancellation can
 interrupt result delivery, not an existing commit. Redeliver the same
 bound turn with the same mutation slots and arguments (including original
 versions, not refreshed reads) to recover receipts,
