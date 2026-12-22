@@ -107,7 +107,7 @@ impl Worker {
     /// One Rig HostToWorker JSON text. Termination never queues behind a reply.
     pub fn post(&mut self, message: String) -> Result<(), Failure> {
         if message.len() > wire::FRAME {
-            return Err(self.finish(Limit));
+            return Err(self.finish(FrameLimit));
         }
         if Instant::now() >= self.deadline {
             return Err(self.finish(Timeout));
@@ -240,7 +240,7 @@ fn exchange(
                 logs += 1;
                 bytes += text.len();
                 if logs > 16 || bytes > 4096 {
-                    return Err(Limit);
+                    return Err(ConsoleLimit);
                 }
                 events.try_send(frame).map_err(|_| Limit)?;
             }

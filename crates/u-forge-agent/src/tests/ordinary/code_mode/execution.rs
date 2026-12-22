@@ -119,6 +119,38 @@ async fn ninth_write_across_nested_macros_keeps_eight_receipts() {
 
 #[tokio::test]
 #[ignore = "make test-rig-code-mode builds the trusted sibling"]
+async fn worker_limits_are_distinct_from_exceptions_and_keep_commits() {
+    let (graph, _dir, ..) = graph_with_edge_contract();
+    let host = host(&graph);
+    for (code, expected) in [
+        ("throw Error('RAW_SENTINEL');", "JavaScript failed"),
+        ("console.log('RAW_SENTINEL'.repeat(400));", "console"),
+        (
+            "for (let i=0; i<33; i++) await tools.search_fts({query:'Guardian'});",
+            "32 search",
+        ),
+    ] {
+        let result = host.run(code.into(), None).await.unwrap();
+        let error = result["error"].as_str().unwrap();
+        assert!(
+            error.contains(expected) && !error.contains("frame"),
+            "{result}"
+        );
+        assert!(!result.to_string().contains("RAW_SENTINEL"));
+    }
+    // Under the JS heap limit, over the wire limit once escaped as JSON.
+    let code = format!("{CREATE} return String.fromCharCode(1).repeat(1500000);");
+    let result = host.run(code, None).await.unwrap();
+    assert!(
+        result["error"].as_str().unwrap().contains("8 MiB frame"),
+        "{result}"
+    );
+    let port = graph.find_by_name_only("Port").unwrap()[0].id;
+    assert_eq!(result["committed"][0]["node_id"], json!(port));
+}
+
+#[tokio::test]
+#[ignore = "make test-rig-code-mode builds the trusted sibling"]
 async fn stop_after_long_loop_then_replay_at_call_limit_preserves_receipt() {
     timeout(WAIT, async {
         let (graph, _dir, ..) = graph_with_edge_contract();

@@ -133,7 +133,7 @@ pub fn run() -> Result<()> {
             if frame.len() <= wire::FRAME {
                 return Ok(wire::write(stdout(), &frame)?);
             }
-            json!({"type":"done","ok":false,"value":null,"error":"output limit exceeded"})
+            json!({"type":"done","ok":false,"value":null,"error":u_forge_js_worker::OUTPUT_LIMIT_ERROR})
         }
         Err(_) => {
             json!({"type":"done","ok":false,"value":null,"error":"JavaScript execution failed"})

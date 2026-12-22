@@ -16,7 +16,7 @@ use u_forge_core::{
     KnowledgeGraph, ObjectId,
     queue::{CancellationToken, InferenceError, TimeoutClass},
 };
-use u_forge_js_worker::{Failure, Worker};
+use u_forge_js_worker::{Failure, OUTPUT_LIMIT_ERROR, Worker};
 
 use super::{
     FtsSearchTool, HybridSearchTool, SemanticSearchTool, ToolError, UpsertEdgeTool, UpsertNodeTool,
@@ -296,7 +296,7 @@ impl CodeMode {
                     }
                     // Bridge::result includes console text. Never forward logs or exceptions.
                     Action::End(Ended::Returned(value)) => return Ok(value),
-                    Action::End(Ended::Threw(error)) if error == "output limit exceeded" => {
+                    Action::End(Ended::Threw(error)) if error == OUTPUT_LIMIT_ERROR => {
                         return Err(
                             "Worker result exceeds the 8 MiB frame; return fewer facts".into()
                         );
@@ -420,7 +420,7 @@ impl CodeMode {
         };
         let text = read.map_err(|_| "read refused")?;
         if text.len() > u_forge_js_worker::FRAME {
-            return Err("reply too large");
+            return Err(REPLY_TOO_LARGE);
         }
         Ok(text)
     }
@@ -526,12 +526,14 @@ fn write_operation(name: &str) -> Option<crate::WriteOperation> {
     }
 }
 
+const REPLY_TOO_LARGE: &str = "Host reply exceeds 8 MiB; request less data at once.";
+
 // Fail closed on overflow, without allocating an unbounded JSON string or
 // truncating a fact. The worker also checks the final escaped frame.
 fn encode(value: &impl Serialize) -> Result<String, &'static str> {
     use bytes::BufMut;
     let mut bytes = Vec::new();
     let writer = (&mut bytes).limit(u_forge_js_worker::FRAME).writer();
-    serde_json::to_writer(writer, value).map_err(|_| "reply too large")?;
+    serde_json::to_writer(writer, value).map_err(|_| REPLY_TOO_LARGE)?;
     String::from_utf8(bytes).map_err(|_| "invalid reply")
 }
