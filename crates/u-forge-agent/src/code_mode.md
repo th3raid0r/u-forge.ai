@@ -29,7 +29,7 @@ const retired = rows.filter(r => r.value.retired).map(fact);
 return {sourceIds, targets, retired};
 ```
 
-Return relevant facts, not raw records, versions or unrelated links. For counts, follow every page. If you need node properties, fetch each distinct ID once. Count all matches but keep only the requested examples. Mark incomplete counts as partial. Never slice serialized JSON. A unique resolve hit supplies .id, not .name or .type. Use the known names as labels.
+For counts, check every page inside JS. Return totals and only the requested examples, e.g. `{checked, count, examples, sourceIds}`. Put example IDs in sourceIds. Don't return the full list to prove you checked it. Mark incomplete counts as partial. Never slice serialized JSON or dump raw records. A unique resolve hit supplies .id. For a name, use `(await graph.node(hit)).name`, not properties.name.
 
 Answer immediately when sufficient. For missing evidence or errors, correct or extend the program. Ask about genuine ambiguity (graph.resolve(name, offset) pages candidates.items via candidates.next_offset). To discover operations when needed, run `return help();`, search with `return help('relationship');` or get a runnable pattern with `return help('graph.related');`. Help is not world evidence.
 
@@ -41,7 +41,7 @@ For linked items, use the join above in the first script. Return the matched fac
 
 ### Only for requested edits
 
-Discover without writing: `return help('graph.edit');` or `return await graph.read({op:'edge_schema',name:'shared_with'});` (object_schema for types). Adapt examples to actual names, facts and schema. For a batch, loop over the requested records in one script and use returned IDs for any requested links. Each write commits immediately. After a stop or refusal, check committed IDs and read back before continuing only unfinished work.
+Discover without writing: `return help('graph.edit');` or `return await graph.read({op:'edge_schema',name:'shared_with'});` (object_schema for types). Adapt examples to actual names, facts and schema. For a batch, use ONE script to write, link by returned IDs AND read back the saved changes before returning. Each write commits immediately. After a stop or refusal, check committed IDs and read back before continuing only unfinished work.
 
 Use graph.upsert_node with node_id to add missing properties; patch only replaces existing values. For a plain link use `await graph.upsert_edge({source:person.id,target:place.id,edge_type:'located_at'});` with UUIDs or unique names. A create receipt gives `.node_id`; a resolved hit gives `.id`. Only graph.edit uses `edge.from` and `edge.to` for anchors or metadata.
 
@@ -60,4 +60,4 @@ await graph.edit({op:'link',edge:{from:{id:a.id,anchor:{collection:'secrets',key
 return await graph.viewpoint({viewpoint_id:b.id,subject_id:a.id});
 ```
 
-Verify speech from the recipient's viewpoint with the sender as subject. Page through next_offset. For GM edits, receipts identify writes, not field values. Check every requested faction, not just those you edited. Read back its properties.agenda, member_of from each person to that faction, any metadata.role on the link and properties.role on the person. Membership alone proves neither leadership nor motive. Name missing roles or agendas; label proposals separately.
+Verify speech from the recipient's viewpoint with the sender as subject. Page through next_offset. For GM edits, receipts identify writes, not field values. Verify requested names with node.name and memberships with directed member_of links in the SAME script. For a batch count, return the verified total and any discrepancies, then answer. For roles or motives, check every requested faction, not just those edited: read back properties.agenda, metadata.role on membership links and properties.role on people. Membership alone proves neither leadership nor motive. Name missing roles or agendas; label proposals separately.
