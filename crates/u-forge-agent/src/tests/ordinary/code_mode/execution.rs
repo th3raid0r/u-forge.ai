@@ -1,4 +1,5 @@
 //! Real helper and graph, no inference. See `make test-rig-code-mode`.
+mod comparison;
 use super::*;
 use crate::{ScriptMacro, stream::AgentTools, tools::code_mode::CodeMode};
 
