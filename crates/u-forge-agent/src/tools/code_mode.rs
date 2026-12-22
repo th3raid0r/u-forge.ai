@@ -120,7 +120,6 @@ pub(crate) async fn available(path: PathBuf) -> bool {
 pub(crate) struct CodeMode {
     pub(crate) macros: Arc<[crate::ScriptMacro]>,
     pub(crate) path: PathBuf,
-    pub(crate) unknown_model_window: bool,
     pub(crate) graph: Arc<KnowledgeGraph>,
     pub(crate) tools: AgentTools,
     pub(crate) hybrid: HybridSearchTool,
@@ -211,33 +210,13 @@ impl CodeMode {
         if !details.is_empty() {
             reply["write_refusals"] = Value::Object(details);
         }
-        let error = match result {
-            Ok(value) => {
-                reply["value"] = Value::String(value);
-                // Known windows fit the entire next request in ContextHook.
-                // Direct macro runs have no next request.
-                if !self.unknown_model_window {
-                    return reply;
-                }
-                // Only the fallback needs a separate estimate, including
-                // JSON escaping, receipts and refusals.
-                const FALLBACK_TOKENS: usize = 200_000;
-                let text = reply.to_string();
-                if text.len() <= FALLBACK_TOKENS
-                    || crate::budget::count_tokens(&text) <= FALLBACK_TOKENS
-                {
-                    return reply;
-                }
-                reply.as_object_mut().unwrap().remove("value");
-                format!(
-                    "Script result exceeds 200,000 estimated tokens (model context unknown). {}",
-                    crate::budget::SCRIPT_RESULT_GUIDANCE
-                )
+        match result {
+            Ok(value) => reply["value"] = Value::String(value),
+            Err(error) => {
+                reply["error"] = Value::String(error);
+                reply["retry"] = Value::Bool(false);
             }
-            Err(error) => error,
-        };
-        reply["error"] = Value::String(error);
-        reply["retry"] = Value::Bool(false);
+        }
         reply
     }
 

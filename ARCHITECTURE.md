@@ -433,9 +433,11 @@ not logs or intermediate replies. The [request fitter](#assistant-writes-and-ret
 counts the whole continuation, including the escaped result and host receipts.
 If the result won't fit, return a count, a few examples and the fields needed
 to answer instead of whole records. Only an unknown model window uses a
-200,000 estimated-token fallback for the serialized reply. Running a macro
-directly makes no model request. **Tool turns** limits model calls, not
-operations inside a script.
+200,000 estimated-token fallback for the serialized reply. If the reply with
+receipts and refusals still won't fit without the script's return value, the
+Assistant keeps the result in chat and stops before another model call.
+Check saved edits before continuing. Running a macro directly makes no model
+request. **Tool turns** limits model calls, not operations inside a script.
 
 Each script result includes committed IDs and refused call numbers, even
 on failure or when JavaScript catches a refusal. For known write refusals,

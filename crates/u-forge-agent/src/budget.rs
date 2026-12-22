@@ -10,6 +10,7 @@ use rig::agent::{
     HookContext, OutcomeAction, OutcomeEvent, RequestPatch, StepEventKind,
 };
 use rig::completion::message::{AssistantContent, Message, UserContent};
+use rig::tool::ToolOutput;
 use tiktoken_rs::CoreBPE;
 use u_forge_core::lemonade::{AgentBudgetDiagnostics, chat::HISTORY_OMISSION_NOTICE};
 use u_forge_core::{
@@ -18,7 +19,8 @@ use u_forge_core::{
 
 use crate::{HistoryMessage, tools::validation};
 
-pub(crate) const SCRIPT_RESULT_GUIDANCE: &str =
+const UNKNOWN_WINDOW_SCRIPT_TOKENS: usize = 200_000;
+const SCRIPT_RESULT_GUIDANCE: &str =
     "Return counts, a few examples and only the relevant fields from the script.";
 
 const TOKENS_PER_MESSAGE: usize = 4;
@@ -752,6 +754,29 @@ fn fingerprint(tool_name: &str, args: &str) -> Option<String> {
     Some(format!("{tool_name}:{}", canonical_json(&value)))
 }
 
+// Only a successful return has a value we can replace. Measure the complete
+// alternative, including the guidance itself, before letting Rig deliver it.
+fn script_fallback(output: &ToolOutput) -> Option<(ToolOutput, String, TokenEstimate)> {
+    let envelope = output.as_json()?.as_object()?;
+    envelope.get("value")?;
+    let mut reply = serde_json::Value::Object(
+        envelope
+            .iter()
+            .filter(|(key, _)| key.as_str() != "value")
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect(),
+    );
+    reply["error"] = format!(
+        "Script result exceeds 200,000 estimated tokens (model context unknown). {SCRIPT_RESULT_GUIDANCE}"
+    )
+    .into();
+    reply["retry"] = false.into();
+    let output = ToolOutput::json(reply);
+    let text = output.render();
+    let estimate = estimate_tokens(&text);
+    (estimate.tokens <= UNKNOWN_WINDOW_SCRIPT_TOKENS).then_some((output, text, estimate))
+}
+
 fn stable_hash(value: &str) -> u64 {
     let mut hasher = DefaultHasher::new();
     value.hash(&mut hasher);
@@ -914,12 +939,32 @@ impl AgentHook for ContextHook {
         else {
             return OutcomeAction::proceed();
         };
-        let raw_text = result.output().render();
-        let raw_hash = stable_hash(&raw_text);
+        let mut raw_text = result.output().render();
+        let mut estimate = estimate_tokens(&raw_text);
         let call_fingerprint = fingerprint(name, args);
         let mutation_progress = validation::is_mutation(name) && result.is_success();
-
+        let mut action = OutcomeAction::proceed();
         let mut state = self.lock();
+        if name == "run_js"
+            && state.limits.context_tokens == usize::MAX
+            && estimate.tokens > UNKNOWN_WINDOW_SCRIPT_TOKENS
+        {
+            if let Some((output, text, cost)) = script_fallback(result.output()) {
+                raw_text = text;
+                estimate = cost;
+                action = OutcomeAction::rewrite_tool_output(&event, output);
+            } else {
+                // Stopping here would suppress the tool row. Keep the original
+                // outcome in chat and stop at the next completion boundary.
+                let reason = "The script reply with receipts and refusals exceeds 200,000 estimated tokens \
+                    (model context unknown). Check saved edits in the tool result. Do not repeat committed writes.";
+                Self::set_termination(&mut state, BudgetTermination::Budget(reason.into()));
+            }
+        }
+
+        // As before, fingerprint the complete delivered reply (including a
+        // fallback error), not a request-local projection.
+        let raw_hash = stable_hash(&raw_text);
         let repeated_call_limit = state.limits.repeated_call_limit;
         let repeated_without_progress = call_fingerprint.as_deref().is_some_and(|fingerprint| {
             record_fingerprint_result(
@@ -940,14 +985,13 @@ impl AgentHook for ContextHook {
             Self::set_termination(&mut state, BudgetTermination::Repeat(reason));
         }
 
-        let estimate = estimate_tokens(&raw_text);
         state.diagnostics.tool_output_tokens = state
             .diagnostics
             .tool_output_tokens
             .saturating_add(estimate.tokens);
         state.diagnostics.estimation_fallback |= estimate.used_fallback;
         state.results.observe(name, result.is_success(), raw_text);
-        OutcomeAction::proceed()
+        action
     }
     fn observes(&self, kind: StepEventKind) -> bool {
         matches!(

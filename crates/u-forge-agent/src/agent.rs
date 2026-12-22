@@ -276,12 +276,10 @@ impl GraphAgent {
         &self,
         path: &std::path::Path,
         tools: &AgentTools,
-        model_budget: Option<&EffectiveAgentBudget>,
     ) -> crate::tools::code_mode::CodeMode {
         let (nodes, edges, hybrid, semantic) = self.generation_tools(tools);
         crate::tools::code_mode::CodeMode {
             path: path.into(),
-            unknown_model_window: model_budget.is_some_and(|b| b.context_tokens == usize::MAX),
             graph: self.graph.clone(),
             tools: tools.clone(),
             macros: self.macros.clone(),
@@ -323,7 +321,7 @@ impl GraphAgent {
         let (nodes, edges, hybrid, semantic) = self.generation_tools(tools);
         #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
         if let Some(path) = &tools.worker {
-            builder = builder.tool(self.code_host(path, tools, Some(&params.budget)));
+            builder = builder.tool(self.code_host(path, tools));
         }
         if params.force_code_mode {
             return builder.build();

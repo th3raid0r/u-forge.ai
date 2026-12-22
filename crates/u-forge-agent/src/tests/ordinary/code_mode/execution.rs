@@ -10,7 +10,7 @@ fn host(graph: &Arc<KnowledgeGraph>) -> CodeMode {
         graph.ontology(),
         CancellationToken::new(),
     );
-    agent.code_host(agent.worker.as_ref().unwrap(), &tools, None)
+    agent.code_host(agent.worker.as_ref().unwrap(), &tools)
 }
 
 fn script(name: &str, code: &str) -> ScriptMacro {
