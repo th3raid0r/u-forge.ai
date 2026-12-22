@@ -179,8 +179,9 @@ impl ContextHook {
         if !changed {
             return false;
         }
+        let citing = self.lock().citing_before_batch;
         let input = self
-            .fit(&Message::User { content }, history, context)
+            .fit_with_citations(&Message::User { content }, history, context, citing)
             .estimate
             .tokens;
         fits_context(input, self.generation_reserve(context, input), context)
@@ -191,6 +192,17 @@ impl ContextHook {
         prompt: &Message,
         history: &[impl std::borrow::Borrow<Message>],
         context: usize,
+    ) -> Fit {
+        let citing = !self.lock().script_sources.is_empty();
+        self.fit_with_citations(prompt, history, context, citing)
+    }
+
+    fn fit_with_citations(
+        &self,
+        prompt: &Message,
+        history: &[impl std::borrow::Borrow<Message>],
+        context: usize,
+        citing: bool,
     ) -> Fit {
         let reserve = self.fitting_reserve(context);
         let target = pressure(context).saturating_sub(1).saturating_sub(reserve);
@@ -209,7 +221,6 @@ impl ContextHook {
             input = input.plus(*cost);
         }
         let base = self.base_preamble();
-        let citing = !self.lock().script_sources.is_empty();
         let schema = |messages: &[Option<Cow<'_, Message>>], serialized: &[String], available| {
             if self.ontology.is_empty() {
                 return String::new();
