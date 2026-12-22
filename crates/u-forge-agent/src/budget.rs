@@ -1675,6 +1675,46 @@ mod tests {
         ))
     }
 
+    fn script_result(envelope: serde_json::Value) -> UserContent {
+        UserContent::tool_result(
+            CallId::from_wire("js"),
+            ToolName::new("run_js").unwrap(),
+            vec![rig::completion::message::ToolResultContent::json(envelope)],
+        )
+    }
+
+    #[test]
+    fn script_continuation_keeps_guidance_and_citations_after_archiving() {
+        let history = [
+            Message::user("old history ".repeat(500)),
+            Message::assistant("old answer"),
+            Message::user("Inspect the tower"),
+            calls(&[("js", "run_js")]),
+        ];
+        let prompt = Message::User {
+            content: vec![script_result(json!({
+                "value": "tower lore ".repeat(150), "committed": [], "refused": []
+            }))],
+        };
+        let mut budget = controller(Some(schema()), 1000);
+        budget.script_guidance = "\nUse run_js".into();
+        budget.set_script_sources("tower".into());
+        budget.generation_ceiling = 128;
+        let CompletionCallAction::Patch(patch) = budget.completion_call(&prompt, &history, 2)
+        else {
+            panic!("the current script transaction fits after archiving")
+        };
+        let text = patch.preamble.as_deref().unwrap();
+        assert!(text.contains(HISTORY_OMISSION_NOTICE));
+        assert!(text.contains("Use run_js"));
+        assert!(text.contains("Source IDs captured"));
+        assert_eq!(patched_history(&patch).as_deref(), Some(&history[2..]));
+        let input = request_tokens(text, &prompt, &history[2..], 10).tokens;
+        assert_eq!(budget.diagnostics().request_tokens, input);
+        assert_eq!(patch.max_tokens, Some(128));
+        assert!(input + 128 <= 1000);
+    }
+
     #[test]
     fn current_multi_call_and_prior_outcomes_survive_pressure_and_retry() {
         let history = [

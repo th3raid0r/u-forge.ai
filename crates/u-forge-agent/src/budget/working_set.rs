@@ -207,7 +207,7 @@ impl ContextHook {
             .iter()
             .map(|m| Some(Cow::Borrowed(m.borrow())))
             .collect::<Vec<_>>();
-        let full = schema(&messages, &serialized, usize::MAX);
+        let mut records = schema(&messages, &serialized, usize::MAX);
         let preamble = |records: &str, omitted: bool| {
             let mut text = base.to_owned();
             if !records.is_empty() {
@@ -229,12 +229,12 @@ impl ContextHook {
             }
             text
         };
-        let mut text = preamble(&full, false);
-        let mut overhead = estimate_tokens(&text);
+        let original_preamble = preamble(&records, false);
+        let mut overhead = estimate_tokens(&original_preamble);
         let original = input.plus(overhead);
         if original.tokens <= target {
             return Fit {
-                preamble: text,
+                preamble: original_preamble,
                 history: None,
                 estimate: original,
             };
@@ -261,7 +261,7 @@ impl ContextHook {
             {
                 // Prefer keeping the newest turn over filling the window with
                 // less relevant schema. Only reclaim it if needed to fit.
-                if end == history.len() && !full.is_empty() {
+                if end == history.len() && !records.is_empty() {
                     let notice = omission_notice(
                         self.ontology.object_names().len(),
                         self.ontology.edge_names().len(),
@@ -276,10 +276,7 @@ impl ContextHook {
                 }
                 let savings = costs[start..end].iter().map(|c| c.tokens).sum::<usize>();
                 if !omitted {
-                    let notice = preamble(&full, true);
-                    let cost = estimate_tokens(&notice);
-                    text = notice;
-                    overhead = cost;
+                    overhead = estimate_tokens(&preamble(&records, true));
                     omitted = true;
                 }
                 input.tokens = input.tokens.saturating_sub(savings);
@@ -307,13 +304,12 @@ impl ContextHook {
                 }
             }
         }
-        if input.plus(overhead).tokens > target && !full.is_empty() {
+        if input.plus(overhead).tokens > target && !records.is_empty() {
             let fixed = input.plus(estimate_tokens(&preamble("", omitted)));
             let summary = schema(&messages, &serialized, target.saturating_sub(fixed.tokens));
-            let candidate = preamble(&summary, omitted);
-            let cost = estimate_tokens(&candidate);
+            let cost = estimate_tokens(&preamble(&summary, omitted));
             if cost.tokens < overhead.tokens {
-                text = candidate;
+                records = summary;
                 overhead = cost;
             }
             if input.plus(overhead).tokens > limit {
@@ -321,10 +317,9 @@ impl ContextHook {
                     self.ontology.object_names().len(),
                     self.ontology.edge_names().len(),
                 );
-                let candidate = preamble(&notice, omitted);
-                let cost = estimate_tokens(&candidate);
+                let cost = estimate_tokens(&preamble(&notice, omitted));
                 if cost.tokens < overhead.tokens {
-                    text = candidate;
+                    records = notice;
                     overhead = cost;
                 }
             }
@@ -338,13 +333,9 @@ impl ContextHook {
                 .zip(&costs)
                 .filter_map(|(message, cost)| message.is_none().then_some(cost.tokens))
                 .sum::<usize>();
-            let without_notice = text
-                .strip_suffix(HISTORY_OMISSION_NOTICE)
-                .and_then(|s| s.strip_suffix("\n\n"))
-                .expect("omission notice is last");
-            let restored = estimate_tokens(without_notice);
+            // Script and citation guidance can follow the history notice.
+            let restored = estimate_tokens(&preamble(&records, false));
             if restored.tokens.saturating_add(removed) <= overhead.tokens {
-                text = without_notice.to_owned();
                 overhead = restored;
                 input.tokens = input.tokens.saturating_add(removed);
                 omitted = false;
@@ -356,7 +347,7 @@ impl ContextHook {
         let estimate = input.plus(overhead);
         if estimate.tokens >= original.tokens {
             return Fit {
-                preamble: preamble(&full, false),
+                preamble: original_preamble,
                 history: None,
                 estimate: original,
             };
@@ -374,7 +365,7 @@ impl ContextHook {
             "compacted agent request"
         );
         Fit {
-            preamble: text,
+            preamble: preamble(&records, omitted),
             history: (omitted || projected_read).then(|| {
                 messages
                     .into_iter()
