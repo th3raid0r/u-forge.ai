@@ -20,6 +20,7 @@ fn fixture(path: &Path) -> FakeLemonade {
         {"id":"A","recipe":"llamacpp","labels":["chat"],"checkpoint":"a","downloaded":true},
         {"id":"gemma-4-E4B-it-Loom","recipe":"loom","labels":["chat"],"checkpoint":"loom-fun/unsloth-gemma-4-E4B-it-loom","downloaded":false},
         {"id":GGUF,"recipe":"llamacpp","labels":["chat"],"checkpoint":"unsloth/gemma-4-E4B-it-GGUF:Q4_K_M","downloaded":true},
+        {"id":"ggml-org/embeddinggemma-300M-GGUF","recipe":"llamacpp","labels":["embeddings"],"checkpoint":"ggml-org/embeddinggemma-300M-GGUF:Q8_0","downloaded":true},
         {"id":"Cold","recipe":"llamacpp","labels":["chat"],"checkpoint":"cold","downloaded":false}
     ]})));
     server
@@ -262,6 +263,129 @@ fn saved_lineup_switches_one_provider_and_reopens(cx: &mut TestAppContext) {
     expected.picker_mut(expected.active).chat = None;
     assert_eq!(AppConfig::load(&path).unwrap().backend_profiles(), expected);
     assert!(server.pulls().is_empty());
+}
+
+#[gpui::test]
+fn missed_replies_allow_switching_and_meaning_search_in_the_same_chat(cx: &mut TestAppContext) {
+    use crate::search_panel::SearchMode;
+    use u_forge_core::{ChunkType, LlamaCppDevice, ObjectBuilder};
+
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("u-forge.toml");
+    let server = fixture(&path);
+    let config = AppConfig::load(&path).unwrap();
+    let mut pair = config.backend_profiles();
+    pair.performance.embedding.standard.llamacpp_device = LlamaCppDevice::Cpu;
+    config.persist_backend_profiles(&pair).unwrap();
+    startup_selection_tests::embedding_probe(&server, "ggml-org/embeddinggemma-300M-GGUF");
+    let id = {
+        let graph = KnowledgeGraph::new(path.with_extension("db")).unwrap();
+        let id = ObjectBuilder::location("Harbor".into())
+            .add_to_graph(&graph)
+            .unwrap();
+        graph
+            .add_text_chunk(id, "Docks".into(), ChunkType::Description)
+            .unwrap();
+        id
+    };
+    let turns = server.hold_turns();
+    let (app, cx) = desktop(&server, &path, cx);
+    let (chat, search, rt) = app.read_with(cx, |a, _| {
+        (
+            a.chat_panel.clone(),
+            a.search_panel.clone(),
+            a.state.tokio_rt.clone(),
+        )
+    });
+    let meaning = |cx: &mut VisualTestContext| {
+        let before = server.request_count("/v1/embeddings");
+        search.update(cx, |p, cx| {
+            p.submit_test_query_in_mode("port", SearchMode::Semantic, cx)
+        });
+        cx.run_until_parked();
+        assert!(search.read_with(cx, |p, _| p.has_test_result(id)));
+        assert!(server.request_count("/v1/embeddings") > before);
+    };
+    let send = |cx: &mut VisualTestContext, model: &str, prompt: &str, reply: &str| {
+        let turn = chat.update(cx, |p, cx| p.send_cpu_test_message(prompt, cx));
+        let held = turns
+            .recv_timeout(std::time::Duration::from_secs(3))
+            .unwrap();
+        assert_eq!(held.request["model"], model);
+        let messages = held.request["messages"].as_array().unwrap();
+        assert_eq!(messages.last().unwrap()["content"], prompt);
+        if prompt != "hello" {
+            assert!(messages.iter().any(|m| m["content"] == "first answer"));
+        }
+        let body = if reply.is_empty() {
+            String::new() // HTTP end without a terminal choice or [DONE].
+        } else {
+            let chunk = json!({"choices":[{"delta":{"content":reply},"finish_reason":"stop"}]});
+            format!("data: {chunk}\n\ndata: [DONE]\n\n")
+        };
+        held.reply.send(body).unwrap();
+        let outcome = rt.block_on(turn);
+        cx.run_until_parked();
+        if reply.is_empty() {
+            assert!(outcome.is_err());
+        } else {
+            outcome.unwrap();
+            chat.read_with(cx, |p, cx| assert_eq!(p.last_test_message(cx), reply));
+        }
+    };
+    meaning(cx);
+    send(cx, "A", "hello", "first answer");
+    let warm_a = json!({"status":"ok","all_models_loaded":[{
+        "model_name":"A","recipe":"llamacpp","checkpoint":"a","device":"cpu",
+        "type":"llm","recipe_options":server.loaded_options()
+    }]});
+    send(cx, "A", "lost on A", "");
+
+    // A failed send must not interrupt local edits or Words search.
+    let graph = app.read_with(cx, |a, _| a.state.graph.clone());
+    graph
+        .add_text_chunk(id, "Breakwater".into(), ChunkType::UserNote)
+        .unwrap();
+    search.update(cx, |p, cx| {
+        p.submit_test_query_in_mode("Breakwater", SearchMode::Fts5, cx)
+    });
+    cx.run_until_parked();
+    assert!(search.read_with(cx, |p, _| p.has_test_result(id)));
+
+    open_menu(cx);
+    click_control(cx, GEMMA);
+    cx.run_until_parked();
+    assert_eq!(
+        app.read_with(cx, |a, _| a.lemonade_init_state),
+        LemonadeInitState::Ready
+    );
+
+    // A is still resident. A real refusal must reach this send, not the next one.
+    server.respond("/v1/health", Some(warm_a.clone()));
+    server.respond_once("/v1/load", None);
+    let busy = chat.update(cx, |p, cx| p.send_cpu_test_message("busy", cx));
+    let error = rt.block_on(busy).unwrap_err();
+    assert!(
+        matches!(&error, u_forge_core::lemonade::ChatRunError::Runtime(message) if message.contains("HTTP 503")),
+        "{error:?}"
+    );
+    cx.run_until_parked();
+    let loads = server.request_count("/v1/load");
+    send(cx, GGUF, "follow up", "second answer");
+    assert_eq!(server.request_count("/v1/load"), loads + 1);
+    meaning(cx);
+
+    // Reverse the switch with the requested model already serving.
+    send(cx, GGUF, "lost on B", "");
+    open_menu(cx);
+    click_control(cx, "A");
+    cx.run_until_parked();
+    server.respond("/v1/health", Some(warm_a));
+    let loads = server.request_count("/v1/load");
+    send(cx, "A", "back on A", "third answer");
+    assert_eq!(server.request_count("/v1/load"), loads);
+    assert_eq!(server.request_count("/v1/chat/completions"), 5);
+    meaning(cx);
 }
 
 #[gpui::test]

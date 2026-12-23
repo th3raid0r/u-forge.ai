@@ -498,7 +498,7 @@ impl LemonadeChatProvider {
     /// [`StreamToken`]s as the model generates them.
     ///
     /// Dropping the receiver stops publication, not transport settlement.
-    /// The service claim remains held through drain or fence recovery.
+    /// The service claim remains held through the bounded drain.
     ///
     /// # SSE parsing
     ///
@@ -1091,8 +1091,7 @@ mod tests {
             )
             .unwrap(),
         );
-        // Some fixtures deliberately time out or truncate responses. Keep
-        // those unrecoverable fences local to this mock server.
+        // Give each mock its own timing and admission domain.
         let mut provider = LemonadeChatProvider::from_connection(connection.clone(), "test-model");
         provider.serving = ServingAdmission::fixture(&connection, Default::default());
         (provider, server)

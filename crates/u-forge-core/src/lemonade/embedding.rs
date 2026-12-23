@@ -738,7 +738,6 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/v1", listener.local_addr().unwrap());
         let connection = Arc::new(LemonadeConnection::external(&url).unwrap());
-        // Never install this intentionally unrecoverable fence on the shared owner.
         let serving = ServingAdmission::fixture(&connection, FabricAdmission::default());
         let provider = LemonadeProvider {
             trace: None,
@@ -818,7 +817,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn truncated_fallback_fences_waiting_generation() {
+    async fn truncated_fallback_stops_the_batch_and_releases_waiting_generation() {
         use tokio::io::AsyncWriteExt;
 
         let (listener, serving, provider) = bulk_fixture().await;
@@ -857,10 +856,7 @@ mod tests {
             .unwrap();
         drop(singleton);
         assert!(matches!(batch.await, Err(InferenceError::FabricUncertain)));
-        assert!(matches!(
-            waiting.await,
-            Err(InferenceError::FabricUncertain)
-        ));
+        waiting.await.unwrap();
         assert!(futures::poll!(Box::pin(listener.accept())).is_pending());
     }
 

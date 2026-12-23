@@ -52,7 +52,7 @@ pub enum InferenceError {
     CapabilityUnavailable { capability: &'static str },
     #[error("the inference fabric is busy")]
     FabricBusy,
-    #[error("inference is unavailable until prior backend work is confirmed quiescent")]
+    #[error("request completion is uncertain: could not confirm the backend is quiescent")]
     FabricUncertain,
 }
 
