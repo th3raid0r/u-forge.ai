@@ -395,7 +395,7 @@ impl ServiceSession {
                     if let Some((binding, client)) = resident {
                         transport.prepare(binding.verify(&client)).await?;
                     }
-                    transport.exchange(dispatch).await
+                    transport.ordinary_exchange(dispatch).await
                 }
                 .await;
                 drop(attempt);
@@ -441,6 +441,12 @@ impl<T> AwaitedChatTransport<'_, T> {
     }
 }
 
+enum ExchangeKind {
+    Ordinary,
+    Staged,
+    StagedChatTurn,
+}
+
 impl<T> OwnedTransport<'_, T> {
     pub(in crate::lemonade) fn warm_only(&self) -> bool {
         self.attempt.burst_cost().is_some()
@@ -482,7 +488,19 @@ impl<T> OwnedTransport<'_, T> {
     where
         Wire: Future<Output = WireOutcome<U>>,
     {
-        self.exchange_inner(dispatch, false).await
+        self.exchange_inner(dispatch, ExchangeKind::Staged).await
+    }
+
+    /// Keep the reservation through the local exchange and any bounded drain.
+    /// On failure, the next request asks Lemonade, not a stale local fence.
+    pub(in crate::lemonade) async fn ordinary_exchange<U, Wire>(
+        &mut self,
+        dispatch: impl FnOnce(OnWire) -> Wire,
+    ) -> InferenceResult<U>
+    where
+        Wire: Future<Output = WireOutcome<U>>,
+    {
+        self.exchange_inner(dispatch, ExchangeKind::Ordinary).await
     }
 
     /// Unlike a load or any other settled exchange, an acknowledged, successful
@@ -495,7 +513,8 @@ impl<T> OwnedTransport<'_, T> {
     where
         Wire: Future<Output = WireOutcome<U>>,
     {
-        self.exchange_inner(dispatch, true).await
+        self.exchange_inner(dispatch, ExchangeKind::StagedChatTurn)
+            .await
     }
 
     pub(in crate::lemonade) fn awaited_chat_search(
@@ -514,7 +533,7 @@ impl<T> OwnedTransport<'_, T> {
     async fn exchange_inner<U, Wire>(
         &mut self,
         dispatch: impl FnOnce(OnWire) -> Wire,
-        chat_turn: bool,
+        kind: ExchangeKind,
     ) -> InferenceResult<U>
     where
         Wire: Future<Output = WireOutcome<U>>,
@@ -528,7 +547,7 @@ impl<T> OwnedTransport<'_, T> {
             gate,
             quiescent,
         } = &mut *self.control;
-        let (execution, recovery) = {
+        let (mut execution, recovery) = {
             // Readiness can win select while cancellation or receiver drop is
             // racing on another thread. Order cancellation against arming under
             // the token's lock; the receiver's open observation orders its drop
@@ -566,6 +585,9 @@ impl<T> OwnedTransport<'_, T> {
             *quiescent = false;
             armed
         };
+        if matches!(kind, ExchangeKind::Ordinary) {
+            execution.release_on_uncertainty();
+        }
         let discard_output = DrainSignal::new();
         let outcome = {
             let wire = dispatch(OnWire {
@@ -600,7 +622,7 @@ impl<T> OwnedTransport<'_, T> {
         }; // Tear down the local exchange before settling (or fencing) execution.
         let result = match outcome {
             WireOutcome::TrustedCompletion(result) => {
-                if chat_turn && result.is_ok() {
+                if matches!(kind, ExchangeKind::StagedChatTurn) && result.is_ok() {
                     execution.confirm_chat_terminal();
                 } else {
                     execution.confirm_quiescent();

@@ -1,5 +1,4 @@
-//! Ordinary management requests under a real generation grant. Isolate each
-//! owner so intentional uncertainty cannot fence other tests.
+//! Ordinary management requests under a real generation grant.
 use super::*;
 use crate::{lemonade::LemonadeOwnership, queue::InferenceError};
 use serde_json::{Value, json};
@@ -935,15 +934,11 @@ async fn registered_picker_refusal_settles_only_the_pinned_wire_name() {
                 assert_eq!(request["model_name"], selected);
             });
             assert!(runtime.active_profile().is_none());
-            if trusted {
-                assert!(format!("{:#}", result.unwrap_err()).contains("409 slots_pinned_error"));
-                let b = profile("B");
-                let (warm, ()) = tokio::join!(runtime.activate(&b), health(&listener, pinned));
-                assert!(!warm.unwrap());
-            } else {
-                assert!(result.is_err());
-                assert_fenced(&runtime).await;
-            }
+            let error = format!("{:#}", result.unwrap_err());
+            assert_eq!(error.contains("409 slots_pinned_error"), trusted, "{error}");
+            let b = profile("B");
+            let (warm, ()) = tokio::join!(runtime.activate(&b), health(&listener, pinned));
+            assert!(!warm.unwrap());
         }
     })
     .await
@@ -989,7 +984,7 @@ async fn registered_picker_requires_verified_mapping_for_both_outcomes() {
                 assert!(result.is_err(), "{row} / {body}");
                 assert!(runtime.active_profile().is_none());
                 if row == WRITER {
-                    assert_fenced(&runtime).await;
+                    assert_warm_recovery(&listener, &runtime).await;
                 } else {
                     assert!(matches!(
                         result.unwrap_err().downcast_ref::<InferenceError>(),
@@ -1023,13 +1018,13 @@ async fn alias_chain_refusal_must_name_the_resolved_model() {
             });
             assert!(result.is_err());
             assert!(runtime.active_profile().is_none());
-            if requested == "A" {
-                let b = profile("B");
-                let (warm, ()) = tokio::join!(runtime.activate(&b), health(&listener, B));
-                assert!(!warm.unwrap());
-            } else {
-                assert_fenced(&runtime).await;
-            }
+            let error = format!("{:#}", result.unwrap_err());
+            assert_eq!(
+                error.contains("409 slots_pinned_error"),
+                requested == "A",
+                "{error}"
+            );
+            assert_warm_recovery(&listener, &runtime).await;
         }
     })
     .await
@@ -1037,7 +1032,7 @@ async fn alias_chain_refusal_must_name_the_resolved_model() {
 }
 
 #[tokio::test]
-async fn unrelated_or_unverified_alias_acknowledgements_fence() {
+async fn unrelated_or_unverified_alias_acknowledgements_do_not_activate() {
     timeout(WAIT, async {
         for (mapping, ack) in [
             (ALIASES.to_owned(), ACK.replace("\"A\"", "\"other\"")),
@@ -1084,7 +1079,7 @@ async fn unrelated_or_unverified_alias_acknowledgements_fence() {
             assert!(result.is_err(), "{mapping} / {ack}");
             assert!(runtime.active_profile().is_none());
             if mapping == ALIASES {
-                assert_fenced(&runtime).await;
+                assert_warm_recovery(&listener, &runtime).await;
             } else {
                 assert!(matches!(
                     result.unwrap_err().downcast_ref::<InferenceError>(),
@@ -1152,7 +1147,7 @@ async fn raced_eviction_only_retires_the_correlated_slot() {
             } else {
                 assert!(result.is_err());
                 assert_eq!(runtime.active_profile().unwrap().model_id, "A");
-                assert_fenced(&runtime).await;
+                assert_warm_recovery(&listener, &runtime).await;
             }
         }
     })
@@ -1160,13 +1155,11 @@ async fn raced_eviction_only_retires_the_correlated_slot() {
     .unwrap();
 }
 
-async fn assert_fenced(runtime: &Arc<LemonadeRuntime>) {
-    assert!(matches!(
-        runtime
-            .acquire_with_cancellation(&profile("B"), &CancellationToken::new())
-            .await,
-        Err(InferenceError::FabricUncertain)
-    ));
+async fn assert_warm_recovery(listener: &TcpListener, runtime: &Arc<LemonadeRuntime>) {
+    let b = profile("B");
+    let (warm, ()) = tokio::join!(runtime.activate(&b), health(listener, B));
+    assert!(!warm.unwrap());
+    assert_eq!(runtime.active_profile().unwrap().model_id, "B");
 }
 
 #[tokio::test]
@@ -1244,7 +1237,7 @@ async fn settled_model_refusals_preserve_the_warm_pinned_slot() {
 }
 
 #[tokio::test]
-async fn ambiguous_load_errors_still_fence() {
+async fn ambiguous_load_errors_fail_only_the_current_activation() {
     timeout(WAIT, async {
         let gone = model_refusal("A", "model_not_found", "Model 'A' was not found.");
         let pinned = model_refusal("A", "slots_pinned_error", PINNED);
@@ -1332,7 +1325,7 @@ async fn ambiguous_load_errors_still_fence() {
             });
             assert!(result.is_err());
             assert!(runtime.active_profile().is_none());
-            assert_fenced(&runtime).await;
+            assert_warm_recovery(&listener, &runtime).await;
         }
     })
     .await

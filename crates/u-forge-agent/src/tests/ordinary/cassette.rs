@@ -76,8 +76,7 @@ fn request(
 
 #[tokio::test]
 async fn cassette_replays_provider_but_dispatches_real_mutation() -> anyhow::Result<()> {
-    // A rejected POST leaves the serving owner fenced for the process lifetime.
-    // Simulate restart instead of resetting admission or forging quiescence.
+    // Exercise durable replay across restarts, not just within one chat.
     const BINDING: &str = "synthetic-cassette-binding.json";
     if let Ok(attempt) = std::env::var("UFORGE_CASSETTE_ATTEMPT") {
         let binding = serde_json::from_slice(&std::fs::read(BINDING)?)?;

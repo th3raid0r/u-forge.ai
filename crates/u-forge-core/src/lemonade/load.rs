@@ -571,7 +571,7 @@ pub(super) async fn validate_load_refusal(
                 .headers()
                 .get(reqwest::header::CONTENT_TYPE)
                 .is_some_and(|value| value == "application/json"),
-        "Unverified Lemonade load failure ({status})"
+        "Lemonade model request failed (HTTP {status}). Check server and model status."
     );
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await? {

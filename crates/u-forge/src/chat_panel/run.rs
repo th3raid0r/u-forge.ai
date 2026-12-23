@@ -373,6 +373,11 @@ impl ChatPanel {
                 message.update(cx, |message, cx| message.replace_text(text, cx));
             }
             self.finish_last_answer(cx);
+            // A reply supersedes an earlier load error. A standalone macro
+            // can also succeed, but does not use the selected model.
+            if self.streaming_assistant.is_some() && self.profile_reload_state.error().is_some() {
+                self.profile_reload_state = ProfileReloadState::Ready;
+            }
             tracing::info!(
                 model = self
                     .available_models

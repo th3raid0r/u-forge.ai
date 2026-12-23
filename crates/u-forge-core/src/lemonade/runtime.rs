@@ -897,7 +897,7 @@ mod tests {
         });
         let connection =
             Arc::new(LemonadeConnection::external(&format!("http://{address}/v1")).unwrap());
-        // This mock never acknowledges /load. Isolate its intentional fence.
+        // This mock never acknowledges /load. Isolate its drain.
         let mut runtime = LemonadeRuntime::from_connection(connection);
         runtime.serving = ServingAdmission::fixture(&runtime.connection, Default::default());
         let runtime = Arc::new(runtime);

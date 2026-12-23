@@ -783,6 +783,7 @@ impl Render for ChatPanel {
                         el.child(
                             div()
                                 .id("profile-reload-error")
+                                .debug_selector(|| "profile-reload-error".into())
                                 .text_sm()
                                 .text_color(rgba(0xf38ba8ff))
                                 .child(err),

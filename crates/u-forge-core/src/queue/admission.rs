@@ -898,11 +898,17 @@ impl AwaitedChatSearch<'_> {
     }
 }
 
-/// Unless the driver establishes correlated completion, drop fences this
-/// exchange before the reservation can be released or used again.
+/// A lost exchange invalidates the reservation. Supervised adapters can
+/// retain a fence until their correlated recovery evidence arrives.
 pub(crate) struct DispatchedExclusive<'a>(Execution<&'a Lease>);
 
 impl DispatchedExclusive<'_> {
+    /// Ordinary service requests have no late recovery authority. Invalidate
+    /// this session on loss, without blocking independent future requests.
+    pub(crate) fn release_on_uncertainty(&mut self) {
+        self.0.on_drop = OnDrop::Release;
+    }
+
     pub(crate) fn stop_streaming(&self) {
         let lease = self.0.lease;
         let mut state = lease.owner.0.state.lock();
@@ -1116,10 +1122,8 @@ impl Lease {
         }
         Ok(outcome)
     }
-}
 
-impl Drop for Lease {
-    fn drop(&mut self) {
+    fn release(&self) {
         let mut state = self.owner.0.state.lock();
         if state
             .active
@@ -1133,9 +1137,21 @@ impl Drop for Lease {
     }
 }
 
+impl Drop for Lease {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
+enum OnDrop {
+    Settled,
+    Release,
+    Fence(Ticket),
+}
+
 struct Execution<L: Borrow<Lease>> {
     lease: L,
-    attempt_id: Option<Ticket>,
+    on_drop: OnDrop,
 }
 
 impl<L: Borrow<Lease>> Execution<L> {
@@ -1156,7 +1172,7 @@ impl<L: Borrow<Lease>> Execution<L> {
         (
             Self {
                 lease,
-                attempt_id: Some(attempt_id),
+                on_drop: OnDrop::Fence(attempt_id),
             },
             AttemptRecovery {
                 owner,
@@ -1170,17 +1186,20 @@ impl<L: Borrow<Lease>> Execution<L> {
         // Retain the claim. Waiter eligibility changes only when the lease
         // is removed or fenced, not when execution is settled in place.
         self.lease.borrow().change(activity);
-        self.attempt_id = None;
+        self.on_drop = OnDrop::Settled;
     }
 }
 
 impl<L: Borrow<Lease>> Drop for Execution<L> {
     fn drop(&mut self) {
-        if let Some(attempt_id) = self.attempt_id {
-            // Replace the busy reservation with a fence before waking peers.
-            let lease = self.lease.borrow();
-            lease.change(Activity::Fenced(attempt_id));
-            lease.owner.0.changed.notify_waiters();
+        let lease = self.lease.borrow();
+        match self.on_drop {
+            OnDrop::Settled => {}
+            OnDrop::Release => lease.release(),
+            OnDrop::Fence(attempt_id) => {
+                lease.change(Activity::Fenced(attempt_id));
+                lease.owner.0.changed.notify_waiters();
+            }
         }
     }
 }

@@ -348,9 +348,9 @@ struct EmbedWorkerReporting {
     search_demand: Option<tokio::sync::SemaphorePermit<'static>>,
 }
 
-/// Ordinary attempts own their service admission and return only after the
-/// claim is settled or fenced. Backoff and job reporting remain here so each
-/// provider attempt re-enters admission, without duplicate retry loops.
+/// Ordinary attempts own their service admission, including cancellation
+/// drain. Backoff and job reporting remain here so each provider attempt
+/// re-enters admission, without duplicate retry loops.
 pub(super) async fn execute_service_embedding<T, F>(
     context: JobContext,
     response: tokio::sync::oneshot::Sender<InferenceResult<T>>,

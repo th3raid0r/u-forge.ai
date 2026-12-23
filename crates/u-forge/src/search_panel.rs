@@ -376,7 +376,17 @@ impl SearchPanel {
 
     #[cfg(test)]
     pub(crate) fn submit_test_query(&mut self, query: &str, cx: &mut Context<Self>) {
-        self.mode = SearchMode::Hybrid;
+        self.submit_test_query_in_mode(query, SearchMode::Hybrid, cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn submit_test_query_in_mode(
+        &mut self,
+        query: &str,
+        mode: SearchMode,
+        cx: &mut Context<Self>,
+    ) {
+        self.mode = mode;
         self.query_field
             .update(cx, |field, cx| field.set_content(query, cx));
         self.do_search(cx);

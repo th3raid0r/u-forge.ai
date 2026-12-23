@@ -9,9 +9,8 @@ use crate::queue::admission::FabricAdmission;
 pub(crate) mod transport;
 
 // Until serving hosts can be proven independent, every Lemonade connection in
-// this process shares the same conflict table. A strong process-lifetime owner
-// also preserves uncertainty when the last client handle is dropped. Neither
-// fresh credentials nor a different URL establishes a new admission domain.
+// this process shares the same conflict table. A replacement connection must
+// wait for live transports, including those draining after cancellation.
 static LEMONADE_ADMISSION: LazyLock<FabricAdmission> = LazyLock::new(FabricAdmission::default);
 
 #[cfg(test)]
@@ -82,10 +81,10 @@ mod tests {
     use futures::poll;
     use tokio::sync::oneshot;
 
-    use super::*;
+    use super::{transport::ServiceSession, *};
     use crate::{
-        lemonade::{LemonadeOwnership, LemonadeTimeouts},
-        queue::{CancellationToken, InferenceError, admission::AttemptOutcome},
+        lemonade::{LemonadeHttpClient, LemonadeOwnership, LemonadeTimeouts},
+        queue::{CancellationToken, InferenceError},
     };
 
     fn connect(url: &str) -> LemonadeConnection {
@@ -99,64 +98,53 @@ mod tests {
         .unwrap()
     }
 
-    #[tokio::test]
-    async fn replacement_connections_conflict_and_cannot_forget_a_fence() {
+    #[tokio::test(start_paused = true)]
+    async fn replacement_connections_wait_for_stop_drain_but_not_a_lost_reply() {
         let _isolated = SHARED_OWNER_TEST.lock().await;
-        let old = connect("http://localhost:8080/").serving_admission();
+        let connection = connect("http://localhost:8080/");
+        let old = connection.serving_admission();
         assert_eq!(old.claim().server().api_base(), "http://localhost:8080/v1");
-        let (sent, seen) = oneshot::channel();
-        let (fail, failed) = oneshot::channel();
-        let attempt = tokio::spawn(async move {
-            old.owner()
-                .run_exclusive(old.claim(), &CancellationToken::new(), |recovery| async {
-                    assert!(sent.send(recovery).is_ok());
-                    failed.await.unwrap();
-                    AttemptOutcome::<()>::Uncertain(InferenceError::WorkerDropped)
-                })
-                .await
-        });
-        let recovery = seen.await.unwrap();
-
+        let client = LemonadeHttpClient::from_connection(connection.into());
         let token = CancellationToken::new();
-        {
-            // Distinct endpoint, port and API prefix; none prove physical
-            // independence. Poll the contender while old work is live.
-            let alias = connect("http://127.0.0.1:8081/api/v0/").serving_admission();
-            let waiting = alias
-                .owner()
-                .run_exclusive(alias.claim(), &token, |_| async {
-                    panic!("replacement must not enter while old work runs or is uncertain");
-                });
-            tokio::pin!(waiting);
-            assert!(poll!(waiting.as_mut()).is_pending());
-            let replacement = connect("http://localhost:8080/v1");
-            let drain = replacement.wait_for_serving_drain();
-            tokio::pin!(drain);
-            assert!(poll!(drain.as_mut()).is_pending());
-            fail.send(()).unwrap();
-            assert!(matches!(drain.await, Err(InferenceError::FabricUncertain)));
-            assert!(matches!(
-                attempt.await.unwrap(),
-                Err(InferenceError::WorkerDropped)
-            ));
-            let result: Result<(), _> = waiting.await;
-            assert!(matches!(result, Err(InferenceError::FabricUncertain)));
-        }
-
-        let fresh = connect("http://localhost:8080/v1").serving_admission();
-        let probe = || async {
-            fresh
-                .owner()
-                .run_exclusive(fresh.claim(), &token, |_| async {
-                    AttemptOutcome::Quiescent(Ok(()))
-                })
-                .await
-        };
+        let session = ServiceSession::generation(&old, &token).await.unwrap();
+        let (sent, seen) = oneshot::channel();
+        let (discarding, draining) = oneshot::channel();
+        let attempt = tokio::spawn({
+            let token = token.clone();
+            async move {
+                session
+                    .request(&token, &client, |wire| async move {
+                        sent.send(()).unwrap();
+                        wire.discard_output.cancelled().await;
+                        discarding.send(()).unwrap();
+                        std::future::pending::<anyhow::Result<()>>().await
+                    })
+                    .await
+            }
+        });
+        seen.await.unwrap();
+        token.cancel();
         assert!(matches!(
-            probe().await,
-            Err(InferenceError::FabricUncertain)
+            attempt.await.unwrap(),
+            Err(InferenceError::Cancelled)
         ));
-        assert!(recovery.confirm_quiescent()); // mock correlated backend proof
-        assert!(probe().await.is_ok());
+        draining.await.unwrap();
+
+        // Even a different URL shares admission while the body is draining.
+        let alias = connect("http://127.0.0.1:8081/api/v0/");
+        let replacement = connect("http://localhost:8080/v1");
+        let waiting = alias.wait_for_serving_drain();
+        let drain = replacement.wait_for_serving_drain();
+        tokio::pin!(waiting, drain);
+        assert!(poll!(&mut waiting).is_pending());
+        assert!(poll!(&mut drain).is_pending());
+        // Paused time advances to the drain deadline. No reply or backend
+        // restart ever arrives; both waiters and fresh work can proceed.
+        waiting.await.unwrap();
+        drain.await.unwrap();
+        connect("http://localhost:8080/v1")
+            .wait_for_serving_drain()
+            .await
+            .unwrap();
     }
 }

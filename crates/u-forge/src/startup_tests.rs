@@ -426,7 +426,6 @@ fn serve_request(
 }
 
 // A completed load must identify the exact registration the client selected.
-// An empty success would leave the shared serving owner uncertain across tests.
 fn load_response(
     payload: &[u8],
     catalog: Option<&str>,

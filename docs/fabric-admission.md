@@ -30,10 +30,12 @@ unsent request can release its claim. Afterwards distinguish three outcomes:
   ordered final choice, `[DONE]` and clean body end. Allow the pinned proxy's
   single duplicate canonical marker, not arbitrary trailing events. A Rig
   finish event isn't transport completion.
-- **Uncertain completion:** disconnect, ambiguous reply or drain expiry after
-  possible dispatch fences conflicting work. Ordinary clients cannot clear
-  this by waiting, rebuilding a queue or reading health. The [isolated pilot](native-cpu-embedding.md)
-  has separate proof of retirement.
+- **Uncertain completion:** a disconnect, ambiguous reply or expired drain
+  ends the ordinary request, not the whole service. Release its reservation
+  after local cleanup without assuming Lemonade stopped. Never replay the
+  turn. On the next request use the live profile check below; report a busy
+  or unavailable response to that caller. The [isolated pilot](native-cpu-embedding.md)
+  retains its separate fence and proof of retirement.
 
 Ordinary SSE delegates field decoding to `sse-stream`. Keep the raw framing
 guard: complete LF/CRLF blocks up to 1 MiB including comments, strict UTF-8,

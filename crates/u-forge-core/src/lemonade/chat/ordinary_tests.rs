@@ -583,7 +583,7 @@ async fn ordinary_terminal_accepts_one_split_proxy_duplicate_but_no_late_tool_da
 }
 
 #[tokio::test]
-async fn remote_chat_sse_error_fences_the_request_even_on_http_success() {
+async fn remote_chat_sse_error_fails_only_the_request_even_on_http_success() {
     use crate::lemonade::{LemonadeServerCatalog, model_fixture};
     use serde_json::json;
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -619,16 +619,15 @@ async fn remote_chat_sse_error_fences_the_request_even_on_http_success() {
         };
         let mut provider =
             LemonadeChatProvider::remote(connection.clone(), &catalog, &chat).unwrap();
-        // A deliberately uncertain exchange must not fence other tests.
         provider.serving = ServingAdmission::fixture(&connection, Default::default());
         let mut stream = provider.complete_stream(prompt());
         assert!(stream.recv().await.unwrap().is_err());
-        let mut retry = provider.complete_stream(prompt());
-        let error = retry.recv().await.unwrap().unwrap_err();
-        assert!(matches!(
-            error.downcast_ref::<InferenceError>(),
-            Some(InferenceError::FabricUncertain)
-        ));
+        let serving = &provider.serving;
+        serving
+            .owner()
+            .admit_generation(serving.claim(), &CancellationToken::new())
+            .await
+            .unwrap();
     };
     timeout(WAIT, async { tokio::join!(client, server) })
         .await
@@ -636,19 +635,27 @@ async fn remote_chat_sse_error_fences_the_request_even_on_http_success() {
 }
 
 #[tokio::test]
-async fn truncated_stream_fences_the_exact_fixture_instead_of_admitting_a_retry() {
-    let (provider, server) = super::tests::mock_stream_provider(
-        vec![(Duration::ZERO, DELTA.as_bytes())],
-        Default::default(),
-    )
-    .await;
-    let mut stream = provider.complete_stream(prompt());
-    assert!(stream.recv().await.unwrap().is_ok());
-    assert!(stream.recv().await.unwrap().is_err());
-    server.await.unwrap();
-    let error = provider.complete(prompt()).await.unwrap_err();
-    assert!(matches!(
-        error.downcast_ref::<InferenceError>(),
-        Some(InferenceError::FabricUncertain)
-    ));
+async fn truncated_stream_and_busy_response_do_not_block_the_next_send() {
+    let _serial = SHARED_OWNER_TEST.lock().await;
+    timeout(WAIT, async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let chat = provider(&listener).provider;
+        let mut stream = chat.complete_stream(prompt());
+        let mut socket = request(&listener, "/v1/chat/completions").await;
+        socket.write_all(format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n{DELTA}"
+        ).as_bytes()).await.unwrap();
+        drop(socket);
+        assert!(stream.recv().await.unwrap().is_ok());
+        assert!(stream.recv().await.unwrap().is_err());
+
+        let mut next = chat.complete_stream(prompt());
+        let mut socket = request(&listener, "/v1/chat/completions").await;
+        socket.write_all(b"HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+        let error = next.recv().await.unwrap().unwrap_err();
+        assert!(format!("{error:#}").contains("429"), "{error:#}");
+        let (reply, ()) = tokio::join!(chat.ask("new question"), json(&listener, "/v1/chat/completions",
+            r#"{"id":"ok","choices":[{"message":{"role":"assistant","content":"answered"},"finish_reason":"stop"}]}"#));
+        assert_eq!(reply.unwrap(), "answered");
+    }).await.unwrap();
 }

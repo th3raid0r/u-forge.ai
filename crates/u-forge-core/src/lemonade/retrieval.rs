@@ -512,7 +512,7 @@ async fn model_response<U: serde::de::DeserializeOwned>(
 
 /// One dispatch arm per synchronous POST. Only a decoded operation response
 /// establishes service completion. A connection failure before sending is safe
-/// to retry; an interrupted or ambiguous response must fence the shared owner.
+/// to retry; never retry an interrupted or ambiguous response automatically.
 pub(super) async fn exchange<T: Send, U>(
     session: &mut OwnedTransport<'_, T>,
     operation: &'static str,
@@ -520,7 +520,7 @@ pub(super) async fn exchange<T: Send, U>(
     request: impl Future<Output = anyhow::Result<U>> + Send,
 ) -> InferenceResult<U> {
     session
-        .exchange(|_| async move {
+        .ordinary_exchange(|_| async move {
             let started = Instant::now();
             let response = request.await;
             let elapsed = started.elapsed().as_micros() as u64;
@@ -555,7 +555,7 @@ pub(super) async fn exchange<T: Send, U>(
                         tracing::warn!(
                             operation,
                             timed_out,
-                            "Unconfirmed Lemonade retrieval response; fencing service"
+                            "Unconfirmed Lemonade retrieval response"
                         );
                         WireOutcome::Uncertain(if timed_out {
                             InferenceError::TimedOut { class }
@@ -641,7 +641,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn uncorrelated_or_incomplete_load_errors_still_fence_replacements() {
+    async fn uncorrelated_or_incomplete_load_errors_do_not_block_replacements() {
         let refusal = serde_json::json!({"error":{
             "type":"model_not_found", "code":"model_not_found", "param":"model",
             "requested_model":"user.rank", "message":"Model 'user.rank' was not found."
@@ -751,13 +751,11 @@ mod tests {
                 Err(InferenceError::FabricUncertain)
             ));
             let replacement = ServingAdmission::fixture(&connection, owner);
-            assert!(matches!(
-                replacement
-                    .owner()
-                    .admit_exclusive(replacement.claim(), &token)
-                    .await,
-                Err(InferenceError::FabricUncertain)
-            ));
+            replacement
+                .owner()
+                .admit_exclusive(replacement.claim(), &token)
+                .await
+                .unwrap();
         }
     }
 
@@ -948,30 +946,20 @@ mod tests {
                     result,
                     Err(InferenceError::CapabilityUnavailable { .. })
                 ));
-                let replacement = ServingAdmission::fixture(&connection, owner);
-                assert!(
-                    replacement
-                        .owner()
-                        .admit_exclusive(replacement.claim(), &token)
-                        .await
-                        .is_ok()
-                );
-                continue;
+            } else {
+                assert!(matches!(result, Err(InferenceError::FabricUncertain)));
             }
-            assert!(matches!(result, Err(InferenceError::FabricUncertain)));
             let replacement = ServingAdmission::fixture(&connection, owner);
-            assert!(matches!(
-                replacement
-                    .owner()
-                    .admit_exclusive(replacement.claim(), &token)
-                    .await,
-                Err(InferenceError::FabricUncertain)
-            ));
+            replacement
+                .owner()
+                .admit_exclusive(replacement.claim(), &token)
+                .await
+                .unwrap();
         }
     }
 
     #[tokio::test]
-    async fn truncated_service_reply_fences_before_a_replacement_can_dispatch() {
+    async fn truncated_service_reply_releases_a_waiting_replacement() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let connection = Arc::new(
             LemonadeConnection::with_credentials(
@@ -983,8 +971,6 @@ mod tests {
             )
             .unwrap(),
         );
-        // This test intentionally creates an unrecoverable fence. Never
-        // install it on the process owner used by other service tests.
         let owner = FabricAdmission::default();
         let serving = ServingAdmission::fixture(&connection, owner.clone());
         let client = LemonadeHttpClient::from_connection(connection.clone());
@@ -1024,6 +1010,6 @@ mod tests {
             request.await,
             Err(InferenceError::FabricUncertain)
         ));
-        assert!(matches!(retry.await, Err(InferenceError::FabricUncertain)));
+        retry.await.unwrap();
     }
 }
