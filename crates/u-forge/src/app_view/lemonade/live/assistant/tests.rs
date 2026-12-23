@@ -370,8 +370,13 @@ fn missed_replies_allow_switching_and_meaning_search_in_the_same_chat(cx: &mut T
         "{error:?}"
     );
     cx.run_until_parked();
+    assert!(cx.debug_bounds("profile-reload-error").is_some());
+    chat.read_with(cx, |p, cx| {
+        assert!(p.last_test_message(cx).contains("HTTP 503"))
+    });
     let loads = server.request_count("/v1/load");
     send(cx, GGUF, "follow up", "second answer");
+    assert!(cx.debug_bounds("profile-reload-error").is_none());
     assert_eq!(server.request_count("/v1/load"), loads + 1);
     meaning(cx);
 
