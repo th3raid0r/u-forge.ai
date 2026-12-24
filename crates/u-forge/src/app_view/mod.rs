@@ -936,8 +936,9 @@ impl AppView {
         let active = Arc::make_mut(&mut self.state.app_config);
         crate::settings_view::copy_live_application(active, &next_config);
         if backend && review.is_none() && !self.profile_pending {
-            // A first pair save can have no live delta. Preserve its cutover
-            // marker so late discovery cannot reseed flat hardware defaults.
+            // Even a request-only save can turn a pending factory pair into
+            // a custom profile. Late discovery must respect the saved choices.
+            active.custom_hardware_profile = next_config.custom_hardware_profile;
             active
                 .inactive_backend
                 .clone_from(&next_config.inactive_backend);
