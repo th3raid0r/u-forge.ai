@@ -14,12 +14,190 @@ fn load(source: &str) -> (tempfile::TempDir, PathBuf, AppConfig) {
 }
 
 #[test]
+fn desktop_generation_and_regeneration_are_ready_before_discovery() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let paths = UserPaths::from_bases(
+        temp.path().join("config"),
+        temp.path().join("data"),
+        temp.path().join("cache"),
+    );
+    let defaults = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../defaults");
+    paths.initialize(&defaults)?;
+    let path = &paths.config_file;
+    let original = fs::read_to_string(path)?;
+    let initial: toml::Value = toml::from_str(&original)?;
+    assert_eq!(initial["backend"]["active"].as_str(), Some("performance"));
+    fs::remove_file(path)?;
+    paths.initialize(&defaults)?;
+    assert_eq!(fs::read_to_string(path)?, original);
+    let app = AppConfig::load_desktop_profile(path)?;
+    assert_eq!(fs::read_to_string(path)?, original);
+    assert_eq!(initial["config_version"].as_integer(), Some(1));
+    app.persist_backend_profiles(&app.backend_profiles())?;
+    assert_eq!(fs::read_to_string(path)?, original);
+    assert_eq!(app.storage.db_path, paths.db_dir);
+    assert_eq!(
+        app.data.schema_dir,
+        paths.defaults_dir.join(STARTER).join("ontology")
+    );
+    let mut catalog = crate::lemonade::LemonadeServerCatalog::default();
+    catalog.diagnostics.system_info = Some("offline".into());
+    let mut discovered = app.clone();
+    assert!(!discovered.initialize_hardware_profile(&catalog));
+    catalog.diagnostics.system_info = None;
+    assert!(discovered.initialize_hardware_profile(&catalog));
+    assert_eq!(
+        discovered.models.default_gpu_runtime,
+        GpuRuntimePreference::Vulkan
+    );
+    app.persist_settings(&discovered)?;
+    let saved = discovered.persist_backend_profiles(&discovered.backend_profiles())?;
+    let text = fs::read_to_string(path)?;
+    for contents in [&original, &text] {
+        for retired in [
+            "_weight",
+            "max_history_turns",
+            "max_context_tokens",
+            "Flat profiles",
+            "placeholder",
+        ] {
+            assert!(!contents.contains(retired), "{retired}");
+        }
+    }
+    let mut restarted = AppConfig::load_desktop_profile(path)?;
+    assert!(!restarted.initialize_hardware_profile(&catalog));
+    assert_eq!(restarted.backend_profiles(), saved.backend_profiles());
+    assert_eq!(fs::read_to_string(path)?, text);
+    Ok(())
+}
+
+#[test]
+fn interrupted_flat_install_keeps_first_discovery_pending() -> Result<()> {
+    let mut flat =
+        AppConfig::parse_profile(include_str!("../../../../defaults/config/u-forge.toml"))?;
+    flat.chat.routing_preference = None;
+    let mut legacy = toml::Table::try_from(&flat)?;
+    let embedding = legacy["embedding"].as_table_mut().unwrap();
+    embedding.insert("gpu_weight".into(), 40.into());
+    embedding.insert("cpu_weight".into(), 10.into());
+    embedding.insert("npu_weight".into(), 100.into());
+    let (_dir, path, _) = load(&toml::to_string(&legacy)?);
+    let mut migrated = AppConfig::load_desktop_profile(&path)?;
+    assert!(!fs::read_to_string(&path)?.contains("_weight"));
+    assert!(migrated.initialize_hardware_profile(&Default::default()));
+    assert_eq!(
+        migrated.models.default_gpu_runtime,
+        GpuRuntimePreference::Vulkan
+    );
+    Ok(())
+}
+
+#[test]
+fn desktop_migrates_flat_and_paired_choices_once() -> Result<()> {
+    let old = format!(
+        "{SAVER}
+[lemonade]
+hardware_profile_initialized = false
+[data]
+schema_dir = '/my rules'
+import_file = '/my world'
+[chat.agent]
+schema_summary_tokens = 123
+repeated_call_limit = 5
+"
+    );
+    let (_dir, path, app) = load(&old);
+    let mut expected = app.backend_profiles();
+    let flat = AppConfig::load_desktop_profile(&path)?;
+    assert_eq!(flat.backend_profiles(), expected);
+    assert_eq!(flat.manual_routing_preference, Some(Performance));
+    assert_eq!(flat.chat.agent.repeated_call_limit, 5);
+    assert_eq!(flat.data.schema_dir, Path::new("/my rules"));
+    assert_eq!(flat.data.import_file, Path::new("/my world"));
+    let upgraded = fs::read_to_string(&path)?;
+    assert!(upgraded.contains("# shared"));
+    assert!(!upgraded.contains("schema_summary_tokens"));
+    assert!(!upgraded.contains("embedding_dimensions"));
+    assert!(!upgraded.contains("max_context_tokens"));
+    assert_eq!(
+        AppConfig::load_desktop_profile(&path)?.backend_profiles(),
+        expected
+    );
+    assert_eq!(fs::read_to_string(&path)?, upgraded);
+
+    expected.performance.chat.preferred_device = ChatDevice::Cpu;
+    expected.performance.chat.cpu.model = Some("local-cpu".into());
+    expected.performance.chat.response_reserve = 617;
+    expected.performance.embedding.cpu_enabled = false;
+    expected.power_saver.embedding.gpu_weight = 87;
+    expected.power_saver.chat.gpu.max_tokens = Some(321);
+    expected.picker_mut(Performance).lineup.reverse();
+    let mut pair = toml::Table::try_from(&expected)?;
+    for mode in ["performance", "power_saver"] {
+        let chat = pair[mode]["chat"].as_table_mut().unwrap();
+        chat.insert("max_history_turns".into(), 17.into());
+        chat.insert("max_context_tokens".into(), 8192.into());
+    }
+    let mut document: toml::Table = toml::from_str(&upgraded)?;
+    document.remove("config_version").unwrap();
+    document["lemonade"]["hardware_profile_initialized"] = false.into();
+    // Older pairs also accepted whole-device flags and a backend order.
+    // Inactive compatibility fields must not override explicit lane settings.
+    let inactive = &mut pair["performance"];
+    inactive["embedding"]
+        .as_table_mut()
+        .unwrap()
+        .insert("gpu_enabled".into(), false.into());
+    inactive["embedding"]
+        .as_table_mut()
+        .unwrap()
+        .insert("npu_enabled".into(), false.into());
+    inactive["models"]
+        .as_table_mut()
+        .unwrap()
+        .insert("llamacpp_backend_preference".into(), vec!["vulkan"].into());
+    document["backend"] = pair.into();
+    fs::write(&path, toml::to_string(&document)?)?;
+    let mut saved = AppConfig::load_desktop_profile(&path)?;
+    assert!(!saved.initialize_hardware_profile(&Default::default()));
+    assert_eq!(saved.backend_profiles(), expected);
+    let migrated = fs::read_to_string(&path)?;
+    assert!(!migrated.contains("max_history_turns"));
+    assert!(!migrated.contains("max_context_tokens"));
+    let reopened = AppConfig::load_desktop_profile(&path)?;
+    assert_eq!(reopened.backend_profiles(), expected);
+    assert_eq!(fs::read_to_string(&path)?, migrated);
+    reopened.persist_backend_profiles(&expected)?;
+    assert_eq!(fs::read_to_string(&path)?, migrated);
+    Ok(())
+}
+
+#[test]
+fn failed_desktop_migration_keeps_original_bytes() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("u-forge.toml");
+    for source in [
+        "[chat.gpu]\nmodel = 2",
+        // Valid TOML that fails the backend round-trip comparison.
+        "[chat.gpu]\ntemperature = nan",
+        "[backend]\nactive = 'power_saver'",
+        "config_version = 999\n[backend]",
+        "[chat]\npreferred_device = 'gpu'\n[backend]",
+    ] {
+        fs::write(&path, source)?;
+        assert!(AppConfig::load_desktop_profile(&path).is_err());
+        assert_eq!(fs::read_to_string(&path)?, source);
+    }
+    Ok(())
+}
+
+#[test]
 fn packaged_models_keep_factory_preferences_and_shared_contexts() {
     let (_, _, app) = load(include_str!("../../../../defaults/config/u-forge.toml"));
     let pair = app.backend_profiles();
     let defaults = ModelConfig::default();
 
-    // The flat template supplies batch settings and an extra Nomic entry,
+    // The Performance template supplies batch settings and an extra Nomic entry,
     // not the custom/legacy Gemma registrations. Compare explicit contexts
     // rather than ctx_size_for, whose fallback could mask a missing key.
     for id in [
@@ -72,8 +250,8 @@ fn only_new_profiles_get_automatic_retrieval_placement() {
         (factory.to_string(), Auto, Auto),
         (
             factory
-                .replace("llamacpp_device = \"auto\"", "llamacpp_device = \"cpu\"")
-                .replace("npu_enabled = true", "npu_enabled = false"),
+                .replacen("llamacpp_device = \"auto\"", "llamacpp_device = \"cpu\"", 2)
+                .replacen("npu_enabled = true", "npu_enabled = false", 1),
             Cpu,
             Cpu,
         ),
@@ -341,7 +519,11 @@ fn migration_keeps_only_one_pair_across_two_saves_and_restart() {
         assert_eq!(saved.workload.search_admission, SearchAdmission::Bounded);
         assert!(saved.models.chat_lineup.ids().is_empty());
         assert_eq!(saved.chat.gpu.model, app.chat.gpu.model);
-        assert_eq!(saved.chat.max_context_tokens, 8192);
+        assert!(
+            !fs::read_to_string(&path)
+                .unwrap()
+                .contains("max_context_tokens")
+        );
         assert_eq!(saved.reranking.llamacpp_device, LlamaCppDevice::Disabled);
         assert_eq!(
             saved.models.load_params["custom.model"].ctx_size,

@@ -24,7 +24,7 @@ fn by_size(catalog: &LemonadeServerCatalog) -> Vec<&CatalogModel> {
 pub(super) fn needs_starter_defaults(config: &AppConfig) -> bool {
     !config.lemonade.hardware_profile_initialized
         && !config.custom_hardware_profile
-        && config.chat.routing_preference.is_none()
+        && (config.inactive_backend.is_some() || config.chat.routing_preference.is_none())
         && config.chat.unpinned_auto()
         && config.models.chat_lineup.ids().is_empty()
 }

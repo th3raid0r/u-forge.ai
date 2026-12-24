@@ -322,7 +322,7 @@ mod tests {
     fn only_effective_profile_changes_require_acquisition_review() {
         let launch = AppConfig::default();
         let mut pair = launch.backend_profiles();
-        pair.power_saver.chat.max_context_tokens += 1;
+        pair.power_saver.chat.response_reserve += 1;
         pair.performance.max_loaded_models += 1;
         let staged = pair.project(&launch);
         assert!(!route_changed(&launch, &staged));

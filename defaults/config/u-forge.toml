@@ -1,96 +1,123 @@
+config_version = 1
+
 [lemonade]
-# Maximum simultaneously resident models per model type. Two balances warm
-# capability models against RAM and VRAM pressure on consumer hardware.
-max_loaded_models = 2
+# The first successful hardware discovery sets the initial device defaults.
 hardware_profile_initialized = false
 
 [ui]
 # Content size in pixels (one rem).
 font_size = 16.0
-# Controls, spacing and icons. The packaged profile uses 20 px; omitted keys use 22.
+# Controls, spacing and icons, in pixels.
 interface_size = 20.0
 # Reveal low-level runtime diagnostics and maintenance controls in the app.
-# Ordinary worldbuilding and AI choices remain visible when this is false.
 show_advanced_controls = false
 window_controls_left = false
 
 [storage]
-# Launch rewrites this packaged placeholder to the user's XDG data directory.
+# Directory containing knowledge.db.
 db_path = "./data/db"
 
 [data]
-# Launch rewrites these packaged placeholders to the seeded XDG data directory.
+# Initial paths for world and schema import.
 import_file = "./defaults/example_data/asterion/manifest.json"
-schema_dir  = "./defaults/example_data/asterion/ontology"
-
-[embedding]
-high_quality_embedding = false
-# Legacy dispatch weights, not performance preferences.
-gpu_weight = 40
-cpu_weight = 10
-npu_weight = 100
-
-[embedding.standard]
-npu_enabled = true
-llamacpp_device = "auto"
-
-[embedding.high_quality]
-npu_enabled = false
-llamacpp_device = "disabled"
-
-[reranking]
-llamacpp_device = "auto"
-
-[models]
-default_gpu_runtime = "vendor"
-
-[models.load_params]
-# Per-registration load options.
-"embed-gemma-300m-FLM"             = { ctx_size = 2048 }
-"ggml-org/embeddinggemma-300M-GGUF" = { ctx_size = 2048, batch_size = 2048, ubatch_size = 2048 }
-"nomic-embed-text-v1-GGUF"         = { ctx_size = 2048, batch_size = 2048, ubatch_size = 2048 }
-"Qwen3-Embedding-4B-GGUF"          = { ctx_size = 16384, batch_size = 2048, ubatch_size = 2048 }
-"Qwen3-Embedding-8B-GGUF"          = { ctx_size = 32768, batch_size = 2048, ubatch_size = 2048 }
-"bge-reranker-v2-m3-GGUF"          = { ctx_size = 8192, batch_size = 2048, ubatch_size = 2048 }
+schema_dir = "./defaults/example_data/asterion/ontology"
 
 [chat]
-# Flat profiles only. After a Backend save, use [backend].active instead.
-# routing_preference = "performance"  # default; or "power_saver"
-preferred_device = "auto"
+# Assistant and search settings shared by both backend profiles.
 system_prompt = "You are a knowledgeable assistant for a TTRPG worldbuilding tool. Answer questions accurately based on the provided knowledge graph context. Be concise and informative."
 alpha = 0.5                     # 0.0 = FTS5-only, 1.0 = semantic-only
 search_limit = 3
-hq_semantic_boost = 3           # HQ semantic rank weight relative to Standard
-force_code_mode = false         # require run_js for every Assistant message; no direct chat or typed fallback
+hq_semantic_boost = 3.0         # HQ semantic rank weight relative to Standard
+force_code_mode = false         # require run_js for every Assistant message
 max_tool_turns = 24             # model calls per user message, including the final answer
-reasoning_control = "request"
-response_reserve = 1024
 fts_limit = 20
 semantic_limit = 20
-rerank = true
 
 [chat.agent]
-repeated_call_limit = 1              # unchanged repeats allowed per canonical call
+repeated_call_limit = 1         # unchanged repeats allowed per canonical call
 
-[chat.gpu]
-# Leave model unset for hardware-aware chat selection. Set an exact ID to pin it.
+[backend]
+# Select "performance" or "power_saver". Each profile keeps its own choices.
+active = "performance"
+
+[backend.performance]
+# Maximum resident models per model type on the app-owned server.
+max_loaded_models = 2
+
+[backend.performance.workload]
+
+[backend.performance.chat]
+preferred_device = "auto"
+reasoning_control = "request"
+response_reserve = 1024         # generation limit for slots without max_tokens
+rerank = true
+
+[backend.performance.chat.gpu]
+# Leave model unset for automatic selection. Omit sampling keys for server defaults.
 max_tokens = 262144
-# Leave sampling keys unset to use Lemonade defaults for each slot.
-# temperature = 0.3
-# top_p = 0.9
-# frequency_penalty = 0.3
-# top_k = 40                    # top-k sampling (llama.cpp only)
-# min_p = 0.05                  # min-p sampling (llama.cpp only)
-# presence_penalty = 0.0        # encourage topic diversity
-# repetition_penalty = 1.1      # llama.cpp style (1.0 = off, 1.1–1.3 typical)
-# seed = 42                     # reproducible output (backend-dependent)
-# stop = ["<|end|>"]            # custom stop sequences
 
-[chat.npu]
+[backend.performance.chat.npu]
 model = "gemma4-it-e4b-FLM"
 max_tokens = 262144
 
-# [chat.cpu]
-# model = "some-cpu-model-GGUF"
-# max_tokens = 256
-# temperature = 0.3
+[backend.performance.chat.cpu]
+
+[backend.performance.embedding]
+high_quality_embedding = false
+
+[backend.performance.embedding.standard]
+npu_enabled = true
+llamacpp_device = "auto"
+
+[backend.performance.embedding.high_quality]
+npu_enabled = false
+llamacpp_device = "disabled"
+
+[backend.performance.reranking]
+llamacpp_device = "auto"
+
+[backend.performance.models]
+default_gpu_runtime = "vendor"
+
+[backend.performance.models.load_params]
+# Load options keyed by exact model registration.
+"embed-gemma-300m-FLM"              = { ctx_size = 2048 }
+"ggml-org/embeddinggemma-300M-GGUF" = { ctx_size = 2048, batch_size = 2048, ubatch_size = 2048 }
+"nomic-embed-text-v1-GGUF"          = { ctx_size = 2048, batch_size = 2048, ubatch_size = 2048 }
+"Qwen3-Embedding-4B-GGUF"           = { ctx_size = 16384, batch_size = 2048, ubatch_size = 2048 }
+"Qwen3-Embedding-8B-GGUF"           = { ctx_size = 32768, batch_size = 2048, ubatch_size = 2048 }
+"bge-reranker-v2-m3-GGUF"           = { ctx_size = 8192, batch_size = 2048, ubatch_size = 2048 }
+
+[backend.power_saver]
+max_loaded_models = 2
+
+[backend.power_saver.workload]
+
+[backend.power_saver.chat]
+preferred_device = "auto"
+reasoning_control = "request"
+response_reserve = 1024
+rerank = true
+
+[backend.power_saver.chat.gpu]
+
+[backend.power_saver.chat.npu]
+
+[backend.power_saver.chat.cpu]
+
+[backend.power_saver.embedding]
+high_quality_embedding = false
+
+[backend.power_saver.embedding.standard]
+npu_enabled = true
+llamacpp_device = "auto"
+
+[backend.power_saver.embedding.high_quality]
+npu_enabled = false
+llamacpp_device = "gpu"
+
+[backend.power_saver.reranking]
+llamacpp_device = "auto"
+
+[backend.power_saver.models]
+default_gpu_runtime = "vendor"

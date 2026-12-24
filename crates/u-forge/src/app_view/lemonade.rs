@@ -1154,6 +1154,7 @@ impl AppView {
                     crate::settings_view::copy_chat_request_options(&mut next.chat, &active.chat);
                     crate::settings_view::copy_prompt_and_tool_limits(&mut next.chat, &active.chat);
                     if active.inactive_backend.is_some() {
+                        next.custom_hardware_profile = active.custom_hardware_profile;
                         next.inactive_backend.clone_from(&active.inactive_backend);
                         next.chat.routing_preference = active.chat.routing_preference;
                     }

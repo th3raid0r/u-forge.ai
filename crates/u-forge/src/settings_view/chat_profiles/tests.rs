@@ -1916,6 +1916,42 @@ fn assistant_application_save_keeps_queued_prompt_and_failed_or_discarded_draft_
 }
 
 #[gpui::test]
+fn sampling_save_before_discovery_keeps_the_saved_hardware_choices(cx: &mut TestAppContext) {
+    use u_forge_core::lemonade::LemonadeOwnership;
+
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("u-forge.toml");
+    std::fs::write(
+        &path,
+        include_str!("../../../../../defaults/config/u-forge.toml"),
+    )
+    .unwrap();
+    let server = cpu_gpu_server();
+    server.fail_models(true);
+    let (app, settings, cx) = open_portable(
+        cx,
+        server.connection_with_ownership(LemonadeOwnership::Embedded),
+        &path,
+    );
+    settings.update(cx, |s, cx| {
+        s.draft.chat.gpu.temperature = Some(0.5);
+        s.mark_dirty(cx);
+        cx.emit(SettingsSaveRequested);
+    });
+    let saved = AppConfig::load(&path).unwrap();
+    assert_eq!(saved.chat.gpu.temperature, Some(0.5));
+    assert!(!saved.embedding.high_quality_embedding);
+    server.fail_models(false);
+    app.update(cx, |app, cx| app.do_init_lemonade(cx));
+    cx.run_until_parked();
+    app.read_with(cx, |app, _| {
+        assert!(app.state.lemonade_catalog.is_some());
+        assert_eq!(app.state.app_config.embedding, saved.embedding);
+        assert_eq!(app.state.app_config.chat.gpu, saved.chat.gpu);
+    });
+}
+
+#[gpui::test]
 fn sampling_save_during_chat_keeps_the_turn_and_updates_the_next_request(cx: &mut TestAppContext) {
     use serde_json::json;
     use std::time::Duration;

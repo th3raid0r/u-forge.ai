@@ -472,10 +472,17 @@ Keep network work outside graph locks and commit permits.
 
 ## Backend profile file
 
-Loading flat TOML doesn't migrate it. Only the effective mode inherits its
-settings; the other gets independent defaults. Back up a flat file before
-switching if an older build must read it. `AppConfig` is an active projection,
-not a serialization of both profiles. Use `persist_backend_profiles` to check
+Desktop startup creates a paired `config_version = 1` file or upgrades an
+unversioned file under the profile lock. Back up the file **before launch**
+if an older build must read it. A flat file supplies only its effective mode;
+the other gets independent defaults. Existing pairs retain both modes.
+Decode and check the replacement before atomically publishing it. Reading
+an arbitrary file with `AppConfig::load` never upgrades it.
+
+The generated pair awaits its first successful hardware discovery. An existing
+custom profile isn't a fresh install, even if discovery never finished.
+`AppConfig` is an active projection, not a serialization of both profiles.
+Use `persist_backend_profiles` to check
 both baselines and shared selections and atomically patch `[backend]` under
 the file lock. Reject mixed owners, incomplete pairs and unknown fields rather
 than guessing. Rebase each settings tab on the latest saved application data.

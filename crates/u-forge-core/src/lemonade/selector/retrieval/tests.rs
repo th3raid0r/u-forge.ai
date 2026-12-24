@@ -88,7 +88,7 @@ async fn cached_qwen_hq_typed_smoke() -> anyhow::Result<()> {
     )?);
     let catalog = LemonadeServerCatalog::discover_with_connection(connection.clone()).await?;
     assert!(catalog.capacity_for("embedding") >= 2);
-    let mut config: AppConfig = toml::from_str(include_str!(
+    let mut config = AppConfig::parse_profile(include_str!(
         "../../../../../../defaults/config/u-forge.toml"
     ))?;
     config.embedding.high_quality_embedding = true;

@@ -44,8 +44,6 @@ pub struct BackendChat {
     pub gpu: ChatDeviceConfig,
     pub npu: ChatDeviceConfig,
     pub cpu: ChatDeviceConfig,
-    pub max_history_turns: usize,
-    pub max_context_tokens: usize,
     pub response_reserve: usize,
     pub rerank: bool,
 }
@@ -60,8 +58,6 @@ impl From<&ChatConfig> for BackendChat {
             gpu: chat.gpu.clone(),
             npu: chat.npu.clone(),
             cpu: chat.cpu.clone(),
-            max_history_turns: chat.max_history_turns,
-            max_context_tokens: chat.max_context_tokens,
             response_reserve: chat.response_reserve,
             rerank: chat.rerank,
         }
@@ -228,24 +224,26 @@ pub enum BackgroundIndexing {
 
 impl BackendProfile {
     pub fn capture(config: &AppConfig) -> Self {
-        let chat = &config.chat;
-        // Old input-only flags have already been migrated into lane/runtime
-        // settings. Do not compare their discarded spellings after a restart.
-        let mut embedding = config.embedding.clone();
-        embedding.npu_enabled = true;
-        embedding.gpu_enabled = true;
-        let mut models = config.models.clone();
-        models.llamacpp_backend_preference = default_llamacpp_backend_preference();
         Self {
             picker: config.chat_backends.as_ref().map(|_| config.chat_picker()),
-            chat: BackendChat::from(chat),
-            embedding,
+            chat: BackendChat::from(&config.chat),
+            embedding: config.embedding.clone(),
             reranking: config.reranking.clone(),
-            models,
+            models: config.models.clone(),
             max_loaded_models: config.lemonade.max_loaded_models,
             workload: config.workload,
             selections: config.selections.clone(),
         }
+        .normalized()
+    }
+
+    // Both modes already have effective lane/runtime settings. Do not compare
+    // discarded input-only spellings against the serialized profile.
+    fn normalized(mut self) -> Self {
+        self.embedding.npu_enabled = true;
+        self.embedding.gpu_enabled = true;
+        self.models.llamacpp_backend_preference = default_llamacpp_backend_preference();
+        self
     }
 
     fn apply(&self, config: &mut AppConfig) {
@@ -257,8 +255,6 @@ impl BackendProfile {
         chat.gpu = self.chat.gpu.clone();
         chat.npu = self.chat.npu.clone();
         chat.cpu = self.chat.cpu.clone();
-        chat.max_history_turns = self.chat.max_history_turns;
-        chat.max_context_tokens = self.chat.max_context_tokens;
         chat.response_reserve = self.chat.response_reserve;
         chat.rerank = self.chat.rerank;
         config.embedding = self.embedding.clone();
@@ -307,10 +303,11 @@ impl BackendProfiles {
             config.logical_lineup.clone_from(&picker.lineup);
         }
         config.chat.routing_preference = Some(self.active);
-        config.inactive_backend = Some(Box::new(match self.active {
-            Mode::Performance => self.power_saver.clone(),
-            Mode::PowerSaver => self.performance.clone(),
-        }));
+        let inactive = match self.active {
+            Mode::Performance => &self.power_saver,
+            Mode::PowerSaver => &self.performance,
+        };
+        config.inactive_backend = Some(Box::new(inactive.clone().normalized()));
         config.custom_hardware_profile = true;
         config
     }

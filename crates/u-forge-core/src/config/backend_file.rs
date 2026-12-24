@@ -1,7 +1,76 @@
-//! Structural cutover of the existing XDG file on the first pair Save.
+//! Desktop profile format, one-time upgrade and paired settings writer.
 use super::*;
 use crate::routing_policy::ManualRoutingPreference as Mode;
 use toml_edit::{DocumentMut, Item, Table};
+
+const CONFIG_VERSION: i64 = 1;
+
+pub(super) fn take_version(document: &mut toml::Value) -> Result<bool> {
+    let Some(version) = document
+        .as_table_mut()
+        .and_then(|root| root.remove("config_version"))
+    else {
+        return Ok(false);
+    };
+    if version.as_integer() != Some(CONFIG_VERSION) {
+        bail!("Unsupported desktop config_version: {version}");
+    }
+    if document.get("backend").is_none() {
+        bail!("Missing backend profiles in versioned desktop configuration");
+    }
+    Ok(true)
+}
+
+pub(super) fn factory_profiles() -> Result<BackendProfiles> {
+    #[derive(Deserialize)]
+    struct Template {
+        backend: BackendProfiles,
+    }
+    let template: Template =
+        toml::from_str(include_str!("../../../../defaults/config/u-forge.toml"))?;
+    Ok(template.backend)
+}
+
+// Older pairs wrote both limits. Validate their original types but keep
+// them out of the effective profiles, equality checks and all future saves.
+pub(super) fn discard_chat_limits(pair: &mut toml::Value) -> Result<()> {
+    for mode in ["performance", "power_saver"] {
+        if let Some(chat) = pair
+            .get_mut(mode)
+            .and_then(|profile| profile.get_mut("chat"))
+            .and_then(toml::Value::as_table_mut)
+        {
+            for key in ["max_history_turns", "max_context_tokens"] {
+                if let Some(value) = chat.remove(key) {
+                    value
+                        .try_into::<usize>()
+                        .with_context(|| format!("backend.{mode}.chat.{key}"))?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn remove_retired_settings(document: &mut DocumentMut) {
+    if let Some(storage) = document
+        .get_mut("storage")
+        .and_then(Item::as_table_like_mut)
+    {
+        storage.remove("embedding_dimensions");
+        storage.remove("high_quality_embedding_dimensions");
+    }
+    if let Some(chat) = document.get_mut("chat").and_then(Item::as_table_like_mut) {
+        chat.remove("route_retrieval");
+        chat.remove("max_history_turns");
+        chat.remove("max_context_tokens");
+        if let Some(agent) = chat.get_mut("agent").and_then(Item::as_table_like_mut) {
+            agent.remove("schema_summary_tokens");
+            agent.remove("cumulative_request_tokens");
+            agent.remove("cumulative_tool_output_tokens");
+        }
+    }
+}
 
 const CHAT_KEYS: &[&str] = &[
     "local_models_only",
@@ -68,6 +137,45 @@ pub(super) fn take_backend(document: &mut DocumentMut) -> Table {
 }
 
 impl AppConfig {
+    /// Upgrade only the desktop's authoritative file. Arbitrary loads and
+    /// writer baseline reads stay read-only, including for unversioned files.
+    pub(super) fn load_desktop_profile(path: &Path) -> Result<Self> {
+        let _lock = lock_profile(path)?;
+        let text = std::fs::read_to_string(path)?;
+        let source: toml::Value = toml::from_str(&text)?;
+        let migrate = source.get("config_version").is_none();
+        let mut config = Self::from_profile(source)?;
+        if migrate {
+            let mut document = text.parse::<DocumentMut>()?;
+            let mut profiles = config.backend_profiles();
+            // The old packaged weights differed from the Rust defaults.
+            // Neither set represents a user override or a device choice.
+            for profile in [&mut profiles.performance, &mut profiles.power_saver] {
+                let e = &mut profile.embedding;
+                if (e.npu_weight, e.gpu_weight, e.cpu_weight) == (100, 40, 10) {
+                    e.gpu_weight = default_gpu_weight();
+                }
+            }
+            // A saved pair already represents explicit choices, even if an
+            // old interrupted launch left the discovery flag unset.
+            if !config.lemonade.hardware_profile_initialized
+                && (config.inactive_backend.is_some()
+                    || config.chat.routing_preference.is_some()
+                    || profiles != factory_profiles()?)
+            {
+                document["lemonade"]["hardware_profile_initialized"] = toml_edit::value(true);
+            }
+            config.patch_profiles(&mut document, &profiles)?;
+            remove_retired_settings(&mut document);
+            document["config_version"] = toml_edit::value(CONFIG_VERSION);
+            let migrated = document.to_string();
+            config = Self::parse_profile(&migrated)?;
+            atomic_write(path, migrated.as_bytes())?;
+        }
+        config.source_path = Some(path.to_owned());
+        Ok(config)
+    }
+
     /// Save only the pair, returning its projection over the latest shared
     /// application settings. The receiver is the original saved baseline.
     pub fn persist_backend_profiles(&self, profiles: &BackendProfiles) -> Result<Self> {

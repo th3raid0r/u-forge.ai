@@ -4,7 +4,7 @@
 //! Model and device permissions constrain selection; distinct devices can
 //! still compete for memory and require serialized execution.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, anyhow, bail};
@@ -153,6 +153,10 @@ impl UserPaths {
         let starter = self.defaults_dir.join(STARTER);
         document["data"]["import_file"] = value(path_text(&starter.join("manifest.json")));
         document["data"]["schema_dir"] = value(path_text(&starter.join("ontology")));
+        // Populate the same defaulted profile fields as Backend Save, without
+        // running the legacy importer or requiring a server.
+        let config = AppConfig::parse_profile(&document.to_string())?;
+        config.patch_profiles(&mut document, &config.backend_profiles())?;
         atomic_write(&self.config_file, document.to_string().as_bytes())
     }
 }
@@ -396,15 +400,24 @@ pub struct EmbeddingDeviceConfig {
     pub high_quality_embedding: bool,
 
     /// Legacy NPU dispatch weight. Not a routing mode or permission to use a device.
-    #[serde(default = "default_npu_weight")]
+    #[serde(
+        default = "default_npu_weight",
+        skip_serializing_if = "is_default_npu_weight"
+    )]
     pub npu_weight: u32,
 
     /// Legacy GPU dispatch weight. Ignored by manual retrieval.
-    #[serde(default = "default_gpu_weight")]
+    #[serde(
+        default = "default_gpu_weight",
+        skip_serializing_if = "is_default_gpu_weight"
+    )]
     pub gpu_weight: u32,
 
     /// Legacy CPU dispatch weight. Ignored by manual retrieval.
-    #[serde(default = "default_cpu_weight")]
+    #[serde(
+        default = "default_cpu_weight",
+        skip_serializing_if = "is_default_cpu_weight"
+    )]
     pub cpu_weight: u32,
 }
 
@@ -543,7 +556,7 @@ pub struct ModelConfig {
     ///
     /// Keys are the exact model IDs reported by Lemonade Server.
     #[serde(default = "default_model_load_params")]
-    pub load_params: HashMap<String, ModelLoadParams>,
+    pub load_params: BTreeMap<String, ModelLoadParams>,
 
     /// HQ embedding registrations eligible for automatic selection.
     /// Both Qwen variants also remain HQ-only when explicitly selected.
@@ -865,7 +878,7 @@ pub struct ChatConfig {
     ///
     /// Retained for persisted-config compatibility. Active chat requests use
     /// token fitting against an explicit Lemonade load context when present.
-    #[serde(default = "ChatConfig::default_max_history_turns")]
+    #[serde(default = "ChatConfig::default_max_history_turns", skip_serializing)]
     pub max_history_turns: usize,
 
     /// Legacy application-side context limit, retained only so older configs
@@ -1288,9 +1301,13 @@ impl AppConfig {
     }
 
     pub(crate) fn parse_profile(text: &str) -> Result<Self> {
-        let document = toml::from_str::<toml::Value>(text)?;
-        // Retired opt-in; accept old XDG profiles without relaxing unknown-key checks.
+        Self::from_profile(toml::from_str(text)?)
+    }
+
+    fn from_profile(document: toml::Value) -> Result<Self> {
         let mut current = document.clone();
+        let versioned = backend_file::take_version(&mut current)?;
+        // Retired opt-in; accept old XDG profiles without relaxing unknown-key checks.
         if let Some(chat) = current.get_mut("chat").and_then(toml::Value::as_table_mut) {
             chat.remove("route_retrieval");
         }
@@ -1298,18 +1315,16 @@ impl AppConfig {
             .as_table_mut()
             .and_then(|root| root.remove("backend"));
         let mut config: Self = current.try_into()?;
-        if let Some(pair) = pair {
+        if let Some(mut pair) = pair {
             backend_file::reject_mixed_profile(&document)?;
+            backend_file::discard_chat_limits(&mut pair)?;
             let profiles: BackendProfiles = pair.try_into()?;
             profiles.validate_models()?;
-            return Ok(profiles.project(&config));
-        }
-        if !config.lemonade.hardware_profile_initialized {
-            let factory: toml::Value =
-                toml::from_str(include_str!("../../../defaults/config/u-forge.toml"))?;
-            config.custom_hardware_profile = ["models", "embedding", "reranking"]
-                .into_iter()
-                .any(|key| document.get(key).is_some() && document.get(key) != factory.get(key));
+            let mut projected = profiles.project(&config);
+            if versioned && !config.lemonade.hardware_profile_initialized {
+                projected.custom_hardware_profile = profiles != backend_file::factory_profiles()?;
+            }
+            return Ok(projected);
         }
         let has_lane_config = document
             .get("embedding")
@@ -1356,6 +1371,12 @@ impl AppConfig {
         {
             config.models.default_gpu_runtime = GpuRuntimePreference::Vulkan;
         }
+        if !config.lemonade.hardware_profile_initialized {
+            config.custom_hardware_profile = ["models", "embedding", "reranking"]
+                .iter()
+                .any(|key| document.get(*key).is_some())
+                && config.backend_profiles() != backend_file::factory_profiles()?;
+        }
         Ok(config)
     }
 
@@ -1365,7 +1386,7 @@ impl AppConfig {
         &mut self,
         catalog: &crate::lemonade::LemonadeServerCatalog,
     ) -> bool {
-        if self.inactive_backend.is_some()
+        if (self.inactive_backend.is_some() && self.custom_hardware_profile)
             || self.lemonade.hardware_profile_initialized
             || catalog.diagnostics.system_info.is_some()
         {
@@ -1373,7 +1394,9 @@ impl AppConfig {
         }
         // Never reseed an existing custom profile, even if first discovery
         // was interrupted before its initialized marker was persisted.
-        if self.chat.routing_preference.is_some() || self.custom_hardware_profile {
+        if self.inactive_backend.is_none()
+            && (self.chat.routing_preference.is_some() || self.custom_hardware_profile)
+        {
             self.lemonade.hardware_profile_initialized = true;
             return true;
         }
@@ -1423,10 +1446,6 @@ impl AppConfig {
             .with_context(|| format!("loading user configuration {}", paths.config_file.display()))
     }
 
-    fn load_desktop_profile(path: &Path) -> Result<Self> {
-        Self::load(path)
-    }
-
     fn per_user_config_path() -> Option<PathBuf> {
         UserPaths::discover().ok().map(|paths| paths.config_file)
     }
@@ -1473,6 +1492,7 @@ impl AppConfig {
             matches!(
                 key,
                 "manual_routing_preference"
+                    | "config_version"
                     | "backend"
                     | "chat"
                     | "embedding"
@@ -1726,13 +1746,7 @@ impl AppConfig {
                 }
             }
         }
-        if let Some(storage) = document
-            .get_mut("storage")
-            .and_then(Item::as_table_like_mut)
-        {
-            storage.remove("embedding_dimensions");
-            storage.remove("high_quality_embedding_dimensions");
-        }
+        backend_file::remove_retired_settings(document);
         if let Some(embedding) = document.get_mut("embedding").and_then(Item::as_table_mut) {
             embedding.remove("npu_enabled");
             embedding.remove("gpu_enabled");
@@ -1742,16 +1756,6 @@ impl AppConfig {
         }
         if let Some(models) = document.get_mut("models").and_then(Item::as_table_mut) {
             models.remove("llamacpp_backend_preference");
-        }
-        if let Some(agent) = document
-            .get_mut("chat")
-            .and_then(Item::as_table_mut)
-            .and_then(|chat| chat.get_mut("agent"))
-            .and_then(Item::as_table_mut)
-        {
-            agent.remove("schema_summary_tokens");
-            agent.remove("cumulative_request_tokens");
-            agent.remove("cumulative_tool_output_tokens");
         }
         Ok(())
     }
@@ -1765,6 +1769,19 @@ fn is_true(flag: &bool) -> bool {
 
 fn default_true() -> bool {
     true
+}
+
+// Do not seed dispatch metadata in new profiles. Preserve explicit overrides.
+fn is_default_npu_weight(value: &u32) -> bool {
+    *value == default_npu_weight()
+}
+
+fn is_default_gpu_weight(value: &u32) -> bool {
+    *value == default_gpu_weight()
+}
+
+fn is_default_cpu_weight(value: &u32) -> bool {
+    *value == default_cpu_weight()
 }
 
 fn default_npu_weight() -> u32 {
@@ -1829,14 +1846,14 @@ fn default_tts_model_preferences() -> Vec<String> {
 }
 
 /// Built-in load parameters for known models.
-fn default_model_load_params() -> HashMap<String, ModelLoadParams> {
+fn default_model_load_params() -> BTreeMap<String, ModelLoadParams> {
     fn ctx(ctx_size: usize) -> ModelLoadParams {
         ModelLoadParams {
             ctx_size: Some(ctx_size),
             ..Default::default()
         }
     }
-    let mut m = HashMap::new();
+    let mut m = BTreeMap::new();
     for &id in STANDARD_GEMMA_REGISTRATIONS {
         m.insert(id.into(), ctx(2048));
     }
@@ -1882,8 +1899,9 @@ mod tests {
 
     #[test]
     fn packaged_template_uses_conservative_consumer_defaults() {
-        let config: AppConfig =
-            toml::from_str(include_str!("../../../defaults/config/u-forge.toml")).unwrap();
+        let config =
+            AppConfig::parse_profile(include_str!("../../../defaults/config/u-forge.toml"))
+                .unwrap();
 
         assert_eq!(config.lemonade.max_loaded_models, 2);
         assert!(!config.lemonade.hardware_profile_initialized);
