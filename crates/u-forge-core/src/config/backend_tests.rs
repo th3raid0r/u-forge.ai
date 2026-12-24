@@ -141,6 +141,21 @@ repeated_call_limit = 5
     let mut document: toml::Table = toml::from_str(&upgraded)?;
     document.remove("config_version").unwrap();
     document["lemonade"]["hardware_profile_initialized"] = false.into();
+    // Older pairs also accepted whole-device flags and a backend order.
+    // Inactive compatibility fields must not override explicit lane settings.
+    let inactive = &mut pair["performance"];
+    inactive["embedding"]
+        .as_table_mut()
+        .unwrap()
+        .insert("gpu_enabled".into(), false.into());
+    inactive["embedding"]
+        .as_table_mut()
+        .unwrap()
+        .insert("npu_enabled".into(), false.into());
+    inactive["models"]
+        .as_table_mut()
+        .unwrap()
+        .insert("llamacpp_backend_preference".into(), vec!["vulkan"].into());
     document["backend"] = pair.into();
     fs::write(&path, toml::to_string(&document)?)?;
     let mut saved = AppConfig::load_desktop_profile(&path)?;

@@ -224,24 +224,26 @@ pub enum BackgroundIndexing {
 
 impl BackendProfile {
     pub fn capture(config: &AppConfig) -> Self {
-        let chat = &config.chat;
-        // Old input-only flags have already been migrated into lane/runtime
-        // settings. Do not compare their discarded spellings after a restart.
-        let mut embedding = config.embedding.clone();
-        embedding.npu_enabled = true;
-        embedding.gpu_enabled = true;
-        let mut models = config.models.clone();
-        models.llamacpp_backend_preference = default_llamacpp_backend_preference();
         Self {
             picker: config.chat_backends.as_ref().map(|_| config.chat_picker()),
-            chat: BackendChat::from(chat),
-            embedding,
+            chat: BackendChat::from(&config.chat),
+            embedding: config.embedding.clone(),
             reranking: config.reranking.clone(),
-            models,
+            models: config.models.clone(),
             max_loaded_models: config.lemonade.max_loaded_models,
             workload: config.workload,
             selections: config.selections.clone(),
         }
+        .normalized()
+    }
+
+    // Both modes already have effective lane/runtime settings. Do not compare
+    // discarded input-only spellings against the serialized profile.
+    fn normalized(mut self) -> Self {
+        self.embedding.npu_enabled = true;
+        self.embedding.gpu_enabled = true;
+        self.models.llamacpp_backend_preference = default_llamacpp_backend_preference();
+        self
     }
 
     fn apply(&self, config: &mut AppConfig) {
@@ -301,10 +303,11 @@ impl BackendProfiles {
             config.logical_lineup.clone_from(&picker.lineup);
         }
         config.chat.routing_preference = Some(self.active);
-        config.inactive_backend = Some(Box::new(match self.active {
-            Mode::Performance => self.power_saver.clone(),
-            Mode::PowerSaver => self.performance.clone(),
-        }));
+        let inactive = match self.active {
+            Mode::Performance => &self.power_saver,
+            Mode::PowerSaver => &self.performance,
+        };
+        config.inactive_backend = Some(Box::new(inactive.clone().normalized()));
         config.custom_hardware_profile = true;
         config
     }
