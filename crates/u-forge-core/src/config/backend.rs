@@ -44,8 +44,6 @@ pub struct BackendChat {
     pub gpu: ChatDeviceConfig,
     pub npu: ChatDeviceConfig,
     pub cpu: ChatDeviceConfig,
-    pub max_history_turns: usize,
-    pub max_context_tokens: usize,
     pub response_reserve: usize,
     pub rerank: bool,
 }
@@ -60,8 +58,6 @@ impl From<&ChatConfig> for BackendChat {
             gpu: chat.gpu.clone(),
             npu: chat.npu.clone(),
             cpu: chat.cpu.clone(),
-            max_history_turns: chat.max_history_turns,
-            max_context_tokens: chat.max_context_tokens,
             response_reserve: chat.response_reserve,
             rerank: chat.rerank,
         }
@@ -257,8 +253,6 @@ impl BackendProfile {
         chat.gpu = self.chat.gpu.clone();
         chat.npu = self.chat.npu.clone();
         chat.cpu = self.chat.cpu.clone();
-        chat.max_history_turns = self.chat.max_history_turns;
-        chat.max_context_tokens = self.chat.max_context_tokens;
         chat.response_reserve = self.chat.response_reserve;
         chat.rerank = self.chat.rerank;
         config.embedding = self.embedding.clone();

@@ -1520,8 +1520,8 @@ async fn gpu_hq_qwen_backfill_query_and_live_revalidation() {
     let _guard = SHARED_OWNER_TEST.lock().await;
     let service = Service::new().await;
     service.bare_registration(ID, "user", "llamacpp", CHECKPOINT);
-    let mut config: AppConfig =
-        toml::from_str(include_str!("../../../../defaults/config/u-forge.toml")).unwrap();
+    let mut config =
+        AppConfig::parse_profile(include_str!("../../../../defaults/config/u-forge.toml")).unwrap();
     config.embedding.high_quality_embedding = true;
     config.workload.search_admission = crate::config::SearchAdmission::Immediate;
     config.embedding.high_quality.llamacpp_device = LlamaCppDevice::Gpu;
@@ -1960,8 +1960,9 @@ async fn admin_denial_of_cold_rerank_does_not_disable_plain_embedding_batches() 
     let service = Service::new().await;
     let standard = service.embedding("standard").await;
     let model = "bge-reranker-v2-m3-GGUF";
-    let config: crate::config::AppConfig =
-        toml::from_str(include_str!("../../../../defaults/config/u-forge.toml")).unwrap();
+    let config =
+        crate::AppConfig::parse_profile(include_str!("../../../../defaults/config/u-forge.toml"))
+            .unwrap();
     let rank = service
         .queue_with_options(
             Capability::Reranking,

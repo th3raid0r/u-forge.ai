@@ -77,7 +77,11 @@ fn edit_fixture(path: &Path, preference: Option<ManualRoutingPreference>) -> Res
 
 #[test]
 fn ordinary_chat_modes_preserve_effective_profiles_and_are_independent_of_the_pilot() {
-    for source in [LEGACY, CUSTOM, PACKAGED] {
+    // Keep exercising the flat writer with the packaged Performance settings.
+    let mut flat = AppConfig::parse_profile(PACKAGED).unwrap();
+    flat.chat.routing_preference = None;
+    let flat = toml::to_string(&flat).unwrap();
+    for source in [LEGACY, CUSTOM, &flat] {
         let (_dir, path) = profile(source);
         let mut saved = AppConfig::load(&path).unwrap();
         let original = toml::Value::try_from(&saved).unwrap();

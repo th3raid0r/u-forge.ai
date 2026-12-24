@@ -104,8 +104,9 @@ when semantic-only weighting gives no hits; **Meaning** doesn't.
 
 ## File settings
 
-In flat profiles `[chat].routing_preference` defaults to `performance`; the
-alternative is `power_saver`. `route_retrieval` doesn't override it. After
-Backend Save use `[backend].active`, not duplicate flat sections. Existing
-explicit device settings stay explicit. See [portable choices](logical-catalog.md).
+Set `[backend].active` to `performance` or `power_saver`. Edit the corresponding
+`[backend.performance]` or `[backend.power_saver]` sections, not duplicate flat
+sections. On desktop startup an old flat file's `[chat].routing_preference`
+(default `performance`) selects which profile inherits the settings.
+Explicit device choices stay explicit. See [portable choices](logical-catalog.md).
 Top-level `manual_routing_preference` selects a different, [isolated CPU pilot](native-cpu-embedding.md).

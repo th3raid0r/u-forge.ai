@@ -13,8 +13,10 @@ uses absolute XDG bases, not the working directory:
 | `XDG_DATA_HOME` | `~/.local/share` | `u-forge/db/` and `u-forge/defaults/` |
 | `XDG_CACHE_HOME` | `~/.cache` | `u-forge/lemonade/` including models, backends and `config.json` |
 
-First launch rewrites the [template](../defaults/config/u-forge.toml) paths
-for the user. Defaults revision 3 seeds Asterion Station. Upgrading from
+When the file is missing, startup sets the [template](../defaults/config/u-forge.toml)
+paths for the user and writes both backend profiles. The desktop upgrades
+unversioned settings once, independently of the data directory's defaults
+revision. Defaults revision 3 seeds Asterion Station. Upgrading from
 revision 1 or 2 adds missing demo files without replacing existing ones,
 changing the profile or opening a world. The `.defaults-revision` marker prevents reseeding deleted
 files. Require explicit migrations for later revisions.
@@ -26,7 +28,7 @@ files. Require explicit migrations for later revisions.
   affects `SchemaIngestion::load_default_schemas()` only; its fallback is
   `./defaults/example_data/asterion/ontology`.
 - Read [profile ownership](../ARCHITECTURE.md#backend-profile-file) before
-  editing model settings. Back up the file before converting flat profiles.
+  editing model settings. Back up old settings before launch if you need to downgrade.
 
 ## Lemonade connection selection
 
