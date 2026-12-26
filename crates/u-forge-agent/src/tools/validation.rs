@@ -22,8 +22,7 @@ const HYBRID_DESCRIPTION: &str =
     "Default search: keywords and concepts. Returns nodes with relationships and content.";
 const UPSERT_NODE_DESCRIPTION: &str =
     "Create or update one node. Search for existing targets first.";
-const UPSERT_EDGE_DESCRIPTION: &str =
-    "Save a plain link between permitted endpoints by exact name or UUID.";
+const UPSERT_EDGE_DESCRIPTION: &str = "Save a plain link between permitted endpoints by exact name or UUID, with optional weight and a complete metadata string map.";
 
 type SchemaFn = fn() -> &'static serde_json::Value;
 type ValidatorFn = fn() -> &'static jsonschema::Validator;

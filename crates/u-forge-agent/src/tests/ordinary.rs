@@ -724,6 +724,93 @@ async fn interrupted_answer_after_partial_write_replays_only_the_committed_slot(
 }
 
 #[tokio::test]
+async fn rig_creates_nodes_and_links_them_with_metadata_in_one_write() {
+    timeout(WAIT, async {
+        let (graph, _temp, ..) = graph_with_edge_contract();
+        graph
+            .get_schema_manager()
+            .register_edge_type(
+                "imported_schemas",
+                "watches",
+                u_forge_core::EdgeTypeSchema::new(
+                    "watches".into(),
+                    "Keeps watch over a place".into(),
+                )
+                .with_source_types(vec!["character".into()])
+                .with_target_types(vec!["location".into()])
+                .with_property(
+                    "shift".into(),
+                    PropertySchema::string("Shift").with_validation(ValidationRule::required()),
+                )
+                .with_property("since".into(), PropertySchema::string("Since")),
+            )
+            .await
+            .unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/v1", listener.local_addr().unwrap());
+        let queue = Arc::new(InferenceQueueBuilder::new().build());
+        let run = start(&url, graph.clone(), queue);
+        health(&listener, WARM).await;
+        let (mut socket, request) = receive(&listener, "/v1/chat/completions").await;
+        let metadata = json!({"shift":"Night", "since":"Founders' Day"});
+        let tools = delta(
+            json!({"role":"assistant","tool_calls":[
+                call(0,"upsert_node",json!({"name":"Mara","object_type":"character"})),
+                call(1,"upsert_node",json!({"name":"North Gate","object_type":"location"})),
+                call(2,"upsert_edge",json!({"source":"Mara","target":"North Gate",
+                    "edge_type":"watches","weight":0.75,"metadata":metadata})),
+            ]}),
+            Value::Null,
+        ) + &delta(json!({}), json!("tool_calls"))
+            + "data: [DONE]\n\n";
+        reply(&mut socket, "text/event-stream", &tools, 0).await;
+        health(&listener, WARM).await;
+        let (mut socket, continuation) = receive(&listener, "/v1/chat/completions").await;
+        let tool_result = &continuation["messages"].as_array().unwrap().last().unwrap();
+        assert_eq!(tool_result["tool_call_id"], "call-2");
+        assert!(
+            tool_result["content"]
+                .as_str()
+                .unwrap()
+                .contains("Edge upserted"),
+            "{tool_result}"
+        );
+        let mara = graph.find_by_name_only("Mara").unwrap()[0].id;
+        let gate = graph.find_by_name_only("North Gate").unwrap()[0].id;
+        let edges = graph.get_all_edges().unwrap();
+        assert_eq!(edges.len(), 1);
+        let edge = &edges[0];
+        assert_eq!((edge.from, edge.to), (mara, gate));
+        assert_eq!(edge.edge_type.as_str(), "watches");
+        assert_eq!(edge.weight, 0.75);
+        assert_eq!(json!(edge.metadata), metadata);
+        let edge_tool = request["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["function"]["name"] == "upsert_edge")
+            .unwrap();
+        let parameters = &edge_tool["function"]["parameters"];
+        assert!(parameters["properties"]["weight"].is_object());
+        assert_eq!(
+            parameters["properties"]["metadata"]["additionalProperties"]["type"],
+            "string"
+        );
+        assert_eq!(
+            parameters["required"],
+            json!(["source", "target", "edge_type"])
+        );
+        let done = delta(json!({"role":"assistant","content":"Saved"}), Value::Null)
+            + &delta(json!({}), json!("stop"))
+            + "data: [DONE]\n\n";
+        reply(&mut socket, "text/event-stream", &done, 0).await;
+        assert_eq!(run.completion.await.unwrap().as_deref(), Some("Saved"));
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 async fn rig_retains_the_slot_across_tools_and_revalidates_before_resuming() {
     timeout(WAIT, async {
         let (graph, _temp, guardian, sanctum, _) = graph_with_edge_contract();

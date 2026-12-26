@@ -110,7 +110,7 @@ async fn committed_mutations_share_slots_across_host_and_rig_replay() -> anyhow:
         let old_link = binding.request(
             1,
             "upsert_edge",
-            serde_json::from_value::<crate::tools::UpsertEdgeArgs>(link.clone())?,
+            json!({"source":source,"target":id,"edge_type":"protects","weight":null}),
         )?;
         assert_eq!(graph.lookup_mutation(&old_create)?.unwrap().node, id);
         assert_eq!(

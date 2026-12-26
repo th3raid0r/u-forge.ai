@@ -425,6 +425,10 @@ pub struct UpsertEdgeArgs {
     pub edge_type: String,
     /// 0–1; default 1.
     pub weight: Option<f32>,
+    /// Complete string map of declared metadata fields. Omit to keep existing metadata.
+    // Preserve receipt identity for calls made before this argument existed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<std::collections::HashMap<String, String>>,
 }
 
 /// Rig tool: create or update an edge (relationship) between two nodes.
@@ -520,10 +524,9 @@ pub(crate) fn resolve_node(graph: &KnowledgeGraph, input: &str) -> Result<Object
 
 pub(crate) fn preflight_edge_contract(
     graph: &KnowledgeGraph,
-    source_id: ObjectId,
-    target_id: ObjectId,
-    edge_type: &str,
+    edge: &Edge,
 ) -> Result<(ObjectMetadata, ObjectMetadata), PreflightRefusal> {
+    let edge_type = edge.edge_type.as_str();
     let schema_manager = graph.get_schema_manager();
     if !schema_manager.is_valid_edge_type(edge_type) {
         let valid = schema_manager.all_edge_type_names();
@@ -550,24 +553,22 @@ pub(crate) fn preflight_edge_contract(
             })
     };
     let source = endpoint(
-        source_id,
+        edge.from,
         "Source",
         "The source item no longer exists. Choose an existing source.",
     )?;
     let target = endpoint(
-        target_id,
+        edge.to,
         "Target",
         "The target item no longer exists. Choose an existing target.",
     )?;
-    let candidate =
-        u_forge_core::Edge::new(source_id, target_id, u_forge_core::EdgeType::new(edge_type));
     schema_manager
-        .validate_edge_cached_strict(&candidate, &source, &target)
+        .validate_edge_cached_strict(edge, &source, &target)
         .map_err(|error| {
             PreflightRefusal::input(
-                "Check the link direction and allowed endpoint types.",
+                "Check the link direction, allowed endpoint types and metadata.",
                 format!(
-                    "Edge type \"{edge_type}\" does not permit endpoint pair {} -> {}: {error:#}",
+                    "Invalid \"{edge_type}\" link for endpoint pair {} -> {}: {error:#}",
                     source.object_type, target.object_type
                 ),
             )
@@ -607,7 +608,7 @@ impl Tool for UpsertEdgeTool {
     ) -> Result<Self::Output, Self::Error> {
         let write = EdgeWrite::try_from(raw).inspect_err(|_| {
             attempt(self.deferred.as_ref(), WriteOperation::UpsertEdge, None)
-                .refuse("Check the required source, target and link type.");
+                .refuse("Check the source, target, link type, weight and string metadata.");
         })?;
         let outcome = self.upsert(write, None).await?;
         Ok(outcome.message)
@@ -665,19 +666,19 @@ impl UpsertEdgeTool {
                 .inspect_err(|_| attempt.refuse(crate::report::RULES_CHANGED))
                 .map_err(no_write)?;
         }
-        let (source, target) =
-            preflight_edge_contract(&self.graph, source_id, target_id, &args.edge_type)
-                .map_err(|refusal| refusal.report(&attempt))?;
-
         let weight = args.weight.unwrap_or(1.0);
         let mut edge =
             Edge::new(source_id, target_id, EdgeType::new(&args.edge_type)).with_weight(weight);
-        if let Some(old) = edit
+        if let Some(metadata) = args.metadata {
+            edge.metadata = metadata;
+        } else if let Some(old) = edit
             .original()
             .and_then(|s| s.edges().get(&u_forge_core::EdgeKey::from(&edge)))
         {
             edge.metadata.clone_from(&old.metadata);
         }
+        let (source, target) = preflight_edge_contract(&self.graph, &edge)
+            .map_err(|refusal| refusal.report(&attempt))?;
         edit.edges.push(EdgeEdit::Put(edge));
         let mut receipt = attempt
             .commit(&self.graph, &request, &edit, &self.cancellation)

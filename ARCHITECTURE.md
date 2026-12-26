@@ -384,9 +384,12 @@ await graph.upsert_edge({source: found.id, target: port.node_id, edge_type: "pro
 return {source: found.id, target: port.node_id};
 ```
 
-The ordinary `upsert_node` requires name and type even on update;
-`upsert_edge` writes only plain links. Use `graph.edit` inside a script
-for exact changes. It returns the same JSON receipt as an upsert.
+The ordinary `upsert_node` requires name and type even on update.
+Both `upsert_edge` and `graph.upsert_edge` write plain links with optional
+`weight` and `metadata`. A supplied metadata string map replaces the entire
+map; omitting it keeps any existing metadata. Use `graph.edit` inside a
+script for anchored links or exact changes. It returns the same JSON receipt
+as an upsert.
 Copy the opaque `version` from the node or individual edge you read;
 a changed fact invalidates that version. It does not grant permission.
 

@@ -86,29 +86,44 @@ async fn disclosure_example_preserves_original_actors_and_private_facts() {
 
 #[tokio::test]
 #[ignore = "make test-rig-code-mode builds the trusted sibling"]
-async fn plain_link_with_metadata_points_to_graph_edit_without_echoing_values() {
+async fn plain_link_with_metadata_is_created_and_read_back_in_one_script() {
     let (graph, _dir) = world();
     let binding = graph.begin_mutation_run(None, true).unwrap();
-    let result = turn(
+    let (result, _) = reported_with_params(
         &graph,
         &binding,
         r#"
-        const a = await graph.upsert_node({name:'Mara',object_type:'actor',properties:{}});
-        const f = await graph.upsert_node({name:'Guild',object_type:'faction',properties:{}});
-        await graph.upsert_edge({source:a.node_id,target:f.node_id,edge_type:'member_of',metadata:{role:'Archivist'}});
+        const a = await graph.upsert_node({name:'Mara',object_type:'actor'});
+        const f = await graph.upsert_node({name:'Guild',object_type:'faction'});
+        await graph.upsert_edge({source:a.node_id,target:f.node_id,edge_type:'member_of',
+          weight:0.75,metadata:{role:'Archivist',since:'Founders Day'}});
+        const {items} = await graph.related(a.node_id);
+        return {signature:help('graph.upsert_edge').signature,
+          edges:items.map(({from,to,edge_type,direction,weight,metadata}) =>
+                          ({from,to,edge_type,direction,weight,metadata}))};
         "#,
+        AgentParams {
+            assistant_mode: AssistantMode::Code,
+            ..Default::default()
+        },
     )
     .await;
-    assert_eq!(result["committed"].as_array().unwrap().len(), 2, "{result}");
-    assert_eq!(result["refused"], json!([3]));
-    let refusal = &result["write_refusals"]["3"];
-    assert_eq!(refusal["operation"], "upsert_edge");
-    let reason = refusal["reason"].as_str().unwrap();
-    assert!(
-        reason.contains("graph.edit") && reason.contains("metadata"),
-        "{reason}"
+    assert_eq!(result["committed"].as_array().unwrap().len(), 3, "{result}");
+    assert_eq!(result["refused"], json!([]));
+    let readback: Value = serde_json::from_str(result["value"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        readback["edges"],
+        json!([{
+            "from":result["committed"][0]["node_id"], "to":result["committed"][1]["node_id"],
+            "edge_type":"member_of", "direction":"out", "weight":0.75,
+            "metadata":{"role":"Archivist", "since":"Founders Day"}
+        }])
     );
-    assert!(!reason.contains("Archivist"));
+    let signature = readback["signature"].as_str().unwrap();
+    assert!(
+        signature.contains("weight?") && signature.contains("metadata?"),
+        "{signature}"
+    );
 }
 
 #[tokio::test]
@@ -152,17 +167,13 @@ async fn missing_link_endpoints_can_be_repaired_without_recreating_nodes() {
         hint.contains("receipt.node_id") && hint.contains("hit.id"),
         "{hint}"
     );
-    for (reply, call, metadata) in [
-        (&failed, "3", true),
-        (&failed, "4", false),
-        (&wrong_fields, "3", false),
-    ] {
+    for (reply, call) in [(&failed, "3"), (&failed, "4"), (&wrong_fields, "3")] {
         let reason = reply["write_refusals"][call]["reason"].as_str().unwrap();
         assert!(
             reason.contains("node_id") && reason.contains("committed") && reason.contains("hit.id"),
             "{reason}"
         );
-        assert_eq!(reason.contains("graph.edit"), metadata);
+        assert!(!reason.contains("graph.edit"), "{reason}");
     }
 
     let repair = turn(

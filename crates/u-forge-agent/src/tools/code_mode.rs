@@ -458,11 +458,10 @@ impl CodeMode {
                 // JSON omits both receipt.id after a create and hit.node_id after a lookup.
                 let missing_endpoint = args["edge_type"].is_string()
                     && (args.get("source").is_none() || args.get("target").is_none());
-                let guidance = match (missing_endpoint, args.get("metadata").is_some()) {
-                    (true, true) => "Only graph.edit supports link metadata. Use receipt.node_id for committed creates or hit.id for unique matches and read nodes. Don't recreate saved nodes.",
-                    (true, false) => "Use receipt.node_id for committed creates or hit.id for unique matches and read nodes. Check saved nodes and add only the missing link; don't recreate them.",
-                    (false, true) => "Only graph.edit supports link metadata. See help('graph.edit') for the link format.",
-                    (false, false) => "Check the required source, target and link type.",
+                let guidance = if missing_endpoint {
+                    "Use receipt.node_id for committed creates or hit.id for unique matches and read nodes. Check saved nodes and add only the missing link; don't recreate them."
+                } else {
+                    "Check the source, target, link type, weight and string metadata. See help('graph.upsert_edge')."
                 };
                 let error = if missing_endpoint {
                     "invalid edge: missing source or target. Use receipt.node_id after create, hit.id after unique resolve or node read."

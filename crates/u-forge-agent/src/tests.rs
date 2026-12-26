@@ -182,7 +182,8 @@ use u_forge_core::queue::{CancellationToken, InferenceQueue, InferenceQueueBuild
 use u_forge_core::schema::ValidationRule;
 use u_forge_core::search::{SearchStageOutcome, SearchStageOutcomes, SearchStageStatus};
 use u_forge_core::{
-    KnowledgeGraph, ObjectId, ObjectMetadata, ObjectTypeSchema, PropertySchema, SchemaDefinition,
+    Edge, EdgeType, KnowledgeGraph, ObjectId, ObjectMetadata, ObjectTypeSchema, PropertySchema,
+    SchemaDefinition,
 };
 
 #[tokio::test]
@@ -603,6 +604,16 @@ fn upsert_rejects_incomplete_or_lossy_payloads_before_dispatch() {
 }
 
 #[test]
+fn upsert_edge_rejects_non_string_metadata_values() {
+    let error = validate_tool_args(
+        "upsert_edge",
+        &json!({"source":"A","target":"B","edge_type":"near","metadata":{"since":42}}),
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("/metadata/since"), "{error}");
+}
+
+#[test]
 fn currency_tool_preflight_agrees_with_custom_details_and_write_rules() {
     let temp = TempDir::new().unwrap();
     let graph = KnowledgeGraph::new(temp.path()).unwrap();
@@ -703,7 +714,8 @@ fn upsert_preflight_keeps_existing_binding_and_creates_unbound() {
 fn upsert_edge_preflight_reports_sorted_schema_choices() {
     let (graph, _temp, guardian, sanctum, _intruder) = graph_with_edge_contract();
 
-    let error = preflight_edge_contract(&graph, guardian, sanctum, "invented")
+    let edge = Edge::new(guardian, sanctum, EdgeType::new("invented"));
+    let error = preflight_edge_contract(&graph, &edge)
         .unwrap_err()
         .to_string();
 
@@ -718,7 +730,8 @@ fn upsert_edge_preflight_reports_sorted_schema_choices() {
 fn upsert_edge_preflight_reports_invalid_endpoint_pair() {
     let (graph, _temp, guardian, _sanctum, intruder) = graph_with_edge_contract();
 
-    let error = preflight_edge_contract(&graph, guardian, intruder, "protects")
+    let edge = Edge::new(guardian, intruder, EdgeType::new("protects"));
+    let error = preflight_edge_contract(&graph, &edge)
         .unwrap_err()
         .to_string();
 

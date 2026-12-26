@@ -10,6 +10,6 @@ Loop over graph.related(ref, numericOffset) pages until next_offset is null. Fil
 
 ### Only for requested edits
 
-Inspect graph.read({op:'object_schema',name}) or edge_schema first as needed. Write, link and verify in ONE script (return help('example.batch')). Creates return receipt.node_id; reads use .id. For existing nodes supply node_id to add properties; patch only replaces existing values. Plain links take no metadata. For anchors or metadata use graph.edit with edge.from and edge.to (return help('graph.edit')). Keep keyed entries in the owner's array. Verify speech via the recipient's viewpoint with sender as subject (return help('example.disclosure')).
+Inspect graph.read({op:'object_schema',name}) or edge_schema first as needed. Write, link and verify in ONE script (return help('example.batch')). Creates return receipt.node_id; reads use .id. For existing nodes supply node_id to add properties; patch only replaces existing values. Use graph.upsert_edge for plain links with optional weight and complete string metadata. For anchors use graph.edit with edge.from and edge.to (return help('graph.edit')). Keep keyed entries in the owner's array. Verify speech via the recipient's viewpoint with sender as subject (return help('example.disclosure')).
 
 Each write commits immediately, even if the script fails. After failure or Stop check committed receipts and read back saved records before retrying only unfinished work. Never repeat successful creates. Verify names, fields and directed links, then return verified totals and discrepancies.
