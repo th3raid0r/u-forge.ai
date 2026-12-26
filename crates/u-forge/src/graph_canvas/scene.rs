@@ -236,8 +236,8 @@ impl PreparedScene {
         RTree::bulk_load(self.nodes.iter().map(NodeCmd::clearance).collect())
     }
 
-    /// Prefer a centered caption, moving around the node to avoid crossing
-    /// links. Never cover another caption, icon or selection cue.
+    /// Prefer a caption below the icon. Slide it along that row to clear
+    /// links and pane edges before looking above or beside the node.
     pub(super) fn place_label(
         &self,
         index: usize,
@@ -248,11 +248,16 @@ impl PreparedScene {
         let node = self.nodes[index].clearance();
         let half = text_size * 0.5 + Vec2::new(3., 2.);
         let gap = node.half + half + Vec2::splat(2.);
+        if (half * 2.).cmpgt(canvas_size).any() {
+            return None;
+        }
         let shift = (half.x - node.half.x).max(0.);
         let mut candidates = [
             Vec2::Y * gap.y,
             Vec2::new(shift, gap.y),
             Vec2::new(-shift, gap.y),
+            Vec2::new(half.x, gap.y),
+            Vec2::new(-half.x, gap.y),
             -Vec2::Y * gap.y,
             Vec2::X * gap.x,
             -Vec2::X * gap.x,
@@ -260,9 +265,12 @@ impl PreparedScene {
             Vec2::new(-shift, -gap.y),
         ]
         .into_iter()
-        .map(|offset| LabelBox {
-            center: node.center + offset,
-            half,
+        .map(|offset| {
+            let mut center = node.center + offset;
+            if offset.y != 0. && (0.0..=canvas_size.x).contains(&node.center.x) {
+                center.x = center.x.clamp(half.x, canvas_size.x - half.x);
+            }
+            LabelBox { center, half }
         })
         .filter(|b| {
             b.center.cmpge(half).all()
@@ -277,7 +285,11 @@ impl PreparedScene {
         if self.nodes.len() > 32 {
             candidates.next()
         } else {
-            candidates.min_by_key(|b| self.edges.iter().filter(|edge| b.crosses(edge)).count())
+            candidates.min_by_key(|b| {
+                let below = b.center.y > node.center.y;
+                let crosses = self.edges.iter().any(|edge| b.crosses(edge));
+                (!below, crosses)
+            })
         }
     }
 }
@@ -466,7 +478,11 @@ mod tests {
                     .place_label(i, extent, size, &placed)
                     .expect(&label.content);
                 if label.content == "Asteroid Station" {
-                    // The default position below the station would hide its link.
+                    // Shift along the row below the station to keep its link visible.
+                    assert!(
+                        rect.center.y - rect.half.y
+                            > scene.nodes[i].center.y + scene.nodes[i].radius
+                    );
                     assert!(!scene.edges.iter().any(|edge| rect.crosses(edge)));
                 }
                 assert!(!placed.iter().any(|other| rect.overlaps(*other)));
@@ -479,6 +495,25 @@ mod tests {
                 placed.insert(rect);
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn wide_caption_shifts_inside_the_pane_below_its_icon() -> anyhow::Result<()> {
+        let temp = TempDir::new()?;
+        let graph = KnowledgeGraph::new(temp.path())?;
+        let id =
+            ObjectBuilder::character("Along the Western Mountains".into()).add_to_graph(&graph)?;
+        graph.save_layout(&[(id, -50., 0.)])?;
+        let snap = build_snapshot(&graph)?;
+        let size = Vec2::splat(300.);
+        let viewport = Viewport::new(Vec2::ZERO, size, 1.)?;
+        let scene = prepare_scene(&snap, &viewport, None, 1., None, &Default::default());
+        let rect = scene
+            .place_label(0, Vec2::new(240., 18.), size, &scene.label_obstacles())
+            .unwrap();
+        assert!(rect.center.x >= rect.half.x && rect.center.x + rect.half.x <= size.x);
+        assert!(rect.center.y - rect.half.y > scene.nodes[0].center.y + scene.nodes[0].radius);
         Ok(())
     }
 
