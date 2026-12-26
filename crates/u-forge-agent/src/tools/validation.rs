@@ -16,11 +16,14 @@ pub(crate) const HYBRID_NAME: &str = "search_hybrid";
 pub(crate) const UPSERT_NODE_NAME: &str = "upsert_node";
 pub(crate) const UPSERT_EDGE_NAME: &str = "upsert_edge";
 
-const FTS_DESCRIPTION: &str = "Full-text keyword search over the knowledge graph using SQLite FTS5. Fast and exact — good for specific names, terms, or known phrases. Returns nodes that contain matching text, with the matching snippets.";
-const SEMANTIC_DESCRIPTION: &str = "Semantic (embedding-based) search over the knowledge graph. Finds conceptually related nodes even when exact keywords don't match. Use for exploratory queries, related concepts, or when FTS returns nothing.";
-const HYBRID_DESCRIPTION: &str = "Hybrid search over the knowledge graph: combines FTS5 keyword matching with semantic embedding search using Reciprocal Rank Fusion, then optionally reranks results with a cross-encoder. Returns fully hydrated node results with metadata, relationships, and content. Recommended as the default search tool.";
-const UPSERT_NODE_DESCRIPTION: &str = "Create or update a knowledge graph node. Always search first to avoid duplicates. Populate name, object_type, and all known properties in one call. On update (node_id set), only changed keys are needed — omitted keys are kept.";
-const UPSERT_EDGE_DESCRIPTION: &str = "Create or update a relationship (edge) between two nodes in the knowledge graph. Nodes can be specified by exact name or UUID. Use an edge_type from the active schema and only a source/target object-type pair that edge permits. Both endpoint nodes are re-indexed after the edge is saved.";
+const FTS_DESCRIPTION: &str = "Keyword search for names or phrases. Returns matching snippets.";
+const SEMANTIC_DESCRIPTION: &str = "Search by concept when wording differs.";
+const HYBRID_DESCRIPTION: &str =
+    "Default search: keywords and concepts. Returns nodes with relationships and content.";
+const UPSERT_NODE_DESCRIPTION: &str =
+    "Create or update one node. Search for existing targets first.";
+const UPSERT_EDGE_DESCRIPTION: &str =
+    "Save a plain link between permitted endpoints by exact name or UUID.";
 
 type SchemaFn = fn() -> &'static serde_json::Value;
 type ValidatorFn = fn() -> &'static jsonschema::Validator;
@@ -35,7 +38,14 @@ pub(crate) struct ToolSpec {
 
 impl ToolSpec {
     pub(crate) fn parameters(&self) -> serde_json::Value {
-        (self.schema)().clone()
+        // Rig already supplies the tool name and description. Keep the
+        // argument constraints, not the schema generator's document metadata.
+        let mut parameters = (self.schema)().clone();
+        if let Some(schema) = parameters.as_object_mut() {
+            schema.remove("title");
+            schema.remove("description");
+        }
+        parameters
     }
 
     fn validator(&self) -> &'static jsonschema::Validator {

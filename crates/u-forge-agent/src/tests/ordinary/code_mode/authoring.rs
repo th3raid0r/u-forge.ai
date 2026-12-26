@@ -17,14 +17,10 @@ pub(super) fn world() -> (Arc<KnowledgeGraph>, TempDir) {
     (graph, dir)
 }
 
-fn edit_examples() -> impl Iterator<Item = &'static str> {
-    include_str!("../../../code_mode.md")
-        .split_once("### Only for requested edits")
-        .unwrap()
-        .1
-        .split("```js")
-        .skip(1)
-        .map(|block| block.split_once("```").unwrap().0)
+async fn edit_example(graph: &Arc<KnowledgeGraph>, binding: &MutationRun, topic: &str) -> String {
+    let code = format!("return help('example.{topic}').example;");
+    let result = turn(graph, binding, &code).await;
+    result["value"].as_str().unwrap().to_owned()
 }
 
 #[tokio::test]
@@ -32,7 +28,12 @@ fn edit_examples() -> impl Iterator<Item = &'static str> {
 async fn batch_example_verifies_numbered_records_and_links_in_one_script() {
     let (graph, _dir) = world();
     let binding = graph.begin_mutation_run(None, true).unwrap();
-    let result = turn(&graph, &binding, edit_examples().next().unwrap()).await;
+    let result = turn(
+        &graph,
+        &binding,
+        &edit_example(&graph, &binding, "batch").await,
+    )
+    .await;
     assert_eq!(result["value"], r#"{"verified":3}"#, "{result}");
     assert_eq!(result["committed"].as_array().unwrap().len(), 7);
     let place = graph.find_by_name_only("Harbor").unwrap()[0].id;
@@ -55,7 +56,12 @@ async fn disclosure_example_preserves_original_actors_and_private_facts() {
         .add_object(ObjectMetadata::new("actor".into(), "Siv".into()))
         .unwrap();
     let binding = graph.begin_mutation_run(None, true).unwrap();
-    let result = turn(&graph, &binding, edit_examples().last().unwrap()).await;
+    let result = turn(
+        &graph,
+        &binding,
+        &edit_example(&graph, &binding, "disclosure").await,
+    )
+    .await;
     assert_eq!(result["committed"].as_array().unwrap().len(), 2, "{result}");
     let page: Value = serde_json::from_str(result["value"].as_str().unwrap()).unwrap();
     let speech = page["records"]

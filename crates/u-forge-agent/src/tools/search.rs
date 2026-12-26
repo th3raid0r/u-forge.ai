@@ -69,10 +69,8 @@ pub(crate) fn append_evidence(output: &mut String, id: ChunkId, content: &str) {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct FtsSearchArgs {
-    /// Keywords or phrase to search for. Natural language is fine — punctuation
-    /// is automatically stripped before the FTS5 query is executed.
     pub query: String,
-    /// Maximum number of nodes to return. Defaults to 5.
+    /// Default 5.
     pub limit: Option<usize>,
 }
 
@@ -310,10 +308,8 @@ impl RankedSearchRequest<'_> {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SemanticSearchArgs {
-    /// Natural-language query. The query is embedded and used for
-    /// approximate nearest-neighbour search over stored chunk vectors.
     pub query: String,
-    /// Maximum number of nodes to return. Defaults to 5.
+    /// Default 5.
     pub limit: Option<usize>,
 }
 
@@ -393,16 +389,12 @@ impl Tool for SemanticSearchTool {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct HybridSearchArgs {
-    /// Natural-language query. Searched via both FTS5 keyword matching and
-    /// semantic embedding ANN, then results are merged and optionally reranked.
     pub query: String,
-    /// Maximum number of nodes to return. Defaults to 3.
+    /// Default 3.
     pub limit: Option<usize>,
-    /// Blend between FTS5 (0.0) and semantic search (1.0). Defaults to 0.5.
-    /// Use 0.0 for pure keyword search, 1.0 for pure semantic search.
+    /// Keyword (0) to semantic (1); default 0.5.
     pub alpha: Option<f32>,
-    /// Whether to apply cross-encoder reranking. Defaults to true when a
-    /// reranker is available; silently skipped when none is registered.
+    /// Default true if available.
     pub rerank: Option<bool>,
 }
 

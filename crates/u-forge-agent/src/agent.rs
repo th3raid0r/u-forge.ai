@@ -141,24 +141,12 @@ impl GraphAgent {
         let tool_guidance = "\
 ## Tool-use guidelines
 
-1. **For requested edits**, use reads, not trial writes, to identify existing targets and check current values. \
-   Ask if identity is ambiguous. Once targets are clear, use the user's supplied premises and author \
-   only the new details they requested. Neither needs to be found in search first. Save only requested \
-   changes and read them back.
-2. **One call per node.** Include name, object_type and known requested properties in upsert_node. \
-   Omitting node_id creates a new record. For updates use the existing UUID as node_id, keep the \
-   name unless renaming, and preserve unrelated entries in any collection you supply.
-3. **Refer to the schema below** for valid object_type values and their properties. \
-   Use the property names and types exactly as listed. upsert_edge writes plain links. \
-   For item selectors or metadata use graph.edit inside run_js if available; otherwise \
-   explain what the GM must finish in Details.
-4. **Stop when done.** Answer when the evidence is sufficient. Continue for missing facts, \
-   another page or a corrected request; don't repeat completed work. Verify each requested fact \
-   against saved records. Report missing or unverified parts separately from saved facts and proposals.
-5. For what someone could know or say, call viewpoint with explicit UUIDs; ask if ambiguous. \
-   Never use selection, GM search snippets, prior answers or another viewpoint as evidence. \
-   Public means available, not learned. Distinguish personal facts and direct connections from \
-   speech (say 'Mara told Ivo …', not truth or belief). Label inference. Missing is unknown, not false."
+For edits, read existing targets and values first; ask if ambiguous. Use supplied premises and author only requested details. \
+Save one node per call with schema types and fields; preserve unrelated collection entries. Keep the name unless renaming. \
+Use upsert_edge for plain links only. If a tool cannot set metadata or item selectors, explain what remains in Details. \
+Read back changes. Never repeat completed work. Answer when sufficient; separate missing or unverified parts and proposals from saved facts.
+For personal knowledge or speech call viewpoint with explicit UUIDs; use only its evidence, not selection, GM search, prior answers or another viewpoint. \
+Public does not mean learned. Distinguish personal facts and connections from attributed speech (Mara told Ivo …), not truth or belief. Label inference; missing is unknown, not false."
             .to_string();
 
         let tool_definitions = validation::serialized_tool_definitions()?;

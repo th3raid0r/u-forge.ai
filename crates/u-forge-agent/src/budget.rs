@@ -375,9 +375,8 @@ fn append_object(text: &mut String, name: &str, qualifier: &str, object: &Object
             ""
         };
         text.push_str(&format!(
-            "`{key}` ({}{required}): {}",
-            property.property_type.name(),
-            property.description
+            "`{key}` ({}{required})",
+            property.property_type.name()
         ));
         if let PropertyType::Array(item) = &property.property_type
             && let PropertyType::Object(fields) = item.as_ref()
@@ -597,11 +596,7 @@ impl ContextHook {
                 serde_json::json!([m.name, m.description, m.params.keys().collect::<Vec<_>>()]);
             self.script_guidance.push_str(&format!("\n{entry}"));
         }
-        self.script_guidance.push_str("\nFor a matching task use the saved macro. In run_js, return help('macro') to list, \
-            return help('macro.NAME') for source and defaults, or call it with the requested inputs. \
-            For example, if characterBrief is listed:\n\
-            const person = await macro('characterBrief', {name:'Mara'});\n\
-            return person?.id ? {id:person.id, name:person.name, type:person.type} : person;");
+        self.script_guidance.push_str("\nReuse matching macros: return await macro('NAME', {key:value}); return help('macro.NAME') for defaults and source.");
     }
 
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -1057,6 +1052,51 @@ mod tests {
                 used_fallback: false,
             },
         )
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[tokio::test]
+    async fn stock_first_turn_leaves_room_for_work() -> anyhow::Result<()> {
+        use u_forge_core::{
+            KnowledgeGraph, SchemaIngestion,
+            queue::{CancellationToken, InferenceQueueBuilder},
+        };
+        let dir = tempfile::TempDir::new()?;
+        let graph = Arc::new(KnowledgeGraph::new(dir.path())?);
+        let schema = SchemaIngestion::load_import_directory(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../defaults/example_data/asterion/ontology"),
+        )?;
+        let preview = graph.preview_imported_schemas(schema)?;
+        graph.activate_schemas(&preview, &CancellationToken::new())?;
+        let agent = crate::GraphAgent::new(
+            "http://127.0.0.1:13305/api/v1",
+            graph,
+            Arc::new(InferenceQueueBuilder::new().build()),
+            None,
+            u_forge_core::ChatConfig::default().system_prompt,
+        )?;
+        use u_forge_core::AssistantMode::{Code, Hybrid, Tool};
+        let costs = [Tool, Hybrid, Code].map(|assistant_mode| {
+            let params = crate::AgentParams {
+                assistant_mode,
+                max_tokens: Some(65_536),
+                ..Default::default()
+            };
+            let mut hook = agent.prepare_budget("Hello", &params);
+            if assistant_mode != Tool {
+                hook.include_macros(&crate::ScriptMacro::examples());
+                hook.include_code_mode();
+            }
+            let fit = hook.fit(&Message::user("Hello"), &[] as &[Message], 65_536);
+            assert!(!fit.estimate.used_fallback);
+            count_tokens(&fit.preamble) + hook.definitions.tokens
+        });
+        let [tools, hybrid, code] = costs;
+        println!("Stock system + definitions: tool={tools}, hybrid={hybrid}, code={code}");
+        assert!(costs.iter().all(|&cost| cost <= 4096));
+        assert!(tools < hybrid && tools < code);
+        Ok(())
     }
 
     #[tokio::test]
