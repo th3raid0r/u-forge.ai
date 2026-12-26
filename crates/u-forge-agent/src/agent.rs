@@ -289,7 +289,7 @@ Public does not mean learned. Distinguish personal facts and connections from at
     ) -> rig::agent::Agent {
         // Only the bound chat can reach the network. No provider credentials here.
         let model = OpenAIConfig::new("unused")
-            .connect(AgentHttp(chat))
+            .connect(AgentHttp(chat, budget.clone()))
             .chat(model_id);
         let mut builder = AgentBuilder::new(model)
             .preamble(budget.base_preamble())

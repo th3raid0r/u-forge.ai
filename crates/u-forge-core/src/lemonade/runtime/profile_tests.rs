@@ -479,6 +479,12 @@ async fn assistant_continuation_does_not_reset_or_dispatch_into_a_smaller_contex
         health(&listener, &view(ASSISTANT_MIN_CONTEXT)).await;
         let response = "data: {\"choices\":[{\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
         reply(&listener, "/v1/chat/completions", "200 OK", response, 0).await;
+        // Eviction between calls must restore the grant, not the tiny default.
+        health(&listener, COLD).await;
+        assert_eq!(
+            reply(&listener, "/v1/load", "200 OK", ACK, 0).await,
+            json!({"model_name":"A", "ctx_size":ASSISTANT_MIN_CONTEXT})
+        );
         health(&listener, &view(ASSISTANT_MIN_CONTEXT)).await;
         reply(&listener, "/v1/chat/completions", "200 OK", response, 0).await;
         health(&listener, &view(4096)).await;

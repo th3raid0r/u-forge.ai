@@ -213,7 +213,7 @@ pub struct LemonadeRuntimeLease {
 pub(super) struct ProfileActivation {
     reloaded: bool,
     degraded_authority: Option<String>,
-    loaded_context: Option<usize>,
+    pub(super) loaded_context: Option<usize>,
 }
 
 #[derive(Clone, Copy)]
@@ -577,6 +577,15 @@ impl LemonadeRuntime {
                 resident
             }
         } else {
+            // If a tool evicted our worker, restore the run's allocation in
+            // the recovery load rather than falling back to server defaults.
+            if let ProfileMode::AssistantContinuation(Some(initial)) = mode
+                && supports_context
+                && load_options.ctx_size.is_none()
+            {
+                load_options.ctx_size = Some(initial);
+                slot.key.load_options.ctx_size = Some(initial);
+            }
             load(slot.clone(), load_options.clone()).await?;
             verify(false).await?
         };

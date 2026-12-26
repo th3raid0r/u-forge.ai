@@ -418,7 +418,11 @@ impl SettingsView {
         let Some(catalog) = &self.chooser.catalog else {
             return section;
         };
-        let preview = self.chooser.profiles.preview(&self.draft.chat).profile;
+        let chat = &self.draft.chat;
+        // A managed preview may target a pending installation. Also offer
+        // the registration that can actually serve the draft right now.
+        let preview = self.chooser.profiles.preview(chat).profile;
+        let runnable = self.chooser.profiles.resolve(chat.mode(), chat).profile;
         for model in &catalog.models {
             let id = &model.id;
             let context = self
@@ -429,7 +433,9 @@ impl SettingsView {
                 .and_then(|p| p.ctx_size);
             if !model.supports_chat_download()
                 || !model.supports_tool_calling()
-                || (context.is_none() && preview.is_none_or(|p| p.model != *id))
+                || (context.is_none()
+                    && preview.is_none_or(|p| p.model != *id)
+                    && runnable.is_none_or(|p| p.model != *id))
             {
                 continue;
             }
@@ -452,7 +458,7 @@ impl SettingsView {
                 let key = format!("settings-context-{id}-{label}");
                 let model = id.clone();
                 row = row.child(
-                    div().debug_selector(move || key.clone().into()).child(
+                    div().debug_selector(move || key.clone()).child(
                         gpui::component::radio::Radio::new(format!("context-{id}-{label}"))
                             .accessibility_label(format!("{id} context: {label}"))
                             .label(label)

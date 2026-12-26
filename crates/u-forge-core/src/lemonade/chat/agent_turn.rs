@@ -20,9 +20,13 @@ pub struct AgentChat {
     model: String,
     session: ServiceSession,
     profile: Option<(Arc<LemonadeRuntime>, LemonadeRuntimeProfile)>,
-    mode: ProfileMode,
     cancellation: CancellationToken,
-    subsequent: Arc<Mutex<bool>>,
+    turns: Arc<Mutex<TurnState>>,
+}
+
+struct TurnState {
+    mode: ProfileMode,
+    subsequent: bool,
 }
 
 impl ChatEventSink {
@@ -53,12 +57,16 @@ impl ChatEventSink {
             model: model.into(),
             session,
             profile: self.profile.clone(),
-            mode: match self.mode {
-                ProfileMode::Assistant => ProfileMode::AssistantContinuation(self.loaded_context()),
-                mode => mode,
-            },
             cancellation: self.cancellation.clone(),
-            subsequent: Arc::new(Mutex::new(false)),
+            turns: Arc::new(Mutex::new(TurnState {
+                mode: match self.mode {
+                    ProfileMode::Assistant => {
+                        ProfileMode::AssistantContinuation(self.loaded_context())
+                    }
+                    mode => mode,
+                },
+                subsequent: false,
+            })),
         })
     }
 }
@@ -81,29 +89,64 @@ impl AgentChat {
         &self,
         body: serde_json::Value,
     ) -> impl Stream<Item = Result<Vec<u8>>> + Send + 'static {
+        self.stream_fitted(body, 0)
+    }
+
+    /// Carry the fitted input cost out of band in case the first usable
+    /// context report arrives only after a tool call.
+    pub fn stream_fitted(
+        &self,
+        body: serde_json::Value,
+        input: usize,
+    ) -> impl Stream<Item = Result<Vec<u8>>> + Send + 'static {
         let run = self.clone();
         let (tx, rx) = mpsc::channel(1);
         let events = stream::unfold(rx, |mut rx| async move {
             rx.recv().await.map(|event| (Ok(event), rx))
         });
-        let terminal = stream::once(async move { run.turn(body, tx).await.err().map(Err) })
+        let terminal = stream::once(async move { run.turn(body, input, tx).await.err().map(Err) })
             .filter_map(std::future::ready);
         stream::select(events, terminal)
     }
 
-    async fn turn(&self, mut body: serde_json::Value, tx: mpsc::Sender<Vec<u8>>) -> Result<()> {
+    async fn turn(
+        &self,
+        mut body: serde_json::Value,
+        input: usize,
+        tx: mpsc::Sender<Vec<u8>>,
+    ) -> Result<()> {
         ensure!(
             body["model"] == self.model && body["stream"] == true,
             "unexpected agent completion request"
         );
-        let mut subsequent = self.subsequent.lock().await;
+        let mut turns = self.turns.lock().await;
         self.cancellation.check_cancelled()?;
-        if *subsequent && let Some((runtime, profile)) = &self.profile {
+        if turns.subsequent
+            && let Some((runtime, profile)) = &self.profile
+        {
             // Health is authoritative again after tools; never reacquire our
             // own profile or generation reservation to check it.
-            runtime
-                .ensure_profile(profile, &self.session, &self.cancellation, self.mode)
+            let activation = runtime
+                .ensure_profile(profile, &self.session, &self.cancellation, turns.mode)
                 .await?;
+            if let ProfileMode::AssistantContinuation(None) = turns.mode
+                && let Some(tokens) = activation.loaded_context
+            {
+                turns.mode = ProfileMode::AssistantContinuation(Some(tokens));
+            }
+            // The hook may have fitted to a provisional ceiling. Keep the
+            // paired history intact and reduce only the reply allowance.
+            if let ProfileMode::AssistantContinuation(Some(tokens)) = turns.mode
+                && input > 0
+            {
+                ensure!(
+                    input < tokens,
+                    "The continuation needs {input} input tokens but Lemonade reports {tokens}. Select a larger context in Backend Settings → Expert."
+                );
+                let remaining = (tokens - input) as u64;
+                let limit = body["max_tokens"].as_u64().unwrap_or(remaining);
+                body["max_tokens"] = (limit.min(remaining)).into();
+            }
         }
         if let Some(route) = &self.remote {
             ensure!(
@@ -139,7 +182,7 @@ impl AgentChat {
             )
             .await?;
         }
-        *subsequent = true;
+        turns.subsequent = true;
         let client = self.client.clone();
         let local_model = self.remote.is_none().then(|| self.model.clone());
         self.session
