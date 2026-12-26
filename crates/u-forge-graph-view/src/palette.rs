@@ -5,20 +5,22 @@ use std::collections::HashMap;
 pub struct TypeMarker {
     /// Base sRGB, independent of selection or viewpoint emphasis.
     pub color: u32,
-    slot: usize,
+    shape: usize,
 }
 
 impl TypeMarker {
     pub(super) const UNKNOWN: Self = Self {
         color: 0xcdd6f4,
-        slot: 0,
+        shape: 0,
     };
 
     /// With no package art, combine shapes rather than wrapping back to
     /// the first silhouette. Each additional group adds a smaller symbol.
     pub fn fallback(self) -> impl Iterator<Item = &'static [[u8; 2]]> {
-        std::iter::successors(Some(self.slot), |slot| (slot / SHAPES.len()).checked_sub(1))
-            .map(|slot| SHAPES[slot % SHAPES.len()])
+        std::iter::successors(Some(self.shape), |slot| {
+            (slot / SHAPES.len()).checked_sub(1)
+        })
+        .map(|slot| SHAPES[slot % SHAPES.len()])
     }
 }
 
@@ -91,7 +93,28 @@ const SHAPES: [&[[u8; 2]]; 12] = [
     ],
 ];
 
-pub(super) fn markers(legend: &[String]) -> HashMap<String, TypeMarker> {
+pub(super) fn markers<'a>(
+    legend: &[String],
+    artwork: impl IntoIterator<Item = &'a [[u8; 2]]>,
+) -> HashMap<String, TypeMarker> {
+    // Don't give an unbound type a polygon already used by the package.
+    // Starting at a different corner or reversing winding is the same shape.
+    let mut reserved = [false; SHAPES.len()];
+    for points in artwork {
+        for (index, shape) in SHAPES.iter().enumerate() {
+            if points.len() == shape.len()
+                && let Some(start) = shape.iter().position(|p| *p == points[0])
+            {
+                let rotated = shape.iter().cycle().skip(start).take(shape.len());
+                reserved[index] |= rotated.clone().eq(points)
+                    || rotated.eq(points[..1].iter().chain(points[1..].iter().rev()));
+            }
+        }
+    }
+    let shapes: Vec<_> = (0..)
+        .filter(|&i| i >= reserved.len() || !reserved[i])
+        .take(legend.len().max(STARTER.len()))
+        .collect();
     let preferred = |kind: &String| STARTER.iter().position(|name| name == kind);
     let mut taken = [false; STARTER.len()];
     for slot in legend.iter().filter_map(preferred) {
@@ -107,7 +130,8 @@ pub(super) fn markers(legend: &[String]) -> HashMap<String, TypeMarker> {
                 let n = (slot as u32).wrapping_mul(0x9e3779b9);
                 0x808080 | (n >> 8 & 0x7f7f7f)
             });
-            (kind.clone(), TypeMarker { color, slot })
+            let shape = shapes[slot];
+            (kind.clone(), TypeMarker { color, shape })
         })
         .collect()
 }
@@ -117,9 +141,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn fallback_leaves_a_package_diamond_to_its_owner() {
+        let kinds = ["custom", "gem"].map(String::from);
+        let diamond = u_forge_core::schema::package::ResolvedIcon::FALLBACK.points;
+        for points in [diamond, &[[0, 128], [128, 255], [255, 128], [128, 0]]] {
+            let mixed = markers(&kinds, [points]);
+            assert!(mixed["custom"].fallback().ne([diamond]));
+        }
+    }
+
+    #[test]
     fn custom_markers_dont_repeat_when_the_palette_runs_out() {
         let types: Vec<_> = (0..24).map(|i| format!("custom{i:02}")).collect();
-        let mixed = markers(&types);
+        let mixed = markers(&types, []);
         for (i, kind) in types.iter().enumerate() {
             for other in &types[..i] {
                 assert!(mixed[kind].fallback().ne(mixed[other].fallback()));
@@ -129,11 +163,11 @@ mod tests {
 
     #[test]
     fn mixed_types_have_distinct_markers_and_keep_starter_colors() {
-        let starter = markers(&STARTER.map(String::from));
+        let starter = markers(&STARTER.map(String::from), []);
         let mut types = STARTER.map(String::from).to_vec();
         types.extend(["character", "location", "clue", "quest"].map(String::from));
         types.sort();
-        let mixed = markers(&types);
+        let mixed = markers(&types, []);
         for (kind, marker) in starter {
             assert_eq!(mixed[&kind], marker);
         }

@@ -319,7 +319,14 @@ pub fn build_snapshot(graph: &KnowledgeGraph) -> Result<GraphSnapshot> {
     // Precompute type counts and the sorted unique type list for the legend.
     let legend_start = std::time::Instant::now();
     let (legend_types, type_counts) = build_legend(&nodes);
-    let markers = crate::palette::markers(&legend_types);
+    let markers = crate::palette::markers(
+        &legend_types,
+        icons
+            .values()
+            .flatten()
+            .filter(|icon| icon.filled)
+            .map(|icon| icon.points.as_slice()),
+    );
     let legend_icons = icons
         .into_iter()
         .filter_map(|((_, label), icon)| Some((label, icon?)))

@@ -12,16 +12,11 @@ pub(super) struct NodeCmd {
     pub(super) center: Vec2,
     pub(super) radius: f32,
     pub(super) marker: TypeMarker,
-    pub(super) icon: Option<Artwork>,
+    pub(super) icon: Option<Arc<u_forge_graph_view::NodeIcon>>,
+    pub(super) avatar: Option<Arc<gpui::RenderImage>>,
     /// Whether this node is the currently selected node.
     pub(super) selected: bool,
     pub(super) emphasis: Availability,
-}
-
-#[derive(Debug, Clone)]
-pub(super) enum Artwork {
-    Schema(Arc<u_forge_graph_view::NodeIcon>),
-    Avatar(Arc<gpui::RenderImage>),
 }
 
 /// An edge primitive (straight line) in screen space.
@@ -146,18 +141,17 @@ pub(super) fn prepare_scene(
             .and_then(|view| view.nodes.get(&node.id))
             .map_or(Availability::Background, |n| n.cue.strongest.availability);
         let marker = snapshot.type_marker(&node.object_type);
-        let icon = if out.use_dots {
-            None
-        } else {
-            avatars
-                .get(&node.id)
-                .filter(|_| lod == LodLevel::Full)
-                .cloned()
-                .map(Artwork::Avatar)
-                .or_else(|| node.icon.clone().map(Artwork::Schema))
-        };
         out.nodes.push(NodeCmd {
-            icon,
+            icon: if out.use_dots {
+                None
+            } else {
+                node.icon.clone()
+            },
+            avatar: if lod == LodLevel::Full {
+                avatars.get(&node.id).cloned()
+            } else {
+                None
+            },
             center: screen_pos,
             radius: screen_radius,
             marker,
@@ -352,19 +346,15 @@ mod tests {
         for (index, (id, x, _)) in positions.iter().take(2).enumerate() {
             let viewport = Viewport::new(Vec2::new(120., 0.), Vec2::splat(800.), 1.)?;
             let center = viewport.world_to_screen(Vec2::new(*x, 0.));
-            let icon = normal
-                .nodes
-                .iter()
-                .find(|n| n.center == center)
-                .unwrap()
-                .icon
-                .as_ref()
-                .unwrap();
-            match icon {
-                Artwork::Avatar(image) => assert!(index == 0 && Arc::ptr_eq(image, &avatar)),
-                Artwork::Schema(shape) => {
-                    assert!(index == 1 && Arc::ptr_eq(shape, &snap.legend_icons["actor"]))
-                }
+            let node = normal.nodes.iter().find(|n| n.center == center).unwrap();
+            assert!(Arc::ptr_eq(
+                node.icon.as_ref().unwrap(),
+                &snap.legend_icons["actor"]
+            ));
+            if index == 0 {
+                assert!(Arc::ptr_eq(node.avatar.as_ref().unwrap(), &avatar));
+            } else {
+                assert!(node.avatar.is_none());
             }
             assert_eq!(snap.nodes[snap.id_to_idx[id]].object_type, "actor");
         }

@@ -119,6 +119,10 @@ pub(super) fn avatar(command: Command, artifacts: &Path) -> Result<()> {
             "missing gold avatar at {x},{y}"
         );
     }
+    ensure!(
+        (1090..1106).any(|x| (414..431).any(|y| actor_ink(&narrow, x, y))),
+        "missing actor marker on Mara's portrait"
+    );
     check_bust(&narrow, 1286, 311, "Ivo's node")?;
     let reset = image::open(artifacts.join("reset.png"))?.into_rgba8();
     // The selection ring must not recolor or invert the restored bust.

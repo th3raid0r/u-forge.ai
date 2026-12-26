@@ -520,22 +520,25 @@ impl Render for GraphCanvas {
                             if commands.use_dots {
                                 window.paint_quad(fill(node_bounds, rgb(marker.color)));
                             } else {
-                                match &node.icon {
-                                    Some(scene::Artwork::Avatar(image)) => {
-                                        let _ = window.paint_image(
-                                            node_bounds,
-                                            node_bounds,
-                                            (r * 0.4).into(),
-                                            image.clone(),
-                                            0,
-                                            node.emphasis == Availability::Unavailable,
-                                        );
-                                    }
-                                    Some(scene::Artwork::Schema(shape)) => {
-                                        paint_world_icon(window, node_bounds, marker, Some(shape));
-                                    }
-                                    None => paint_world_icon(window, node_bounds, marker, None),
+                                let mut icon_bounds = node_bounds;
+                                if let Some(image) = &node.avatar {
+                                    let _ = window.paint_image(
+                                        node_bounds,
+                                        node_bounds,
+                                        (r * 0.4).into(),
+                                        image.clone(),
+                                        0,
+                                        node.emphasis == Availability::Unavailable,
+                                    );
+                                    // Keep the type visible without tinting the portrait.
+                                    let badge = c + point(r * 0.55, r * 0.55);
+                                    icon_bounds = Bounds::centered_at(badge, size(r, r));
+                                    window.paint_quad(
+                                        fill(icon_bounds.dilate(r * 0.1), rgb(0x1e1e2e))
+                                            .corner_radii(r),
+                                    );
                                 }
+                                paint_world_icon(window, icon_bounds, marker, node.icon.as_deref());
                             }
                             // A cap above the node stays separate from the white selection ring.
                             if node.emphasis == Availability::Connected {
