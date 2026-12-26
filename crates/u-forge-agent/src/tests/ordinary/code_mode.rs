@@ -4,7 +4,7 @@ mod execution;
 mod precise;
 use super::*;
 use crate::{WriteAttempt, WriteOperation, WriteStatus};
-use u_forge_core::MutationRun;
+use u_forge_core::{AssistantMode, MutationRun};
 
 fn script_agent(url: &str, graph: Arc<KnowledgeGraph>) -> Arc<GraphAgent> {
     let mut agent = GraphAgent::new(
@@ -56,18 +56,58 @@ async fn macro_report_ignores_script_claims_and_keeps_caught_refusals() {
     ] if reason.contains("source")));
 }
 
+#[tokio::test]
+#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+async fn tool_mode_keeps_only_graph_tools_even_with_a_ready_worker() {
+    timeout(WAIT, async {
+        let (graph, _dir, ..) = graph_with_edge_contract();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let agent = script_agent(
+            &format!("http://{}/v1", listener.local_addr().unwrap()),
+            graph,
+        );
+        let run = agent.start_run(AgentRunRequest {
+            model_id: "model".into(),
+            prompt: "search for bell".into(),
+            history: vec![],
+            reasoning: ReasoningPolicy::Default,
+            params: AgentParams {
+                assistant_mode: AssistantMode::Tool,
+                ..Default::default()
+            },
+            context: ChatRunContext {
+                profile: None,
+                cancellation: Default::default(),
+            },
+        });
+        let (mut socket, first) = receive(&listener, "/v1/chat/completions").await;
+        assert_graph_tools(&first, false);
+        assert!(!first["messages"].to_string().contains("characterBrief"));
+        reply_search(&mut socket, 1, "bell").await;
+        let (mut socket, next) = receive(&listener, "/v1/chat/completions").await;
+        assert_graph_tools(&next, false);
+        let done = delta(json!({"role":"assistant","content":"done"}), Value::Null)
+            + &delta(json!({}), json!("stop"))
+            + "data: [DONE]\n\n";
+        reply(&mut socket, "text/event-stream", &done, 0).await;
+        assert_eq!(run.completion.await.unwrap().as_deref(), Some("done"));
+    })
+    .await
+    .unwrap();
+}
+
 async fn begin(
     graph: Arc<KnowledgeGraph>,
     binding: MutationRun,
     code: &str,
-    force_code_mode: bool,
+    assistant_mode: AssistantMode,
 ) -> (ChatRunHandle, TcpListener, crate::WriteReportHandle, Value) {
     begin_with_params(
         graph,
         binding,
         code,
         AgentParams {
-            force_code_mode,
+            assistant_mode,
             ..Default::default()
         },
     )
@@ -84,7 +124,7 @@ async fn begin_with_params(
     let url = format!("http://{}/v1", listener.local_addr().unwrap());
     let agent = script_agent(&url, graph);
     let runtime = Arc::new(LemonadeRuntime::from_connection(agent.connection.clone()));
-    let force_code_mode = params.force_code_mode;
+    let mode = params.assistant_mode;
     let (mut run, report) = agent.start_bound_reported(
         AgentRunRequest {
             model_id: "model".into(),
@@ -103,11 +143,11 @@ async fn begin_with_params(
     health(&listener, WARM).await;
     let (mut socket, first) = receive(&listener, "/v1/chat/completions").await;
     let tools = first["tools"].as_array().unwrap();
-    if force_code_mode {
+    if mode == AssistantMode::Code {
         assert_eq!(tools.len(), 1);
         assert_eq!(first["tool_choice"], "required");
     } else {
-        assert_eq!(tools.len(), 7);
+        assert_graph_tools(&first, true);
     }
     let script = tools
         .iter()
@@ -208,7 +248,7 @@ async fn forced_turn_requires_only_run_js_then_can_answer_from_search() {
             graph,
             binding,
             "return await tools.search_fts({query:'bell'});",
-            true,
+            AssistantMode::Code,
         )
         .await;
         let Some(ChatEvent::ToolResult { content, .. }) = run.events.recv().await else {
@@ -389,7 +429,7 @@ fn assert_partial_write(graph: &KnowledgeGraph, result: &Value, report: &[WriteA
 fn known_window(context_tokens: usize) -> AgentParams {
     let mut params = AgentParams {
         max_tokens: Some(4096),
-        force_code_mode: true,
+        assistant_mode: AssistantMode::Code,
         ..Default::default()
     };
     params.budget.context_tokens = context_tokens;
@@ -521,7 +561,7 @@ async fn cancellation_after_publication_preserves_the_receipt() {
             graph.clone(),
             binding.clone(),
             &format!("{CREATE} for(;;){{}}"),
-            false,
+            AssistantMode::Hybrid,
         )
         .await;
         events.recv().await.unwrap();

@@ -654,7 +654,7 @@ impl ContextHook {
             script_guidance: String::new(),
             current_request: current_request.into(),
             definitions,
-            force_code_mode: params.force_code_mode,
+            force_code_mode: params.assistant_mode == u_forge_core::AssistantMode::Code,
             generation_ceiling: usize::try_from(params.max_tokens.unwrap_or_default())
                 .unwrap_or(usize::MAX),
         }

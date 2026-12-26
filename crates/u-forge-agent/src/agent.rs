@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use rig::{AgentBuilder, providers::openai::OpenAIConfig};
 use u_forge_core::queue::InferenceQueue;
-use u_forge_core::{EffectiveAgentBudget, KnowledgeGraph};
+use u_forge_core::{AssistantMode, EffectiveAgentBudget, KnowledgeGraph};
 
 use crate::budget::{self, TokenEstimate};
 use crate::stream::{AgentTools, http::AgentHttp};
@@ -65,8 +65,8 @@ pub struct AgentParams {
     pub stop: Option<Vec<String>>,
     /// Maximum model calls per user message, including the final answer.
     pub max_tool_turns: usize,
-    /// Offer only run_js and require it before the final answer.
-    pub force_code_mode: bool,
+    /// Tool selection for this turn, including all continuations.
+    pub assistant_mode: AssistantMode,
     /// Reconciled model context and independent repeat policy.
     pub budget: EffectiveAgentBudget,
 }
@@ -86,7 +86,7 @@ impl Default for AgentParams {
             seed: None,
             stop: None,
             max_tool_turns: u_forge_core::ChatConfig::default_max_tool_turns(),
-            force_code_mode: false,
+            assistant_mode: AssistantMode::default(),
             budget: EffectiveAgentBudget::default(),
         }
     }
@@ -323,7 +323,7 @@ impl GraphAgent {
         if let Some(path) = &tools.worker {
             builder = builder.tool(self.code_host(path, tools));
         }
-        if params.force_code_mode {
+        if params.assistant_mode == AssistantMode::Code {
             return builder.build();
         }
         builder

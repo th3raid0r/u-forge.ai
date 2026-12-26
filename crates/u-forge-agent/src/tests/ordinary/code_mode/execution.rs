@@ -173,7 +173,7 @@ async fn receipt_pressure_stops_the_continuation_without_losing_commits() {
         let (graph, _dir) = authoring::world();
         let binding = graph.begin_mutation_run(None, true).unwrap();
         let mut params = AgentParams {
-            force_code_mode: true,
+            assistant_mode: AssistantMode::Code,
             max_tokens: Some(1024),
             ..Default::default()
         };
@@ -255,7 +255,7 @@ async fn stop_then_replay_at_call_limit_preserves_all_receipts_and_refusals() {
             graph.clone(),
             binding.clone(),
             &format!("{code} for (;;) {{}}"),
-            false,
+            AssistantMode::Hybrid,
         )
         .await;
         for _ in 0..41 {

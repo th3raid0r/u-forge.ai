@@ -58,7 +58,7 @@ async fn assistant(
         history: vec![],
         reasoning: ReasoningPolicy::Default,
         params: AgentParams {
-            force_code_mode: true,
+            assistant_mode: AssistantMode::Code,
             ..Default::default()
         },
         context: ChatRunContext {

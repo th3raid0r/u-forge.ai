@@ -421,6 +421,29 @@ async fn per_run_prompt_and_tool_limits_stay_with_rig_continuations() {
     .unwrap();
 }
 
+fn assert_graph_tools(request: &Value, with_script: bool) {
+    let mut names: Vec<_> = request["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["function"]["name"].as_str().unwrap())
+        .collect();
+    names.sort_unstable();
+    let ordinary = [
+        "search_fts",
+        "search_hybrid",
+        "search_semantic",
+        "upsert_edge",
+        "upsert_node",
+        "viewpoint",
+    ];
+    if with_script {
+        assert_eq!(names.remove(0), "run_js");
+    }
+    assert_eq!(names, ordinary);
+    assert_ne!(request["tool_choice"], "required");
+}
+
 fn assert_system_prompt(request: &Value, expected_prefix: &str) {
     let message = &request["messages"][0];
     assert_eq!(message["role"], "system");
@@ -637,7 +660,7 @@ async fn rig_retains_the_slot_across_tools_and_revalidates_before_resuming() {
         health(&listener, WARM).await;
         let (mut socket, first) = receive(&listener, "/v1/chat/completions").await;
         graph.add_text_chunk(guardian, "Guardian keeps the bell.".into(), u_forge_core::ChunkType::Description).unwrap();
-        assert_eq!(first["tools"].as_array().unwrap().len(), 6);
+        assert_graph_tools(&first, false);
         assert_eq!(first["top_k"], 13);
         assert_eq!(first["stream_options"]["include_usage"], true);
         assert_eq!(first["enable_thinking"], true);

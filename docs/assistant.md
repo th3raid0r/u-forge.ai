@@ -11,14 +11,16 @@ a tool-capable chat model in **File → Backend Settings**. Review
 
 ## Ask for evidence
 
-On Linux x86_64, **Code Mode** lets the Assistant write a short JavaScript
-program to look up records and compare links. By default the model can
-also use individual tools. To require a script for every message and retry,
-open **File → Settings…** with `Ctrl+,`. Under **Assistant**, set **Force
-Code Mode** to **Required** and save. Switching to **Required** or back to
-**Optional** takes effect on the next turn, including a retry. If the model skips the script or
-the [helper](../BUILD.md#isolated-code-mode-helper-linux-x86_64) can’t run,
-you’ll get an error instead of a fallback answer.
+Open **File → Settings…** with `Ctrl+,`. Under **Assistant**, choose a mode:
+
+- **Tool** lets the model call individual graph tools without scripts.
+- **Hybrid** (default) also lets it write short JavaScript programs when
+  the [Linux x86_64 helper](../BUILD.md#isolated-code-mode-helper-linux-x86_64) is ready.
+- **Code** requires a successful script for every answer. If the model
+  skips the call or the helper can’t run, you’ll get an error instead.
+
+For this walkthrough, select **Code** and save. Changes apply to your next
+message or retry, not a turn that’s already queued or running.
 
 > Which secret did Rhea Olos reference in her warning to Bren Kada, and
 > what did she actually say? Check the world records and cite the relevant

@@ -55,10 +55,11 @@ in Cargo's profile directory (normally `target/debug/`) or the AppImage's
 `usr/bin/`. Keep both binaries and their loader in a trusted installation.
 The host must use only `std::env::current_exe()?.with_file_name("u-forge-js-worker")`
 as an absolute path. No working-directory or `PATH` search, configuration
-override, shell or substitute interpreter. The ordinary Assistant probes isolation before advertising `run_js`.
+override, shell or substitute interpreter. **Tool** mode skips the worker.
+**Hybrid** and **Code** probe isolation before advertising `run_js`.
 If the worker is absent, fails startup or can't isolate (requires seccomp
-filters and Linux 5.11+ `close_range(CLOEXEC)`), ordinary typed tools remain
-available unless **Force Code Mode** is on.
+filters and Linux 5.11+ `close_range(CLOEXEC)`), Hybrid keeps the ordinary
+tools and Code reports an error.
 Never replay a partially executed script as fallback. See
 [Assistant scripts](ARCHITECTURE.md#assistant-scripts) for usage.
 

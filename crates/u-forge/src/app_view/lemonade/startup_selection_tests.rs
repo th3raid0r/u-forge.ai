@@ -538,7 +538,7 @@ async fn assert_agent_wire(model: AvailableModel) {
         prompt: "Find lore".into(),
         history: vec![],
         reasoning: ReasoningPolicy::Default,
-        params: model.agent_params(false),
+        params: model.agent_params(u_forge_core::AssistantMode::Hybrid),
         context: ChatRunContext {
             profile: None,
             cancellation: Default::default(),

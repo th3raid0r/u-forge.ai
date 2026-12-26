@@ -18,8 +18,8 @@ use gpui::{
     prelude::*, px,
 };
 use u_forge_core::{
-    AppConfig, ChatConfig, ChatDevice, ChatDeviceConfig, EmbeddingTarget, GpuRuntimePreference,
-    LlamaCppDevice, ReasoningControl,
+    AppConfig, AssistantMode, ChatConfig, ChatDevice, ChatDeviceConfig, EmbeddingTarget,
+    GpuRuntimePreference, LlamaCppDevice, ReasoningControl,
 };
 
 use crate::editable::{TextChanged, TextFieldView};
@@ -58,7 +58,8 @@ pub(crate) fn copy_application(to: &mut AppConfig, from: &AppConfig) {
     to.storage = from.storage.clone();
 }
 
-pub(crate) fn copy_prompt_and_tool_limits(to: &mut ChatConfig, from: &ChatConfig) {
+pub(crate) fn copy_assistant_settings(to: &mut ChatConfig, from: &ChatConfig) {
+    to.assistant_mode = from.assistant_mode;
     to.system_prompt.clone_from(&from.system_prompt);
     to.max_tool_turns = from.max_tool_turns;
     to.agent.repeated_call_limit = from.agent.repeated_call_limit;
@@ -68,8 +69,7 @@ pub(crate) fn copy_prompt_and_tool_limits(to: &mut ChatConfig, from: &ChatConfig
 pub(crate) fn copy_live_application(to: &mut AppConfig, from: &AppConfig) {
     to.ui = from.ui.clone();
     to.data = from.data.clone();
-    copy_prompt_and_tool_limits(&mut to.chat, &from.chat);
-    to.chat.force_code_mode = from.chat.force_code_mode;
+    copy_assistant_settings(&mut to.chat, &from.chat);
     to.chat.fts_limit = from.chat.fts_limit;
     to.chat.semantic_limit = from.chat.semantic_limit;
     to.chat.search_limit = from.chat.search_limit;
@@ -875,11 +875,13 @@ impl Render for SettingsView {
                     .gap_2()
                     .child(heading("Assistant"))
                     .child(
-                        Label::new("Save to apply prompt and tool limits on the next turn.")
-                            .min_w_0()
-                            .whitespace_normal()
-                            .text_sm()
-                            .text_color(theme.colors.text_muted),
+                        Label::new(
+                            "Save to apply the mode, prompt and tool limits on the next turn.",
+                        )
+                        .min_w_0()
+                        .whitespace_normal()
+                        .text_sm()
+                        .text_color(theme.colors.text_muted),
                     ),
             )
             .child(
@@ -901,23 +903,48 @@ impl Render for SettingsView {
             }),
         ));
         let assistant = assistant
-            .child(toggle(
-                "Force Code Mode",
-                "settings-force-code-mode",
-                if self.draft.chat.force_code_mode {
-                    "Required"
-                } else {
-                    "Optional"
-                }
-                .into(),
-                self.draft.chat.force_code_mode,
-                Box::new(|v| v.draft.chat.force_code_mode = !v.draft.chat.force_code_mode),
-            ))
             .child(
-                Label::new("Save to apply Force Code Mode on your next Assistant turn.")
-                    .whitespace_normal()
-                    .text_sm()
-                    .text_color(theme.colors.text_muted),
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child("Assistant mode")
+                    .children(
+                        [
+                            ("settings-assistant-mode-tool", "Tool", AssistantMode::Tool),
+                            (
+                                "settings-assistant-mode-hybrid",
+                                "Hybrid",
+                                AssistantMode::Hybrid,
+                            ),
+                            ("settings-assistant-mode-code", "Code", AssistantMode::Code),
+                        ]
+                        .map(|(id, label, mode)| {
+                            gpui::component::radio::Radio::new(id)
+                                .label(label)
+                                .accessibility_label(format!("Assistant mode: {label}"))
+                                .checked(self.draft.chat.assistant_mode == mode)
+                                .on_change(cx.listener(move |view, _, _, cx| {
+                                    view.draft.chat.assistant_mode = mode;
+                                    view.mark_dirty(cx);
+                                }))
+                        }),
+                    ),
+            )
+            .child(
+                Label::new(match self.draft.chat.assistant_mode {
+                    AssistantMode::Tool => "Offer only individual graph tools, without scripts.",
+                    AssistantMode::Hybrid => {
+                        "Offer graph tools and allow scripts when the helper is ready."
+                    }
+                    AssistantMode::Code => {
+                        "Require a successful script before every answer. No direct chat fallback."
+                    }
+                })
+                .whitespace_normal()
+                .text_sm()
+                .text_color(theme.colors.text_muted),
             )
             .child(stepper(
                 "Tool turns",
