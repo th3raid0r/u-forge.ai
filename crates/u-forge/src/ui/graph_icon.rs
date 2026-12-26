@@ -1,70 +1,51 @@
-//! Shared artwork for the canvas, its legend and the World tree.
-use gpui::{Bounds, PathBuilder, Pixels, Point, Window, fill, point, px, rgb};
-use u_forge_graph_view::NodeIcon;
+//! Shared artwork for the canvas, its legend, Details and the World tree.
+use gpui::{Bounds, PathBuilder, Pixels, Window, point, px, rgb};
+use u_forge_graph_view::{NodeIcon, TypeMarker};
 
 pub(crate) fn paint_world_icon(
     window: &mut Window,
     bounds: Bounds<Pixels>,
-    color: u32,
+    marker: TypeMarker,
     icon: Option<&NodeIcon>,
 ) {
-    if let Some(icon) = icon {
-        paint_polygon(
-            window,
-            bounds.center(),
-            f32::from(bounds.size.width),
-            icon,
-            color,
-        );
-    } else {
-        paint_swatch(window, bounds, color, None);
-    }
-}
-
-pub(crate) fn paint_swatch(
-    window: &mut Window,
-    bounds: Bounds<Pixels>,
-    color: u32,
-    icon: Option<&NodeIcon>,
-) {
-    window.paint_quad(fill(bounds, rgb(color)).corner_radii(px(3.)));
-    if let Some(icon) = icon {
-        paint_icon(
-            window,
-            bounds.center(),
-            f32::from(bounds.size.width) * 0.9,
-            icon,
-        );
-    }
-}
-
-pub(crate) fn paint_icon(window: &mut Window, center: Point<Pixels>, side: f32, icon: &NodeIcon) {
-    paint_polygon(window, center, side, icon, 0x100e20);
-}
-
-fn paint_polygon(
-    window: &mut Window,
-    center: Point<Pixels>,
-    side: f32,
-    icon: &NodeIcon,
-    color: u32,
-) {
-    let mut path = if icon.filled {
+    let side = f32::from(bounds.size.width);
+    let center = bounds.center();
+    let filled = icon.is_none_or(|icon| icon.filled);
+    let mut path = if filled {
         PathBuilder::fill()
     } else {
         PathBuilder::stroke(px((side * 0.06).max(1.)))
     };
-    for (i, &[x, y]) in icon.points.iter().enumerate() {
-        let scale = |v: u8| px((f32::from(v) / 255. - 0.5) * side);
-        let p = center + point(scale(x), scale(y));
-        if i == 0 {
-            path.move_to(p);
-        } else {
-            path.line_to(p);
+    let mut polygon = |points: &[[u8; 2]], offset: f32, size: f32| {
+        for (i, &[x, y]) in points.iter().enumerate() {
+            let scale = |v: u8| px((f32::from(v) / 255. - 0.5) * size);
+            let p = center + point(px(offset) + scale(x), scale(y));
+            if i == 0 {
+                path.move_to(p);
+            } else {
+                path.line_to(p);
+            }
+        }
+        path.close();
+    };
+    if let Some(icon) = icon {
+        polygon(&icon.points, 0., side);
+    } else {
+        let mut shapes = marker.fallback().peekable();
+        let mut left = -side * 0.5;
+        let mut remaining = side;
+        while let Some(shape) = shapes.next() {
+            let width = if shapes.peek().is_some() {
+                remaining * 0.55
+            } else {
+                remaining
+            };
+            polygon(shape, left + width * 0.5, width);
+            left += width;
+            remaining -= width;
         }
     }
-    path.close();
     if let Ok(path) = path.build() {
-        window.paint_path(path, rgb(color));
+        window.paint_path(path, rgb(marker.color));
     }
 }

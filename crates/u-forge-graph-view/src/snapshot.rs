@@ -64,6 +64,7 @@ pub struct GraphSnapshot {
     /// at snapshot build time so renderers can draw the color legend without
     /// iterating `nodes` every paint frame.
     pub legend_types: Vec<String>,
+    markers: HashMap<String, crate::TypeMarker>,
     /// Only show a type-wide symbol when its label is unambiguous.
     pub legend_icons: HashMap<String, Arc<NodeIcon>>,
     /// Maps each node's `ObjectId` to its index in `nodes`. Used by
@@ -77,6 +78,14 @@ pub struct GraphSnapshot {
 }
 
 impl GraphSnapshot {
+    /// A draft or stale search hit may not yet have a row in this snapshot.
+    pub fn type_marker(&self, kind: &str) -> crate::TypeMarker {
+        self.markers
+            .get(kind)
+            .copied()
+            .unwrap_or(crate::TypeMarker::UNKNOWN)
+    }
+
     /// Refresh names and properties for a deduplicated set of existing nodes.
     ///
     /// The caller must establish that no structural changes were missed. Returns
@@ -161,8 +170,7 @@ impl GraphSnapshot {
     /// Return the index of the closest node whose AABB (centered on the node,
     /// half-extent `half_size` in each axis) contains `world_pos`.
     ///
-    /// Prefer this over [`Self::node_at_position`] for hit-testing squircle nodes —
-    /// the rectangular test matches the visual footprint of a rounded square.
+    /// Keep the whole icon box clickable, including gaps in the silhouette.
     pub fn node_at_point_aabb(&self, world_pos: Vec2, half_size: f32) -> Option<usize> {
         self.nodes_in_viewport(
             world_pos - Vec2::splat(half_size),
@@ -311,6 +319,14 @@ pub fn build_snapshot(graph: &KnowledgeGraph) -> Result<GraphSnapshot> {
     // Precompute type counts and the sorted unique type list for the legend.
     let legend_start = std::time::Instant::now();
     let (legend_types, type_counts) = build_legend(&nodes);
+    let markers = crate::palette::markers(
+        &legend_types,
+        icons
+            .values()
+            .flatten()
+            .filter(|icon| icon.filled)
+            .map(|icon| icon.points.as_slice()),
+    );
     let legend_icons = icons
         .into_iter()
         .filter_map(|((_, label), icon)| Some((label, icon?)))
@@ -337,6 +353,7 @@ pub fn build_snapshot(graph: &KnowledgeGraph) -> Result<GraphSnapshot> {
         item_links,
         spatial_index,
         legend_types,
+        markers,
         legend_icons,
         id_to_idx,
         type_counts,

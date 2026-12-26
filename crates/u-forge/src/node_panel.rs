@@ -20,7 +20,6 @@ use u_forge_graph_view::GraphSnapshot;
 use crate::actions::{ContextActionId, ContextActionState, ContextScope};
 use crate::selection_model::SelectionModel;
 use crate::ui::components::{dock_list_row, row_with_action};
-use crate::ui::graph_colors::node_type_color;
 use crate::ui::graph_icon::paint_world_icon;
 use crate::ui::popup::{Popup, context_items};
 
@@ -380,12 +379,13 @@ impl Render for NodePanel {
                             format!("Collapse {type_name}")
                         };
                         let add_tooltip = format!("Add {type_name}");
-                        let color = node_type_color(&type_name);
-                        let icon = panel.snapshot.read().legend_icons.get(&type_name).cloned();
+                        let snapshot = panel.snapshot.read();
+                        let marker = snapshot.type_marker(&type_name);
+                        let icon = snapshot.legend_icons.get(&type_name).cloned();
                         let symbol = gpui::canvas(
                             |_, _, _| (),
                             move |bounds, _, window, _| {
-                                paint_world_icon(window, bounds, color, icon.as_deref());
+                                paint_world_icon(window, bounds, marker, icon.as_deref());
                             },
                         )
                         .size(theme.typography.icon_medium.min(px(18.)))
@@ -413,7 +413,7 @@ impl Render for NodePanel {
                                             .min_w_0()
                                             .truncate()
                                             .text_base()
-                                            .text_color(rgb(color))
+                                            .text_color(rgb(marker.color))
                                             .child(format!("{type_name} ({count})")),
                                     )
                                     .on_click(move |_, _, cx| {

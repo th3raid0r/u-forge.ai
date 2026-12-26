@@ -41,9 +41,11 @@ files or select the highest filename.
 Keys are local identifiers, never URLs or paths. Replacing a polygon changes
 every binding to it. Start at top left, use byte coordinates increasing right
 and down, and omit the closing point. Repeated vertices select stroked detail
-instead of a filled silhouette. An unbound type gets a diamond; a dangling
-binding is invalid. Icons belong to the selected namespace, not lore or search.
-Shared headings don't guess artwork for ambiguous labels.
+instead of a filled silhouette. A dangling binding is invalid. Icons belong to
+the selected namespace, not lore or search. The package resolver returns a
+diamond for an unbound type. On the desktop, types without artwork get geometric
+markers from the world palette. Shared headings use the same fallback rather
+than guessing artwork for ambiguous labels.
 
 Desktop import accepts a **standalone initial v1** package as the only JSON
 file in a directory. It copies definitions and bound artwork, **not** a package

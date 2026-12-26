@@ -4,6 +4,8 @@
 // rendering.
 
 mod layout;
+mod palette;
+pub use palette::TypeMarker;
 mod snapshot;
 pub mod viewpoint;
 mod viewport;

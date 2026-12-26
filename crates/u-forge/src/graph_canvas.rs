@@ -19,8 +19,7 @@ use u_forge_core::{KnowledgeGraph, ObjectId};
 use u_forge_graph_view::{GraphSnapshot, Viewport, ViewportError};
 
 use crate::selection_model::SelectionModel;
-use crate::ui::graph_colors::node_type_color;
-use crate::ui::graph_icon::{paint_icon, paint_swatch};
+use crate::ui::graph_icon::paint_world_icon;
 use scene::{NODE_RADIUS, prepare_scene};
 
 // ── Graph canvas ─────────────────────────────────────────────────────────────
@@ -275,13 +274,6 @@ fn reconcile_dragged_node(
     Some(id)
 }
 
-/// Convert `[u8;4]` RGBA → `Hsla` for use with the text system.
-fn color_to_hsla(c: [u8; 4]) -> Hsla {
-    Hsla::from(rgba(
-        ((c[0] as u32) << 24) | ((c[1] as u32) << 16) | ((c[2] as u32) << 8) | (c[3] as u32),
-    ))
-}
-
 // Room for the Viewpoint key and type legend on either side of the selection.
 fn panels_fit(size: gpui::Size<Pixels>, window: &Window) -> bool {
     let rem = window.rem_size();
@@ -485,15 +477,22 @@ impl Render for GraphCanvas {
                             lens.as_deref(),
                             &avatars.read(cx).images,
                         );
-                        Some((
-                            commands,
-                            snap.legend_types.clone(),
-                            snap.legend_icons.clone(),
-                        ))
+                        let legend = snap
+                            .legend_types
+                            .iter()
+                            .map(|kind| {
+                                (
+                                    kind.clone(),
+                                    snap.type_marker(kind),
+                                    snap.legend_icons.get(kind).cloned(),
+                                )
+                            })
+                            .collect::<Vec<_>>();
+                        Some((commands, legend))
                     },
                     move |bounds, scene, window, cx| {
                         window.paint_quad(fill(bounds, rgb(0x1e1e2e)));
-                        let Some((commands, legend_types, legend_icons)) = scene else {
+                        let Some((commands, legend_types)) = scene else {
                             return;
                         };
                         let ox = f32::from(bounds.origin.x);
@@ -501,50 +500,45 @@ impl Render for GraphCanvas {
 
                         paint_edges(window, bounds.origin, &commands.edges);
 
-                        // ── Nodes (squircles) ────────────────────────────────────────
-                        let use_dots = commands.use_dots;
                         for node in &commands.nodes {
                             let r = px(node.radius);
                             let c = point(px(node.center.x + ox), px(node.center.y + oy));
-                            let node_bounds =
-                                Bounds::new(point(c.x - r, c.y - r), size(r * 2.0, r * 2.0));
-                            let col = node.color;
-
-                            let radius = if use_dots || node.emphasis == Availability::Unavailable {
-                                px(0.)
-                            } else {
-                                r * 0.6
-                            };
-                            if node.selected && !use_dots {
+                            let node_bounds = Bounds::centered_at(c, size(r * 2., r * 2.));
+                            let mut marker = node.marker;
+                            if node.emphasis == Availability::Unavailable {
+                                marker.color = 0x9395a4;
+                            }
+                            if node.selected {
                                 let hr = r * 1.45;
-                                let ring_bounds = Bounds::new(
-                                    point(c.x - hr, c.y - hr),
-                                    size(hr * 2.0, hr * 2.0),
-                                );
+                                let ring = Bounds::centered_at(c, size(hr * 2., hr * 2.));
                                 window.paint_quad(
-                                    fill(ring_bounds, rgb(0xffffff)).corner_radii(hr * 0.6),
+                                    gpui::outline(ring, rgb(0xffffff), gpui::BorderStyle::Solid)
+                                        .border_widths(px(if commands.use_dots { 1. } else { 2. }))
+                                        .corner_radii(hr),
                                 );
                             }
-                            window.paint_quad(fill(node_bounds, rgb(col)).corner_radii(radius));
-                            if let Some(icon) = &node.icon {
-                                let center = point(px(icon.center.x + ox), px(icon.center.y + oy));
-                                match &icon.artwork {
-                                    scene::Artwork::Schema(shape) => {
-                                        paint_icon(window, center, icon.side, shape)
-                                    }
-                                    scene::Artwork::Avatar(image) => {
-                                        let side = px(icon.side);
-                                        let bounds = Bounds::centered_at(center, size(side, side));
-                                        let _ = window.paint_image(
-                                            bounds,
-                                            bounds,
-                                            (side * 0.2).into(),
-                                            image.clone(),
-                                            0,
-                                            false,
-                                        );
-                                    }
+                            if commands.use_dots {
+                                window.paint_quad(fill(node_bounds, rgb(marker.color)));
+                            } else {
+                                let mut icon_bounds = node_bounds;
+                                if let Some(image) = &node.avatar {
+                                    let _ = window.paint_image(
+                                        node_bounds,
+                                        node_bounds,
+                                        (r * 0.4).into(),
+                                        image.clone(),
+                                        0,
+                                        node.emphasis == Availability::Unavailable,
+                                    );
+                                    // Keep the type visible without tinting the portrait.
+                                    let badge = c + point(r * 0.55, r * 0.55);
+                                    icon_bounds = Bounds::centered_at(badge, size(r, r));
+                                    window.paint_quad(
+                                        fill(icon_bounds.dilate(r * 0.1), rgb(0x1e1e2e))
+                                            .corner_radii(r),
+                                    );
                                 }
+                                paint_world_icon(window, icon_bounds, marker, node.icon.as_deref());
                             }
                             // A cap above the node stays separate from the white selection ring.
                             if node.emphasis == Availability::Connected {
@@ -578,30 +572,28 @@ impl Render for GraphCanvas {
                                     half,
                                 }
                             });
-                        let mut placed = Vec::new();
-                        if commands.external_labels {
-                            placed.extend(legend);
-                            if let Some(panel) = panel_bounds.get() {
-                                let origin = panel.origin - bounds.origin;
-                                let half =
-                                    Vec2::new(panel.size.width.into(), panel.size.height.into())
-                                        * 0.5;
-                                placed.push(scene::LabelBox {
-                                    center: Vec2::new(origin.x.into(), origin.y.into()) + half,
-                                    half,
-                                });
-                            }
+                        let mut placed = commands.label_obstacles();
+                        if let Some(rect) = legend {
+                            placed.insert(rect);
+                        }
+                        if let Some(panel) = panel_bounds.get() {
+                            let origin = panel.origin - bounds.origin;
+                            let half =
+                                Vec2::new(panel.size.width.into(), panel.size.height.into()) * 0.5;
+                            placed.insert(scene::LabelBox {
+                                center: Vec2::new(origin.x.into(), origin.y.into()) + half,
+                                half,
+                            });
                         }
                         for (index, label) in commands.labels.iter().enumerate() {
                             if label.content.is_empty() {
                                 continue;
                             }
                             let font_size = px(label.size);
-                            let text_color = color_to_hsla(label.color);
                             let run = TextRun {
                                 len: label.content.len(),
                                 font: sys_font.clone(),
-                                color: text_color,
+                                color: Hsla::from(rgb(0xcdd6f4)),
                                 background_color: None,
                                 underline: None,
                                 strikethrough: None,
@@ -614,25 +606,21 @@ impl Render for GraphCanvas {
                             );
                             let line_height = font_size * 1.2;
                             let text_size = Vec2::new(shaped.width.into(), line_height.into());
-                            let center = if commands.external_labels {
-                                let Some(rect) =
-                                    commands.place_label(index, text_size, canvas_size, &placed)
-                                else {
-                                    continue;
-                                };
-                                placed.push(rect);
-                                // Mute any unavoidable crossing behind the text.
-                                window.paint_quad(fill(
-                                    Bounds::centered_at(
-                                        point(px(rect.center.x + ox), px(rect.center.y + oy)),
-                                        size(px(rect.half.x * 2.), px(rect.half.y * 2.)),
-                                    ),
-                                    rgba(0x1e1e2ed8),
-                                ));
-                                rect.center
-                            } else {
-                                label.position
+                            let Some(rect) =
+                                commands.place_label(index, text_size, canvas_size, &placed)
+                            else {
+                                continue;
                             };
+                            placed.insert(rect);
+                            let center = rect.center;
+                            // Mute any unavoidable crossing behind the text.
+                            window.paint_quad(fill(
+                                Bounds::centered_at(
+                                    point(px(center.x + ox), px(center.y + oy)),
+                                    size(px(rect.half.x * 2.), px(rect.half.y * 2.)),
+                                ),
+                                rgba(0x1e1e2ed8),
+                            ));
                             let tx = center.x + ox - text_size.x / 2.;
                             let ty = center.y + oy - text_size.y / 2.;
                             let _ = shaped.paint(
@@ -647,7 +635,7 @@ impl Render for GraphCanvas {
 
                         // ── Color legend (bottom-right of canvas pane) ───────────────
                         if let Some(rect) = legend {
-                            let swatch = if legend_icons.is_empty() { 12. } else { 16. };
+                            let swatch = 18.;
                             let origin = rect.center - rect.half + Vec2::new(ox, oy);
                             let (lx, ly) = (origin.x, origin.y);
                             window.paint_quad(fill(
@@ -661,18 +649,18 @@ impl Render for GraphCanvas {
                             let label_size = window.rem_size() * 0.875;
                             let line_h = label_size * 1.3;
 
-                            for (i, type_name) in legend_types.iter().enumerate() {
+                            for (i, (type_name, marker, icon)) in legend_types.iter().enumerate() {
                                 let row_y = ly + pad + i as f32 * entry_h;
                                 let center_y = row_y + entry_h / 2.0;
 
-                                paint_swatch(
+                                paint_world_icon(
                                     window,
                                     Bounds::new(
                                         point(px(lx + pad), px(center_y - swatch / 2.0)),
                                         size(px(swatch), px(swatch)),
                                     ),
-                                    node_type_color(type_name),
-                                    legend_icons.get(type_name).map(Arc::as_ref),
+                                    *marker,
+                                    icon.as_deref(),
                                 );
 
                                 let run = TextRun {

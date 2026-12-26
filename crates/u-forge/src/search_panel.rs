@@ -2,7 +2,6 @@ use gpui::component::tooltip::Tooltip;
 use std::sync::Arc;
 
 use crate::ui::components::dock_list_row;
-use crate::ui::graph_colors::node_type_color;
 use gpui::{
     App, Context, Entity, FocusHandle, Focusable, ListAlignment, ListState, MouseButton,
     MouseDownEvent, Window, div, list, prelude::*, px, relative,
@@ -815,8 +814,13 @@ impl Render for SearchPanel {
                     return div().into_any_element();
                 };
                 let node_id = result.node_id;
-                let is_selected = panel.selection.read(cx).selected_node_id == Some(node_id);
-                let type_color = node_type_color(&result.object_type);
+                let selection = panel.selection.read(cx);
+                let is_selected = selection.selected_node_id == Some(node_id);
+                let type_color = selection
+                    .snapshot
+                    .read()
+                    .type_marker(&result.object_type)
+                    .color;
                 let select_entity = entity.clone();
 
                 ListItem::new(("search-result", idx))
