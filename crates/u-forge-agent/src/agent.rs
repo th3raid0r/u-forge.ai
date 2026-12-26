@@ -143,7 +143,7 @@ impl GraphAgent {
 
 For edits, read existing targets and values first; ask if ambiguous. Use supplied premises and author only requested details. \
 Save one node per call with schema types and fields; preserve unrelated collection entries. Keep the name unless renaming. \
-Use upsert_edge for plain links only. If a tool cannot set metadata or item selectors, explain what remains in Details. \
+Use upsert_edge for plain links with optional weight and complete string metadata. For unsupported item selectors, explain what remains in Details. \
 Read back changes. Never repeat completed work. Answer when sufficient; separate missing or unverified parts and proposals from saved facts.
 For personal knowledge or speech call viewpoint with explicit UUIDs; use only its evidence, not selection, GM search, prior answers or another viewpoint. \
 Public does not mean learned. Distinguish personal facts and connections from attributed speech (Mara told Ivo …), not truth or belief. Label inference; missing is unknown, not false."

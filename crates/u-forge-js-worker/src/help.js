@@ -86,9 +86,9 @@ return h.outcome === 'missing' ? await graph.upsert_node({name:'North Gate',obje
         },
         upsert_edge: {
             task: "Edit: create or update a plain relationship link",
-            args: "{source, target, edge_type, weight?}",
-            returns: `Endpoints: UUIDs or unique exact names. Use a declared directed relationship, weight 0–1. For anchors use graph.edit. ${receipt}`,
-            example: `return await graph.upsert_edge({source:'Emergency briefing',target:'North Gate',edge_type:'located_at'});`
+            args: "{source, target, edge_type, weight?, metadata?}",
+            returns: `Endpoints: UUIDs or unique exact names. Use a declared directed relationship, weight 0–1 (default 1). Metadata is a complete string map of declared fields; omit it to keep existing metadata. For anchors use graph.edit. ${receipt}`,
+            example: `return await graph.upsert_edge({source:'Mara',target:'Guild',edge_type:'member_of',weight:0.75,metadata:{role:'Archivist'}});`
         },
         edit: {
             task: "Edit: patch or replace properties, set or reset property visibility (public/private), link, update, unlink or move an anchored relationship",
