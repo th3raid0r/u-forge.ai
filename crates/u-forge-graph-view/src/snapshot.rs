@@ -83,10 +83,7 @@ impl GraphSnapshot {
         self.markers
             .get(kind)
             .copied()
-            .unwrap_or(crate::TypeMarker {
-                color: 0xcdd6f4,
-                fallback: u_forge_core::schema::package::ResolvedIcon::FALLBACK.points,
-            })
+            .unwrap_or(crate::TypeMarker::UNKNOWN)
     }
 
     /// Refresh names and properties for a deduplicated set of existing nodes.

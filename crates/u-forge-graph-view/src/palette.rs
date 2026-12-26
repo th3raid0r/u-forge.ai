@@ -5,8 +5,21 @@ use std::collections::HashMap;
 pub struct TypeMarker {
     /// Base sRGB, independent of selection or viewpoint emphasis.
     pub color: u32,
-    /// Used only when there is no unambiguous package artwork to display.
-    pub fallback: &'static [[u8; 2]],
+    slot: usize,
+}
+
+impl TypeMarker {
+    pub(super) const UNKNOWN: Self = Self {
+        color: 0xcdd6f4,
+        slot: 0,
+    };
+
+    /// With no package art, combine shapes rather than wrapping back to
+    /// the first silhouette. Each additional group adds a smaller symbol.
+    pub fn fallback(self) -> impl Iterator<Item = &'static [[u8; 2]]> {
+        std::iter::successors(Some(self.slot), |slot| (slot / SHAPES.len()).checked_sub(1))
+            .map(|slot| SHAPES[slot % SHAPES.len()])
+    }
 }
 
 // Keep the starter colors stable as the world grows. Other types can use
@@ -14,11 +27,12 @@ pub struct TypeMarker {
 const STARTER: [&str; 8] = [
     "actor", "asset", "faction", "place", "event", "homebrew", "rule", "temporal",
 ];
-const COLORS: [u32; 12] = [
+const COLORS: [u32; 24] = [
     0x54e4dc, 0xff8959, 0xb58aff, 0xa2e565, 0xffdc49, 0xff80bd, 0x64a6ff, 0xfff2cf, 0xfc4e73,
-    0x36c17c, 0xd4a37c, 0x91d1ff,
+    0x36c17c, 0xd4a37c, 0x91d1ff, 0xff30ff, 0x47ff30, 0xa3ffba, 0x75ba30, 0x8c8cba, 0xba8c30,
+    0x5eff8c, 0xffa3ff, 0xe8e88c, 0x47a3ba, 0xd1bad1, 0xd1ffff,
 ];
-const SHAPES: [&[[u8; 2]]; COLORS.len()] = [
+const SHAPES: [&[[u8; 2]]; 12] = [
     u_forge_core::schema::package::ResolvedIcon::FALLBACK.points,
     &[[128, 10], [250, 236], [6, 236]],
     &[[16, 16], [240, 16], [240, 240], [16, 240]],
@@ -88,13 +102,12 @@ pub(super) fn markers(legend: &[String]) -> HashMap<String, TypeMarker> {
         .iter()
         .map(|kind| {
             let slot = preferred(kind).unwrap_or_else(|| free.next().unwrap());
-            let fallback = SHAPES[slot % SHAPES.len()];
             let color = COLORS.get(slot).copied().unwrap_or_else(|| {
                 // Continue with bright colors rather than wrapping both cues together.
                 let n = (slot as u32).wrapping_mul(0x9e3779b9);
                 0x808080 | (n >> 8 & 0x7f7f7f)
             });
-            (kind.clone(), TypeMarker { color, fallback })
+            (kind.clone(), TypeMarker { color, slot })
         })
         .collect()
 }
@@ -102,6 +115,17 @@ pub(super) fn markers(legend: &[String]) -> HashMap<String, TypeMarker> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn custom_markers_dont_repeat_when_the_palette_runs_out() {
+        let types: Vec<_> = (0..24).map(|i| format!("custom{i:02}")).collect();
+        let mixed = markers(&types);
+        for (i, kind) in types.iter().enumerate() {
+            for other in &types[..i] {
+                assert!(mixed[kind].fallback().ne(mixed[other].fallback()));
+            }
+        }
+    }
 
     #[test]
     fn mixed_types_have_distinct_markers_and_keep_starter_colors() {
@@ -117,7 +141,7 @@ mod tests {
             for other in &types[..i] {
                 let a = mixed[kind];
                 let b = mixed[other];
-                assert_ne!(a.fallback, b.fallback);
+                assert!(a.fallback().ne(b.fallback()));
                 // Catch near-duplicates like the old asset/faction pair, not just equal RGB.
                 let distance = a
                     .color
