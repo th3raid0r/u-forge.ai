@@ -379,6 +379,25 @@ async fn assistant_auto_reports_unsupported_recipe_and_model_ceiling_without_rel
 }
 
 #[tokio::test]
+async fn fixed_window_assistant_accepts_an_explicit_small_budget_without_loading_options() {
+    timeout(WAIT, async {
+        let (listener, runtime) = fixture().await;
+        let id = "gemma-4-E4B-it-Loom";
+        let mut requested = profile(id).with_backend_profile("loom", None, None);
+        requested.load_options.ctx_size = Some(4096);
+        let run = start_assistant(runtime, requested);
+        health(
+            &listener,
+            &assistant_view(id, "loom", json!({"ctx_size":8192})),
+        )
+        .await;
+        assert_eq!(run.completion.await.unwrap().as_deref(), Some("8192"));
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 async fn assistant_auto_does_not_repeat_a_floor_reload_or_guess_missing_readback() {
     timeout(WAIT, async {
         use crate::lemonade::ChatRunError;

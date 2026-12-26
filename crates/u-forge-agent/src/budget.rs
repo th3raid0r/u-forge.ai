@@ -655,6 +655,15 @@ impl ContextHook {
         }
     }
 
+    /// The catalog limit is provisional. The admitted session reports the
+    /// window that Lemonade actually allocated for this run.
+    pub(crate) fn set_loaded_context(&self, tokens: usize) {
+        // Preserve any narrower application budget (including fixed-window
+        // recipes such as Loom that don't accept ctx_size on /load).
+        let mut state = self.lock();
+        state.limits.context_tokens = tokens.min(state.limits.context_tokens);
+    }
+
     pub(crate) fn set_script_sources(&self, sources: String) {
         self.lock().script_sources = sources;
     }

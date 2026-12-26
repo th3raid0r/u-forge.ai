@@ -169,7 +169,10 @@ impl GraphAgent {
         }
         let tools = AgentTools::new(run, budget.ontology.clone(), parent);
         let report = tools.writes.handle(self.graph.clone());
-        let chat = request.context.start(move |mut sink| async move {
+        let chat = request.context.start_assistant(move |mut sink| async move {
+            if let Some(tokens) = sink.loaded_context() {
+                budget.set_loaded_context(tokens);
+            }
             #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
             let tools = {
                 let mut tools = tools;

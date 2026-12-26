@@ -179,9 +179,14 @@ operation ID alone isn't durable deduplication.
 
 [Fit each agent call](crates/u-forge-agent/src/budget/working_set.rs), not the
 cumulative conversation. Count the preamble, all schema records, definitions,
-history, prompt, framing and generation against the selected model's reconciled
-window. A generation ceiling at least as large as the window means “as much as
-fits”: plan for a response the size of the 10% headroom, then give it any spare
+history, prompt, framing and generation against the serving model's loaded
+window. The ordinary local Assistant uses the matching Lemonade health row's
+`recipe_options.ctx_size` in preference to the catalog ceiling. Auto keeps a
+larger allocation or requests 65,536 tokens if the reported window is smaller.
+An explicit per-registration context in Backend Settings overrides this floor.
+Automatic sizing does not change saved settings or direct-chat loads.
+
+A generation ceiling at least as large as the window means “as much as fits”: plan for a response the size of the 10% headroom, then give it any spare
 space below pressure. Otherwise plan for the configured generation. After
 compaction, cap generation at the remaining space and send exactly that reserve
 on this Rig call, including tool continuations. With no known window, leave
@@ -224,6 +229,9 @@ uses the anchored disclosure rather than treating every secret as shared.
 
 When scripts are available, the [Code Mode guidance](crates/u-forge-agent/src/code_mode.md)
 and saved macro descriptions follow the schema in the budgeted prompt.
+Longer worked programs are available from `help('example.join')`,
+`help('example.batch')` and `help('example.disclosure')` rather than
+repeated on every model call.
 The Assistant can reuse a matching macro or write a program. Keep paging,
 filtering and intermediate records in JavaScript. Answer from sufficient
 evidence; another call can discover an operation, correct an error or fill

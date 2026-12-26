@@ -368,12 +368,6 @@ impl LemonadeRuntime {
         mode: ProfileMode,
     ) -> Result<ProfileActivation> {
         let (mut key, mut load_options) = profile.key_and_options(mode)?;
-        if mode.is_assistant() && profile.load_options.ctx_size.is_some() && key.recipe == "loom" {
-            anyhow::bail!(
-                "Loom does not support a context override for {}. {CONTEXT_GUIDANCE}",
-                profile.model_id
-            );
-        }
         let client = LemonadeHttpClient::from_connection(self.connection.clone());
         if let Some(binding) = &session.binding {
             // Never issue load/unload under a warm-only partial reservation,
@@ -654,6 +648,16 @@ impl LemonadeRuntime {
         cancellation: &crate::queue::CancellationToken,
     ) -> crate::queue::InferenceResult<LemonadeRuntimeLease> {
         self.acquire_for_run(profile, cancellation, ProfileMode::Default)
+            .await
+    }
+
+    /// Toolbar reloads must use the same context and batch settings as a turn.
+    pub async fn acquire_assistant(
+        self: &Arc<Self>,
+        profile: &LemonadeRuntimeProfile,
+        cancellation: &CancellationToken,
+    ) -> crate::queue::InferenceResult<LemonadeRuntimeLease> {
+        self.acquire_for_run(profile, cancellation, ProfileMode::Assistant)
             .await
     }
 

@@ -9,11 +9,21 @@ You can do that without a model. To have the Assistant follow the same trail, ch
 a tool-capable chat model in **File → Backend Settings**. Review
 [what gets sent](manual-routing-policy.md) before connecting a service.
 
+For local tool-capable models, **Auto** keeps larger context windows and
+requests at least 65,536 tokens when Lemonade reports a smaller window.
+If that doesn’t fit, open **Backend Settings → Show expert settings**
+and select a smaller **Context** for the model. Save to apply it to that
+backend profile. On Loom, the window is fixed, so the setting only limits
+the Assistant’s budget. Smaller windows leave less room for tool results and long
+conversations. Select **Auto** to clear the override. **Generation maximum**
+controls the reply length, not the context window.
+
 ## Ask for evidence
 
 Open **File → Settings…** with `Ctrl+,`. Under **Assistant**, choose a mode:
 
 - **Tool** lets the model call individual graph tools without scripts.
+  It has the smallest startup prompt on the example world.
 - **Hybrid** (default) also lets it write short JavaScript programs when
   the [Linux x86_64 helper](../BUILD.md#isolated-code-mode-helper-linux-x86_64) is ready.
 - **Code** requires a successful script for every answer. If the model

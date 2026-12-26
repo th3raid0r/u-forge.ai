@@ -480,8 +480,8 @@ pub struct ModelLoadParams {
 
     /// Micro-batch size (`--ubatch-size`).
     ///
-    /// When `None` and `ctx_size` is set, `--ubatch-size` is auto-injected to
-    /// match `ctx_size`.  Set this explicitly to use a different value.
+    /// Ordinary Assistant loads leave this to the backend unless explicitly
+    /// set. Other loads retain the legacy default of matching `ctx_size`.
     pub ubatch_size: Option<usize>,
 
     /// Additional safe arguments forwarded to llama-server.

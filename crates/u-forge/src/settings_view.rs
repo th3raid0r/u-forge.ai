@@ -1115,6 +1115,7 @@ impl Render for SettingsView {
                         .flex_none()
                         .child(runtime)
                         .child(reasoning)
+                        .child(self.assistant_context(cx))
                         .child(heading(match self.draft.chat.preferred_device {
                             ChatDevice::Auto => "GPU slot generation (Auto does not force GPU)",
                             ChatDevice::Gpu => "GPU slot generation",

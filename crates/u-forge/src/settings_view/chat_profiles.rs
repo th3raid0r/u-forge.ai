@@ -410,6 +410,81 @@ impl SettingsView {
             .unwrap_or_default();
     }
 
+    // Edit the same per-registration load options used by resolution. Keep
+    // overrides reachable even when the edit changes which model Auto picks.
+    pub(super) fn assistant_context(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        use u_forge_core::lemonade::ASSISTANT_MIN_CONTEXT;
+        let mut section = div().flex().flex_col().gap_2();
+        let Some(catalog) = &self.chooser.catalog else {
+            return section;
+        };
+        let preview = self.chooser.profiles.preview(&self.draft.chat).profile;
+        for model in &catalog.models {
+            let id = &model.id;
+            let context = self
+                .draft
+                .models
+                .load_params
+                .get(id)
+                .and_then(|p| p.ctx_size);
+            if !model.supports_chat_download()
+                || !model.supports_tool_calling()
+                || (context.is_none() && preview.is_none_or(|p| p.model != *id))
+            {
+                continue;
+            }
+            let maximum = model.max_context_window.filter(|&n| n > 0);
+            let mut row = div()
+                .flex()
+                .items_center()
+                .flex_wrap()
+                .gap_2()
+                .child(format!("Context · {id}"));
+            // Include nonstandard model limits and hand-edited values.
+            let sizes = [4096, 8192, 16_384, 32_768, ASSISTANT_MIN_CONTEXT, 131_072]
+                .into_iter()
+                .filter(|&tokens| maximum.is_none_or(|max| tokens <= max))
+                .map(Some)
+                .chain([maximum, context, None])
+                .collect::<std::collections::BTreeSet<_>>();
+            for size in sizes {
+                let label = size.map_or_else(|| "Auto".into(), |n| n.to_string());
+                let key = format!("settings-context-{id}-{label}");
+                let model = id.clone();
+                row = row.child(
+                    div().debug_selector(move || key.clone().into()).child(
+                        gpui::component::radio::Radio::new(format!("context-{id}-{label}"))
+                            .accessibility_label(format!("{id} context: {label}"))
+                            .label(label)
+                            .checked(context == size)
+                            .on_change(cx.listener(move |view, _, _, cx| {
+                                let loads = &mut view.draft.models.load_params;
+                                let options = loads.entry(model.clone()).or_default();
+                                options.ctx_size = size;
+                                if *options == Default::default() {
+                                    loads.remove(&model);
+                                }
+                                view.rebuild_chat_choices();
+                                view.mark_dirty(cx);
+                            })),
+                    ),
+                );
+            }
+            section = section.child(row);
+            if model.recipe == "loom" {
+                section = section.child(
+                    "Loom has a fixed window. An explicit size limits the Assistant budget only.",
+                );
+            }
+            if context.is_some_and(|n| n < ASSISTANT_MIN_CONTEXT) {
+                section = section.child("Below 65,536 tokens: long requests and tool results may not fit. Tool Mode uses the least context.");
+            } else if context.is_none() && model.recipe != "loom" {
+                section = section.child("Auto keeps larger windows and requests at least 65,536 tokens for the Assistant.");
+            }
+        }
+        section
+    }
+
     fn remote_pin_status(&self) -> &'static str {
         let chat = &self.draft.chat;
         if chat.local_models_only {

@@ -633,6 +633,15 @@ impl ChatPanel {
                 "Selected model does not advertise tool calling; using direct chat.".into()
             });
         }
+        if model.tool_capable
+            && model.recipe != "cloud"
+            && let Some(tokens) = model.load_options.ctx_size
+            && tokens < u_forge_core::lemonade::ASSISTANT_MIN_CONTEXT
+        {
+            notes.push(format!(
+                "Expert context: {tokens} tokens. Long requests and tool results may not fit."
+            ));
+        }
         if let Some(limits) = &model.effective_limits {
             if let Some(provider) = &mut self.chat_provider {
                 provider.default_max_tokens =
@@ -744,6 +753,8 @@ impl ChatPanel {
             return;
         };
 
+        let assistant =
+            self.agent.is_some() && self.available_models[self.selected_model_idx].tool_capable;
         self.toolbar_menu = None;
         self.profile_reload_state = ProfileReloadState::Reloading;
         let tokio_rt = self.tokio_rt.clone();
@@ -757,7 +768,13 @@ impl ChatPanel {
                 .background_executor()
                 .spawn(async move {
                     tokio_rt
-                        .block_on(runtime.acquire_with_cancellation(&profile, &token))
+                        .block_on(async {
+                            if assistant {
+                                runtime.acquire_assistant(&profile, &token).await
+                            } else {
+                                runtime.acquire_with_cancellation(&profile, &token).await
+                            }
+                        })
                         .map(drop)
                 })
                 .await;

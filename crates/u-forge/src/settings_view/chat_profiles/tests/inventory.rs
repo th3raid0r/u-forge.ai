@@ -732,6 +732,44 @@ fn inline_inventory_rechecks_the_exact_registration_before_showing_a_check(
 }
 
 #[gpui::test]
+fn expert_context_round_trips_per_model_without_changing_batch_or_generation(
+    cx: &mut TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("u-forge.toml");
+    std::fs::write(
+        &path,
+        r#"[lemonade]
+hardware_profile_initialized = true
+[chat.gpu]
+model = "Chat-GGUF"
+max_tokens = 321
+[models.load_params.Chat-GGUF]
+batch_size = 512
+"#,
+    )
+    .unwrap();
+    let server = cpu_gpu_server();
+    let (_, _settings, cx) = open_existing(cx, &server, &path);
+    let baseline = AppConfig::load(&path).unwrap().backend_profiles();
+    press(cx, "settings-expert");
+    press(cx, "settings-context-Chat-GGUF-8192");
+    click(cx, "settings-save");
+    let mut expected = baseline.clone();
+    expected
+        .performance
+        .models
+        .load_params
+        .get_mut("Chat-GGUF")
+        .unwrap()
+        .ctx_size = Some(8192);
+    assert_eq!(AppConfig::load(&path).unwrap().backend_profiles(), expected);
+    press(cx, "settings-context-Chat-GGUF-Auto");
+    click(cx, "settings-save");
+    assert_eq!(AppConfig::load(&path).unwrap().backend_profiles(), baseline);
+}
+
+#[gpui::test]
 fn sampling_overrides_survive_save_and_clear_without_changing_generation(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("u-forge.toml");

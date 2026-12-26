@@ -132,6 +132,58 @@ fn start_reported(
 }
 
 #[tokio::test]
+async fn loaded_window_caps_generation_on_both_sides_of_a_tool_call() {
+    timeout(WAIT, async {
+        let (graph, _dir, ..) = graph_with_edge_contract();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/v1", listener.local_addr().unwrap());
+        let queue = Arc::new(InferenceQueueBuilder::new().build());
+        let agent = Arc::new(GraphAgent::new(&url, graph, queue, None, "system").unwrap());
+        let mut params = AgentParams {
+            assistant_mode: u_forge_core::AssistantMode::Tool,
+            max_tokens: Some(262_144),
+            ..Default::default()
+        };
+        params.budget.context_tokens = 262_144;
+        let run = agent.start_run(AgentRunRequest {
+            model_id: "model".into(),
+            prompt: "Find amber".into(),
+            history: vec![],
+            reasoning: ReasoningPolicy::Default,
+            params,
+            context: ChatRunContext {
+                profile: Some((Arc::new(LemonadeRuntime::new(&url)), profile())),
+                cancellation: Default::default(),
+            },
+        });
+        let mut warm: Value = serde_json::from_str(WARM).unwrap();
+        warm["all_models_loaded"][0]["recipe_options"]["ctx_size"] = json!(65_536);
+        let mut previous = 65_536;
+        for turn in 0..2 {
+            health(&listener, &warm.to_string()).await;
+            let (mut socket, request) = receive(&listener, "/v1/chat/completions").await;
+            let reserve = request["max_tokens"].as_u64().unwrap();
+            assert!(
+                (50_000..previous).contains(&reserve),
+                "turn {turn}: {reserve}"
+            );
+            previous = reserve;
+            if turn == 0 {
+                reply_search(&mut socket, 0, "amber").await;
+            } else {
+                let done = delta(json!({"role":"assistant","content":"Done."}), Value::Null)
+                    + &delta(json!({}), json!("stop"))
+                    + "data: [DONE]\n\n";
+                reply(&mut socket, "text/event-stream", &done, 0).await;
+            }
+        }
+        assert_eq!(run.completion.await.unwrap().as_deref(), Some("Done."));
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 async fn rig_sampling_overrides_follow_each_request_through_tool_continuation() {
     let (graph, _temp, ..) = graph_with_edge_contract();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
