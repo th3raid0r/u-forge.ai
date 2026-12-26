@@ -3,7 +3,9 @@ use super::{
     CancellationToken, LemonadeConnection, LemonadeHttpClient, ServiceSession, StreamPublisher,
     stream_response,
 };
-use crate::lemonade::{ChatEventSink, LemonadeRuntime, LemonadeRuntimeProfile};
+use crate::lemonade::{
+    ChatEventSink, LemonadeRuntime, LemonadeRuntimeProfile, runtime::ProfileMode,
+};
 use anyhow::{Result, ensure};
 use futures::{Stream, StreamExt, stream};
 use std::sync::Arc;
@@ -18,6 +20,7 @@ pub struct AgentChat {
     model: String,
     session: ServiceSession,
     profile: Option<(Arc<LemonadeRuntime>, LemonadeRuntimeProfile)>,
+    mode: ProfileMode,
     cancellation: CancellationToken,
     subsequent: Arc<Mutex<bool>>,
 }
@@ -50,6 +53,10 @@ impl ChatEventSink {
             model: model.into(),
             session,
             profile: self.profile.clone(),
+            mode: match self.mode {
+                ProfileMode::Assistant => ProfileMode::AssistantContinuation(self.loaded_context()),
+                mode => mode,
+            },
             cancellation: self.cancellation.clone(),
             subsequent: Arc::new(Mutex::new(false)),
         })
@@ -95,7 +102,7 @@ impl AgentChat {
             // Health is authoritative again after tools; never reacquire our
             // own profile or generation reservation to check it.
             runtime
-                .ensure_profile(profile, &self.session, &self.cancellation)
+                .ensure_profile(profile, &self.session, &self.cancellation, self.mode)
                 .await?;
         }
         if let Some(route) = &self.remote {

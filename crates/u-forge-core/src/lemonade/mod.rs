@@ -88,8 +88,8 @@ pub use provider_factory::{
 };
 pub use rerank::{LemonadeRerankProvider, RerankDocument, RerankProvider};
 pub use runtime::{
-    LemonadeRuntime, LemonadeRuntimeLease, LemonadeRuntimeProfile, LoadedProfileKey,
-    ReasoningPolicy,
+    ASSISTANT_MIN_CONTEXT, LemonadeRuntime, LemonadeRuntimeLease, LemonadeRuntimeProfile,
+    LoadedProfileKey, ReasoningPolicy,
 };
 pub use selector::{EffectiveChatLimits, ModelSelector, QualityTier, SelectedModel};
 pub use stt::{LemonadeSttProvider, TranscriptionResult};

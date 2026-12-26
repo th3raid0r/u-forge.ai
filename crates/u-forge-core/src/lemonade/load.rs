@@ -42,6 +42,10 @@ fn is_flm_model(model_name: &str) -> bool {
 ///   with the context window).
 /// - `--batch-size`: injected only when `opts.batch_size` is set.
 pub(super) fn build_llamacpp_args(opts: &ModelLoadOptions) -> Option<String> {
+    llamacpp_args_for_load(opts, false)
+}
+
+pub(super) fn llamacpp_args_for_load(opts: &ModelLoadOptions, assistant: bool) -> Option<String> {
     let base = opts.llamacpp_args.as_deref().unwrap_or("");
     let mut injections: Vec<String> = Vec::new();
 
@@ -52,8 +56,13 @@ pub(super) fn build_llamacpp_args(opts: &ModelLoadOptions) -> Option<String> {
             name == short || name == long
         })
     };
+    // An Assistant context is the window to fit, not a request to increase
+    // physical batch size (or to require authorization for backend args).
+    let ubatch = opts
+        .ubatch_size
+        .or(if assistant { None } else { opts.ctx_size });
     if !has_option("-ub", "--ubatch-size")
-        && let Some(ubatch) = opts.ubatch_size.or(opts.ctx_size)
+        && let Some(ubatch) = ubatch
     {
         injections.push(format!("--ubatch-size {ubatch}"));
     }
@@ -101,7 +110,8 @@ pub struct ModelLoadOptions {
     /// Micro-batch (physical batch) size (`--ubatch-size`).
     ///
     /// Applies only to `llamacpp` recipes.  When `None` and [`ctx_size`](Self::ctx_size)
-    /// is set, `--ubatch-size` is auto-injected to match `ctx_size`.  Set this
+    /// is set, legacy loads auto-inject `--ubatch-size` to match `ctx_size`.
+    /// Ordinary Assistant loads leave micro-batch sizing independent. Set this
     /// explicitly to override that behaviour.
     #[serde(skip)]
     pub ubatch_size: Option<usize>,
@@ -164,6 +174,15 @@ impl<'a> LoadRequest<'a> {
         recipe: &str,
         opts: &'a ModelLoadOptions,
     ) -> Self {
+        Self::for_profile(model_name, recipe, opts, false)
+    }
+
+    pub(super) fn for_profile(
+        model_name: &'a str,
+        recipe: &str,
+        opts: &'a ModelLoadOptions,
+        assistant: bool,
+    ) -> Self {
         let llama = recipe == "llamacpp";
         Self {
             model_name,
@@ -175,7 +194,7 @@ impl<'a> LoadRequest<'a> {
                 None
             },
             llamacpp_args: if llama {
-                build_llamacpp_args(opts)
+                llamacpp_args_for_load(opts, assistant)
             } else {
                 None
             },
@@ -241,6 +260,20 @@ struct Registration {
     downloaded: bool,
 }
 
+impl Registration {
+    fn max_context_window(&self) -> Option<usize> {
+        self.extra
+            .get("max_context_window")
+            .and_then(positive_context)
+    }
+}
+
+pub(super) fn positive_context(value: &serde_json::Value) -> Option<usize> {
+    usize::try_from(value.as_u64()?)
+        .ok()
+        .filter(|&size| size > 0)
+}
+
 /// canonical_id.h and models/entry_identity.cpp in the pinned server.
 /// A qualified lookup selects one source even when another owns the bare
 /// name. On an unqualified lookup the returned public id must prove a win.
@@ -275,6 +308,7 @@ pub(super) struct ResolvedModel {
     pub names: ModelNames,
     pub recipe: String,
     pub checkpoint: String,
+    pub max_context_window: Option<usize>,
 }
 
 fn unavailable(capability: &'static str) -> InferenceError {
@@ -391,6 +425,7 @@ async fn registration(
         }
         return Ok(Some(ResolvedModel {
             shadowed_builtin: source == Source::Builtin && shadowed,
+            max_context_window: row.max_context_window(),
             names: ModelNames {
                 // ModelManager::canonical_for_request uses the cache key only
                 // for aliases. Router::unload_model resolves its argument anew.
@@ -463,6 +498,7 @@ pub(super) async fn local_model(
                 },
                 recipe: row.recipe.clone(),
                 checkpoint: row.checkpoint.clone(),
+                max_context_window: row.max_context_window(),
                 shadowed_builtin: false,
             }
         } else {

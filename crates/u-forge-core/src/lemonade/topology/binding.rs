@@ -83,6 +83,10 @@ impl ResidentBinding {
         &self.public
     }
 
+    pub(in crate::lemonade) fn loaded_context(&self) -> Option<usize> {
+        crate::lemonade::runtime::reported_context(&self.options)
+    }
+
     pub fn registration(&self) -> &str {
         &self.registration
     }

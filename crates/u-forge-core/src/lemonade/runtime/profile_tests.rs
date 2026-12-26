@@ -169,10 +169,14 @@ async fn reply_as(
             "gemma-4-E4B-it-Loom" => ("loom", "org/gemma-4-E4B-it-Loom"),
             "X" => ("llamacpp", "/models/X.gguf"),
             "A" | "Writer" => ("llamacpp", "org/story:Q4"),
-            "B" | "gone" => ("llamacpp", "weights"),
+            "B" | "gone" | "small" => ("llamacpp", "weights"),
             _ => panic!("unexpected registration: {id}"),
         };
-        Some(model_fixture::row(id, recipe, "chat", checkpoint))
+        let mut row = model_fixture::row(id, recipe, "chat", checkpoint);
+        if id == "small" {
+            row["max_context_window"] = json!(32768);
+        }
+        Some(row)
     })
     .await;
     let mut bytes = Vec::new();
@@ -222,6 +226,254 @@ const ALIASES: &str =
 const ACK: &str =
     r#"{"status":"success","model_name":"A","recipe":"llamacpp","checkpoint":"org/story:Q4"}"#;
 const WARM: &str = r#"{"status":"ok","all_models_loaded":[{"model_name":"A","recipe":"llamacpp","checkpoint":"org/story:Q4","device":"cpu","recipe_options":{"llamacpp_backend":"cpu"}}]}"#;
+
+fn assistant_view(model: &str, recipe: &str, options: Value) -> String {
+    json!({"status":"ok", "all_models_loaded":[{
+        "model_name":model, "recipe":recipe, "recipe_options":options,
+        // The maximum is not the loaded context, even when the latter is absent.
+        "max_context_window":131_072
+    }]})
+    .to_string()
+}
+
+fn start_assistant(
+    runtime: Arc<LemonadeRuntime>,
+    profile: LemonadeRuntimeProfile,
+) -> crate::lemonade::ChatRunHandle {
+    crate::lemonade::ChatRunContext {
+        profile: Some((runtime, profile)),
+        cancellation: CancellationToken::new(),
+    }
+    .start_assistant(|sink| async move { Ok(sink.loaded_context().map(|n| n.to_string())) })
+}
+
+#[tokio::test]
+async fn assistant_warm_context_comes_from_matched_serving_options_not_the_ceiling() {
+    timeout(WAIT, async {
+        let (listener, runtime) = fixture().await;
+        for (options, expected) in [
+            (json!({"ctx_size":98_304}), Some("98304")),
+            (json!({"ctx_size":0}), None),
+            (json!({"ctx_size":-1}), None),
+            (json!({"ctx_size":"4096"}), None),
+            (json!({"n_ctx":4096}), None),
+            (json!({}), None),
+        ] {
+            let run = start_assistant(runtime.clone(), profile("A"));
+            let view = assistant_view("A", "llamacpp", options);
+            health(&listener, &view).await;
+            assert_eq!(run.completion.await.unwrap().as_deref(), expected);
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn assistant_auto_only_raises_known_small_context_and_keeps_profile_options() {
+    timeout(WAIT, async {
+        let (listener, runtime) = fixture_with_admin(Some("admin")).await;
+        let mut requested = profile("A").with_backend_profile("llamacpp", Some("cpu".into()), None);
+        requested.load_options = ModelLoadOptions {
+            llamacpp_args: Some("--threads 4".into()),
+            llamacpp_device: Some("device0".into()),
+            batch_size: Some(512),
+            ubatch_size: Some(256),
+            ..Default::default()
+        };
+        let view = |context| {
+            assistant_view(
+                "A",
+                "llamacpp",
+                json!({
+                    "ctx_size":context, "llamacpp_backend":"cpu", "llamacpp_device":"device0",
+                    "llamacpp_args":"--threads 4 --ubatch-size 256 --batch-size 512 --parallel 1"
+                }),
+            )
+        };
+        let expected = json!({
+            "model_name":"A", "llamacpp_backend":"cpu", "llamacpp_device":"device0",
+            "llamacpp_args":"--threads 4 --ubatch-size 256 --batch-size 512"
+        });
+        let run = start_assistant(runtime.clone(), requested.clone());
+        // Cold Auto first uses the server's defaults, then corrects what it read.
+        health(&listener, COLD).await;
+        assert_eq!(
+            reply_as(&listener, "/v1/load", "200 OK", ACK, 0, true).await,
+            expected
+        );
+        health(&listener, &view(4096)).await;
+        let mut expected_floor = expected;
+        expected_floor["ctx_size"] = json!(ASSISTANT_MIN_CONTEXT);
+        assert_eq!(
+            reply_as(&listener, "/v1/load", "200 OK", ACK, 0, true).await,
+            expected_floor
+        );
+        health(&listener, &view(ASSISTANT_MIN_CONTEXT)).await;
+        assert_eq!(run.completion.await.unwrap().as_deref(), Some("65536"));
+        // Auto does not reload or rewrite a healthy warm window on the next run.
+        let next = start_assistant(runtime, requested);
+        health(&listener, &view(98_304)).await;
+        assert_eq!(next.completion.await.unwrap().as_deref(), Some("98304"));
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn assistant_expert_small_context_reloads_without_generated_ubatch_or_admin() {
+    timeout(WAIT, async {
+        let (listener, runtime) = fixture().await;
+        let mut explicit = profile("A");
+        explicit.load_options.ctx_size = Some(8192);
+        let run = start_assistant(runtime, explicit);
+        health(
+            &listener,
+            &assistant_view("A", "llamacpp", json!({"ctx_size":4096})),
+        )
+        .await;
+        assert_eq!(
+            reply(&listener, "/v1/load", "200 OK", ACK, 0).await,
+            json!({"model_name":"A", "ctx_size":8192})
+        );
+        health(
+            &listener,
+            &assistant_view("A", "llamacpp", json!({"ctx_size":8192})),
+        )
+        .await;
+        assert_eq!(run.completion.await.unwrap().as_deref(), Some("8192"));
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn assistant_auto_reports_unsupported_recipe_and_model_ceiling_without_reload() {
+    timeout(WAIT, async {
+        use crate::lemonade::ChatRunError;
+        let (listener, runtime) = fixture().await;
+        for (model, recipe, detail) in [
+            ("gemma-4-E4B-it-Loom", "loom", "recipe does not support"),
+            ("small", "llamacpp", "32768"),
+        ] {
+            let run = start_assistant(
+                runtime.clone(),
+                profile(model).with_backend_profile(recipe, None, None),
+            );
+            health(
+                &listener,
+                &assistant_view(model, recipe, json!({"ctx_size":4096})),
+            )
+            .await;
+            let Err(ChatRunError::Runtime(reason)) = run.completion.await else {
+                panic!("expected actionable context error for {model}");
+            };
+            assert!(
+                reason.contains(detail) && reason.contains("Backend Settings → Expert"),
+                "{reason}"
+            );
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn assistant_auto_does_not_repeat_a_floor_reload_or_guess_missing_readback() {
+    timeout(WAIT, async {
+        use crate::lemonade::ChatRunError;
+        let (listener, runtime) = fixture().await;
+        for readback in [json!({"ctx_size":8192}), json!({})] {
+            let run = start_assistant(runtime.clone(), profile("A"));
+            health(
+                &listener,
+                &assistant_view("A", "llamacpp", json!({"ctx_size":4096})),
+            )
+            .await;
+            assert_eq!(
+                reply(&listener, "/v1/load", "200 OK", ACK, 0).await,
+                json!({"model_name":"A", "ctx_size":ASSISTANT_MIN_CONTEXT})
+            );
+            health(
+                &listener,
+                &assistant_view("A", "llamacpp", readback.clone()),
+            )
+            .await;
+            let outcome = run.completion.await;
+            if readback.get("ctx_size").is_some() {
+                let Err(ChatRunError::Runtime(reason)) = outcome else {
+                    panic!("expected failed floor error: {outcome:?}");
+                };
+                assert!(
+                    reason.contains("8192") && reason.contains("Backend Settings → Expert"),
+                    "{reason}"
+                );
+            } else {
+                assert_eq!(outcome.unwrap(), None);
+            }
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn assistant_continuation_does_not_reset_or_dispatch_into_a_smaller_context() {
+    timeout(WAIT, async {
+        use crate::lemonade::{ChatRunContext, ChatRunError};
+        use futures::{StreamExt, TryStreamExt};
+        let (listener, runtime) = fixture().await;
+        let connection = runtime.connection().clone();
+        let run = ChatRunContext {
+            profile: Some((runtime, profile("A"))),
+            cancellation: CancellationToken::new(),
+        }
+        .start_assistant(move |mut sink| async move {
+            assert_eq!(sink.loaded_context(), Some(ASSISTANT_MIN_CONTEXT));
+            let chat = sink.agent_chat(connection, "A").await.unwrap();
+            let body = json!({"model":"A", "stream":true});
+            assert!(
+                !chat
+                    .stream(body.clone())
+                    .try_collect::<Vec<_>>()
+                    .await
+                    .unwrap()
+                    .is_empty()
+            );
+            assert!(
+                !chat
+                    .stream(body.clone())
+                    .try_collect::<Vec<_>>()
+                    .await
+                    .unwrap()
+                    .is_empty()
+            );
+            let err = chat.stream(body).boxed().next().await.unwrap().unwrap_err();
+            Err(ChatRunError::Runtime(err.to_string()))
+        });
+        let view = |size| assistant_view("A", "llamacpp", json!({"ctx_size":size}));
+        health(&listener, &view(4096)).await;
+        assert_eq!(
+            reply(&listener, "/v1/load", "200 OK", ACK, 0).await,
+            json!({"model_name":"A", "ctx_size":ASSISTANT_MIN_CONTEXT})
+        );
+        health(&listener, &view(ASSISTANT_MIN_CONTEXT)).await;
+        let response = "data: {\"choices\":[{\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+        reply(&listener, "/v1/chat/completions", "200 OK", response, 0).await;
+        health(&listener, &view(ASSISTANT_MIN_CONTEXT)).await;
+        reply(&listener, "/v1/chat/completions", "200 OK", response, 0).await;
+        health(&listener, &view(4096)).await;
+        let Err(ChatRunError::Runtime(reason)) = run.completion.await else {
+            panic!("expected stale window error");
+        };
+        assert!(
+            reason.contains("4096") && reason.contains("Retry the turn"),
+            "{reason}"
+        );
+    })
+    .await
+    .unwrap();
+}
 
 async fn cold_then_warm(
     profile: &LemonadeRuntimeProfile,
