@@ -905,7 +905,7 @@ impl super::EditorTab {
 
 impl NodeEditorPanel {
     fn avatar_row(&self, id: ObjectId, kind: &str, cx: &mut Context<Self>) -> gpui::AnyElement {
-        use crate::ui::{graph_colors::node_type_color, graph_icon::paint_swatch};
+        use crate::ui::graph_icon::paint_world_icon;
         use gpui::component::label::Label;
 
         let theme = *UiTheme::get(cx);
@@ -920,12 +920,13 @@ impl NodeEditorPanel {
                 .rounded_md()
                 .into_any_element()
         } else {
-            let shape = self.snapshot.read().legend_icons.get(kind).cloned();
-            let color = node_type_color(kind);
+            let snapshot = self.snapshot.read();
+            let shape = snapshot.legend_icons.get(kind).cloned();
+            let marker = snapshot.type_marker(kind);
             canvas(
                 |_, _, _| (),
                 move |bounds, _, window, _| {
-                    paint_swatch(window, bounds, color, shape.as_deref());
+                    paint_world_icon(window, bounds, marker, shape.as_deref());
                 },
             )
             .size(side)

@@ -1,6 +1,6 @@
 //! Semantic UI tokens for the desktop application.
 //!
-//! Graph-specific node colors live in `ui::graph_colors`;
+//! Graph-specific node colors come from the graph snapshot;
 //! these tokens describe application chrome and interactive controls.
 
 use gpui::{App, Global, Pixels, Rems, Rgba, px, rems, rgba};

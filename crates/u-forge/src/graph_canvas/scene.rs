@@ -1,29 +1,21 @@
 //! Owned canvas-local geometry. Painting needs no snapshot borrow.
 use glam::Vec2;
+use rstar::{AABB, RTree, RTreeObject};
 use std::sync::Arc;
 use u_forge_core::graph::viewpoint::Availability;
 use u_forge_graph_view::viewpoint::Viewpoint;
-use u_forge_graph_view::{GraphSnapshot, LodLevel, Viewport};
+use u_forge_graph_view::{GraphSnapshot, LodLevel, TypeMarker, Viewport};
 
-use crate::ui::graph_colors::node_type_color;
-
-/// A node primitive (circle / squircle) in screen space.
+/// Artwork and hit target share one centered box in screen space.
 #[derive(Debug, Clone)]
 pub(super) struct NodeCmd {
     pub(super) center: Vec2,
     pub(super) radius: f32,
-    pub(super) color: u32,
-    pub(super) icon: Option<IconCmd>,
+    pub(super) marker: TypeMarker,
+    pub(super) icon: Option<Artwork>,
     /// Whether this node is the currently selected node.
     pub(super) selected: bool,
     pub(super) emphasis: Availability,
-}
-
-#[derive(Debug, Clone)]
-pub(super) struct IconCmd {
-    pub(super) center: Vec2,
-    pub(super) side: f32,
-    pub(super) artwork: Artwork,
 }
 
 #[derive(Debug, Clone)]
@@ -44,17 +36,14 @@ pub(super) struct LineCmd {
 /// A text primitive (node label, etc.) in screen space.
 #[derive(Debug, Clone)]
 pub(super) struct TextCmd {
-    pub(super) position: Vec2,
     pub(super) content: String,
     pub(super) size: f32,
-    pub(super) color: [u8; 4],
 }
 
 /// Visible geometry grouped in paint order.
 #[derive(Debug, Clone, Default)]
 pub(super) struct PreparedScene {
     pub(super) use_dots: bool,
-    pub(super) external_labels: bool,
     pub(super) nodes: Vec<NodeCmd>,
     pub(super) edges: Vec<LineCmd>,
     pub(super) labels: Vec<TextCmd>,
@@ -94,8 +83,6 @@ pub(super) fn prepare_scene(
 
     let mut out = PreparedScene {
         use_dots: lod == LodLevel::Dot,
-        // Only do pairwise placement for a small, detailed view.
-        external_labels: lod == LodLevel::Full && visible_indices.len() <= 32,
         ..Default::default()
     };
 
@@ -158,83 +145,30 @@ pub(super) fn prepare_scene(
         let emphasis = lens
             .and_then(|view| view.nodes.get(&node.id))
             .map_or(Availability::Background, |n| n.cue.strongest.availability);
-        let base_color = if emphasis == Availability::Unavailable {
-            0x9395a4
+        let marker = snapshot.type_marker(&node.object_type);
+        let icon = if out.use_dots {
+            None
         } else {
-            node_type_color(&node.object_type)
+            avatars
+                .get(&node.id)
+                .filter(|_| lod == LodLevel::Full)
+                .cloned()
+                .map(Artwork::Avatar)
+                .or_else(|| node.icon.clone().map(Artwork::Schema))
         };
-        let color = if is_selected {
-            brighten(base_color, 1.45)
-        } else {
-            base_color
-        };
-
-        // Keep artwork geometry independent of external caption placement.
-        let close_up = !out.use_dots && screen_radius > 10.;
-        let icon = (lod == LodLevel::Full)
-            .then(|| {
-                avatars
-                    .get(&node.id)
-                    .cloned()
-                    .map(Artwork::Avatar)
-                    .or_else(|| node.icon.clone().map(Artwork::Schema))
-            })
-            .flatten()
-            .map(|artwork| {
-                let (offset, side) = if close_up { (-0.37, 1.) } else { (0., 1.6) };
-                IconCmd {
-                    center: screen_pos + Vec2::Y * (offset * screen_radius),
-                    side: side * screen_radius,
-                    artwork,
-                }
-            });
-        let has_icon = icon.is_some();
         out.nodes.push(NodeCmd {
             icon,
             center: screen_pos,
             radius: screen_radius,
-            color,
+            marker,
             selected: is_selected,
             emphasis,
         });
 
-        if out.external_labels {
+        if lod == LodLevel::Full {
             out.labels.push(TextCmd {
-                position: screen_pos,
                 content: node.name.clone(),
                 size: (screen_radius * 0.75).clamp(14. * font_scale, 16. * font_scale),
-                color: [205, 214, 244, 255],
-            });
-        } else if close_up {
-            // Font size proportional to node screen size, clamped to a readable range.
-            // Clamp bounds scale with font_scale so labels stay proportional to the UI font size.
-            let mut font_size = (screen_radius * 0.75).clamp(7.0 * font_scale, 16.0 * font_scale);
-            let mut position = screen_pos;
-            if has_icon {
-                position.y += screen_radius * 0.5;
-                font_size = font_size.min(screen_radius * 0.6);
-            }
-            // Approximate max chars that fit horizontally inside the squircle.
-            let max_chars = ((screen_radius * 2.0 * 0.8) / (font_size * 0.55)) as usize;
-            let max_chars = max_chars.max(2);
-            let display_name = if node.name.chars().count() > max_chars {
-                let mut s: String = node
-                    .name
-                    .chars()
-                    .take(max_chars.saturating_sub(1))
-                    .collect();
-                s.push('…');
-                s
-            } else {
-                node.name.clone()
-            };
-            out.labels.push(TextCmd {
-                // Center position — the renderer centers the text here.
-                position,
-                content: display_name,
-                size: font_size,
-                // Dark text for contrast against the pastel node fills.
-                color: [10, 8, 20, 220],
             });
         }
     }
@@ -249,7 +183,19 @@ pub(super) struct LabelBox {
     pub(super) half: Vec2,
 }
 
+impl RTreeObject for LabelBox {
+    type Envelope = AABB<[f32; 2]>;
+
+    fn envelope(&self) -> Self::Envelope {
+        AABB::from_corners(
+            (self.center - self.half).into(),
+            (self.center + self.half).into(),
+        )
+    }
+}
+
 impl LabelBox {
+    #[cfg(test)]
     fn overlaps(self, other: Self) -> bool {
         (self.center - other.center)
             .abs()
@@ -283,6 +229,13 @@ impl NodeCmd {
 }
 
 impl PreparedScene {
+    pub(super) fn label_obstacles(&self) -> RTree<LabelBox> {
+        if self.labels.is_empty() {
+            return RTree::new();
+        }
+        RTree::bulk_load(self.nodes.iter().map(NodeCmd::clearance).collect())
+    }
+
     /// Prefer a centered caption, moving around the node to avoid crossing
     /// links. Never cover another caption, icon or selection cue.
     pub(super) fn place_label(
@@ -290,19 +243,19 @@ impl PreparedScene {
         index: usize,
         text_size: Vec2,
         canvas_size: Vec2,
-        placed: &[LabelBox],
+        placed: &RTree<LabelBox>,
     ) -> Option<LabelBox> {
         let node = self.nodes[index].clearance();
         let half = text_size * 0.5 + Vec2::new(3., 2.);
         let gap = node.half + half + Vec2::splat(2.);
         let shift = (half.x - node.half.x).max(0.);
-        [
+        let mut candidates = [
             Vec2::Y * gap.y,
+            Vec2::new(shift, gap.y),
+            Vec2::new(-shift, gap.y),
             -Vec2::Y * gap.y,
             Vec2::X * gap.x,
             -Vec2::X * gap.x,
-            Vec2::new(shift, gap.y),
-            Vec2::new(-shift, gap.y),
             Vec2::new(shift, -gap.y),
             Vec2::new(-shift, -gap.y),
         ]
@@ -314,17 +267,19 @@ impl PreparedScene {
         .filter(|b| {
             b.center.cmpge(half).all()
                 && (b.center + half).cmple(canvas_size).all()
-                && !self.nodes.iter().any(|n| b.overlaps(n.clearance()))
-                && !placed.iter().any(|p| b.overlaps(*p))
-        })
-        .min_by_key(|b| self.edges.iter().filter(|edge| b.crosses(edge)).count())
+                && placed
+                    .locate_in_envelope_intersecting(b.envelope())
+                    .next()
+                    .is_none()
+        });
+        // In dense views avoid scanning every edge for every candidate.
+        // The caption backing still protects text from crossing links.
+        if self.nodes.len() > 32 {
+            candidates.next()
+        } else {
+            candidates.min_by_key(|b| self.edges.iter().filter(|edge| b.crosses(edge)).count())
+        }
     }
-}
-
-fn brighten(color: u32, factor: f32) -> u32 {
-    let [_, r, g, b] = color.to_be_bytes();
-    let scale = |channel: u8| (channel as f32 * factor).min(255.0) as u8;
-    u32::from_be_bytes([0, scale(r), scale(g), scale(b)])
 }
 
 #[cfg(test)]
@@ -393,7 +348,7 @@ mod tests {
                 .icon
                 .as_ref()
                 .unwrap();
-            match &icon.artwork {
+            match icon {
                 Artwork::Avatar(image) => assert!(index == 0 && Arc::ptr_eq(image, &avatar)),
                 Artwork::Schema(shape) => {
                     assert!(index == 1 && Arc::ptr_eq(shape, &snap.legend_icons["actor"]))
@@ -401,19 +356,52 @@ mod tests {
             }
             assert_eq!(snap.nodes[snap.id_to_idx[id]].object_type, "actor");
         }
-        for node in normal.nodes {
-            assert_eq!(node.icon.unwrap().center, node.center);
+        for (node, label) in normal.nodes.iter().zip(&normal.labels) {
+            let source = snap.nodes.iter().find(|n| n.name == label.content).unwrap();
+            assert_eq!(node.marker, snap.type_marker(&source.object_type));
+            assert!(node.icon.is_some());
         }
         let close = at(2.);
         assert_eq!(close.labels.len(), 9);
-        let mut placed = Vec::new();
+        let mut placed = close.label_obstacles();
         for (i, node) in close.nodes.iter().enumerate() {
-            let icon = node.icon.as_ref().unwrap();
+            assert!(node.icon.is_some());
             let label = close
                 .place_label(i, Vec2::new(44., 18.), Vec2::splat(800.), &placed)
                 .unwrap();
-            assert!(icon.center.y + icon.side / 2. <= label.center.y - label.half.y);
-            placed.push(label);
+            assert!(node.center.y + node.radius <= label.center.y - label.half.y);
+            placed.insert(label);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn dense_views_keep_names_outside_the_artwork() -> anyhow::Result<()> {
+        let temp = TempDir::new()?;
+        let graph = KnowledgeGraph::new(temp.path())?;
+        let mut positions = Vec::new();
+        for i in 0..36 {
+            let id = ObjectBuilder::character(format!("Player {i}")).add_to_graph(&graph)?;
+            positions.push((id, (i % 6) as f32 * 120., (i / 6) as f32 * 120.));
+        }
+        graph.save_layout(&positions)?;
+        let snap = build_snapshot(&graph)?;
+        for zoom in [1., 2.] {
+            let size = Vec2::splat(1440.);
+            let viewport = Viewport::new(Vec2::splat(300.), size, zoom)?;
+            let scene = prepare_scene(&snap, &viewport, None, 1., None, &Default::default());
+            assert_eq!(scene.labels.len(), positions.len());
+            let mut placed = scene.label_obstacles();
+            for (i, label) in scene.labels.iter().enumerate() {
+                assert!(label.content.starts_with("Player "));
+                let rect = scene
+                    .place_label(i, Vec2::new(80., 20.), size, &placed)
+                    .unwrap();
+                assert!(
+                    rect.center.y - rect.half.y > scene.nodes[i].center.y + scene.nodes[i].radius
+                );
+                placed.insert(rect);
+            }
         }
         Ok(())
     }
@@ -463,7 +451,7 @@ mod tests {
             let scene = prepare_scene(&snap, &viewport, None, 1., None, &Default::default());
             assert_eq!(scene.edges.len(), 12);
             assert_eq!(scene.labels.len(), cast.len());
-            let mut placed = Vec::new();
+            let mut placed = scene.label_obstacles();
             for (i, label) in scene.labels.iter().enumerate() {
                 let (_, _, x, y) = cast
                     .iter()
@@ -488,7 +476,7 @@ mod tests {
                         .iter()
                         .any(|node| rect.overlaps(node.clearance()))
                 );
-                placed.push(rect);
+                placed.insert(rect);
             }
         }
         Ok(())
@@ -521,14 +509,18 @@ mod tests {
         assert_eq!(node.center, Vec2::new(210.0, 100.0));
         assert_eq!(node.radius, 20.0);
         assert!(node.icon.is_none());
-        assert_eq!(node.color, 0x94f0ac);
-        assert_eq!(node.color, node_type_color("character"));
+        assert_eq!(node.marker, snapshot.type_marker("character"));
         assert_eq!(scene.edges.len(), 1);
         assert_eq!(scene.edges[0].from, node.center);
         assert_eq!(scene.edges[0].to, Vec2::new(260.0, 100.0));
         assert_eq!(scene.labels.len(), 1);
         let label = scene
-            .place_label(0, Vec2::new(50., 18.), viewport.size(), &[])
+            .place_label(
+                0,
+                Vec2::new(50., 18.),
+                viewport.size(),
+                &scene.label_obstacles(),
+            )
             .unwrap();
         assert!(label.center.x + label.half.x <= node.center.x - node.radius);
         assert_eq!(scene.labels[0].content, "Éowyn");
@@ -541,7 +533,7 @@ mod tests {
         assert_eq!(hit, Some(snapshot.id_to_idx[&near]));
         let selected = prepare_scene(&snapshot, &viewport, hit, 1.0, None, &Default::default());
         assert!(selected.nodes[0].selected);
-        assert_ne!(selected.nodes[0].color, node.color);
+        assert_eq!(selected.nodes[0].marker, node.marker);
 
         let zoomed_out = |zoom| {
             let vp = Viewport::new(Vec2::ZERO, Vec2::splat(200.0), zoom).unwrap();

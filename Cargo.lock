@@ -9214,6 +9214,7 @@ dependencies = [
  "gpui-kit",
  "image",
  "parking_lot",
+ "rstar",
  "rusqlite",
  "serde",
  "serde_json",

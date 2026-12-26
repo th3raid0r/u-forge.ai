@@ -119,15 +119,14 @@ pub(super) fn avatar(command: Command, artifacts: &Path) -> Result<()> {
             "missing gold avatar at {x},{y}"
         );
     }
-    check_bust(&narrow, 1286, 311, "Ivo's node", false)?;
+    check_bust(&narrow, 1286, 311, "Ivo's node")?;
     let reset = image::open(artifacts.join("reset.png"))?.into_rgba8();
-    // Selection brightens the type color. Compare the silhouette to the
-    // unselected actor one hundred logical pixels right and fifty up.
-    let dark = |x, y| reset.get_pixel(x, y).0[1] < 50;
+    // The selection ring must not recolor or invert the restored bust.
+    check_bust(&reset, 1086, 411, "Mara's reset node")?;
     for y in 397..425 {
         for x in 1072..1100 {
             ensure!(
-                dark(x, y) == dark(x + 200, y - 100),
+                actor_ink(&reset, x, y) == actor_ink(&reset, x + 200, y - 100),
                 "different reset silhouette at {x},{y}"
             );
         }
@@ -252,18 +251,16 @@ pub(super) fn viewpoint(command: Command, artifacts: &Path) -> Result<()> {
     Ok(())
 }
 
-// Pinned is the fixed 2×, 1200×800 viewport. Look for the interior of
-// the bust, not just its outline. Allow a few pixels of layout variation.
-fn check_bust(image: &image::RgbaImage, x: u32, y: u32, label: &str, sidebar: bool) -> Result<()> {
-    let dark = |x, y| image.get_pixel(x, y).0[1] < 50;
-    let mint = |x, y| {
-        let [r, g, b, _] = image.get_pixel(x, y).0;
-        r < 170 && g > 210 && b > 210
-    };
-    // The sidebar has a mint silhouette on the panel itself; the canvas
-    // and legend have dark silhouettes on mint swatches.
-    let ink = |x, y| if sidebar { mint(x, y) } else { dark(x, y) };
-    let background = |x, y| if sidebar { dark(x, y) } else { mint(x, y) };
+fn actor_ink(image: &image::RgbaImage, x: u32, y: u32) -> bool {
+    let [r, g, b, _] = image.get_pixel(x, y).0;
+    r < 120 && g > 200 && b > 190
+}
+
+// Check the filled head and shoulders, with the panel showing through
+// beside the head. Allow a few pixels of layout variation.
+fn check_bust(image: &image::RgbaImage, x: u32, y: u32, label: &str) -> Result<()> {
+    let ink = |x, y| actor_ink(image, x, y);
+    let background = |x, y| image.get_pixel(x, y).0[1] < 50;
     let found = (x - 6..=x + 6).any(|x| {
         (y - 6..=y + 6).any(|y| {
             background(x - 10, y - 5)
@@ -453,9 +450,9 @@ fn execute<const N: usize>(
                     "blank frame: {file}"
                 );
                 if file == "pinned.png" {
-                    check_bust(&image, 74, 174, "the World group", true)?;
-                    check_bust(&image, 1486, 511, "Mara's node", false)?;
-                    check_bust(&image, 2094, 778, "the legend", false)?;
+                    check_bust(&image, 74, 174, "the World group")?;
+                    check_bust(&image, 1486, 511, "Mara's node")?;
+                    check_bust(&image, 2094, 778, "the legend")?;
                 }
                 println!("{file}: {}×{}", image.width(), image.height());
             }

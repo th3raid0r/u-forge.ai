@@ -162,6 +162,8 @@ impl AppView {
         }
         self.node_panel
             .update(cx, |panel, cx| panel.refresh_groups(groups, cx));
+        // Adding or removing a type can reassign custom colors in cached results.
+        self.search_panel.update(cx, |_, cx| cx.notify());
         self.notify_snapshot_changed(patches, cx);
     }
 
