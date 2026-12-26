@@ -912,7 +912,7 @@ impl AppView {
                 .as_ref()
                 .is_some_and(|connection| connection.ownership() == LemonadeOwnership::External);
         let running = &self.state.app_config.chat;
-        let code_mode_changed = next_config.chat.force_code_mode != running.force_code_mode;
+        let assistant_mode_changed = next_config.chat.assistant_mode != running.assistant_mode;
         let agent_changed = next_config.chat.system_prompt != running.system_prompt
             || next_config.chat.max_tool_turns != running.max_tool_turns
             || next_config.chat.agent.repeated_call_limit != running.agent.repeated_call_limit;
@@ -950,7 +950,6 @@ impl AppView {
         }
         self.chat_panel.update(cx, |panel, cx| {
             panel.set_request_config(self.state.app_config.clone());
-            panel.set_force_code_mode(next_config.chat.force_code_mode);
             cx.notify();
         });
         self.search_panel.update(cx, |panel, _| {
@@ -961,8 +960,8 @@ impl AppView {
         if restart_required {
             message.push_str(" Restart to use the new database directory.");
         }
-        if code_mode_changed {
-            message.push_str(" Force Code Mode changes apply on the next turn.");
+        if assistant_mode_changed {
+            message.push_str(" Assistant mode changes apply on the next turn.");
         }
         if agent_changed {
             message.push_str(" System prompt and tool limit changes apply on the next turn.");
@@ -1311,7 +1310,6 @@ impl AppView {
                     cx,
                 )
                 .with_workspace(graph.clone(), selection.clone());
-                panel.force_code_mode = app_config.chat.force_code_mode;
                 panel.set_request_config(app_config.clone());
                 panel.model_owner = Some(model_owner);
                 panel

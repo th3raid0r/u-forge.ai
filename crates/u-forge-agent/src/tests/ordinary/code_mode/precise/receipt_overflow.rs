@@ -81,7 +81,7 @@ async fn oversized_move_receipts(finish: &str) {
         try { await edit({op:'link', edge:key('a','missing')}); } catch {}
     "# + finish;
     let params = AgentParams {
-        force_code_mode: true,
+        assistant_mode: AssistantMode::Code,
         ..Default::default()
     };
     let budget = agent.prepare_budget("edit", &params);

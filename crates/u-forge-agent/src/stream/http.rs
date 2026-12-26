@@ -16,7 +16,7 @@ pub(crate) fn chat_body(
 
     Ok(serde_json::from_slice(&bytes)?)
 }
-pub(crate) struct AgentHttp(pub(crate) AgentChat);
+pub(crate) struct AgentHttp(pub(crate) AgentChat, pub(crate) crate::budget::ContextHook);
 impl http::HttpClientExt for AgentHttp {
     fn send(
         &self,
@@ -24,10 +24,11 @@ impl http::HttpClientExt for AgentHttp {
     ) -> impl Future<Output = http::Result<http::Response<http::BoxedStream>>> + Send + 'static
     {
         let chat = self.0.clone();
+        let input = self.1.fitted_input();
         async move {
             let body = chat_body(req).map_err(|e| http::Error::Permanent(e.into()))?;
             let stream = chat
-                .stream(body)
+                .stream_fitted(body, input)
                 .map_ok(http::Bytes::from)
                 .map_err(|e| http::Error::Permanent(e.into()));
             Ok(http::Response::builder()

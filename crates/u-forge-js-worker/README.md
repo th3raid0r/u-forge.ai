@@ -12,7 +12,7 @@ is driven directly by Rig's Bridge in the agent, not by a second ECS
 application. Keep the spawning thread alive through termination and reap:
 Linux parent-death notification is bound to that thread. A start failure
 or EOF before ready means isolation is unavailable. Offer ordinary typed
-tools only in optional mode; **never replay a partially executed script** as fallback.
+tools as a fallback only in Hybrid mode; **never replay a partially executed script**.
 
 Wait for `ready`, send one `exec`, and pass every worker message through
 Rig's Bridge. A call's ID starts at 1 and increments by one. Reply with the

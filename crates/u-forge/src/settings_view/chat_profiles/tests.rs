@@ -473,28 +473,30 @@ fn first_run_settings_conflict_requires_resolving_the_draft(cx: &mut TestAppCont
 }
 
 #[gpui::test]
-fn force_code_mode_applies_on_save_in_both_directions(cx: &mut TestAppContext) {
+fn assistant_mode_applies_on_save(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("u-forge.toml");
     let server = FakeLemonade::configured();
     let (app, settings, cx) = open(cx, &server, &path);
     cx.update(|window, cx| app.update(cx, |app, cx| app.open_settings(window, cx)));
-    for required in [true, false] {
-        settings.update(cx, |view, cx| {
-            view.draft.chat.force_code_mode = required;
-            view.mark_dirty(cx);
+    cx.run_until_parked();
+    for (label, mode) in [
+        ("Tool", AssistantMode::Tool),
+        ("Code", AssistantMode::Code),
+        ("Hybrid", AssistantMode::Hybrid),
+    ] {
+        click_control(cx, &format!("Assistant mode: {label}"));
+        settings.read_with(cx, |view, _| {
+            assert_eq!(view.draft.chat.assistant_mode, mode)
         });
         app.read_with(cx, |app, cx| {
-            assert_ne!(app.chat_panel.read(cx).force_code_mode, required);
+            assert_ne!(app.chat_panel.read(cx).assistant_mode, mode);
         });
-        settings.update(cx, |_, cx| cx.emit(SettingsSaveRequested));
-        assert_eq!(
-            AppConfig::load(&path).unwrap().chat.force_code_mode,
-            required
-        );
+        click_control(cx, "Save");
+        assert_eq!(AppConfig::load(&path).unwrap().chat.assistant_mode, mode);
         app.read_with(cx, |app, cx| {
-            assert_eq!(app.chat_panel.read(cx).force_code_mode, required);
-            assert_eq!(app.state.app_config.chat.force_code_mode, required);
+            assert_eq!(app.chat_panel.read(cx).assistant_mode, mode);
+            assert_eq!(app.state.app_config.chat.assistant_mode, mode);
         });
         settings.read_with(cx, |view, _| {
             let status = view.status.as_deref().unwrap();

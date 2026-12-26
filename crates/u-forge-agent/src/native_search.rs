@@ -17,7 +17,7 @@ use rig::{
 
 use serde_json::{Value, json};
 use u_forge_core::{
-    KnowledgeGraph,
+    AssistantMode, KnowledgeGraph,
     lemonade::{
         ChatRunError, ChatRunHandle, NativeAnswer, NativeCall, NativeSearchOptions,
         NativeSearchPolicy, NativeSearchRun, StagedNativeSearch,
@@ -51,8 +51,8 @@ impl GraphAgent {
         );
         let mut params = request.params;
         ensure!(
-            !params.force_code_mode,
-            "Native search does not support Force Code Mode"
+            params.assistant_mode != AssistantMode::Code,
+            "Native search does not support Code mode"
         );
         params.budget.context_tokens = params.budget.context_tokens.min(route.context_tokens());
         let spec = validation::find(validation::HYBRID_NAME).expect("registered hybrid search");

@@ -129,6 +129,60 @@ if (i >= 0) return await graph.edit({op:'patch',id:n.id,version:n.version,path:'
             });
         }
     }
+    entries.set("example.join", {
+        task: "Join keyed objectives to target edges and include retired items",
+        example: `const actor = await graph.resolve('Mara'), place = await graph.resolve('Harbor');
+if (!actor.id || !place.id) return {actor, place};
+const sourceIds = {Mara:actor.id, Harbor:place.id};
+const rows = await graph.items(actor, 'objectives');
+if (!rows) return null;
+const fact = r => ({key:r.anchor.key, aim:r.value.aim, progress:r.value.progress, threshold:r.value.threshold});
+const targets = [];
+let offset = 0;
+do {
+  const page = await graph.related(actor, offset);
+  if (!page) return null;
+  for (const e of page.items) {
+    if (e.edge_type !== 'targets' || e.to !== place.id) continue;
+    const row = rows.find(r => r.id === e.from && r.anchor.collection === e.from_anchor?.collection && r.anchor.key === e.from_anchor.key);
+    if (row) targets.push(fact(row));
+  }
+  offset = page.next_offset;
+} while (offset !== null);
+const retired = rows.filter(r => r.value.retired).map(fact);
+return {sourceIds, targets, retired};`
+    });
+    entries.set("example.batch", {
+        task: "Create numbered records, link and verify them",
+        example: `const place = await graph.upsert_node({name:'Harbor',object_type:'place'});
+const target = place.node_id;
+if ((await graph.node(target))?.name !== 'Harbor') return {check:target};
+let verified = 0;
+for (let i = 1; i <= 3; i++) {
+  const name = 'Guard ' + String(i).padStart(2,'0');
+  const person = await graph.upsert_node({name,object_type:'actor'});
+  const source = person.node_id;
+  await graph.upsert_edge({source,target,edge_type:'located_at'});
+  const page = await graph.related(source, 0);
+  if ((await graph.node(source))?.name !== name ||
+      !page?.items.some(e => e.edge_type === 'located_at' && e.to === target)) return {verified,check:name};
+  verified++;
+}
+return {verified};`
+    });
+    entries.set("example.disclosure", {
+        task: "Add a secret and share only quoted speech",
+        example: `const a = await graph.resolve('Mara'), b = await graph.resolve('Siv');
+if (!a.id || !b.id) return {a,b};
+const n = await graph.node(a), key = 'tunnel';
+const secrets = n.properties.secrets ?? [];
+if (secrets.some(s => s.id === key)) return 'Inspect existing key';
+await graph.upsert_node({node_id:n.id,name:n.name,object_type:n.object_type,
+  properties:{secrets:[...secrets,{id:key,fact:'The miller listens through the tunnel.'}]}});
+await graph.edit({op:'link',edge:{from:{id:a.id,anchor:{collection:'secrets',key}},
+  to:{id:b.id,anchor:null},edge_type:'shared_with'},metadata:{message:'The tunnel is not private.'}});
+return await graph.viewpoint({viewpoint_id:b.id,subject_id:a.id});`
+    });
     for (const {name, description, params, code} of macros) {
         const args = Object.keys(params).length ? ", " + JSON.stringify(params) : "";
         const signature = `macro(${JSON.stringify(name)}${args})`;

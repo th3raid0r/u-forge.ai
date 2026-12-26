@@ -28,9 +28,9 @@ async fn run_request(url: &str, params: AgentParams) -> ChatRunOutcome {
 }
 
 #[tokio::test]
-async fn force_code_mode_without_sibling_stops_before_provider_admission() {
+async fn code_mode_without_sibling_stops_before_provider_admission() {
     let params = AgentParams {
-        force_code_mode: true,
+        assistant_mode: AssistantMode::Code,
         ..Default::default()
     };
     let result = run_request("http://127.0.0.1:1/v1", params).await;
@@ -40,7 +40,7 @@ async fn force_code_mode_without_sibling_stops_before_provider_admission() {
 }
 
 #[tokio::test]
-async fn force_code_mode_rejects_text_only_completion_without_streaming_it() {
+async fn code_mode_rejects_text_only_completion_without_streaming_it() {
     let items = [
         Item::StreamAssistantItem(rig::streaming::Item::Event(StreamEvent::Text {
             part: Part::new(0),
@@ -54,7 +54,7 @@ async fn force_code_mode_rejects_text_only_completion_without_streaming_it() {
     let mut handle = context().start(move |sink| async move {
         let budget = ContextHook::new(
             &AgentParams {
-                force_code_mode: true,
+                assistant_mode: AssistantMode::Code,
                 ..Default::default()
             },
             Default::default(),

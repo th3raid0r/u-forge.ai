@@ -13,7 +13,7 @@ use crate::{
 use super::{
     LemonadeConnection, LemonadeHealth, LemonadeHttpClient, LoadedModelEntry, ModelLoadOptions,
     health::DeviceClasses,
-    load::{LoadRequest, OrdinaryLoad, build_llamacpp_args},
+    load::{LoadRequest, OrdinaryLoad, llamacpp_args_for_load, positive_context},
     serving_admission::{
         ServingAdmission,
         transport::{ServiceSession, WireOutcome},
@@ -24,6 +24,24 @@ use super::{
 #[allow(dead_code)] // Private until all live entrants participate in admission.
 #[cfg(target_os = "linux")]
 pub(super) mod direct_admission;
+
+/// Smallest context ordinary Assistant Auto tries to provision when Lemonade reports less.
+pub const ASSISTANT_MIN_CONTEXT: usize = 65_536;
+
+#[derive(Clone, Copy)]
+pub(super) enum ProfileMode {
+    Default,
+    Assistant,
+    AssistantContinuation(Option<usize>),
+}
+
+impl ProfileMode {
+    fn is_assistant(self) -> bool {
+        !matches!(self, Self::Default)
+    }
+}
+
+const CONTEXT_GUIDANCE: &str = "In Backend Settings → Expert, set a supported context size or choose a different model or backend.";
 
 /// Three-state reasoning policy used by both direct and agent requests.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -113,7 +131,12 @@ impl LemonadeRuntimeProfile {
         self
     }
 
+    #[cfg(any(target_os = "linux", test))]
     fn loaded_key_and_options(&self) -> Result<(LoadedProfileKey, ModelLoadOptions)> {
+        self.key_and_options(ProfileMode::Default)
+    }
+
+    fn key_and_options(&self, mode: ProfileMode) -> Result<(LoadedProfileKey, ModelLoadOptions)> {
         let mut options = self.load_options.clone();
         options.ctx_size = self.load_options.ctx_size_for_recipe(&self.recipe);
         let reload_reasoning = self.reasoning_control == ReasoningControl::Reload
@@ -159,7 +182,7 @@ impl LemonadeRuntimeProfile {
             reasoning: reload_reasoning.then_some(self.reasoning),
         };
         if self.recipe == "llamacpp" {
-            key.load_options.llamacpp_args = build_llamacpp_args(&options);
+            key.load_options.llamacpp_args = llamacpp_args_for_load(&options, mode.is_assistant());
         }
         Ok((key, options))
     }
@@ -184,10 +207,37 @@ pub struct LemonadeRuntimeLease {
     pub(super) session: ServiceSession,
     pub reload_performed: bool,
     pub degraded_authority: Option<String>,
+    pub(super) loaded_context: Option<usize>,
+}
+
+pub(super) struct ProfileActivation {
+    reloaded: bool,
+    degraded_authority: Option<String>,
+    pub(super) loaded_context: Option<usize>,
+}
+
+#[derive(Clone, Copy)]
+struct ServingContext {
+    effective: Option<usize>,
+    maximum: Option<usize>,
+}
+
+impl From<&LoadedModelEntry> for ServingContext {
+    fn from(row: &LoadedModelEntry) -> Self {
+        Self {
+            effective: reported_context(&row.recipe_options),
+            maximum: row.max_context_window.filter(|&size| size > 0),
+        }
+    }
+}
+
+pub(super) fn reported_context(options: &serde_json::Value) -> Option<usize> {
+    options.get("ctx_size").and_then(positive_context)
 }
 
 /// Health reports the public spelling. For a verified registration, keep
 /// its qualified release address in the active key, not the /load reply.
+#[derive(Clone)]
 struct ActiveProfile {
     key: LoadedProfileKey,
     health_id: String,
@@ -254,13 +304,15 @@ impl LemonadeRuntime {
         self: &Arc<Self>,
         profile: &LemonadeRuntimeProfile,
     ) -> Result<LemonadeRuntimeLease> {
-        self.acquire_inner(profile, &CancellationToken::new()).await
+        self.acquire_inner(profile, &CancellationToken::new(), ProfileMode::Default)
+            .await
     }
 
     async fn acquire_inner(
         self: &Arc<Self>,
         profile: &LemonadeRuntimeProfile,
         cancellation: &CancellationToken,
+        mode: ProfileMode,
     ) -> Result<LemonadeRuntimeLease> {
         // Never queue for profile ownership holding a fabric needed by the
         // current run. Carry the one grant into the provider, not a reacquire.
@@ -277,24 +329,34 @@ impl LemonadeRuntime {
                 })
         {
             let client = LemonadeHttpClient::from_connection(self.connection.clone());
-            let (key, _) = profile.loaded_key_and_options()?;
+            let (key, _) = profile.key_and_options(mode)?;
             let claim = super::topology::FabricClaim::resident(
                 &client,
                 &key,
                 super::Capability::TextGeneration,
             )
             .await;
-            serving = serving.with_claim(claim);
+            // Auto may need to resize a warm worker. Do not take a read-only
+            // residency grant when the observed context already needs repair.
+            if !(matches!(mode, ProfileMode::Assistant)
+                && profile.load_options.ctx_size.is_none()
+                && matches!(&claim, super::topology::FabricClaim::Resident(binding)
+                    if binding.loaded_context().is_some_and(|size| size < ASSISTANT_MIN_CONTEXT)))
+            {
+                serving = serving.with_claim(claim);
+            }
         }
         let session = ServiceSession::generation(&serving, cancellation).await?;
-        let (reload_performed, degraded_authority) =
-            self.ensure_profile(profile, &session, cancellation).await?;
+        let activation = self
+            .ensure_profile(profile, &session, cancellation, mode)
+            .await?;
         Ok(LemonadeRuntimeLease {
             profile_guard: guard,
             profile: profile.clone(),
             session,
-            reload_performed,
-            degraded_authority,
+            reload_performed: activation.reloaded,
+            degraded_authority: activation.degraded_authority,
+            loaded_context: activation.loaded_context,
         })
     }
 
@@ -303,8 +365,9 @@ impl LemonadeRuntime {
         profile: &LemonadeRuntimeProfile,
         session: &ServiceSession,
         cancellation: &CancellationToken,
-    ) -> Result<(bool, Option<String>)> {
-        let (mut key, load_options) = profile.loaded_key_and_options()?;
+        mode: ProfileMode,
+    ) -> Result<ProfileActivation> {
+        let (mut key, mut load_options) = profile.key_and_options(mode)?;
         let client = LemonadeHttpClient::from_connection(self.connection.clone());
         if let Some(binding) = &session.binding {
             // Never issue load/unload under a warm-only partial reservation,
@@ -318,10 +381,19 @@ impl LemonadeRuntime {
             active.health_id = binding.public_name().into();
             active.key.model_id = binding.registration().into();
             *self.active.lock().expect("runtime state mutex poisoned") = Some(active);
-            return Ok((false, None));
+            return Ok(ProfileActivation {
+                reloaded: false,
+                degraded_authority: None,
+                loaded_context: mode
+                    .is_assistant()
+                    .then(|| binding.loaded_context())
+                    .flatten(),
+            });
         }
         let target =
             super::chat::check_chat(&client, &key.model_id, Some(profile), cancellation).await?;
+        let max_context_window = target.max_context_window;
+        let supports_context = target.recipe != "loom";
         let live = LemonadeHealth::fetch_with_client(&client).await;
         let mut reply_name = None;
         let mut release = None;
@@ -336,7 +408,7 @@ impl LemonadeRuntime {
             release = Some(model.release);
             key.model_id = model.public;
         }
-        let (live_matches, degraded_authority) = match live {
+        let (resident, degraded_authority) = match live {
             Ok(health) => {
                 // Another client may already have evicted the slot.
                 // Missing health, unlike observed absence, cannot retire it.
@@ -350,7 +422,8 @@ impl LemonadeRuntime {
                 if let Some(old) = active.as_mut() {
                     old.verified &= old.matches(&health);
                 }
-                let matches = health_matches(&health.all_models_loaded, &key);
+                let resident = matching_model(&health.all_models_loaded, &key.model_id, &key)
+                    .map(ServingContext::from);
                 // Selecting an already resident public row directly skips
                 // discovery. Keep its verified release name across reuse or
                 // an options-only reload, never across a changed profile.
@@ -364,10 +437,10 @@ impl LemonadeRuntime {
                     reply_name = Some(key.model_id.clone());
                     release = Some(old.key.model_id.clone());
                 }
-                (matches, None)
+                (resident, None)
             }
             Err(error) => (
-                false,
+                None,
                 Some(format!(
                     "health unavailable; profile was explicitly loaded: {error:#}"
                 )),
@@ -413,17 +486,17 @@ impl LemonadeRuntime {
                 })?;
         }
 
-        slot.verified = live_matches && !released;
-        if live_matches {
-            *self.active.lock().expect("runtime state mutex poisoned") = Some(slot);
-        } else {
+        let load = async |mut slot: ActiveProfile, options: ModelLoadOptions| {
             let load_client = client.clone();
             let model = profile.model_id.clone();
             let recipe = profile.recipe.clone();
             let runtime = self.clone();
+            let reply_name = reply_name.clone();
+            slot.verified = false;
             session
                 .exchange(cancellation, &client, move |_| async move {
-                    let body = LoadRequest::for_recipe(&model, &recipe, &load_options);
+                    let body =
+                        LoadRequest::for_profile(&model, &recipe, &options, mode.is_assistant());
                     match body
                         .post_ordinary(&load_client, &slot.key, reply_name.as_deref())
                         .await
@@ -443,12 +516,11 @@ impl LemonadeRuntime {
                 .await
                 .with_context(|| {
                     format!("failed to activate Lemonade profile {}", profile.model_id)
-                })?;
-        }
-        if !live_matches || released {
+                })
+        };
+        let verify = async |floor: bool| {
             // The pinned /load ack identifies the model, not the effective
-            // backend or options. This read is not another physical attempt.
-            // A mismatch fails this caller, never loops or fences a settled POST.
+            // backend or options. A mismatch does not fence a settled POST.
             let health = tokio::select! {
                 biased;
                 _ = cancellation.cancelled() => return Err(cancellation.error().into()),
@@ -460,14 +532,121 @@ impl LemonadeRuntime {
             let slot = active
                 .as_mut()
                 .context("Lemonade slot was released during activation")?;
+            let mut verify = slot.key.clone();
+            if floor {
+                // The Auto fallback is a minimum, not a claim that an older
+                // server reports the option, or that it cannot round up.
+                verify.load_options.ctx_size = None;
+            }
+            let row = matching_model(&health.all_models_loaded, &slot.health_id, &verify)
+                .with_context(|| {
+                    format!(
+                        "Lemonade did not activate the requested profile for {}",
+                        profile.model_id
+                    )
+                })?;
+            let context = ServingContext::from(row);
+            if floor {
+                if let Some(size) = context.effective {
+                    anyhow::ensure!(
+                        size >= ASSISTANT_MIN_CONTEXT,
+                        "Lemonade reported only {size} tokens after reloading"
+                    );
+                    anyhow::ensure!(
+                        option_matches(
+                            Some(size),
+                            &row.recipe_options,
+                            &["ctx_size", "context_size", "n_ctx"]
+                        ),
+                        "Lemonade reported conflicting context sizes after reloading"
+                    );
+                }
+                slot.key.load_options.ctx_size = context.effective;
+            }
+            slot.verified = true;
+            Ok::<_, anyhow::Error>(context)
+        };
+
+        let mut reloaded = resident.is_none();
+        let mut context = if let Some(resident) = resident {
+            slot.verified = !released;
+            *self.active.lock().expect("runtime state mutex poisoned") = Some(slot.clone());
+            if released {
+                verify(false).await?
+            } else {
+                resident
+            }
+        } else {
+            // If a tool evicted our worker, restore the run's allocation in
+            // the recovery load rather than falling back to server defaults.
+            if let ProfileMode::AssistantContinuation(Some(initial)) = mode
+                && supports_context
+                && load_options.ctx_size.is_none()
+            {
+                load_options.ctx_size = Some(initial);
+                slot.key.load_options.ctx_size = Some(initial);
+            }
+            load(slot.clone(), load_options.clone()).await?;
+            verify(false).await?
+        };
+        if matches!(mode, ProfileMode::Assistant)
+            && profile.load_options.ctx_size.is_none()
+            && let Some(size) = context
+                .effective
+                .filter(|&size| size < ASSISTANT_MIN_CONTEXT)
+        {
             anyhow::ensure!(
-                slot.matches(&health),
-                "Lemonade did not activate the requested profile for {}",
+                supports_context,
+                "{} loaded a {size}-token context and its recipe does not support setting {ASSISTANT_MIN_CONTEXT} tokens. {CONTEXT_GUIDANCE}",
                 profile.model_id
             );
-            slot.verified = true;
+            if let Some(max) = context.maximum.into_iter().chain(max_context_window).min() {
+                anyhow::ensure!(
+                    max >= ASSISTANT_MIN_CONTEXT,
+                    "{} supports at most {max} context tokens, below the Assistant minimum of {ASSISTANT_MIN_CONTEXT}. {CONTEXT_GUIDANCE}",
+                    profile.model_id
+                );
+            }
+            slot.key.load_options.ctx_size = Some(ASSISTANT_MIN_CONTEXT);
+            load_options.ctx_size = Some(ASSISTANT_MIN_CONTEXT);
+            context = async {
+                load(slot, load_options).await?;
+                verify(true).await
+            }
+            .await
+            .with_context(|| format!(
+                "Could not raise the Assistant context to {ASSISTANT_MIN_CONTEXT} tokens for {}. {CONTEXT_GUIDANCE}",
+                profile.model_id
+            ))?;
+            reloaded = true;
         }
-        Ok((!live_matches, degraded_authority))
+        if let ProfileMode::AssistantContinuation(initial) = mode
+            && let Some(size) = context.effective
+        {
+            let minimum = initial.or_else(|| {
+                profile
+                    .load_options
+                    .ctx_size
+                    .is_none()
+                    .then_some(ASSISTANT_MIN_CONTEXT)
+            });
+            if let Some(minimum) = minimum {
+                anyhow::ensure!(
+                    size >= minimum,
+                    "Lemonade's context for {} is now {size} tokens, below {minimum} needed for this Assistant run. Retry the turn. {CONTEXT_GUIDANCE}",
+                    profile.model_id
+                );
+            }
+        }
+        Ok(ProfileActivation {
+            reloaded,
+            degraded_authority,
+            loaded_context: if mode.is_assistant() {
+                context.effective
+            } else {
+                None
+            },
+        })
     }
 
     /// Acquire or activate a profile while allowing the owning operation to
@@ -477,10 +656,30 @@ impl LemonadeRuntime {
         profile: &LemonadeRuntimeProfile,
         cancellation: &crate::queue::CancellationToken,
     ) -> crate::queue::InferenceResult<LemonadeRuntimeLease> {
+        self.acquire_for_run(profile, cancellation, ProfileMode::Default)
+            .await
+    }
+
+    /// Toolbar reloads must use the same context and batch settings as a turn.
+    pub async fn acquire_assistant(
+        self: &Arc<Self>,
+        profile: &LemonadeRuntimeProfile,
+        cancellation: &CancellationToken,
+    ) -> crate::queue::InferenceResult<LemonadeRuntimeLease> {
+        self.acquire_for_run(profile, cancellation, ProfileMode::Assistant)
+            .await
+    }
+
+    pub(super) async fn acquire_for_run(
+        self: &Arc<Self>,
+        profile: &LemonadeRuntimeProfile,
+        cancellation: &CancellationToken,
+        mode: ProfileMode,
+    ) -> crate::queue::InferenceResult<LemonadeRuntimeLease> {
         tokio::select! {
             biased;
             _ = cancellation.cancelled() => Err(cancellation.error()),
-            result = self.acquire_inner(profile, cancellation) => result.map_err(|error| {
+            result = self.acquire_inner(profile, cancellation, mode) => result.map_err(|error| {
                 if let Some(cause) = error.downcast_ref::<crate::queue::InferenceError>()
                     && !matches!(cause, crate::queue::InferenceError::ProviderFailed { .. })
                 {
@@ -516,11 +715,17 @@ pub(super) fn health_matches(models: &[LoadedModelEntry], key: &LoadedProfileKey
 }
 
 fn health_matches_named(models: &[LoadedModelEntry], name: &str, key: &LoadedProfileKey) -> bool {
+    matching_model(models, name, key).is_some()
+}
+
+fn matching_model<'a>(
+    models: &'a [LoadedModelEntry],
+    name: &str,
+    key: &LoadedProfileKey,
+) -> Option<&'a LoadedModelEntry> {
     let mut named = models.iter().filter(|loaded| loaded.model_name == name);
-    let Some(loaded) = named.next() else {
-        return false;
-    };
-    named.next().is_none()
+    let loaded = named.next()?;
+    (named.next().is_none()
         && loaded.is_serving()
         && key
             .checkpoint
@@ -546,7 +751,8 @@ fn health_matches_named(models: &[LoadedModelEntry], name: &str, key: &LoadedPro
             &loaded.recipe_options,
             &["llamacpp_device"],
         )
-        && llamacpp_args_match(key, &loaded.recipe_options)
+        && llamacpp_args_match(key, &loaded.recipe_options))
+    .then_some(loaded)
 }
 
 fn llamacpp_args_match(key: &LoadedProfileKey, options: &serde_json::Value) -> bool {

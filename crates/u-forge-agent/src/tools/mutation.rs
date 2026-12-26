@@ -117,15 +117,11 @@ fn replay(
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct UpsertNodeArgs {
-    /// UUID of an existing node to update. Omit when creating.
+    /// Existing UUID; omit to create.
     pub node_id: Option<String>,
-    /// Display name, e.g. "Gandalf" or "Neverwinter".
     pub name: String,
-    /// Must be a type from the schema (see system prompt). Examples: "character", "location", "faction", "item", "event", "session".
     pub object_type: String,
-    /// Flat JSON object of properties for this node type — see the system prompt for valid keys per object_type.
-    /// Example for a character: {"description": "An ancient wizard", "tags": ["wizard", "NPC"], "species": "Human", "age": "342"}.
-    /// On update: omitted/null keys are kept, "" deletes a key.
+    /// Schema fields. Omitted/null keys stay; empty string deletes.
     pub properties: Option<std::collections::BTreeMap<String, serde_json::Value>>,
 }
 
@@ -424,13 +420,10 @@ impl UpsertNodeTool {
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct UpsertEdgeArgs {
-    /// Exact name or UUID of the source node.
     pub source: String,
-    /// Exact name or UUID of the target node.
     pub target: String,
-    /// Must be an edge type from the active schema, and the resolved source/target node types must be a permitted endpoint pair.
     pub edge_type: String,
-    /// Optional weight (0.0–1.0). Defaults to 1.0.
+    /// 0–1; default 1.
     pub weight: Option<f32>,
 }
 

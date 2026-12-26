@@ -375,9 +375,8 @@ fn append_object(text: &mut String, name: &str, qualifier: &str, object: &Object
             ""
         };
         text.push_str(&format!(
-            "`{key}` ({}{required}): {}",
-            property.property_type.name(),
-            property.description
+            "`{key}` ({}{required})",
+            property.property_type.name()
         ));
         if let PropertyType::Array(item) = &property.property_type
             && let PropertyType::Object(fields) = item.as_ref()
@@ -547,6 +546,7 @@ struct TrackedCall {
 
 struct BudgetState {
     limits: EffectiveAgentBudget,
+    fitted_input: usize,
     diagnostics: AgentBudgetDiagnostics,
     termination: Option<BudgetTermination>,
     tracked_call: Option<TrackedCall>,
@@ -574,6 +574,7 @@ fn admit_completion(
     }
     // The next batch can replace or clear sources before the continuation is fitted.
     state.citing_before_batch = !state.script_sources.is_empty();
+    state.fitted_input = request_tokens;
     state.diagnostics.model_calls += 1;
     state.diagnostics.request_tokens = state
         .diagnostics
@@ -597,11 +598,7 @@ impl ContextHook {
                 serde_json::json!([m.name, m.description, m.params.keys().collect::<Vec<_>>()]);
             self.script_guidance.push_str(&format!("\n{entry}"));
         }
-        self.script_guidance.push_str("\nFor a matching task use the saved macro. In run_js, return help('macro') to list, \
-            return help('macro.NAME') for source and defaults, or call it with the requested inputs. \
-            For example, if characterBrief is listed:\n\
-            const person = await macro('characterBrief', {name:'Mara'});\n\
-            return person?.id ? {id:person.id, name:person.name, type:person.type} : person;");
+        self.script_guidance.push_str("\nReuse matching macros: return await macro('NAME', {key:value}); return help('macro.NAME') for defaults and source.");
     }
 
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -642,6 +639,7 @@ impl ContextHook {
         Self {
             inner: Arc::new(Mutex::new(BudgetState {
                 limits: params.budget.clone(),
+                fitted_input: 0,
                 diagnostics: AgentBudgetDiagnostics::default(),
                 termination: None,
                 tracked_call: None,
@@ -654,10 +652,23 @@ impl ContextHook {
             script_guidance: String::new(),
             current_request: current_request.into(),
             definitions,
-            force_code_mode: params.force_code_mode,
+            force_code_mode: params.assistant_mode == u_forge_core::AssistantMode::Code,
             generation_ceiling: usize::try_from(params.max_tokens.unwrap_or_default())
                 .unwrap_or(usize::MAX),
         }
+    }
+
+    /// The catalog limit is provisional. The admitted session reports the
+    /// window that Lemonade actually allocated for this run.
+    pub(crate) fn set_loaded_context(&self, tokens: usize) {
+        // Preserve any narrower application budget (including fixed-window
+        // recipes such as Loom that don't accept ctx_size on /load).
+        let mut state = self.lock();
+        state.limits.context_tokens = tokens.min(state.limits.context_tokens);
+    }
+
+    pub(crate) fn fitted_input(&self) -> usize {
+        self.lock().fitted_input
     }
 
     pub(crate) fn set_script_sources(&self, sources: String) {
@@ -861,7 +872,7 @@ impl ContextHook {
                 reason.push_str(" The script result does not fit. ");
                 reason.push_str(SCRIPT_RESULT_GUIDANCE);
             } else {
-                reason.push_str(" Shorten the request or select a larger context.");
+                reason.push_str(" Select a larger context in Backend Settings → Expert, or use a model with a larger window.");
             }
             Self::set_termination(&mut self.lock(), BudgetTermination::Budget(reason.clone()));
             return CompletionCallAction::stop(reason);
@@ -1057,6 +1068,51 @@ mod tests {
                 used_fallback: false,
             },
         )
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[tokio::test]
+    async fn stock_first_turn_leaves_room_for_work() -> anyhow::Result<()> {
+        use u_forge_core::{
+            KnowledgeGraph, SchemaIngestion,
+            queue::{CancellationToken, InferenceQueueBuilder},
+        };
+        let dir = tempfile::TempDir::new()?;
+        let graph = Arc::new(KnowledgeGraph::new(dir.path())?);
+        let schema = SchemaIngestion::load_import_directory(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../defaults/example_data/asterion/ontology"),
+        )?;
+        let preview = graph.preview_imported_schemas(schema)?;
+        graph.activate_schemas(&preview, &CancellationToken::new())?;
+        let agent = crate::GraphAgent::new(
+            "http://127.0.0.1:13305/api/v1",
+            graph,
+            Arc::new(InferenceQueueBuilder::new().build()),
+            None,
+            u_forge_core::ChatConfig::default().system_prompt,
+        )?;
+        use u_forge_core::AssistantMode::{Code, Hybrid, Tool};
+        let costs = [Tool, Hybrid, Code].map(|assistant_mode| {
+            let params = crate::AgentParams {
+                assistant_mode,
+                max_tokens: Some(65_536),
+                ..Default::default()
+            };
+            let mut hook = agent.prepare_budget("Hello", &params);
+            if assistant_mode != Tool {
+                hook.include_macros(&crate::ScriptMacro::examples());
+                hook.include_code_mode();
+            }
+            let fit = hook.fit(&Message::user("Hello"), &[] as &[Message], 65_536);
+            assert!(!fit.estimate.used_fallback);
+            count_tokens(&fit.preamble) + hook.definitions.tokens
+        });
+        let [tools, hybrid, code] = costs;
+        println!("Stock system + definitions: tool={tools}, hybrid={hybrid}, code={code}");
+        assert!(costs.iter().all(|&cost| cost <= 4096));
+        assert!(tools < hybrid && tools < code);
+        Ok(())
     }
 
     #[tokio::test]
@@ -1414,6 +1470,7 @@ mod tests {
     #[test]
     fn valid_model_calls_are_not_stopped_by_a_cumulative_cap() {
         let mut state = BudgetState {
+            fitted_input: 0,
             limits: EffectiveAgentBudget {
                 context_tokens: 200,
                 repeated_call_limit: 1,

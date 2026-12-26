@@ -21,9 +21,9 @@ use u_forge_agent::{
     AgentParams, AgentRunRequest, GraphAgent, HistoryMessage, ScriptMacro, select_history_window,
 };
 use u_forge_core::{
-    AppConfig, ChatConfig, ChatDeviceConfig, ChatMessage, ChatRequest, EffectiveAgentBudget,
-    KnowledgeGraph, LemonadeRuntime, LemonadeRuntimeProfile, ModelLoadOptions, MutationRun,
-    ReasoningPolicy,
+    AppConfig, AssistantMode, ChatConfig, ChatDeviceConfig, ChatMessage, ChatRequest,
+    EffectiveAgentBudget, KnowledgeGraph, LemonadeRuntime, LemonadeRuntimeProfile,
+    ModelLoadOptions, MutationRun, ReasoningPolicy,
     config::ReasoningControl,
     lemonade::{
         ChatRunCompletion, ChatRunContext, ChatRunHandle, EffectiveChatLimits,
@@ -91,7 +91,7 @@ struct ProfileReload {
 }
 
 struct QueuedSend {
-    force_code_mode: bool,
+    assistant_mode: AssistantMode,
     request_config: Option<Arc<AppConfig>>,
     script: Option<ScriptMacro>,
     binding: Option<MutationRun>,
@@ -185,7 +185,7 @@ pub(crate) struct ChatPanel {
     /// Rig agent with graph search tools (None until Lemonade + graph are wired up).
     /// When present, messages are routed through the agent loop instead of direct streaming.
     agent: Option<Arc<GraphAgent>>,
-    pub(crate) force_code_mode: bool,
+    pub(crate) assistant_mode: AssistantMode,
     request_config: Option<Arc<AppConfig>>,
     workspace: Option<(Arc<KnowledgeGraph>, Entity<SelectionModel>)>,
     /// Metadata makes the chrome usable immediately, but sends wait here until
@@ -304,10 +304,10 @@ impl AvailableModel {
         }
     }
 
-    pub(crate) fn agent_params(&self, force_code_mode: bool) -> AgentParams {
+    pub(crate) fn agent_params(&self, assistant_mode: AssistantMode) -> AgentParams {
         AgentParams {
             system_prompt: None,
-            force_code_mode,
+            assistant_mode,
             temperature: self.sampling.temperature.map(f64::from),
             max_tokens: self
                 .effective_limits
@@ -479,7 +479,7 @@ impl ChatPanel {
             demand_target: None,
             composer_notice: None,
             agent: None,
-            force_code_mode: false,
+            assistant_mode: AssistantMode::default(),
             request_config: None,
             macros: Arc::default(),
             macro_page: None,
@@ -573,6 +573,7 @@ impl ChatPanel {
     }
 
     pub(crate) fn set_request_config(&mut self, config: Arc<AppConfig>) {
+        self.set_assistant_mode(config.chat.assistant_mode);
         self.request_config = Some(config);
     }
 
@@ -607,11 +608,11 @@ impl ChatPanel {
         self.supersede_profile_reload();
     }
 
-    pub(crate) fn set_force_code_mode(&mut self, required: bool) {
-        if self.force_code_mode == required {
+    fn set_assistant_mode(&mut self, mode: AssistantMode) {
+        if self.assistant_mode == mode {
             return;
         }
-        self.force_code_mode = required;
+        self.assistant_mode = mode;
         // Recompute a direct-chat notice without hiding connection or retry errors.
         if matches!(self.composer_notice, Some(ComposerNotice::Profile(_))) {
             self.apply_selected_chat_profile();
@@ -624,13 +625,22 @@ impl ChatPanel {
         };
         let mut notes = Vec::new();
         if !model.tool_capable {
-            notes.push(if self.force_code_mode {
-                "Force Code Mode requires a model with tool calling.".into()
+            notes.push(if self.assistant_mode == AssistantMode::Code {
+                "Code mode requires a model with tool calling.".into()
             } else if self.cpu_only {
                 "Verified CPU profile · direct chat only (no tools or thinking).".into()
             } else {
                 "Selected model does not advertise tool calling; using direct chat.".into()
             });
+        }
+        if model.tool_capable
+            && model.recipe != "cloud"
+            && let Some(tokens) = model.load_options.ctx_size
+            && tokens < u_forge_core::lemonade::ASSISTANT_MIN_CONTEXT
+        {
+            notes.push(format!(
+                "Expert context: {tokens} tokens. Long requests and tool results may not fit."
+            ));
         }
         if let Some(limits) = &model.effective_limits {
             if let Some(provider) = &mut self.chat_provider {
@@ -743,6 +753,8 @@ impl ChatPanel {
             return;
         };
 
+        let assistant =
+            self.agent.is_some() && self.available_models[self.selected_model_idx].tool_capable;
         self.toolbar_menu = None;
         self.profile_reload_state = ProfileReloadState::Reloading;
         let tokio_rt = self.tokio_rt.clone();
@@ -756,7 +768,13 @@ impl ChatPanel {
                 .background_executor()
                 .spawn(async move {
                     tokio_rt
-                        .block_on(runtime.acquire_with_cancellation(&profile, &token))
+                        .block_on(async {
+                            if assistant {
+                                runtime.acquire_assistant(&profile, &token).await
+                            } else {
+                                runtime.acquire_with_cancellation(&profile, &token).await
+                            }
+                        })
                         .map(drop)
                 })
                 .await;
@@ -945,8 +963,8 @@ impl ChatPanel {
         }));
     }
 
-    fn code_mode_unavailable(&self, force_code_mode: bool) -> bool {
-        force_code_mode
+    fn code_mode_unavailable(&self, assistant_mode: AssistantMode) -> bool {
+        assistant_mode == AssistantMode::Code
             && (self.cpu_only
                 || self.agent.is_none()
                 || !self
@@ -961,7 +979,7 @@ impl ChatPanel {
         !self.controls_locked()
             && !self.connecting
             && self.has_provider()
-            && !self.code_mode_unavailable(self.force_code_mode)
+            && !self.code_mode_unavailable(self.assistant_mode)
     }
 
     /// Re-run the user turn at or before `msg_entity_id`.
@@ -1170,7 +1188,7 @@ impl ChatPanel {
 
         // A settings save during discovery applies to the next send or retry.
         let send = QueuedSend {
-            force_code_mode: self.force_code_mode,
+            assistant_mode: self.assistant_mode,
             request_config: self.request_config.clone(),
             script,
             binding,
@@ -1195,7 +1213,7 @@ impl ChatPanel {
 
     fn start_send_with_text(&mut self, send: QueuedSend, cx: &mut Context<Self>) {
         let QueuedSend {
-            force_code_mode,
+            assistant_mode,
             request_config,
             text,
             history,
@@ -1227,10 +1245,10 @@ impl ChatPanel {
             self.observe_run(handle, Some(report), cx);
             return;
         }
-        if self.code_mode_unavailable(force_code_mode) {
+        if self.code_mode_unavailable(assistant_mode) {
             self.apply_run_event(
                 ChatRunEvent::Terminal(ChatRunTerminal::AgentFailure(
-                    "Force Code Mode requires a tool-capable Assistant. Select a model with tool calling or set Force Code Mode to Optional and save.".into(),
+                    "Code mode requires a tool-capable Assistant. Select a model with tool calling or save Tool or Hybrid mode in Application Settings.".into(),
                 )),
                 cx,
             );
@@ -1278,7 +1296,7 @@ impl ChatPanel {
                 self.apply_run_event(ChatRunEvent::Terminal(ChatRunTerminal::AgentFailure("No original edit binding. Send a new message instead of retrying this turn.".into())),cx);
                 return;
             };
-            let mut params = model.agent_params(force_code_mode);
+            let mut params = model.agent_params(assistant_mode);
             if let Some(chat) = chat {
                 params.system_prompt = Some(chat.system_prompt.clone());
                 params.max_tool_turns = chat.max_tool_turns;
@@ -1933,7 +1951,9 @@ mod tests {
     }
 
     #[gpui::test]
-    fn changing_code_mode_refreshes_the_direct_chat_notice_but_not_errors(cx: &mut TestAppContext) {
+    fn changing_assistant_mode_refreshes_the_direct_chat_notice_but_not_errors(
+        cx: &mut TestAppContext,
+    ) {
         cx.update(UiTheme::init);
         let dir = tempfile::tempdir().unwrap();
         let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
@@ -1943,49 +1963,56 @@ mod tests {
             model.tool_capable = false;
             panel.available_models = vec![model];
             panel.apply_selected_chat_profile();
-            for (required, expected) in [(true, "Force Code Mode"), (false, "using direct chat")] {
-                panel.set_force_code_mode(required);
+            for (mode, expected) in [(AssistantMode::Code, "Code mode"), (AssistantMode::Tool, "using direct chat"), (AssistantMode::Hybrid, "using direct chat")] {
+                panel.set_assistant_mode(mode);
                 assert!(matches!(&panel.composer_notice, Some(ComposerNotice::Profile(message)) if message.contains(expected)));
             }
             panel.cpu_only = true;
-            panel.set_force_code_mode(true);
-            assert!(matches!(&panel.composer_notice, Some(ComposerNotice::Profile(message)) if message.contains("Force Code Mode")));
-            panel.set_force_code_mode(false);
+            panel.set_assistant_mode(AssistantMode::Code);
+            assert!(matches!(&panel.composer_notice, Some(ComposerNotice::Profile(message)) if message.contains("Code mode")));
+            panel.set_assistant_mode(AssistantMode::Hybrid);
             assert!(matches!(&panel.composer_notice, Some(ComposerNotice::Profile(message)) if message.contains("Verified CPU")));
             panel.set_connect_failed("Disconnected");
-            panel.set_force_code_mode(true);
+            panel.set_assistant_mode(AssistantMode::Code);
             assert!(matches!(&panel.composer_notice, Some(ComposerNotice::Error(message)) if message == "Disconnected"));
         });
     }
 
     #[gpui::test]
-    fn queued_send_keeps_force_code_mode_until_dispatch(cx: &mut TestAppContext) {
+    fn queued_send_keeps_assistant_mode_until_dispatch(cx: &mut TestAppContext) {
         cx.update(UiTheme::init);
         let dir = tempfile::tempdir().unwrap();
         let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
         let panel = cx.new(|cx| ChatPanel::new("system".into(), dir.path(), rt, false, cx));
         panel.update(cx, |panel, cx| {
-            for required in [true, false] {
+            for (mode, next) in [
+                (AssistantMode::Code, AssistantMode::Hybrid),
+                (AssistantMode::Tool, AssistantMode::Code),
+                (AssistantMode::Hybrid, AssistantMode::Code),
+            ] {
                 panel.begin_capability_initialization();
-                panel.force_code_mode = required;
+                panel.assistant_mode = mode;
                 panel.send_with_text("Find Siv".into(), cx);
-                assert!(panel.queued_send.is_some());
-                panel.force_code_mode = !required;
+                assert_eq!(panel.queued_send.as_ref().unwrap().assistant_mode, mode);
+                panel.set_assistant_mode(next);
                 panel.finish_capability_initialization(cx);
                 let reply = panel.messages.last().unwrap().read(cx);
-                assert_eq!(reply.text().contains("Force Code Mode"), required);
+                assert_eq!(
+                    reply.text().contains("Code mode"),
+                    mode == AssistantMode::Code
+                );
             }
         });
     }
 
     #[gpui::test]
-    fn force_code_mode_never_starts_direct_chat(cx: &mut TestAppContext) {
+    fn code_mode_never_starts_direct_chat(cx: &mut TestAppContext) {
         cx.update(UiTheme::init);
         let dir = tempfile::tempdir().unwrap();
         let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
         let panel = cx.new(|cx| ChatPanel::new("system".into(), dir.path(), rt, false, cx));
         panel.update(cx, |panel, cx| {
-            panel.force_code_mode = true;
+            panel.assistant_mode = AssistantMode::Code;
             for cpu_only in [false, true] {
                 panel.cpu_only = cpu_only;
                 panel.send_with_text("Find Siv".into(), cx);
@@ -1997,7 +2024,7 @@ mod tests {
                         .unwrap()
                         .read(cx)
                         .text()
-                        .contains("Force Code Mode")
+                        .contains("Code mode")
                 );
             }
         });
@@ -2051,7 +2078,7 @@ mod tests {
                 }
                 assert!(panel.can_retry());
                 if !delayed {
-                    panel.force_code_mode = true;
+                    panel.assistant_mode = AssistantMode::Code;
                     panel.available_models[0].tool_capable = false;
                     assert!(!panel.can_retry());
                     panel.retry_message(panel.messages[0].entity_id(), cx);
@@ -2129,11 +2156,11 @@ mod tests {
         selection.update(cx, |s, cx| s.select_by_id(Some(second), cx));
         let reopened = cx.new(open);
         reopened.update(cx, |panel, cx| {
+            panel.set_assistant_mode(AssistantMode::Tool);
             panel.retry_message(panel.messages[0].entity_id(), cx);
-            assert_eq!(
-                panel.queued_send.as_ref().unwrap().binding.as_ref(),
-                Some(&binding)
-            );
+            let retry = panel.queued_send.as_ref().unwrap();
+            assert_eq!(retry.assistant_mode, AssistantMode::Tool);
+            assert_eq!(retry.binding.as_ref(), Some(&binding));
             panel.stop_stream(cx);
             panel.send_with_text("Edit this NPC".into(), cx);
             let fresh = panel
@@ -2620,7 +2647,8 @@ mod tests {
                 .reconcile(4096)
                 .unwrap(),
         };
-        let params = model.agent_params(false);
+        let params = model.agent_params(AssistantMode::Tool);
+        assert_eq!(params.assistant_mode, AssistantMode::Tool);
         assert_eq!(params.max_tokens, Some(300));
         assert_eq!(params.temperature, Some(0.25));
         assert!((params.top_p.unwrap() - 0.8).abs() < 1e-6);

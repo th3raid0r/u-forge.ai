@@ -93,6 +93,35 @@ fn interrupted_flat_install_keeps_first_discovery_pending() -> Result<()> {
 }
 
 #[test]
+fn assistant_mode_upgrades_on_save_and_round_trips() -> Result<()> {
+    assert_eq!(
+        AppConfig::default().chat.assistant_mode,
+        AssistantMode::Hybrid
+    );
+    for (required, expected) in [(false, AssistantMode::Hybrid), (true, AssistantMode::Code)] {
+        let (_dir, path, original) = load(&format!("[chat]\nforce_code_mode = {required}\n"));
+        assert_eq!(original.chat.assistant_mode, expected);
+        let mut saved = AppConfig::load_desktop_profile(&path)?;
+        for mode in [
+            expected,
+            AssistantMode::Tool,
+            AssistantMode::Hybrid,
+            AssistantMode::Code,
+        ] {
+            let mut draft = saved.clone();
+            draft.chat.assistant_mode = mode;
+            saved.persist_settings(&draft)?;
+            let text = fs::read_to_string(&path)?;
+            assert!(!text.contains("force_code_mode"));
+            assert!(text.contains("assistant_mode"));
+            saved = AppConfig::load_desktop_profile(&path)?;
+            assert_eq!(saved.chat.assistant_mode, mode);
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn desktop_migrates_flat_and_paired_choices_once() -> Result<()> {
     let old = format!(
         "{SAVER}

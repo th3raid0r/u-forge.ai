@@ -179,9 +179,14 @@ operation ID alone isn't durable deduplication.
 
 [Fit each agent call](crates/u-forge-agent/src/budget/working_set.rs), not the
 cumulative conversation. Count the preamble, all schema records, definitions,
-history, prompt, framing and generation against the selected model's reconciled
-window. A generation ceiling at least as large as the window means “as much as
-fits”: plan for a response the size of the 10% headroom, then give it any spare
+history, prompt, framing and generation against the serving model's loaded
+window. The ordinary local Assistant uses the matching Lemonade health row's
+`recipe_options.ctx_size` in preference to the catalog ceiling. Auto keeps a
+larger allocation or requests 65,536 tokens if the reported window is smaller.
+An explicit per-registration context in Backend Settings overrides this floor.
+Automatic sizing does not change saved settings or direct-chat loads.
+
+A generation ceiling at least as large as the window means “as much as fits”: plan for a response the size of the 10% headroom, then give it any spare
 space below pressure. Otherwise plan for the configured generation. After
 compaction, cap generation at the remaining space and send exactly that reserve
 on this Rig call, including tool continuations. With no known window, leave
@@ -201,14 +206,20 @@ not compacted text; changed results and successful writes are progress.
 
 ## Assistant scripts
 
-On Linux x86-64, pick a model with tool calling. In **Application Settings →
-Assistant**, set **Force Code Mode** to **Required** and save (or set
-`force_code_mode = true` under `[chat]`). Saving either mode affects the
-next turn, not a queued or running turn. In Required mode each message, including a retry,
-must run a script before the Assistant answers. Only `run_js` is offered,
-including on continuations. A missing or busy helper, a direct-chat-only route
-or a model that skips the call gives an error instead of falling back.
-Leave the switch off (default) to let the model choose among available tools.
+In **Application Settings → Assistant**, choose **Assistant mode** and save.
+The next send or retry uses the saved choice. Queued and running turns keep
+their original mode. For a model with tool calling:
+
+- **Tool** offers the six ordinary tools without probing the script helper.
+- **Hybrid** (default) adds `run_js` when the Linux x86-64 helper is ready.
+- **Code** offers only `run_js`, including on continuations. Each message
+  requires a successful script before the Assistant answers. A missing or
+  busy helper, direct-chat-only route or skipped call gives an error instead
+  of falling back. Tool and Hybrid still allow direct chat without tools.
+
+The shared `[chat]` setting is `assistant_mode = "tool"`, `"hybrid"` or
+`"code"`. Older `force_code_mode = false` and `true` settings load as
+Hybrid and Code respectively. Saving application settings writes the new key.
 
 In Asterion Station, try “Which secret did Rhea Olos reference in her
 warning to Bren Kada, and what did she actually say? Check the world records
@@ -218,6 +229,9 @@ uses the anchored disclosure rather than treating every secret as shared.
 
 When scripts are available, the [Code Mode guidance](crates/u-forge-agent/src/code_mode.md)
 and saved macro descriptions follow the schema in the budgeted prompt.
+Longer worked programs are available from `help('example.join')`,
+`help('example.batch')` and `help('example.disclosure')` rather than
+repeated on every model call.
 The Assistant can reuse a matching macro or write a program. Keep paging,
 filtering and intermediate records in JavaScript. Answer from sufficient
 evidence; another call can discover an operation, correct an error or fill
@@ -414,7 +428,7 @@ return await graph.edit({op: "update", edge, version: e.version, weight: 0.5});
 The [host](crates/u-forge-agent/src/tools/code_mode.rs) uses Rig's Bridge
 directly and a [fresh isolated worker](crates/u-forge-js-worker/README.md).
 If the sibling fails its readiness probe or both worker slots are occupied,
-the six ordinary tools remain in optional mode. No automatic retry.
+Hybrid keeps the six ordinary tools. No automatic retry.
 
 **Execution.** Inline scripts and saved macros allow 64 KiB of UTF-8 per
 body. A program and its nested macros share 5 seconds and 1,000 sequential

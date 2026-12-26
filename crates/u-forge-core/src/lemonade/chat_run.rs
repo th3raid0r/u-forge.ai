@@ -7,8 +7,8 @@ use futures::{
 };
 use tokio::sync::mpsc;
 
-use super::serving_admission::transport::ServiceSession;
 use super::{AgentBudgetDiagnostics, ChatEvent, LemonadeRuntime, LemonadeRuntimeProfile};
+use super::{runtime::ProfileMode, serving_admission::transport::ServiceSession};
 use crate::queue::{CancellationToken, InferenceError};
 
 #[derive(Debug, Clone)]
@@ -51,6 +51,8 @@ pub struct ChatRunHandle {
 pub struct ChatEventSink {
     pub(super) session: Option<ServiceSession>,
     pub(super) profile: Option<(Arc<LemonadeRuntime>, LemonadeRuntimeProfile)>,
+    pub(super) mode: ProfileMode,
+    loaded_context: Option<usize>,
     tx: mpsc::Sender<ChatEvent>,
     pub(super) cancellation: CancellationToken,
 }
@@ -83,6 +85,12 @@ impl WeakChatEventSink {
 }
 
 impl ChatEventSink {
+    /// Effective context reported by the serving model at Assistant activation.
+    /// Unknown for unprofiled, remote, and non-Assistant runs.
+    pub fn loaded_context(&self) -> Option<usize> {
+        self.loaded_context
+    }
+
     #[allow(dead_code)]
     pub(super) fn downgrade(self) -> WeakChatEventSink {
         WeakChatEventSink {
@@ -125,24 +133,48 @@ impl ChatRunContext {
         F: FnOnce(ChatEventSink) -> Fut + Send + 'static,
         Fut: Future<Output = ChatRunOutcome> + Send + 'static,
     {
+        self.start_with_mode(ProfileMode::Default, drive)
+    }
+
+    /// Opt ordinary Assistant runs into live Lemonade context sizing.
+    /// Unprofiled runs (including remote chat) have no local model to size.
+    pub fn start_assistant<F, Fut>(self, drive: F) -> ChatRunHandle
+    where
+        F: FnOnce(ChatEventSink) -> Fut + Send + 'static,
+        Fut: Future<Output = ChatRunOutcome> + Send + 'static,
+    {
+        self.start_with_mode(ProfileMode::Assistant, drive)
+    }
+
+    fn start_with_mode<F, Fut>(self, mode: ProfileMode, drive: F) -> ChatRunHandle
+    where
+        F: FnOnce(ChatEventSink) -> Fut + Send + 'static,
+        Fut: Future<Output = ChatRunOutcome> + Send + 'static,
+    {
         let (tx, events) = mpsc::channel(64);
         let cancellation = self.cancellation;
         let parent = cancellation.clone();
         let driver = tokio::spawn(async move {
             let operation = async {
-                let (_profile_guard, session) = match &self.profile {
+                let (_profile_guard, session, loaded_context) = match &self.profile {
                     Some((runtime, profile)) => {
                         let lease = runtime
-                            .acquire_with_cancellation(profile, &parent)
+                            .acquire_for_run(profile, &parent, mode)
                             .await
                             .map_err(|e| ChatRunError::Runtime(format!("{e:#}")))?;
-                        (Some(lease.profile_guard), Some(lease.session))
+                        (
+                            Some(lease.profile_guard),
+                            Some(lease.session),
+                            lease.loaded_context,
+                        )
                     }
-                    None => (None, None),
+                    None => (None, None, None),
                 };
                 drive(ChatEventSink {
                     session,
                     profile: self.profile,
+                    mode,
+                    loaded_context,
                     tx: tx.clone(),
                     cancellation: parent.clone(),
                 })

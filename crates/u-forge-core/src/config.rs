@@ -480,8 +480,8 @@ pub struct ModelLoadParams {
 
     /// Micro-batch size (`--ubatch-size`).
     ///
-    /// When `None` and `ctx_size` is set, `--ubatch-size` is auto-injected to
-    /// match `ctx_size`.  Set this explicitly to use a different value.
+    /// Ordinary Assistant loads leave this to the backend unless explicitly
+    /// set. Other loads retain the legacy default of matching `ctx_size`.
     pub ubatch_size: Option<usize>,
 
     /// Additional safe arguments forwarded to llama-server.
@@ -833,6 +833,19 @@ impl Default for EffectiveAgentBudget {
     }
 }
 
+/// Tools offered on an ordinary, tool-capable Assistant turn.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AssistantMode {
+    /// Ordinary graph tools only.
+    Tool,
+    /// Add run_js when the worker is ready.
+    #[default]
+    Hybrid,
+    /// Require a successful run_js call before answering.
+    Code,
+}
+
 /// Global chat / RAG settings.
 ///
 /// Corresponds to the `[chat]` section of `u-forge.toml`.
@@ -922,9 +935,8 @@ pub struct ChatConfig {
     #[serde(default = "ChatConfig::default_hq_semantic_boost")]
     pub hq_semantic_boost: f32,
 
-    /// Require a script before every Assistant answer, with no direct chat fallback.
     #[serde(default)]
-    pub force_code_mode: bool,
+    pub assistant_mode: AssistantMode,
 
     /// Maximum model calls per Assistant message, including the final answer.
     #[serde(default = "ChatConfig::default_max_tool_turns")]
@@ -1026,7 +1038,7 @@ impl Default for ChatConfig {
             semantic_limit: Self::default_candidate_limit(),
             rerank: true,
             hq_semantic_boost: Self::default_hq_semantic_boost(),
-            force_code_mode: false,
+            assistant_mode: AssistantMode::default(),
             max_tool_turns: Self::default_max_tool_turns(),
         }
     }
@@ -1310,6 +1322,16 @@ impl AppConfig {
         // Retired opt-in; accept old XDG profiles without relaxing unknown-key checks.
         if let Some(chat) = current.get_mut("chat").and_then(toml::Value::as_table_mut) {
             chat.remove("route_retrieval");
+            if let Some(legacy) = chat.remove("force_code_mode") {
+                let required: bool = legacy.try_into().context("chat.force_code_mode")?;
+                let mode = if required {
+                    AssistantMode::Code
+                } else {
+                    AssistantMode::Hybrid
+                };
+                chat.entry("assistant_mode")
+                    .or_insert(toml::Value::try_from(mode)?);
+            }
         }
         let pair = current
             .as_table_mut()
@@ -1694,6 +1716,7 @@ impl AppConfig {
                 chat.remove("routing_preference");
             }
             chat.remove("route_retrieval");
+            chat.remove("force_code_mode");
         }
         // Serde omits None, so merging the serialized tables alone can't
         // clear a pin (notably the GPU pin used by Auto).

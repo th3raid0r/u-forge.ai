@@ -13,7 +13,7 @@ use u_forge_core::lemonade::{
     ChatEvent, ChatEventSink, ChatRunContext, ChatRunError, ChatRunHandle, ChatRunOutcome,
     ChatUsage,
 };
-use u_forge_core::{MutationRun, ReasoningPolicy};
+use u_forge_core::{AssistantMode, MutationRun, ReasoningPolicy};
 
 use crate::agent::{AgentParams, GraphAgent, HistoryMessage};
 use crate::budget::{BudgetTermination, ContextHook};
@@ -169,11 +169,15 @@ impl GraphAgent {
         }
         let tools = AgentTools::new(run, budget.ontology.clone(), parent);
         let report = tools.writes.handle(self.graph.clone());
-        let chat = request.context.start(move |mut sink| async move {
+        let chat = request.context.start_assistant(move |mut sink| async move {
+            if let Some(tokens) = sink.loaded_context() {
+                budget.set_loaded_context(tokens);
+            }
             #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
             let tools = {
                 let mut tools = tools;
-                if let Some(path) = &self.worker
+                if request.params.assistant_mode != AssistantMode::Tool
+                    && let Some(path) = &self.worker
                     && crate::tools::code_mode::available(path.clone()).await
                 {
                     tools.worker = Some(path.clone());
@@ -186,9 +190,9 @@ impl GraphAgent {
             let ready = tools.worker.is_some();
             #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
             let ready = false;
-            if request.params.force_code_mode && !ready {
+            if request.params.assistant_mode == AssistantMode::Code && !ready {
                 return Err(ChatRunError::Agent(
-                    "Force Code Mode requires a ready u-forge-js-worker beside the desktop on Linux x86-64. The helper is missing, busy or failed to start.".into(),
+                    "Code mode requires a ready u-forge-js-worker beside the desktop on Linux x86-64. The helper is missing, busy or failed to start.".into(),
                 ));
             }
             let chat = sink
@@ -395,7 +399,7 @@ pub(crate) async fn drive_turns(
             }
             MultiTurnStreamItem::FinalResponse(_) if awaiting_script => {
                 return Err(ChatRunError::Agent(
-                    "Force Code Mode requires a successful run_js call. Check any tool results for errors and committed edits.".into(),
+                    "Code mode requires a successful run_js call. Check any tool results for errors and committed edits.".into(),
                 ));
             }
             MultiTurnStreamItem::FinalResponse(response) => {
