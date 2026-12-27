@@ -25,6 +25,14 @@ impl Arrow {
         (left.lerp(right, t), right - left)
     }
 
+    pub fn marker_radius(&self) -> f32 {
+        if self.controls.is_some() {
+            super::ANCHOR_RADIUS
+        } else {
+            super::ANCHOR_RADIUS.min(self.from.distance(self.to) * 0.28)
+        }
+    }
+
     pub fn head(&self) -> [Vec2; 2] {
         let tangent = self.to - self.controls.map_or(self.from, |[_, b]| b);
         let length = if self.controls.is_some() {
@@ -89,12 +97,24 @@ impl Link {
 
         let delta = target - source;
         let axis = delta.normalize_or_zero();
+        if !multiple {
+            // Close icons can leave less room than the usual enclosing
+            // circles. Spend at most 10% of the free gap on each inset,
+            // leaving the rest for the marker, shaft and head.
+            let distance = delta.length();
+            let source_radius = sizes.radius(self.source);
+            let target_radius = sizes.radius(self.target);
+            let gap = (distance - source_radius - target_radius).max(0.);
+            let inset = gap * 0.1;
+            let clip = end.min(target_radius + inset).min(distance);
+            arrow.to -= axis * clip;
+            if self.item {
+                arrow.from += axis * start.min(source_radius + inset).min(distance - clip);
+            }
+            return arrow;
+        }
         if self.item {
             arrow.from += axis * start;
-        }
-        if !multiple {
-            arrow.to -= axis * end;
-            return arrow;
         }
 
         // Using the directed normal puts reciprocal lanes on opposite sides.
@@ -231,6 +251,44 @@ mod tests {
                 }
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn short_straight_head_clears_the_painted_marker() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let graph = KnowledgeGraph::new(temp.path())?;
+        let [a, b, ..] = super::super::viewpoint_fixture::seed(&graph)?;
+        let mut snap = build_snapshot(&graph)?;
+        let viewport = Viewport::new(Vec2::ZERO, Vec2::splat(400.), 1.)?;
+        let mut clearances = Vec::new();
+        for gap in [30., 32.] {
+            snap.move_node(snap.id_to_idx[&b], Vec2::X * gap);
+            let sizes = IconSizes {
+                snapshot: &snap,
+                viewport: &viewport,
+                lens: None,
+                by_connections: false,
+            };
+            let arrows = route(&sizes, &[true; 5]);
+            let arrow = arrows.iter().find(|edge| edge.item).unwrap();
+            assert!(arrow.controls.is_none());
+            let clearance = arrow.to.x - arrow.from.x - arrow.marker_radius();
+            clearances.push(clearance);
+            assert!(arrow.marker_radius() >= 2.);
+            assert!(arrow.from.x >= viewport.size().x * 0.5 + sizes.radius(snap.id_to_idx[&a]));
+            assert!(arrow.to.x <= viewport.size().x * 0.5 + gap - sizes.radius(snap.id_to_idx[&b]));
+            for wing in arrow.head() {
+                assert!(wing.x > arrow.from.x + arrow.marker_radius());
+                assert!(wing.x < arrow.to.x - 3.);
+            }
+            assert_eq!(arrow.from.y, arrow.to.y);
+            assert_eq!(snap.nodes[snap.id_to_idx[&a]].position, Vec2::ZERO);
+        }
+        assert!(
+            clearances.iter().all(|&px| px >= 4.),
+            "tip clearances: {clearances:?}"
+        );
         Ok(())
     }
 

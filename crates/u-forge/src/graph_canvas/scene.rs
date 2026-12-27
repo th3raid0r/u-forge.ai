@@ -250,7 +250,7 @@ impl PreparedScene {
             if edge.item {
                 boxes.push(LabelBox {
                     center: edge.from,
-                    half: Vec2::splat(super::ANCHOR_RADIUS),
+                    half: Vec2::splat(edge.marker_radius()),
                 });
             }
         }

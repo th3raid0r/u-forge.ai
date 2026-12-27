@@ -337,16 +337,15 @@ fn paint_anchors(
     edges: &[arrows::Arrow],
     colors: &UiColors,
 ) {
-    let diameter = px(ANCHOR_RADIUS * 2.);
     for edge in edges.iter().filter(|e| e.item) {
+        let radius = px(edge.marker_radius());
+        let diameter = radius * 2.;
         let center = origin + point(px(edge.from.x), px(edge.from.y));
         let marker = Bounds::centered_at(center, size(diameter, diameter));
         let (_, color) = edge_style(edge.emphasis, colors);
-        window.paint_quad(fill(marker, color).corner_radii(diameter * 0.5));
-        window.paint_quad(
-            fill(marker.dilate(px(-1.5)), colors.app_surface)
-                .corner_radii(diameter * 0.5 - px(1.5)),
-        );
+        window.paint_quad(fill(marker, color).corner_radii(radius));
+        let rim = px(1.5).min(radius * 0.5);
+        window.paint_quad(fill(marker.dilate(-rim), colors.app_surface).corner_radii(radius - rim));
     }
 }
 
@@ -534,6 +533,17 @@ impl Render for GraphCanvas {
                         let ox = f32::from(bounds.origin.x);
                         let oy = f32::from(bounds.origin.y);
 
+                        // A compact arrow can cross the ring when icons are close.
+                        if let Some(node) = commands.nodes.iter().find(|n| n.selected) {
+                            let c = point(px(node.center.x + ox), px(node.center.y + oy));
+                            let hr = px(node.radius * RING_SCALE);
+                            let ring = Bounds::centered_at(c, size(hr * 2., hr * 2.));
+                            window.paint_quad(
+                                gpui::outline(ring, rgb(0xffffff), gpui::BorderStyle::Solid)
+                                    .border_widths(px(if commands.use_dots { 1. } else { 2. }))
+                                    .corner_radii(hr),
+                            );
+                        }
                         paint_edges(window, bounds.origin, &commands.edges, &colors);
 
                         for node in &commands.nodes {
@@ -543,15 +553,6 @@ impl Render for GraphCanvas {
                             let mut marker = node.marker;
                             if node.emphasis == Availability::Unavailable {
                                 marker.color = 0x9395a4;
-                            }
-                            if node.selected {
-                                let hr = r * RING_SCALE;
-                                let ring = Bounds::centered_at(c, size(hr * 2., hr * 2.));
-                                window.paint_quad(
-                                    gpui::outline(ring, rgb(0xffffff), gpui::BorderStyle::Solid)
-                                        .border_widths(px(if commands.use_dots { 1. } else { 2. }))
-                                        .corner_radii(hr),
-                                );
                             }
                             if commands.use_dots {
                                 window.paint_quad(fill(node_bounds, rgb(marker.color)));
