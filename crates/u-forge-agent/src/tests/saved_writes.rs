@@ -77,24 +77,40 @@ pub(crate) async fn fail_fast(
             graph.upsert_node({name:"Siv", object_type:"actor"})
         ]);
     "#;
-    // Either read can queue both writes while Promise.all is already rejected.
-    let continuation = |siblings: &str| {
-        format!(
-            r#"
-            const stats = () => graph.read({{op:"stats"}});
-            const create = () => Promise.all(["Mara","Siv"].map(name =>
-                graph.upsert_node({{name,object_type:"actor"}})));
-            await Promise.all([graph.upsert_node({{name:"Bad"}}), {siblings}]);
-            "#
-        )
-    };
-    let first = continuation("stats().then(create), stats()");
-    let last = continuation("stats(), stats().then(create)");
-    for (batch, first_create) in [(direct, 2), (first.as_str(), 4), (last.as_str(), 4)] {
+    {
         let (_dir, agent) = fresh()?;
-        check_batch(agent, caught, batch, first_create).await?;
+        check_batch(agent, caught, direct, 2).await?;
     }
-    Ok(())
+    for siblings in [
+        "stats().then(create), stats()",
+        "stats(), stats().then(create)",
+        r#"stats(), graph.resolve("Harbor").then(create)"#,
+    ] {
+        let (_dir, agent) = fresh()?;
+        check_continuation(agent, caught, siblings, 4).await?;
+    }
+    let (_dir, agent) = fresh()?;
+    let id = u_forge_core::ObjectBuilder::custom("actor".into(), "Guardian".into())
+        .add_to_graph(&agent.graph)?;
+    let siblings = format!("stats(), graph.related('{id}').then(create)");
+    check_continuation(agent, caught, &siblings, 4).await
+}
+
+pub(crate) async fn check_continuation(
+    agent: Arc<GraphAgent>,
+    caught: bool,
+    siblings: &str,
+    first_create: u64,
+) -> Result<()> {
+    let batch = format!(
+        r#"
+        const stats = () => graph.read({{op:"stats"}});
+        const create = () => Promise.all(["Mara","Siv"].map(name =>
+            graph.upsert_node({{name,object_type:"actor"}})));
+        await Promise.all([graph.upsert_node({{name:"Bad"}}), {siblings}]);
+        "#
+    );
+    check_batch(agent, caught, &batch, first_create).await
 }
 
 async fn check_batch(

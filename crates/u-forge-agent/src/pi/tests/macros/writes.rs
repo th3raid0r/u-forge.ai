@@ -211,6 +211,30 @@ async fn uncaught_fail_fast_keeps_requested_creates() -> Result<()> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "make test-pi-code-mode builds the native plugin"]
+async fn fail_fast_waits_for_both_items_reads_and_their_continuation() -> Result<()> {
+    for caught in [true, false] {
+        let (_dir, graph) = authoring()?;
+        let id = u_forge_core::ObjectBuilder::custom("actor".into(), "Guardian".into())
+            .with_json_property(
+                "secrets".into(),
+                json!([{"id":"password","fact":"Nine crows."}]),
+            )
+            .add_to_graph(&graph)?;
+        let siblings = format!("stats(), graph.items('{id}', 'secrets').then(create)");
+        // The owner and schema reads occupy calls 3 and 4.
+        crate::tests::saved_writes::check_continuation(
+            Arc::new(embedded(graph)?),
+            caught,
+            &siblings,
+            5,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
 async fn malformed_writes_are_numbered_before_the_first_valid_create() -> Result<()> {
     for argument in ["null", "[]"] {
         let (_dir, graph) = authoring()?;

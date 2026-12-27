@@ -30,21 +30,27 @@ for (const name of ["read", "viewpoint", "upsert_node", "upsert_edge", "edit"]) 
         return next;
     };
 }
+// Public helpers can span multiple raw calls. Observe their actual settlement
+// without retaining results or changing the promise returned to the caller.
+const helpers = new Set();
+const trackGraph = result => {
+    const done = () => helpers.delete(completion);
+    const completion = result.then(done, done);
+    helpers.add(completion);
+    return result;
+};
 const fitsSource = code => unescape(encodeURIComponent(code)).length <= 65536;
 const savedConsole = Object.freeze({...console, debug: console.log});
 try {
-    const value = await run(bindings.code, raw, savedConsole, makeHelp, bindings, fitsSource);
+    const value = await run(bindings.code, raw, savedConsole, makeHelp, bindings, fitsSource, trackGraph);
     if (value === undefined) return {value: ""};
     return {value: typeof value === "string" ? value : JSON.stringify(value) ?? String(value)};
 } finally {
     // A sibling of a rejected Promise.all can enqueue more work as it settles.
-    // Drain each new tail without replacing the script's original outcome.
+    // Wait for both the raw queue and public helpers, then drain any new calls.
     let tail;
     do {
         tail = pending;
-        await tail;
-        // program.js decodes raw text in an async graph helper. Let its
-        // caller receive that result before testing whether the tail changed.
-        await Promise.resolve();
-    } while (tail !== pending);
+        await Promise.all([tail, ...helpers]);
+    } while (tail !== pending || helpers.size);
 }

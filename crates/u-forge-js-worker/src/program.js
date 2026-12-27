@@ -1,5 +1,5 @@
 // Shared async script environment. Both hosts supply text-returning tools.
-(async (source, tools, console, makeHelp, bindings, fitsSource) => {
+(async (source, tools, console, makeHelp, bindings, fitsSource, trackGraph) => {
     "use strict";
     const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
     const encode = JSON.stringify;
@@ -53,6 +53,11 @@
     };
     for (const key of ["upsert_node", "upsert_edge", "edit"]) {
         if (tools[key]) graph[key] = structured(tools[key]);
+    }
+    if (trackGraph) {
+        for (const [name, call] of Object.entries(graph)) {
+            graph[name] = (...args) => trackGraph(call(...args));
+        }
     }
     const {macros = [], params} = bindings ?? {};
     globalThis.help = makeHelp(tools, globalThis.graph, macros);
