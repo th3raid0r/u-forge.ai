@@ -1,6 +1,6 @@
 //! Test helpers shared across all integration-test modules.
 //!
-//! This module is compiled **only** when running tests (`#[cfg(test)]`).
+//! Also shared with the agent through its Linux test-only fixture feature.
 //!
 //! # Integration test toggle
 //!
@@ -32,11 +32,15 @@
 //! }
 //! ```
 
+#[cfg(test)]
 use crate::lemonade::LemonadeServerCatalog;
 
+#[cfg(test)]
 pub(crate) mod live_speech;
 // Keep the pure comparison in test-ci, separate from the opt-in owned probe.
+#[cfg(test)]
 pub(crate) mod route_contract;
+#[cfg(test)]
 pub(crate) mod speech;
 
 /// Returns the resolved Lemonade URL if integration tests should run.
@@ -92,13 +96,14 @@ pub(crate) async fn integration_test_url() -> Option<String> {
 ///
 /// Expands to an early `return` when no server is available (in default/skip
 /// mode) or panics when the env var demands a server that isn't there.
+/// Pass a return value for a non-unit fixture helper.
 macro_rules! require_integration_url {
-    () => {
+    ($($skip:expr)?) => {
         match $crate::test_helpers::integration_test_url().await {
             Some(url) => url,
             None => {
                 eprintln!("SKIP: no Lemonade Server reachable");
-                return;
+                return $($skip)?;
             }
         }
     };

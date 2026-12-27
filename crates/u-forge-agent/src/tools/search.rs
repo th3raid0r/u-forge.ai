@@ -552,6 +552,9 @@ pub(crate) fn format_search_response(
     Ok(output)
 }
 
+#[cfg(all(test, target_os = "linux"))]
+mod owned;
+
 #[cfg(test)]
 mod tests {
     use super::*;

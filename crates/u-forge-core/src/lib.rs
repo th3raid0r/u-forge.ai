@@ -3,7 +3,7 @@
 //! [`KnowledgeGraph`] combines SQLite storage and schema validation. Use
 //! [`queue::InferenceQueue`] separately for embeddings and generation.
 
-#[cfg(test)]
+#[cfg(any(test, all(target_os = "linux", feature = "native-search-fixture")))]
 pub(crate) mod test_helpers;
 
 pub mod ai;
