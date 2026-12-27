@@ -360,10 +360,7 @@ pub fn search_fts_evidence(
     query: &str,
     limit: usize,
 ) -> Result<GraphSearchEvidence> {
-    let query_id = Uuid::new_v4();
     let chunk_limit = limit.saturating_mul(4);
-    let mut groups = Vec::<(ObjectId, Vec<MatchedChunk>)>::new();
-    let mut positions = HashMap::new();
     let fts = fts_stage(graph, query, chunk_limit).unwrap_or_else(|error| {
         warn!(%error, "FTS5 search failed");
         RetrievalStageResult::empty(
@@ -371,6 +368,18 @@ pub fn search_fts_evidence(
             SearchStageOutcome::failed("FTS search failed"),
         )
     });
+    assemble_fts(graph, query, limit, fts)
+}
+
+fn assemble_fts(
+    graph: &KnowledgeGraph,
+    query: &str,
+    limit: usize,
+    fts: RetrievalStageResult,
+) -> Result<GraphSearchEvidence> {
+    let query_id = Uuid::new_v4();
+    let mut groups = Vec::<(ObjectId, Vec<MatchedChunk>)>::new();
+    let mut positions = HashMap::new();
     for row in fts.evidence {
         let index = *positions.entry(row.object_id).or_insert_with(|| {
             groups.push((row.object_id, Vec::new()));
@@ -391,9 +400,9 @@ pub fn search_fts_evidence(
     }
     let nodes = SearchWindow::take(&mut groups, limit);
     let mut hits = Vec::with_capacity(nodes.count);
-    for (index, (id, chunks)) in groups.into_iter().enumerate() {
+    for (id, chunks) in groups {
         if let Some(node) = graph.get_object(id).context("Node hydration failed")? {
-            hits.push(GraphHit::new(query_id, index + 1, node, chunks));
+            hits.push(GraphHit::new(query_id, hits.len() + 1, node, chunks));
         }
     }
     let disabled = SearchStageOutcome::skipped("disabled by keyword-only search");
@@ -1392,6 +1401,28 @@ mod tests {
                 .collect::<Vec<_>>(),
             expected
         );
+    }
+
+    #[test]
+    fn keyword_final_rank_excludes_vanished_winners_but_keeps_lane_rank() -> Result<()> {
+        let temp = TempDir::new()?;
+        let graph = KnowledgeGraph::new(temp.path())?;
+        for name in ["North", "South"] {
+            let id = ObjectBuilder::location(name.into()).add_to_graph(&graph)?;
+            graph.add_text_chunk(id, "Harbor".into(), crate::ChunkType::UserNote)?;
+        }
+        let fts = fts_stage(&graph, "Harbor", 8)?;
+        let survivor = fts.evidence[1].object_id;
+        graph.delete_object(fts.evidence[0].object_id)?;
+        let result = assemble_fts(&graph, "Harbor", 2, fts)?;
+        assert_eq!(result.coverage.nodes.count, 2);
+        assert_eq!(result.coverage.missing_nodes, 1);
+        assert_eq!(result.hits.len(), 1);
+        let hit = &result.hits[0];
+        assert_eq!(hit.id, survivor);
+        assert_eq!(hit.matched_chunks[0].fts_rank, Some(1));
+        assert_eq!(hit.rank, 1);
+        Ok(())
     }
 
     #[test]
