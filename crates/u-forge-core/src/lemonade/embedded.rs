@@ -357,13 +357,18 @@ impl EmbeddedLemonade {
 
     /// For interactive actions that need this launch to still be running.
     /// A retained connection alone can outlive its server and port assignment.
-    pub fn running_connection(&self) -> Option<Arc<LemonadeConnection>> {
+    /// Retry a busy check later: the exit monitor briefly holds the same lock.
+    pub fn try_running_connection(
+        &self,
+    ) -> Result<Option<Arc<LemonadeConnection>>, tokio::sync::TryLockError> {
         if self.shutting_down.load(Ordering::Acquire) {
-            return None;
+            return Ok(None);
         }
-        let mut child = self.child.try_lock().ok()?;
-        let exited = child_has_exited(child.as_mut()?).ok()?;
-        (!exited).then(|| self.connection())
+        let mut child = self.child.try_lock()?;
+        let running = child
+            .as_mut()
+            .is_some_and(|child| matches!(child_has_exited(child), Ok(false)));
+        Ok((running && !self.shutting_down.load(Ordering::Acquire)).then(|| self.connection()))
     }
 
     /// Actual spawned router PID for the private Make test runner bridge.
@@ -1638,10 +1643,13 @@ mod tests {
 
         for _ in 0..2 {
             let embedded = launch_fixture(binary.clone(), &data, PORT_START..=PORT_END).await;
-            let active = embedded.running_connection().unwrap();
+            let monitor_guard = embedded.child.lock().await;
+            assert!(embedded.try_running_connection().is_err());
+            drop(monitor_guard);
+            let active = embedded.try_running_connection().unwrap().unwrap();
             assert!(Arc::ptr_eq(&active, &embedded.connection()));
             embedded.shutdown().await;
-            assert!(embedded.running_connection().is_none());
+            assert!(embedded.try_running_connection().unwrap().is_none());
             let actual: serde_json::Value =
                 serde_json::from_slice(&fs::read(&config).unwrap()).unwrap();
             assert_eq!(actual, expected);

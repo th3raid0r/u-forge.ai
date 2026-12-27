@@ -68,10 +68,20 @@ impl SetupPanel {
         (!self.status.is_empty()).then(|| self.status.clone())
     }
 
-    pub(crate) fn header(&self, service: &Entity<Self>, theme: &UiTheme) -> AnyElement {
+    pub(crate) fn header(
+        &self,
+        service: &Entity<Self>,
+        theme: &UiTheme,
+        window: &gpui::Window,
+    ) -> AnyElement {
         let recheck = service.clone();
         let offline = service.clone();
-        let (label, unavailable) = if self.managed_connection().is_some() {
+        let check = self.managed_connection();
+        if check.is_err() {
+            // Keep the controls in place while the monitor is inspecting the child.
+            window.request_animation_frame();
+        }
+        let (label, unavailable) = if !matches!(check, Ok(None)) {
             ("Lemonade · Managed", None)
         } else if self.ownership == LemonadeOwnership::External && !self.catalog.base_url.is_empty()
         {
