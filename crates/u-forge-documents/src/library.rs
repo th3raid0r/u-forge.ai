@@ -91,6 +91,7 @@ impl Library {
             M::up(include_str!("library.sql")),
             M::up(include_str!("passages.sql")),
             M::up(include_str!("words.sql")),
+            M::up(include_str!("snapshots.sql")),
         ])
         .to_latest(&mut db)?;
         Ok(Self(db))
@@ -147,8 +148,17 @@ impl Library {
             "current"
         };
         tx.execute(
-            "INSERT INTO editions (document_id, revision, title, pdf, state) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![source.document_id.to_string(), source.revision, title, pdf, state],
+            "INSERT INTO editions (document_id, revision, title, state) VALUES (?1, ?2, ?3, ?4)",
+            params![
+                source.document_id.to_string(),
+                source.revision,
+                title,
+                state
+            ],
+        )?;
+        tx.execute(
+            "INSERT INTO snapshots (revision, pdf) VALUES (?1, ?2)",
+            params![source.revision, pdf],
         )?;
         tx.commit()?;
         Ok(source)
@@ -159,7 +169,8 @@ impl Library {
         Ok(self
             .0
             .query_row(
-                "SELECT pdf FROM editions WHERE document_id = ?1 AND revision = ?2",
+                "SELECT pdf FROM editions JOIN snapshots USING (revision)
+                 WHERE document_id = ?1 AND revision = ?2",
                 params![source.document_id.to_string(), source.revision],
                 |row| row.get(0),
             )

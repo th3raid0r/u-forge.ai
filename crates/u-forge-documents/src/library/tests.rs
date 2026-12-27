@@ -197,6 +197,63 @@ fn partial(source: &Source, done: usize) -> Import {
 }
 
 #[test]
+fn upgrade_separates_snapshots_without_changing_citations_or_words() -> anyhow::Result<()> {
+    let profile = tempfile::tempdir()?;
+    let dir = profile.path().join("documents");
+    std::fs::create_dir(&dir)?;
+    let mut db = Connection::open(dir.join("library.db"))?;
+    Migrations::new(vec![
+        M::up(include_str!("../library.sql")),
+        M::up(include_str!("../passages.sql")),
+        M::up(include_str!("../words.sql")),
+    ])
+    .to_latest(&mut db)?;
+    let id = Uuid::new_v4();
+    let mut citations = Vec::new();
+    for (state, bytes) in [("historical", b"Salt"), ("current", b"Iron")] {
+        let source = Source::new(id, bytes);
+        let mut import = extraction(&source);
+        let citation = import.passages.pop().unwrap();
+        import.passages = vec![citation.clone()];
+        db.execute(
+            "INSERT INTO editions (document_id, revision, title, pdf, state, coverage)
+             VALUES (?1, ?2, 'Harbor', ?3, ?4, ?5)",
+            params![
+                id.to_string(),
+                source.revision,
+                bytes,
+                state,
+                serde_json::to_string(&Coverage::from(&import))?
+            ],
+        )?;
+        db.execute(
+            "INSERT INTO passages (revision, item_ref, grid_row, evidence) VALUES (?1, ?2, ?3, ?4)",
+            params![
+                source.revision,
+                citation.item_ref,
+                grid_row(&citation),
+                serde_json::to_string(&citation)?
+            ],
+        )?;
+        citations.push(citation);
+    }
+    drop(db);
+    let library = Library::open_in(profile.path())?;
+    for (citation, bytes) in citations.iter().zip([b"Salt", b"Iron"]) {
+        assert_eq!(library.pdf(&citation.source)?.unwrap(), bytes);
+        assert_eq!(library.resolve(citation)?.as_ref(), Some(citation));
+    }
+    let result = library.words("73", None, 5, &CancellationToken::new())?;
+    assert_eq!(result.hits.len(), 1);
+    assert_eq!(result.hits[0].passage, citations[1]);
+    assert_eq!(
+        result.editions[0].coverage.as_ref().unwrap().passage_count,
+        1
+    );
+    Ok(())
+}
+
+#[test]
 fn reopen_recovers_exact_bytes_not_a_similarly_named_book() -> anyhow::Result<()> {
     let profile = tempfile::tempdir()?;
     let original = Library::open_in(profile.path())?.stage("Harbor", b"Salt")?;
