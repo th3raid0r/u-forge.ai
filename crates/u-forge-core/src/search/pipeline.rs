@@ -17,8 +17,7 @@ use uuid::Uuid;
 use super::{
     ConnectedNode, GraphHit, GraphSearchEvidence, GraphSearchMode, HybridSearchConfig,
     MatchedChunk, NodeSearchResult, SearchCaller, SearchCoverage, SearchResponse, SearchSources,
-    SearchStageOutcome, SearchStageOutcomes, SearchStageStatus, SearchWindow, WindowEnd,
-    fts5_sanitize,
+    SearchStageOutcome, SearchStageOutcomes, SearchWindow, WindowEnd, fts5_sanitize,
 };
 use crate::error::{
     EmbeddingDimensionMismatch, EmbeddingLaneChanged, EmbeddingSpaceMismatch,
@@ -136,7 +135,14 @@ struct RetrievalStageResult {
     evidence: Vec<RankedChunkEvidence>,
     outcome: SearchStageOutcome,
     window: Option<SearchWindow>,
-    admission_denied: bool,
+    blocked_by: Option<RetrievalBlock>,
+}
+
+/// A query can be unavailable even though its embedding lane is compatible.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RetrievalBlock {
+    LaneUnavailable,
+    AdmissionDenied,
 }
 
 fn admission_denied(error: &InferenceError) -> bool {
@@ -157,7 +163,7 @@ impl RetrievalStageResult {
             evidence: Vec::new(),
             outcome,
             window: None,
-            admission_denied: false,
+            blocked_by: None,
         }
     }
 
@@ -171,7 +177,14 @@ impl RetrievalStageResult {
             evidence,
             window: Some(window),
             outcome: SearchStageOutcome::applied(),
-            admission_denied: false,
+            blocked_by: None,
+        }
+    }
+
+    fn unavailable_lane(lane: RetrievalLane, outcome: SearchStageOutcome) -> Self {
+        Self {
+            blocked_by: Some(RetrievalBlock::LaneUnavailable),
+            ..Self::empty(lane, outcome)
         }
     }
 
@@ -182,7 +195,7 @@ impl RetrievalStageResult {
                 "semantic inference is busy or unavailable; retained other search results",
             ),
         );
-        result.admission_denied = true;
+        result.blocked_by = Some(RetrievalBlock::AdmissionDenied);
         result
     }
 
@@ -452,7 +465,7 @@ async fn retrieve_semantic(
             Err(error) => semantic_lane.incompatible_outcome(&error),
             Ok(_) => fallback,
         };
-        RetrievalStageResult::empty(lane, outcome)
+        RetrievalStageResult::unavailable_lane(lane, outcome)
     };
     let Some(queue) = semantic_lane.queue(request) else {
         return Ok(missing(semantic_lane.missing_lane_outcome()));
@@ -466,7 +479,7 @@ async fn retrieve_semantic(
     }
 
     let Some(space) = queue.embedding_space() else {
-        return Ok(RetrievalStageResult::empty(
+        return Ok(RetrievalStageResult::unavailable_lane(
             lane,
             semantic_lane.unknown_identity_outcome(),
         ));
@@ -505,7 +518,7 @@ async fn retrieve_semantic_with(
         Ok(access) => access,
         Err(error) => {
             warn!(%error, lane = semantic_lane.display_name(), "Semantic lane disabled for this search");
-            return Ok(RetrievalStageResult::empty(
+            return Ok(RetrievalStageResult::unavailable_lane(
                 lane,
                 semantic_lane.incompatible_outcome(&error),
             ));
@@ -531,6 +544,15 @@ async fn retrieve_semantic_with(
                 SearchStageOutcome::unavailable(
                     "standard semantic search requires a compatible resident embedding alongside chat; retained keyword results",
                 ),
+            ));
+        }
+        Err(InferenceError::CapabilityUnavailable { .. }) => {
+            return Ok(RetrievalStageResult::empty(
+                lane,
+                SearchStageOutcome::unavailable(format!(
+                    "{} query embedding unavailable; other available results were retained",
+                    semantic_lane.display_name()
+                )),
             ));
         }
         Err(error) if admission_denied(&error) => {
@@ -571,16 +593,20 @@ async fn retrieve_semantic_with(
                 lane = semantic_lane.display_name(),
                 "Semantic ANN search failed; retaining other search paths"
             );
-            let outcome = if error.is::<EmbeddingDimensionMismatch>()
-                || error.is::<EmbeddingLaneChanged>()
-                || error.is::<EmbeddingSpaceMismatch>()
-                || error.is::<UnidentifiedEmbeddingSpace>()
-            {
-                semantic_lane.incompatible_outcome(&error)
-            } else {
-                semantic_lane.retrieval_failed_outcome()
-            };
-            return Ok(RetrievalStageResult::empty(lane, outcome));
+            return Ok(
+                if error.is::<EmbeddingDimensionMismatch>()
+                    || error.is::<EmbeddingLaneChanged>()
+                    || error.is::<EmbeddingSpaceMismatch>()
+                    || error.is::<UnidentifiedEmbeddingSpace>()
+                {
+                    RetrievalStageResult::unavailable_lane(
+                        lane,
+                        semantic_lane.incompatible_outcome(&error),
+                    )
+                } else {
+                    RetrievalStageResult::empty(lane, semantic_lane.retrieval_failed_outcome())
+                },
+            );
         }
     };
 
@@ -1042,19 +1068,17 @@ pub(super) async fn execute(request: SearchRequest<'_>) -> Result<SearchResponse
     let standard = retrieve_semantic(&request, SemanticLane::Standard).await?;
     // A conflicting reservation (including an awaiting agent's own chat)
     // must not incur a fresh queue deadline for every remaining stage.
-    let high_quality = if standard.admission_denied && request.hq_queue.is_some() {
-        RetrievalStageResult::deferred(RetrievalLane::HighQualitySemantic)
-    } else if standard.outcome.status == SearchStageStatus::Unavailable
-        && request.hq_queue.is_some()
-    {
-        RetrievalStageResult::empty(
+    let high_quality = match (request.hq_queue, standard.blocked_by) {
+        (Some(_), Some(RetrievalBlock::AdmissionDenied)) => {
+            RetrievalStageResult::deferred(RetrievalLane::HighQualitySemantic)
+        }
+        (Some(_), Some(RetrievalBlock::LaneUnavailable)) => RetrievalStageResult::empty(
             RetrievalLane::HighQualitySemantic,
             SearchStageOutcome::unavailable(
                 "HQ semantic search requires a compatible standard embedding lane",
             ),
-        )
-    } else {
-        retrieve_semantic(&request, SemanticLane::HighQuality).await?
+        ),
+        _ => retrieve_semantic(&request, SemanticLane::HighQuality).await?,
     };
     assemble(request, fts, standard, high_quality).await
 }
@@ -1124,7 +1148,8 @@ async fn assemble(
     let reranked = rerank_nodes(
         &request,
         hydrated,
-        standard.admission_denied || high_quality.admission_denied,
+        standard.blocked_by == Some(RetrievalBlock::AdmissionDenied)
+            || high_quality.blocked_by == Some(RetrievalBlock::AdmissionDenied),
     )
     .await?;
     request.check_cancelled()?;

@@ -1284,6 +1284,107 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn unavailable_query_keeps_compatible_hq_retrieval() -> Result<()> {
+        use crate::lemonade::{ProviderFactory, QualityTier, SelectedModel, model_fixture};
+        use serde_json::json;
+        use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
+
+        // Only the dimension probe reaches this offline service. The ordinary
+        // queue rejects the oversized query before dispatching inference.
+        let _guard = crate::lemonade::serving_admission::SHARED_OWNER_TEST
+            .lock()
+            .await;
+        let model = "embed-gemma-300m-FLM";
+        let checkpoint = "embed-gemma:300m";
+        let server = MockServer::start().await;
+        let row = model_fixture::row(model, "flm", "embeddings", checkpoint);
+        for (route, reply) in [
+            (format!("/v1/models/user.{model}"), row.clone()),
+            (format!("/v1/models/{model}"), row),
+            (
+                "/v1/health".into(),
+                json!({"status":"ok", "all_models_loaded":[{
+                    "model_name":model,"recipe":"flm","device":"npu","checkpoint":checkpoint,"recipe_options":{"ctx_size":2048}
+                }]}),
+            ),
+            (
+                "/v1/load".into(),
+                json!({"status":"success","model_name":model,"recipe":"flm","checkpoint":checkpoint}),
+            ),
+            (
+                "/v1/embeddings".into(),
+                json!({"object":"list","model":checkpoint,
+                "data":[{"index":0,"object":"embedding","embedding":vec![1.0;768]}],
+                "usage":{"prompt_tokens":1,"total_tokens":1}}),
+            ),
+        ] {
+            Mock::given(path(route))
+                .respond_with(ResponseTemplate::new(200).set_body_json(reply))
+                .mount(&server)
+                .await;
+        }
+        let selected = SelectedModel {
+            model_id: model.into(),
+            recipe: "flm".into(),
+            backend: None,
+            checkpoint: checkpoint.into(),
+            quality_tier: QualityTier::Standard,
+            load_opts: crate::lemonade::ModelLoadOptions {
+                ctx_size: Some(2048),
+                ..Default::default()
+            },
+            max_context_window: None,
+            tool_capable: false,
+            reasoning_capable: false,
+            diagnostics: Vec::new(),
+        };
+        let provider = ProviderFactory::build(
+            &selected,
+            Capability::Embedding,
+            &format!("{}/v1", server.uri()),
+            1,
+            &[],
+        )
+        .await?;
+        let queue = InferenceQueueBuilder::new().with_provider(provider).build();
+        let tmp = TempDir::new()?;
+        let graph = KnowledgeGraph::new(tmp.path())?;
+        let node = ObjectBuilder::location("Harbor".into()).add_to_graph(&graph)?;
+        let chunk = graph.add_text_chunk(node, "Port".into(), ChunkType::UserNote)?[0];
+        graph.upsert_chunk_embedding(queue.embedding_space().unwrap(), chunk, &vec![1.0; 768])?;
+        populate_hq_embeddings(&graph);
+        let hq = make_named_embed_queue("mock-hq", Arc::new(MockHqEmbeddingProvider("mock-hq")));
+        let config = HybridSearchConfig {
+            alpha: 1.0,
+            rerank: false,
+            ..Default::default()
+        };
+        let response =
+            search_hybrid_response(&graph, &queue, Some(&hq), &"a".repeat(65_537), &config).await?;
+        assert_eq!(
+            response.outcomes.standard_semantic.status,
+            SearchStageStatus::Unavailable
+        );
+        assert_eq!(response.coverage.standard_semantic, None);
+        assert_eq!(
+            response.outcomes.high_quality_semantic.status,
+            SearchStageStatus::Applied
+        );
+        assert_eq!(response.results[0].matched_chunks[0].id, chunk);
+        assert_eq!(
+            server
+                .received_requests()
+                .await
+                .unwrap()
+                .iter()
+                .filter(|req| req.url.path() == "/v1/embeddings")
+                .count(),
+            1
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn width_drift_reports_the_unavailable_stage_even_without_a_worker() {
         let (graph, tmp) = make_graph_with_data();
         populate_hq_embeddings(&graph);
