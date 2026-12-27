@@ -262,6 +262,43 @@ pub fn packaged_defaults_dir() -> Result<PathBuf> {
     packaged_defaults_dir_for(&executable)
 }
 
+/// Redirect only paths shipped as defaults, not a similarly named custom
+/// directory. Keep the saved paths intact until the user chooses an import.
+pub(crate) fn import_paths(schema: &Path, data: &Path) -> u_forge_core::DataConfig {
+    let mut paths = u_forge_core::DataConfig {
+        schema_dir: schema.to_owned(),
+        import_file: data.to_owned(),
+    };
+    let Ok(user) = u_forge_core::UserPaths::discover() else {
+        return paths;
+    };
+    let current = u_forge_core::DataConfig::schema_in(&user.defaults_dir);
+    // The default lineage ships consecutive releases starting at v1. Never
+    // redirect a newer version (or a similarly named custom directory).
+    let version = |path: &Path| -> Option<u32> {
+        let name = path.file_name()?.to_str()?;
+        let n = name.strip_prefix('v')?.parse::<u32>().ok()?;
+        (n > 0 && name == format!("v{n}")).then_some(n)
+    };
+    for root in [Path::new("./defaults"), &user.defaults_dir] {
+        for demo in ["example_data/eel-gate", "example_data/asterion"] {
+            if schema == root.join(demo).join("ontology") {
+                paths.schema_dir = current.clone();
+            }
+            if data == root.join(demo).join("manifest.json") {
+                paths.import_file.clear();
+            }
+        }
+        if schema.parent() == u_forge_core::DataConfig::schema_in(root).parent()
+            && let (Some(saved), Some(latest)) = (version(schema), version(&current))
+            && saved <= latest
+        {
+            paths.schema_dir = current.clone();
+        }
+    }
+    paths
+}
+
 fn packaged_defaults_dir_for(executable: &Path) -> Result<PathBuf> {
     let executable_dir = executable
         .parent()

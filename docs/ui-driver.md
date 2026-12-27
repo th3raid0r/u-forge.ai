@@ -48,7 +48,7 @@ control doesn't prove its text fits.
 
 ### Viewpoint
 
-`make test-ui-viewpoint` uses the [shipped ontology](../defaults/example_data/asterion/ontology/)
+`make test-ui-viewpoint` uses the [shipped ontology](../defaults/schemas/u-forge-default/v2/)
 with a [five-item fixture](../crates/u-forge/src/ui_driver/viewpoint.rs), not
 the demo world's facts. In `choose.png` the two Ivos have distinct IDs. In `pinned.png`
 check the actor silhouettes and place peaks. Caps mark Ivo, Mara and Mill but

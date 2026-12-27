@@ -993,6 +993,55 @@ fn hidden_world_keeps_drag_selection_and_focused_draft_until_deletion(cx: &mut T
 }
 
 #[gpui::test]
+fn import_schema_prefills_user_rules_but_keeps_custom_paths(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let view = fixture.start(build_snapshot(&fixture.graph).unwrap(), cx);
+    let (_, cx) = cx.add_window_view(|window, cx| gpui::base::Root::new(view.clone(), window, cx));
+    cx.run_until_parked();
+    crate::ui::click_control(cx, "Close");
+    let defaults = u_forge_core::UserPaths::discover().unwrap().defaults_dir;
+    let current = defaults.join("schemas/u-forge-default/v2");
+    let custom = fixture._dir.path().join("example_data/eel-gate/ontology");
+    let future = defaults.join("schemas/u-forge-default/v3");
+    for (saved, expected) in [
+        (defaults.join("example_data/eel-gate/ontology"), &current),
+        (defaults.join("example_data/asterion/ontology"), &current),
+        (defaults.join("schemas/u-forge-default/v1"), &current),
+        (current.clone(), &current),
+        (future.clone(), &future),
+        (custom.clone(), &custom),
+    ] {
+        view.update_in(cx, |app, window, cx| {
+            app.state.schema_dir = saved.clone();
+            app.do_import_schema_picker(window, cx);
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |app, cx| {
+            let picker = app.path_picker.as_ref().unwrap().1.read(cx);
+            assert_eq!(
+                picker.path_field.read(cx).value(cx),
+                expected.to_str().unwrap()
+            );
+            assert_eq!(app.state.schema_dir, saved);
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+    }
+    let legacy = defaults.join("example_data/eel-gate");
+    let paths =
+        crate::startup::import_paths(&legacy.join("ontology"), &legacy.join("manifest.json"));
+    assert!(paths.import_file.as_os_str().is_empty());
+    let data = fixture
+        ._dir
+        .path()
+        .join("example_data/eel-gate/manifest.json");
+    assert_eq!(
+        crate::startup::import_paths(&custom, &data).import_file,
+        data
+    );
+}
+
+#[gpui::test]
 fn schema_review_requires_consent_and_blocks_used_type_removal(cx: &mut TestAppContext) {
     let fixture = Fixture::new();
     let graph = &fixture.graph;
@@ -1296,7 +1345,12 @@ fn graph_refresh_resolves_icons_after_rebinding_and_restore(cx: &mut TestAppCont
         });
     };
     check(cx, true, true);
-    let release = u_forge_core::schema::package::load_chain(&dir, "u-forge-default", 1).unwrap();
+    let release = u_forge_core::schema::package::load_chain(
+        &dir.join("../../../ontology"),
+        "u-forge-default",
+        1,
+    )
+    .unwrap();
     let previous = activate(release[0].definition().clone());
     check(cx, false, false);
     let restore = graph.preview_previous_schemas(&previous).unwrap();

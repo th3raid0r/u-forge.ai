@@ -887,8 +887,7 @@ fn two_pickers_use_saved_peer_facts_and_enum_and_follow_keys_through_remote_reor
     use u_forge_core::schema::package::load_chain;
     let temp = TempDir::new().unwrap();
     let g = Arc::new(KnowledgeGraph::new(temp.path()).unwrap());
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../defaults/example_data/asterion/ontology");
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../defaults/ontology");
     let chain = load_chain(&path, "u-forge-default", 1).unwrap();
     let mut candidate = chain[0].source().clone();
     let actor = candidate.definitions.get_mut("actor").unwrap();

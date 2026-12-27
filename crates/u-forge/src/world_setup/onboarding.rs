@@ -79,16 +79,25 @@ impl WorldSetupModal {
             return;
         }
         let demo = choice == Choice::Demo;
-        let starter = match packaged_defaults_dir() {
-            Ok(root) => root.join("example_data/asterion"),
+        let defaults = match packaged_defaults_dir() {
+            Ok(root) => root,
             Err(error) => return self.set_busy(false, error.to_string(), cx),
         };
         self.welcome.as_mut().unwrap().demo = demo;
         self.set_busy(true, "Creating your world…", cx);
-        cx.emit(WorldCreateRequested {
-            schema_dir: starter.join("ontology"),
-            data_file: demo.then(|| starter.join("manifest.json")),
-        });
+        let request = if demo {
+            let starter = defaults.join("example_data/asterion");
+            WorldCreateRequested {
+                schema_dir: starter.join("ontology"),
+                data_file: Some(starter.join("manifest.json")),
+            }
+        } else {
+            WorldCreateRequested {
+                schema_dir: u_forge_core::DataConfig::schema_in(&defaults),
+                data_file: None,
+            }
+        };
+        cx.emit(request);
     }
 
     fn focus_action(&mut self, window: &mut Window, cx: &mut Context<Self>) -> &Welcome {

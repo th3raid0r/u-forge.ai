@@ -6,15 +6,18 @@ use std::fs;
 fn shipped_world_survives_granted_import_reopen_and_export() -> Result<()> {
     let tmp = tempdir()?;
     let example = Path::new("../../defaults/example_data/asterion");
-    let files = [
-        "manifest.json",
-        "nodes.jsonl",
-        "edges.jsonl",
-        "ontology/u-forge-default.v1.ontology.json",
-    ];
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(example.join("manifest.json"))?)?;
+    let files: Vec<_> = manifest["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|file| file.as_str().unwrap())
+        .chain(["manifest.json"])
+        .collect();
     let bundle = tmp.path().join("handoff");
     fs::create_dir_all(bundle.join("ontology"))?;
-    for file in files {
+    for file in &files {
         fs::copy(example.join(file), bundle.join(file))?;
     }
 
@@ -31,10 +34,15 @@ fn shipped_world_survives_granted_import_reopen_and_export() -> Result<()> {
     let mut receiver = Client::spawn(command, false);
     receiver.call("import_world", json!({"sha256":"0".repeat(64)}), true);
     assert!(!root.exists());
-    let args = json!({"sha256":"59d972c55d09123043f104142c8b2183cd4735058dd3aede1d4e2252d9db8d81"});
+    let args = json!({});
     let imported = receiver.ok("import_world", args.clone());
     assert_eq!(imported["package"]["ontology"], "u-forge-default");
-    assert_eq!(imported["package"]["version"], 1);
+    assert_eq!(
+        imported["package"]["version"],
+        serde_json::from_slice::<serde_json::Value>(&fs::read(
+            example.join("ontology/schema.json")
+        )?)?["version"]
+    );
     receiver.reject("import_world", args.clone(), "already_created");
     assert_eq!(
         receiver.ok("status", json!({}))["revision"],
@@ -43,7 +51,7 @@ fn shipped_world_survives_granted_import_reopen_and_export() -> Result<()> {
     assert!(root.join("knowledge.db").is_file());
     assert_eq!(sibling.read_dir()?.count(), 0);
     receiver.finish();
-    for file in files {
+    for file in &files {
         assert!(
             fs::read(bundle.join(file))? == fs::read(example.join(file))?,
             "import changed {file}"
@@ -90,7 +98,6 @@ fn shipped_world_survives_granted_import_reopen_and_export() -> Result<()> {
     assert!(!redirected.exists() && !bundle.exists());
     let exported = sender.ok("export_world", json!({}));
     sender.finish();
-    assert_eq!(exported["sha256"], args["sha256"]);
     assert_eq!(exported["node_count"], 15);
     assert_eq!(exported["edge_count"], 36);
     for key in ["package", "node_count", "edge_count"] {

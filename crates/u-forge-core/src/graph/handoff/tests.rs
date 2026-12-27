@@ -9,8 +9,181 @@ fn package() -> &'static Path {
     ))
 }
 
+fn history_dir() -> &'static Path {
+    Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../defaults/ontology"
+    ))
+}
+
 fn release() -> Result<Release> {
-    Ok(load_chain(package(), "u-forge-default", 1)?.remove(0))
+    Ok(crate::schema::package::load_chain(history_dir(), "u-forge-default", 1)?.remove(0))
+}
+
+fn current_release() -> Result<Release> {
+    Release::read_snapshot(&fs::read(package().join("schema.json"))?)
+}
+
+#[test]
+fn starter_upgrade_preserves_asterion_and_composes_rules() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let graph = KnowledgeGraph::new(temp.path())?;
+    let cancel = CancellationToken::new();
+    let initial = release()?;
+    let install = graph.preview_migration(history_dir(), initial.identity(), None)?;
+    graph.apply_migration(&install, &cancel)?;
+    let (_, facts, _) = wire::read_selected(&package().join(".."), None, &cancel)?;
+    facts.restore(&graph, &cancel)?;
+
+    let target = crate::schema::package::load_chain(history_dir(), "u-forge-default", 2)?
+        .pop()
+        .unwrap();
+    let upgrade = graph.preview_migration(history_dir(), target.identity(), None)?;
+    assert_eq!(upgrade.report().steps.len(), 1);
+    graph.apply_migration(&upgrade, &cancel)?;
+    assert!(Snapshot::capture(&graph, &target, &cancel)? == facts);
+    let view = graph.ontology();
+    assert_eq!(target.definition().edge_types.len(), 25);
+    let within = view.edge("within").unwrap();
+    for kind in ["asset", "rule", "homebrew"] {
+        assert!(within.allows_endpoints(kind, kind));
+    }
+    assert!(!within.allows_endpoints("homebrew", "rule"));
+
+    let add = |kind: &str, name: &str, properties| {
+        let mut node = ObjectMetadata::new(kind.into(), name.into());
+        node.properties = properties;
+        graph.add_object(node)
+    };
+    let rule = add("rule", "True AI", json!({"kind":"system"}))?;
+    let robot = add(
+        "homebrew",
+        "Positronic Robot",
+        json!({"operation":"introduce","effect":"Use the following mechanics."}),
+    )?;
+    for name in ["Reasoning", "Autonomy"] {
+        let mechanic = add("rule", name, json!({"kind":"mechanic"}))?;
+        let change = add(
+            "homebrew",
+            name,
+            json!({"operation":"override","effect":"Apply the robotics laws."}),
+        )?;
+        graph.connect_objects(mechanic, rule, EdgeType::new("within"))?;
+        graph.connect_objects(change, mechanic, EdgeType::new("modifies_rule"))?;
+        graph.connect_objects(change, robot, EdgeType::new("within"))?;
+    }
+    let actor = add("actor", "Pilot", json!({}))?;
+    graph.connect_objects(actor, robot, EdgeType::new("can_use"))?;
+    graph.connect_objects(actor, rule, EdgeType::new("can_use"))?;
+    Ok(())
+}
+
+#[test]
+fn editable_world_needs_no_hash_or_earlier_release() -> Result<()> {
+    use crate::SchemaIngestion;
+    let temp = tempfile::tempdir()?;
+    let world = temp.path().join("edited");
+    fs::create_dir_all(world.join("ontology"))?;
+    for name in [
+        "manifest.json",
+        "nodes.jsonl",
+        "edges.jsonl",
+        "ontology/schema.json",
+    ] {
+        fs::copy(package().join("..").join(name), world.join(name))?;
+    }
+    let schema = world.join("ontology/schema.json");
+    let mut rules: serde_json::Value = serde_json::from_slice(&fs::read(&schema)?)?;
+    rules["definitions"]["actor"]["properties"]["alias"] = json!({"type":"string"});
+    fs::write(&schema, serde_json::to_vec(&rules)?)?;
+    let nodes = world.join("nodes.jsonl");
+    let data = fs::read_to_string(&nodes)?.replace("Night shift courier", "Station pilot");
+    fs::write(&nodes, data.trim_end())?;
+
+    let cancel = CancellationToken::new();
+    let desktop = KnowledgeGraph::new(temp.path().join("desktop"))?;
+    let (_, snapshot, _) = wire::read_selected(&world, None, &cancel)?;
+    let original = desktop.preview_imported_schemas(release()?.canvas_definition()?)?;
+    desktop.activate_schemas(&original, &cancel)?;
+    snapshot.restore(&desktop, &cancel)?;
+    let preview =
+        desktop.preview_imported_schemas(SchemaIngestion::load_import_directory(&schema)?)?;
+    desktop.activate_schemas(&preview, &cancel)?;
+    assert!(
+        desktop
+            .ontology()
+            .object("actor", None)
+            .unwrap()
+            .definition
+            .properties
+            .contains_key("alias")
+    );
+
+    // The desktop exports what was saved, not whatever happens to be on disk now.
+    let version = rules["version"].as_u64().unwrap();
+    rules["version"] = json!(version + 1);
+    fs::write(&schema, serde_json::to_vec(&rules)?)?;
+    let saved = temp.path().join("saved");
+    let exported = desktop.export_desktop_world(&saved, &cancel)?;
+    assert_eq!(u64::from(exported.package.version), version);
+    let (_, reopened, saved_rules) = wire::read_selected(&saved, None, &cancel)?;
+    assert_eq!(
+        saved_rules.source().definitions["actor"]["properties"]["alias"],
+        json!({"type":"string"})
+    );
+    assert!(reopened == snapshot);
+    assert!(
+        reopened
+            .nodes
+            .iter()
+            .any(|n| n.properties["role"] == "Station pilot")
+    );
+
+    // A later snapshot is also a valid starting point for managed migrations.
+    let workspace = config(&temp.path().join("scratch"));
+    let imported = import_world(&world, None, &workspace, &cancel)?;
+    assert_eq!(u64::from(imported.summary.package.version), version + 1);
+    let graph = KnowledgeGraph::with_storage_config(&workspace)?;
+    let directory = workspace.db_path.join(PACKAGES);
+    let base = graph.installed_release(&directory)?.unwrap();
+    let successor = base.successor()?.validate(Some(&base))?;
+    successor.publish(&directory)?;
+    let upgrade = graph.preview_migration(&directory, successor.identity(), None)?;
+    assert_eq!(upgrade.report().steps.len(), 1);
+    graph.apply_migration(&upgrade, &cancel)?;
+    let output = temp.path().join("next");
+    graph.export_world(&successor, &output, &cancel)?;
+    let (summary, facts, next_rules) = wire::read_selected(&output, None, &cancel)?;
+    assert_eq!(
+        next_rules.source().definitions,
+        saved_rules.source().definitions
+    );
+    assert_eq!(u64::from(summary.package.version), version + 2);
+    assert!(facts == snapshot);
+    assert_eq!(output.join("ontology").read_dir()?.count(), 1);
+    Ok(())
+}
+
+#[test]
+fn hand_edited_facts_never_silently_drop_a_field() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let cancel = CancellationToken::new();
+    let dir = temp.path();
+    wire::write(dir, &current_release()?, &history(), &cancel)?;
+    let nodes = dir.join("nodes.jsonl");
+    let data = fs::read_to_string(&nodes)?;
+    for edit in [
+        data.replace(
+            "\"objectives\":",
+            "\"role\":\"Pilot\",\"role\":\"Courier\",\"objectives\":",
+        ),
+        data.replace("\"properties\":", "\"role\":\"Pilot\",\"properties\":"),
+    ] {
+        assert_ne!(edit, data);
+        fs::write(&nodes, edit)?;
+        assert!(wire::read_selected(dir, None, &cancel).is_err());
+    }
+    Ok(())
 }
 
 fn config(path: &Path) -> StorageConfig {
@@ -50,7 +223,7 @@ fn handoff_restores_retired_history_bindings_times_and_full_keys() -> Result<()>
     let graph = KnowledgeGraph::new(&source)?;
     let release = release()?;
     let cancel = CancellationToken::new();
-    let preview = graph.preview_migration(package(), release.identity(), None)?;
+    let preview = graph.preview_migration(history_dir(), release.identity(), None)?;
     graph.apply_migration(&preview, &cancel)?;
     let mut facts = history();
     facts.edges[0].weight = 0.0;
@@ -67,27 +240,30 @@ fn handoff_restores_retired_history_bindings_times_and_full_keys() -> Result<()>
     let exported = graph.export_world(&release, &bundle, &cancel)?;
     let manifest: serde_json::Value =
         serde_json::from_slice(&fs::read(bundle.join("manifest.json"))?)?;
-    assert_eq!(manifest["version"], 2);
-    assert_eq!(manifest["requires"][2], "property-visibility");
+    assert_eq!(manifest["version"], 3);
+    assert_eq!(manifest["files"].as_array().unwrap().len(), 3);
     assert!(graph.export_world(&release, &bundle, &cancel).is_err());
     let target = config(&dir.path().join("copy"));
-    assert!(import_world(&bundle, "wrong", &target, &cancel).is_err());
+    assert!(import_world(&bundle, Some("wrong"), &target, &cancel).is_err());
     assert!(!target.db_path.exists());
-    let world = import_world(&bundle, &exported.sha256, &target, &cancel)?.world_id;
+    let world = import_world(&bundle, None, &target, &cancel)?.world_id;
     use std::os::unix::fs::PermissionsExt;
     for path in [&bundle, &target.db_path] {
         assert_eq!(path.metadata()?.permissions().mode() & 0o077, 0);
     }
     assert_ne!(world, graph.world_id()?);
-    assert!(import_world(&bundle, &exported.sha256, &target, &cancel).is_err());
+    assert!(import_world(&bundle, None, &target, &cancel).is_err());
     let copy = KnowledgeGraph::with_storage_config(&target)?;
     assert_eq!(world, copy.world_id()?);
+    let release = copy
+        .installed_release(&target.db_path.join(PACKAGES))?
+        .unwrap();
     let readback = Snapshot::capture(&copy, &release, &cancel)?;
     assert_eq!(facts.nodes, readback.nodes);
     assert_eq!(facts.edges, readback.edges);
     assert_eq!(readback.edges[0].weight.to_bits(), 0.0_f32.to_bits());
     let second = copy.export_world(&release, &dir.path().join("second"), &cancel)?;
-    assert_eq!(exported.sha256, second.sha256);
+    assert_eq!(exported.package, second.package);
     Ok(())
 }
 
@@ -144,7 +320,7 @@ async fn desktop_starter_commits_only_the_exact_example_with_its_rules() -> Resu
     drop(graph);
 
     let graph = KnowledgeGraph::new(&dir)?;
-    let (_, expected, _) = wire::read(&starter, ASTERION_SHA256, &token)?;
+    let (_, expected, _) = wire::read_selected(&starter, None, &token)?;
     let mut saved = Snapshot::read_on(&graph.storage.conn.lock().transaction()?, &token)?;
     saved.sort();
     assert_eq!(saved.nodes, expected.nodes);
@@ -225,7 +401,7 @@ async fn desktop_handoff_round_trips_disclosure_and_custody() -> Result<()> {
     );
     assert!(!jsonl.exists());
 
-    let release = release()?;
+    let release = current_release()?;
     let capture = |graph| {
         Snapshot::capture_matching(graph, &cancel, |schema| {
             check_desktop_rules(schema, release.canvas_definition()?)
@@ -233,7 +409,7 @@ async fn desktop_handoff_round_trips_disclosure_and_custody() -> Result<()> {
     };
     let original = capture(&graph)?;
     let bundle = temp.path().join("export");
-    let exported = graph.export_desktop_world(&release, &bundle, &cancel)?;
+    let exported = graph.export_desktop_world(&bundle, &cancel)?;
     assert_eq!((exported.node_count, exported.edge_count), (5, 3));
     // Export must leave earlier handoffs intact as well. Only their layout
     // matters to the destination check; it does not parse the old package.
@@ -254,9 +430,7 @@ async fn desktop_handoff_round_trips_disclosure_and_custody() -> Result<()> {
         &legacy.join("ontology"),
     ] {
         let nested = parent.join("nested-export");
-        let error = graph
-            .export_desktop_world(&release, &nested, &cancel)
-            .unwrap_err();
+        let error = graph.export_desktop_world(&nested, &cancel).unwrap_err();
         assert!(
             error
                 .to_string()
@@ -269,8 +443,9 @@ async fn desktop_handoff_round_trips_disclosure_and_custody() -> Result<()> {
 
     let copy = temp.path().join("fresh");
     let fresh = KnowledgeGraph::new(&copy)?;
-    let preview = fresh.preview_imported_schemas(rules)?;
-    // The user's explicit import is not allowed through the pinned Demo path.
+    let mut different = rules;
+    different.description.push_str(" changed");
+    let preview = fresh.preview_imported_schemas(different)?;
     assert!(
         pipeline::create_world(&fresh, &preview, Some(&manifest), &cancel)
             .await
@@ -281,9 +456,8 @@ async fn desktop_handoff_round_trips_disclosure_and_custody() -> Result<()> {
     assert_ne!(fresh.world_id()?, graph.world_id()?);
     drop(fresh);
     let reopened = KnowledgeGraph::new(&copy)?;
-    let reexport =
-        reopened.export_desktop_world(&release, &temp.path().join("reexport"), &cancel)?;
-    assert_eq!(exported.sha256, reexport.sha256);
+    let reexport = reopened.export_desktop_world(&temp.path().join("reexport"), &cancel)?;
+    assert_eq!(exported.package, reexport.package);
     assert!(capture(&reopened)? == original);
     assert!(capture(&graph)? == original);
     Ok(())
@@ -353,11 +527,11 @@ async fn asterion_demo_reopens_with_the_original_disclosure_and_custody() -> Res
     drop(graph);
 
     let graph = KnowledgeGraph::new(temp.path())?;
-    let release = release()?;
+    let release = current_release()?;
     let saved = Snapshot::capture_matching(&graph, &cancel, |schema| {
         check_desktop_rules(schema, release.canvas_definition()?)
     })?;
-    let (_, expected, _) = wire::read(&bundle, ASTERION_SHA256, &cancel)?;
+    let (_, expected, _) = wire::read_selected(&bundle, None, &cancel)?;
     assert!(saved == expected);
     let id = |name| {
         saved
@@ -404,7 +578,7 @@ fn handoff_one_revision_even_when_an_edit_commits_between_table_reads() -> Resul
     let graph = KnowledgeGraph::new(dir.path())?;
     let release = release()?;
     let cancel = CancellationToken::new();
-    let preview = graph.preview_migration(package(), release.identity(), None)?;
+    let preview = graph.preview_migration(history_dir(), release.identity(), None)?;
     graph.apply_migration(&preview, &cancel)?;
     let facts = history();
     facts.restore(&graph, &cancel)?;
@@ -444,7 +618,7 @@ fn handoff_cancel_mid_restore_interrupts_anchored_edges() -> Result<()> {
     let graph = KnowledgeGraph::new(dir.path())?;
     let release = release()?;
     let cancel = CancellationToken::new();
-    let preview = graph.preview_migration(package(), release.identity(), None)?;
+    let preview = graph.preview_migration(history_dir(), release.identity(), None)?;
     graph.apply_migration(&preview, &cancel)?;
     let interrupt = cancel.clone();
     graph
@@ -463,7 +637,7 @@ fn handoff_cancel_mid_restore_interrupts_anchored_edges() -> Result<()> {
 }
 
 #[test]
-fn handoff_rejects_rehashed_invalid_facts_before_publication() -> Result<()> {
+fn handoff_rejects_invalid_facts_before_publication() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let target = config(&dir.path().join("copy"));
     let source = dir.path().join("source");
@@ -473,8 +647,13 @@ fn handoff_rejects_rehashed_invalid_facts_before_publication() -> Result<()> {
         edit(&mut facts);
         fs::create_dir(&source)?;
         let summary = wire::write(&source, &release, &facts, &CancellationToken::new())?;
-        let error =
-            import_world(&source, &summary.sha256, &target, &CancellationToken::new()).unwrap_err();
+        let error = import_world(
+            &source,
+            Some(&summary.sha256),
+            &target,
+            &CancellationToken::new(),
+        )
+        .unwrap_err();
         assert!(format!("{error:#}").contains(reason), "{error:#}");
         assert!(!target.db_path.exists());
         fs::remove_dir_all(&source)?;
@@ -553,17 +732,17 @@ fn handoff_rejects_rehashed_invalid_facts_before_publication() -> Result<()> {
 }
 
 #[test]
-fn handoff_corruption_and_unsupported_features_never_reach_publication() -> Result<()> {
+fn legacy_handoff_corruption_and_unsupported_features_never_reach_publication() -> Result<()> {
     use sha2::{Digest, Sha256};
     let dir = tempfile::tempdir()?;
     let source = dir.path().join("bundle");
     fs::create_dir(&source)?;
     let release = release()?;
     let facts = history();
-    let summary = wire::write(&source, &release, &facts, &CancellationToken::new())?;
+    let summary = wire::write_legacy(&source, &release, &facts, &CancellationToken::new())?;
     let target = config(&dir.path().join("copy"));
     let reject = |digest: &str| {
-        assert!(import_world(&source, digest, &target, &CancellationToken::new()).is_err());
+        assert!(import_world(&source, Some(digest), &target, &CancellationToken::new()).is_err());
         assert!(!target.db_path.exists());
     };
     let manifest = source.join("manifest.json");
@@ -607,7 +786,7 @@ fn handoff_corruption_and_unsupported_features_never_reach_publication() -> Resu
     reject(&summary.sha256);
     #[cfg(unix)]
     {
-        std::os::unix::fs::symlink(package().join(wire::PACKAGE_FILE), &artifact)?;
+        std::os::unix::fs::symlink(history_dir().join(wire::PACKAGE_FILE), &artifact)?;
         reject(&summary.sha256);
     }
     Ok(())
@@ -623,7 +802,15 @@ fn handoff_rejects_unopenable_final_sqlite_path() -> Result<()> {
     let bundle = dir.path().join("source");
     fs::create_dir(&bundle)?;
     let summary = wire::write(&bundle, &release()?, &history(), &CancellationToken::new())?;
-    assert!(import_world(&bundle, &summary.sha256, &config, &CancellationToken::new()).is_err());
+    assert!(
+        import_world(
+            &bundle,
+            Some(&summary.sha256),
+            &config,
+            &CancellationToken::new()
+        )
+        .is_err()
+    );
     assert!(!config.db_path.exists());
     Ok(())
 }

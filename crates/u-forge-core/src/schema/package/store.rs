@@ -23,11 +23,30 @@ fn path(directory: &Path, ontology: &str, version: u32) -> PathBuf {
 pub fn load_chain(directory: &Path, ontology: &str, version: u32) -> Result<Vec<Release>> {
     check_id(ontology)?;
     ensure!(version > 0, "Release versions start at 1");
-    let mut chain = Vec::new();
-    for number in 1..=version {
+    // A world snapshot can start a lineage at any positive version. Walk
+    // back only while each artifact actually declares a predecessor.
+    let mut pending = Vec::new();
+    for number in (1..=version).rev() {
         let file = path(directory, ontology, number);
-        let read = || decode_release(&read_regular(&file)?, ontology, number, chain.last());
-        let release = read().with_context(|| format!("Cannot load {}", file.display()))?;
+        let bytes =
+            read_regular(&file).with_context(|| format!("Cannot load {}", file.display()))?;
+        let artifact: Artifact = serde_json::from_slice(&bytes)
+            .with_context(|| format!("Cannot load {}", file.display()))?;
+        let upgrade = matches!(artifact.release.origin, Origin::Upgrade { .. });
+        pending.push((number, bytes, artifact));
+        if !upgrade {
+            break;
+        }
+    }
+    let mut chain = Vec::new();
+    for (number, bytes, artifact) in pending.into_iter().rev() {
+        let release = checked_release(artifact, &bytes, ontology, number, chain.last())
+            .with_context(|| {
+                format!(
+                    "Cannot load {}",
+                    path(directory, ontology, number).display()
+                )
+            })?;
         chain.push(release);
     }
     Ok(chain)
@@ -39,7 +58,22 @@ pub(crate) fn decode_release(
     version: u32,
     previous: Option<&Release>,
 ) -> Result<Release> {
-    let artifact: Artifact = serde_json::from_slice(bytes)?;
+    checked_release(
+        serde_json::from_slice(bytes)?,
+        bytes,
+        ontology,
+        version,
+        previous,
+    )
+}
+
+fn checked_release(
+    artifact: Artifact,
+    bytes: &[u8],
+    ontology: &str,
+    version: u32,
+    previous: Option<&Release>,
+) -> Result<Release> {
     ensure!(
         artifact.release.ontology == ontology && artifact.release.version == version,
         "Expected {ontology} v{version}"
@@ -68,6 +102,20 @@ fn read_regular(file: &Path) -> Result<Vec<u8>> {
 }
 
 impl Release {
+    pub(crate) fn render_snapshot(&self) -> Result<Vec<u8>> {
+        canonical(self.source())
+    }
+
+    /// Compile editable world rules without requiring a release envelope or history.
+    pub fn read_snapshot(bytes: &[u8]) -> Result<Self> {
+        let source: Candidate = serde_json::from_slice(bytes)?;
+        ensure!(
+            matches!(source.origin, Origin::Snapshot),
+            "Expected a world schema snapshot"
+        );
+        source.validate(None)
+    }
+
     pub fn render(&self) -> Result<Vec<u8>> {
         canonical(&Artifact {
             sha256: self.identity.sha256.clone(),

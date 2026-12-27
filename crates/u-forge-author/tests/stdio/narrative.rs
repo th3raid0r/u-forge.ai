@@ -365,7 +365,7 @@ fn plume_yard_same_words_different_selectors() -> Result<()> {
 
 fn starter_world(root: &Path) -> Result<(Client, Value)> {
     let chain = u_forge_core::schema::package::load_chain(
-        Path::new("../../defaults/example_data/asterion/ontology"),
+        Path::new("../../defaults/ontology"),
         "u-forge-default",
         1,
     )?;

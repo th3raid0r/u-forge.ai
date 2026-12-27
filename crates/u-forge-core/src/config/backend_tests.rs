@@ -38,7 +38,7 @@ fn desktop_generation_and_regeneration_are_ready_before_discovery() -> Result<()
     assert_eq!(app.storage.db_path, paths.db_dir);
     assert_eq!(
         app.data.schema_dir,
-        paths.defaults_dir.join(STARTER).join("ontology")
+        DataConfig::schema_in(&paths.defaults_dir)
     );
     let mut catalog = crate::lemonade::LemonadeServerCatalog::default();
     catalog.diagnostics.system_info = Some("offline".into());

@@ -809,7 +809,7 @@ fn onboarding_retries_initial_defaults_after_discovery_failure(cx: &mut TestAppC
                 ])
             });
             window.run_until_parked();
-            for button in ["Next", "Clear file path", "Create"] {
+            for button in ["Next", "Create"] {
                 crate::ui::click_control(window, button);
             }
         } else {

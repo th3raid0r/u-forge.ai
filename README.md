@@ -46,6 +46,10 @@ sample data, or **Import Schema/World** for your own schema and optional
 data file. **Create a location** saves a randomly named place and opens it
 in Details. If your schema requires more fields, complete the draft and save.
 
+For an existing world, choose **File → Import Schema** to
+[preview and apply the latest default rules](docs/u-forge-default.md#update-an-existing-desktop-world)
+without importing sample data.
+
 The app prepares local AI in the background. You can queue more chat models
 or turn on **HQ embedding** for a second indexing pass. You can also start
 editing and searching by keyword without waiting for downloads.
@@ -107,7 +111,7 @@ open Details. Links in Markdown are inactive; remote images aren’t fetched.
 - [Desktop JSONL](.rulesdir/json-data-formats.mdc): import and export simple
   records. Import matches names; this is **not a backup**.
 - [World handoff](docs/world-handoff.md): give another GM a complete campaign
-  using u-forge-default-v1, including secrets.
+  including its editable schema and secrets.
 - [Ontology releases](docs/ontology-packages.md): share rules without facts.
 - [Offline checkpoint](docs/graph-checkpoint.md): recover a committed graph
   or rehearse an upgrade. Back up chat and portraits separately.

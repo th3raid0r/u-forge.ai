@@ -73,7 +73,7 @@ use crate::world_setup::{
     StartWorld, WorldCreateRequested, WorldHandoffRequested, WorldSetupClosed, WorldSetupModal,
 };
 
-// A selected local handoff and the bundled/pinned starter use distinct readers.
+// Setup checks the selected rules; a handoff supplies its own.
 enum WorldCreation {
     Setup(u_forge_core::SchemaPreview, Option<std::path::PathBuf>),
     Handoff(std::path::PathBuf),
@@ -1956,12 +1956,15 @@ impl AppView {
         if self.state.schema_loaded || self.world_setup.is_some() {
             return;
         }
-        let schema_dir = self.state.schema_dir.to_string_lossy().into_owned();
-        let data_file = self.state.data_file.to_string_lossy().into_owned();
+        let paths = crate::startup::import_paths(&self.state.schema_dir, &self.state.data_file);
         // Initial import commits authored data and FTS even with no inference queue.
         let owner = cx.weak_entity();
         let modal = cx.new(|cx| {
-            let mut form = WorldSetupModal::new(&schema_dir, &data_file, cx);
+            let mut form = WorldSetupModal::new(
+                &paths.schema_dir.to_string_lossy(),
+                &paths.import_file.to_string_lossy(),
+                cx,
+            );
             if self.first_run {
                 form.first_launch(owner, cx);
             }
@@ -2181,7 +2184,8 @@ impl AppView {
         window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) {
-        let initial = self.state.data_file.to_string_lossy().into_owned();
+        let paths = crate::startup::import_paths(&self.state.schema_dir, &self.state.data_file);
+        let initial = paths.import_file.to_string_lossy();
         self.open_path_picker(
             PathPickerKind::DataFile,
             PickerMode::File,
@@ -2197,12 +2201,13 @@ impl AppView {
         window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) {
-        let initial = self.state.schema_dir.to_string_lossy().into_owned();
+        let initial =
+            crate::startup::import_paths(&self.state.schema_dir, &self.state.data_file).schema_dir;
         self.open_path_picker(
             PathPickerKind::SchemaDir,
             PickerMode::Directory,
             "Import Schema",
-            &initial,
+            &initial.to_string_lossy(),
             window,
             cx,
         );
@@ -2227,7 +2232,7 @@ impl AppView {
             let mut picker =
                 PathPickerModal::new(mode, title, label, initial_path, return_focus.clone(), cx);
             picker.offer_previous = schema && self.previous_schemas.is_some();
-            picker.description = handoff.then_some("Choose a folder. Export World saves the committed u-forge-default-v1 rules and facts, including secrets, in a new subfolder.");
+            picker.description = handoff.then_some("Choose a folder. Export World saves the committed rules and facts, including secrets, in a new subfolder.");
             picker
         });
 
@@ -2706,11 +2711,7 @@ impl AppView {
                     if handoff {
                         let timestamp = chrono::Utc::now().format("%Y%m%d_%H%M%S_%3f");
                         let out_path = out_dir.join(format!("world_{timestamp}"));
-                        let ontology_dir = crate::startup::packaged_defaults_dir()?
-                            .join("example_data/asterion/ontology");
-                        let release = u_forge_core::schema::package::load_chain(&ontology_dir, "u-forge-default", 1)?
-                            .pop().ok_or_else(|| anyhow::anyhow!("Missing bundled world ontology"))?;
-                        let summary = graph.export_desktop_world(&release, &out_path, &CancellationToken::new())?;
+                        let summary = graph.export_desktop_world(&out_path, &CancellationToken::new())?;
                         return Ok((out_path, summary.node_count, summary.edge_count));
                     }
                     let timestamp = chrono::Utc::now().format("%Y%m%d_%H%M%S");

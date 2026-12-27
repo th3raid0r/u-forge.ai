@@ -510,11 +510,13 @@ mod tests {
         assert!(!outline.filled);
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../defaults/example_data/asterion/ontology");
-        let release = u_forge_core::schema::package::load_chain(&dir, "u-forge-default", 1)?;
+        let release = u_forge_core::schema::package::Release::read_snapshot(&std::fs::read(
+            dir.join("schema.json"),
+        )?)?;
         let schema = u_forge_core::SchemaIngestion::load_import_directory(&dir)?;
         for (label, object) in schema.object_types {
             let icon = NodeIcon::new(object.canvas_icon().unwrap());
-            assert_eq!(icon.points, release[0].resolve_icon(&label).points);
+            assert_eq!(icon.points, release.resolve_icon(&label).points);
             assert!(icon.filled, "{label}");
         }
         Ok(())

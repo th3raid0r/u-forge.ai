@@ -37,7 +37,7 @@ pub use backend::{
     ChatLineup, ExactSelection, ExecutionTarget, RemoteChat, SearchAdmission, WorkloadPlan,
 };
 
-const DEFAULTS_REVISION: u32 = 3;
+const DEFAULTS_REVISION: u32 = 4;
 const STARTER: &str = "example_data/asterion";
 
 /// Canonical per-user paths used by the desktop application.
@@ -106,7 +106,7 @@ impl UserPaths {
 
     fn seed_defaults(&self, packaged_defaults: &Path) -> Result<()> {
         let marker = self.data_dir.join(".defaults-revision");
-        if marker.exists() {
+        let revision = if marker.try_exists()? {
             let revision = std::fs::read_to_string(&marker)
                 .with_context(|| format!("reading {}", marker.display()))?
                 .trim()
@@ -117,23 +117,31 @@ impl UserPaths {
                     "user defaults revision {revision} is newer than supported revision {DEFAULTS_REVISION}"
                 );
             }
-            // Every future revision must add an explicit migration here.
-            if revision == DEFAULTS_REVISION {
-                return Ok(());
-            }
-            // Revision 3 seeds Asterion as a new directory. Never remove
-            // existing defaults, rewrite an existing profile, or open a world.
-            if !matches!(revision, 1 | 2) {
+            if revision == 0 {
                 bail!("no defaults migration is defined from revision {revision}");
             }
-        }
+            revision
+        } else {
+            0
+        };
 
-        let starter = packaged_defaults.join(STARTER);
-        if !starter.is_dir() {
-            bail!("packaged defaults are missing {}", starter.display());
+        // Revision 3 introduced the demo. Revision 4 adds independent, versioned
+        // rules. After seeding, restore missing directories, not individual files:
+        // a user may have edited or removed parts of their copy.
+        let demo = self.defaults_dir.join(STARTER);
+        if revision < 3 && demo.try_exists()? {
+            copy_missing_tree(&packaged_defaults.join(STARTER), &demo)?;
+        } else {
+            seed_directory(&packaged_defaults.join(STARTER), &demo)?;
         }
-        copy_missing_tree(&starter, &self.defaults_dir.join(STARTER))?;
-        atomic_write(&marker, format!("{DEFAULTS_REVISION}\n").as_bytes())
+        seed_directory(
+            &DataConfig::schema_in(packaged_defaults),
+            &DataConfig::schema_in(&self.defaults_dir),
+        )?;
+        if revision != DEFAULTS_REVISION {
+            atomic_write(&marker, format!("{DEFAULTS_REVISION}\n").as_bytes())?;
+        }
+        Ok(())
     }
 
     fn write_config_template(&self, packaged_defaults: &Path) -> Result<()> {
@@ -150,9 +158,8 @@ impl UserPaths {
             .parse::<toml_edit::DocumentMut>()
             .with_context(|| format!("parsing config template {}", template.display()))?;
         document["storage"]["db_path"] = value(path_text(&self.db_dir));
-        let starter = self.defaults_dir.join(STARTER);
-        document["data"]["import_file"] = value(path_text(&starter.join("manifest.json")));
-        document["data"]["schema_dir"] = value(path_text(&starter.join("ontology")));
+        document["data"]["schema_dir"] =
+            value(path_text(&DataConfig::schema_in(&self.defaults_dir)));
         // Populate the same defaulted profile fields as Backend Save, without
         // running the legacy importer or requiring a server.
         let config = AppConfig::parse_profile(&document.to_string())?;
@@ -169,6 +176,23 @@ fn absolute_env_path(name: &str) -> Option<PathBuf> {
 
 fn path_text(path: &Path) -> String {
     path.to_string_lossy().into_owned()
+}
+
+// A failed or interrupted copy must not leave a directory that looks seeded.
+fn seed_directory(source: &Path, destination: &Path) -> Result<()> {
+    if destination.try_exists()? {
+        return Ok(());
+    }
+    let parent = destination.parent().context("missing defaults directory")?;
+    std::fs::create_dir_all(parent)?;
+    let staging = tempfile::tempdir_in(parent)?;
+    copy_missing_tree(source, staging.path())?;
+    if let Err(error) = std::fs::rename(staging.path(), destination)
+        && !destination.is_dir()
+    {
+        return Err(error).with_context(|| format!("seeding {}", destination.display()));
+    }
+    Ok(())
 }
 
 fn copy_missing_tree(source: &Path, destination: &Path) -> Result<()> {
@@ -1111,35 +1135,49 @@ impl Default for StorageConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DataConfig {
-    /// Initial setup data: the bundled Asterion Station manifest or a custom JSONL file.
+    /// Optional initial data. A blank path starts a world with rules only.
     ///
     /// # Example
     /// ```toml
     /// [data]
     /// import_file = "./my-campaign/world.jsonl"
     /// ```
-    #[serde(default = "DataConfig::default_import_file")]
+    #[serde(default)]
     pub import_file: PathBuf,
 
-    /// Directory containing one initial package or loose definitions.
+    /// Directory containing an editable schema, an initial package or loose definitions.
     #[serde(default = "DataConfig::default_schema_dir")]
     pub schema_dir: PathBuf,
 }
 
 impl DataConfig {
-    fn default_import_file() -> PathBuf {
-        Path::new("./defaults").join(STARTER).join("manifest.json")
+    /// The release template selects the current version, not the contents of
+    /// a user's schemas folder. The same layout ships beside the executable.
+    pub fn schema_in(defaults: &Path) -> PathBuf {
+        static RELATIVE: std::sync::LazyLock<PathBuf> = std::sync::LazyLock::new(|| {
+            let template: toml::Table =
+                toml::from_str(include_str!("../../../defaults/config/u-forge.toml"))
+                    .expect("valid packaged configuration");
+            let path = template["data"]["schema_dir"]
+                .as_str()
+                .expect("packaged schema_dir");
+            Path::new(path)
+                .strip_prefix("./defaults")
+                .expect("schema under defaults")
+                .to_owned()
+        });
+        defaults.join(&*RELATIVE)
     }
 
     fn default_schema_dir() -> PathBuf {
-        Path::new("./defaults").join(STARTER).join("ontology")
+        Self::schema_in(Path::new("./defaults"))
     }
 }
 
 impl Default for DataConfig {
     fn default() -> Self {
         Self {
-            import_file: Self::default_import_file(),
+            import_file: PathBuf::new(),
             schema_dir: Self::default_schema_dir(),
         }
     }
@@ -2004,14 +2042,27 @@ mod tests {
         paths.initialize(&packaged)?;
         let config = AppConfig::load_desktop_profile(&paths.config_file)?;
         let starter = paths.defaults_dir.join(STARTER);
-        assert_eq!(config.data.schema_dir, starter.join("ontology"));
-        assert_eq!(config.data.import_file, starter.join("manifest.json"));
+        assert_eq!(
+            config.data.schema_dir,
+            paths.defaults_dir.join("schemas/u-forge-default/v2")
+        );
+        assert!(config.data.import_file.as_os_str().is_empty());
+        let rules = crate::SchemaIngestion::load_import_directory(&config.data.schema_dir)?;
+        let view = crate::schema::EffectiveOntology::try_from(rules)?;
+        assert!(
+            view.edge("within")
+                .unwrap()
+                .allows_endpoints("rule", "rule")
+        );
+
+        let manifest = starter.join("manifest.json");
+        let demo_schema = starter.join("ontology");
         let graph = crate::KnowledgeGraph::new(&paths.db_dir)?;
         let load = || {
             crate::ingest::setup_and_index(
                 &graph,
-                config.data.schema_dir.to_str().unwrap(),
-                config.data.import_file.to_str().unwrap(),
+                demo_schema.to_str().unwrap(),
+                manifest.to_str().unwrap(),
             )
         };
         let stats = load().await?;
@@ -2028,14 +2079,15 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let packaged = temp.path().join("package/defaults");
         std::fs::create_dir_all(packaged.join("config")).unwrap();
-        std::fs::create_dir_all(packaged.join(STARTER).join("ontology")).unwrap();
+        let schema_dir = DataConfig::schema_in(&packaged);
+        std::fs::create_dir_all(&schema_dir).unwrap();
+        std::fs::create_dir_all(packaged.join(STARTER)).unwrap();
         std::fs::write(
             packaged.join("config/u-forge.toml"),
             "# retained\n[storage]\ndb_path = \"template\"\n[data]\nimport_file = \"template\"\nschema_dir = \"template\"\n",
         )
         .unwrap();
-        let package_file = "ontology/u-forge-default.v1.ontology.json";
-        let schema = packaged.join(STARTER).join(package_file);
+        let schema = schema_dir.join("schema.json");
         std::fs::write(&schema, "{}\n").unwrap();
         std::fs::write(packaged.join(STARTER).join("manifest.json"), "{}\n").unwrap();
 
@@ -2049,13 +2101,13 @@ mod tests {
         let text = std::fs::read_to_string(&paths.config_file).unwrap();
         assert!(text.contains("# retained"));
         assert!(text.contains(&path_text(&paths.db_dir)));
-        let starter = paths.defaults_dir.join(STARTER);
-        assert!(text.contains(&path_text(&starter.join("manifest.json"))));
-        let copied_schema = starter.join(package_file);
+        let schema_dir = DataConfig::schema_in(&paths.defaults_dir);
+        assert!(text.contains(&path_text(&schema_dir)));
+        let copied_schema = schema_dir.join("schema.json");
         assert!(copied_schema.is_file());
         assert_eq!(
             std::fs::read_to_string(paths.data_dir.join(".defaults-revision")).unwrap(),
-            "3\n"
+            "4\n"
         );
 
         std::fs::remove_file(&copied_schema).unwrap();
@@ -2070,6 +2122,45 @@ mod tests {
                 .unwrap()
                 .contains("custom")
         );
+    }
+
+    #[test]
+    fn revision_three_seeds_rules_and_restores_missing_directories_only() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let paths = UserPaths::from_bases(
+            temp.path().join("config"),
+            temp.path().join("data"),
+            temp.path().join("cache"),
+        );
+        let packaged = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../defaults");
+        let demo = paths.defaults_dir.join(STARTER);
+        std::fs::create_dir_all(&demo)?;
+        std::fs::write(demo.join("manifest.json"), "my demo")?;
+        std::fs::write(paths.data_dir.join(".defaults-revision"), "3\n")?;
+        paths.initialize(&packaged)?;
+        let schema = DataConfig::schema_in(&paths.defaults_dir).join("schema.json");
+        let shipped = std::fs::read(DataConfig::schema_in(&packaged).join("schema.json"))?;
+        assert_eq!(std::fs::read(&schema)?, shipped);
+        assert_eq!(
+            std::fs::read_to_string(demo.join("manifest.json"))?,
+            "my demo"
+        );
+        assert!(!demo.join("ontology").exists());
+
+        std::fs::write(&schema, "my rules")?;
+        std::fs::remove_dir_all(paths.defaults_dir.join("example_data"))?;
+        paths.initialize(&packaged)?;
+        assert!(demo.join("ontology/schema.json").is_file());
+        assert_eq!(std::fs::read_to_string(&schema)?, "my rules");
+
+        std::fs::remove_dir_all(schema.parent().unwrap())?;
+        paths.initialize(&packaged)?;
+        assert_eq!(std::fs::read(&schema)?, shipped);
+        std::fs::remove_dir_all(&paths.defaults_dir)?;
+        paths.initialize(&packaged)?;
+        assert_eq!(std::fs::read(schema)?, shipped);
+        assert!(demo.join("manifest.json").is_file());
+        Ok(())
     }
 
     #[test]
@@ -2097,7 +2188,7 @@ mod tests {
             std::fs::read(paths.defaults_dir.join(&manifest))?,
             std::fs::read(packaged.join(&manifest))?
         );
-        assert_eq!(std::fs::read_to_string(marker)?, "3\n");
+        assert_eq!(std::fs::read_to_string(marker)?, "4\n");
         assert_eq!(std::fs::read_to_string(&paths.config_file)?, custom);
         assert_eq!(std::fs::read_to_string(local_file)?, "{}\n");
         Ok(())

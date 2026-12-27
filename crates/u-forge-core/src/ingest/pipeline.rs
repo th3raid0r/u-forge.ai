@@ -98,7 +98,7 @@ pub async fn import_schemas_and_data_with_cancellation(
 }
 
 /// The outer result reports whether activation committed. After that point,
-/// indexing or a separate custom JSONL import can still fail. The pinned
+/// indexing or a separate custom JSONL import can still fail. The selected
 /// starter's facts, unlike a custom import, commit with the rules.
 pub async fn create_world(
     graph: &KnowledgeGraph,

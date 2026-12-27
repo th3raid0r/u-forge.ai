@@ -25,8 +25,8 @@ pub struct CreateWorld {
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ImportWorld {
-    /// Exact SHA-256 of manifest.json supplied by the sender.
-    sha256: String,
+    /// Optional check of the manifest file only, for older clients.
+    sha256: Option<String>,
 }
 
 pub struct Creation {
@@ -57,7 +57,7 @@ impl Creation {
     ) -> Result<(WorkspaceBinding, Value), Issue> {
         let imported = u_forge_core::graph::handoff::import_world(
             source,
-            &input.sha256,
+            input.sha256.as_deref(),
             &self.storage,
             cancel,
         )
