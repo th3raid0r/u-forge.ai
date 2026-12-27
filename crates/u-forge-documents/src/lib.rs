@@ -7,16 +7,16 @@ use std::time::Duration;
 
 pub use docling_pdf::{CancelToken, PageProgress, PageProgressHook};
 use docling_pdf::{Completion, PdfError, Pipeline};
-pub use library::{Library, LibraryError};
+pub use library::{Coverage, Edition, Library, LibraryError};
 pub use passage::{Bounds, Header, Passage, Region, TableRow};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 use uuid::Uuid;
 
 /// A library-assigned identity and the SHA-256 of the exact bytes converted.
 /// A path, display title or similarly named book cannot stand in for either.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Source {
     pub document_id: Uuid,
     pub revision: String,
@@ -40,7 +40,7 @@ pub struct Import {
     pub passages: Vec<Passage>,
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Issue {
     TimedOut,
@@ -52,10 +52,7 @@ pub enum Issue {
 impl Import {
     /// Conversion coverage, not a claim about indexing or retrieval.
     pub fn is_complete(&self) -> bool {
-        self.issues.is_empty()
-            && self.pages_done > 0
-            && self.pages_done == self.pages_selected
-            && !self.passages.is_empty()
+        Coverage::from(self).is_complete()
     }
 }
 

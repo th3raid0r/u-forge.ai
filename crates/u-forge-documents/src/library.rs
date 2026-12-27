@@ -2,11 +2,12 @@ use std::path::Path;
 
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use rusqlite_migration::{M, Migrations};
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use u_forge_core::UserPaths;
 use uuid::Uuid;
 
-use crate::Source;
+use crate::{CancelToken, Import, Issue, Passage, Source};
 
 #[derive(Debug, Error)]
 pub enum LibraryError {
@@ -18,9 +19,57 @@ pub enum LibraryError {
     Storage(#[from] rusqlite::Error),
     #[error("reading document identity: {0}")]
     Identity(#[from] uuid::Error),
+    #[error("document evidence: {0}")]
+    Evidence(#[from] serde_json::Error),
+    #[error("no such document: {0}")]
+    UnknownDocument(Uuid),
+    #[error("these bytes already belong to another or historical edition: {0:?}")]
+    AlreadyStored(Source),
+    #[error("import does not match a current or pending edition")]
+    SourceMismatch,
+    #[error("document publication cancelled")]
+    Cancelled,
 }
 
 type Result<T> = std::result::Result<T, LibraryError>;
+
+/// A searchable edition or a pending replacement. `None` coverage means the
+/// bytes are durable but no conversion has been published yet.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Edition {
+    pub source: Source,
+    pub title: String,
+    pub current: bool,
+    pub coverage: Option<Coverage>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Coverage {
+    pub pages_done: usize,
+    pub pages_selected: usize,
+    pub issues: Vec<Issue>,
+    pub passage_count: usize,
+}
+
+impl From<&Import> for Coverage {
+    fn from(import: &Import) -> Self {
+        Self {
+            pages_done: import.pages_done,
+            pages_selected: import.pages_selected,
+            issues: import.issues.clone(),
+            passage_count: import.passages.len(),
+        }
+    }
+}
+
+impl Coverage {
+    pub fn is_complete(&self) -> bool {
+        self.issues.is_empty()
+            && self.pages_done > 0
+            && self.pages_done == self.pages_selected
+            && self.passage_count > 0
+    }
+}
 
 /// Blocking, per-user storage. No world handle, Docling assets or server required.
 pub struct Library(Connection);
@@ -36,32 +85,68 @@ impl Library {
         std::fs::create_dir_all(&directory)?;
         let mut db = Connection::open(directory.join("library.db"))?;
         db.pragma_update(None, "foreign_keys", true)?;
-        Migrations::new(vec![M::up(include_str!("library.sql"))]).to_latest(&mut db)?;
+        Migrations::new(vec![
+            M::up(include_str!("library.sql")),
+            M::up(include_str!("passages.sql")),
+        ])
+        .to_latest(&mut db)?;
         Ok(Self(db))
     }
 
     /// Keep a retryable byte snapshot before running the converter. Identical
     /// bytes recover their original UUID even when imported under a new name.
     pub fn stage(&mut self, title: &str, pdf: &[u8]) -> Result<Source> {
-        let mut source = Source::new(Uuid::new_v4(), pdf);
+        self.stage_bytes(None, title, pdf)
+    }
+
+    /// Only an explicit replacement can move an existing document to new bytes.
+    /// Its previous edition remains current until a complete import commits.
+    pub fn stage_replacement(&mut self, id: Uuid, title: &str, pdf: &[u8]) -> Result<Source> {
+        self.stage_bytes(Some(id), title, pdf)
+    }
+
+    fn stage_bytes(&mut self, replace: Option<Uuid>, title: &str, pdf: &[u8]) -> Result<Source> {
+        let source = Source::new(replace.unwrap_or_else(Uuid::new_v4), pdf);
         let tx = self
             .0
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let existing: Option<String> = tx
+        let existing: Option<(String, bool)> = tx
             .query_row(
-                "SELECT document_id FROM editions WHERE revision = ?1",
+                "SELECT document_id, state = 'historical' FROM editions WHERE revision = ?1",
                 params![source.revision],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?;
-        if let Some(id) = existing {
-            source.document_id = id.parse()?;
-        } else {
-            tx.execute(
-                "INSERT INTO editions (document_id, revision, title, pdf) VALUES (?1, ?2, ?3, ?4)",
-                params![source.document_id.to_string(), source.revision, title, pdf],
-            )?;
+        if let Some((id, historical)) = existing {
+            let found = Source {
+                document_id: id.parse()?,
+                ..source
+            };
+            if historical || replace.is_some_and(|target| target != found.document_id) {
+                return Err(LibraryError::AlreadyStored(found));
+            }
+            return Ok(found);
         }
+        let state = if let Some(id) = replace {
+            if !tx
+                .prepare("SELECT 1 FROM editions WHERE document_id = ?1 AND state = 'current'")?
+                .exists(params![id.to_string()])?
+            {
+                return Err(LibraryError::UnknownDocument(id));
+            }
+            tx.execute(
+                "UPDATE editions SET state = 'historical'
+                 WHERE document_id = ?1 AND state = 'pending'",
+                params![id.to_string()],
+            )?;
+            "pending"
+        } else {
+            "current"
+        };
+        tx.execute(
+            "INSERT INTO editions (document_id, revision, title, pdf, state) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![source.document_id.to_string(), source.revision, title, pdf, state],
+        )?;
         tx.commit()?;
         Ok(source)
     }
@@ -77,27 +162,124 @@ impl Library {
             )
             .optional()?)
     }
+
+    pub fn editions(&self) -> Result<Vec<Edition>> {
+        editions(&self.0, None)
+    }
+
+    /// Publish one extraction atomically. The returned coverage is what was
+    /// retained, including on duplicate delivery or a less complete retry.
+    pub fn publish(&mut self, import: &Import, cancel: &CancelToken) -> Result<Coverage> {
+        let check = || {
+            if cancel.is_cancelled() {
+                Err(LibraryError::Cancelled)
+            } else {
+                Ok(())
+            }
+        };
+        check()?;
+        let source = &import.source;
+        let tx = self
+            .0
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let edition = editions(&tx, Some(source.document_id))?
+            .into_iter()
+            .find(|e| e.source == *source)
+            .ok_or(LibraryError::SourceMismatch)?;
+        let coverage = Coverage::from(import);
+        if let Some(old) = edition.coverage
+            && (old.is_complete()
+                || (!coverage.is_complete()
+                    && (old.pages_done > coverage.pages_done
+                        || old.passage_count > coverage.passage_count)))
+        {
+            return Ok(old);
+        }
+        if !edition.current && coverage.is_complete() {
+            tx.execute(
+                "UPDATE editions SET state = 'historical'
+                 WHERE document_id = ?1 AND state = 'current'",
+                params![source.document_id.to_string()],
+            )?;
+            tx.execute(
+                "UPDATE editions SET state = 'current' WHERE revision = ?1",
+                params![source.revision],
+            )?;
+        }
+        tx.execute(
+            "UPDATE editions SET coverage = ?2 WHERE revision = ?1",
+            params![source.revision, serde_json::to_string(&coverage)?],
+        )?;
+        tx.execute(
+            "DELETE FROM passages WHERE revision = ?1",
+            params![source.revision],
+        )?;
+        {
+            let mut insert = tx.prepare(
+                "INSERT INTO passages (revision, item_ref, grid_row, evidence)
+                 VALUES (?1, ?2, ?3, ?4)",
+            )?;
+            for passage in &import.passages {
+                check()?;
+                if passage.source != *source {
+                    return Err(LibraryError::SourceMismatch);
+                }
+                insert.execute(params![
+                    source.revision,
+                    passage.item_ref,
+                    grid_row(passage),
+                    serde_json::to_string(passage)?
+                ])?;
+            }
+        }
+        check()?;
+        tx.commit()?;
+        Ok(coverage)
+    }
+
+    /// Resolve the exact citation, including its quote and geometry. A retry
+    /// can change item numbering; never accept a coincidental locator match.
+    pub fn resolve(&self, citation: &Passage) -> Result<Option<Passage>> {
+        let evidence: Option<String> = self.0.query_row(
+            "SELECT evidence FROM passages WHERE revision = ?1 AND item_ref = ?2 AND grid_row = ?3",
+            params![citation.source.revision, citation.item_ref, grid_row(citation)],
+            |row| row.get(0),
+        ).optional()?;
+        Ok(evidence
+            .map(|value| serde_json::from_str(&value))
+            .transpose()?
+            .filter(|found| found == citation))
+    }
+}
+
+fn grid_row(passage: &Passage) -> i64 {
+    passage.table.as_ref().map_or(-1, |table| table.row as i64)
+}
+
+fn editions(db: &Connection, scope: Option<Uuid>) -> Result<Vec<Edition>> {
+    let mut statement = db.prepare(
+        "SELECT document_id, revision, title, state = 'current', coverage FROM editions
+         WHERE state != 'historical' AND (?1 IS NULL OR document_id = ?1)
+         ORDER BY document_id, state",
+    )?;
+    let mut rows = statement.query(params![scope.map(|id| id.to_string())])?;
+    let mut entries = Vec::new();
+    while let Some(row) = rows.next()? {
+        entries.push(Edition {
+            source: Source {
+                document_id: row.get::<_, String>(0)?.parse()?,
+                revision: row.get(1)?,
+            },
+            title: row.get(2)?,
+            current: row.get(3)?,
+            coverage: row
+                .get::<_, Option<String>>(4)?
+                .map(|value| serde_json::from_str(&value))
+                .transpose()?,
+        });
+    }
+    Ok(entries)
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn reopen_recovers_exact_bytes_not_a_similarly_named_book() -> anyhow::Result<()> {
-        let profile = tempfile::tempdir()?;
-        let original = Library::open_in(profile.path())?.stage("Harbor", b"Salt")?;
-        let mut library = Library::open_in(profile.path())?;
-        assert_eq!(library.stage("Renamed", b"Salt")?, original);
-        let other = library.stage("Harbor", b"Iron")?;
-        assert_ne!(original.document_id, other.document_id);
-        assert_eq!(library.pdf(&original)?.unwrap(), b"Salt");
-        assert_eq!(library.pdf(&other)?.unwrap(), b"Iron");
-        let wrong = Source {
-            document_id: other.document_id,
-            ..original
-        };
-        assert_eq!(library.pdf(&wrong)?, None);
-        Ok(())
-    }
-}
+mod tests;
