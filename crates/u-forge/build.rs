@@ -9,7 +9,7 @@ use std::{
 
 const LEMONADE_VERSION: &str = "2026.51.5";
 const INSTALL_REVISION: &str = "ubuntu-x64-minimal-v1";
-const PATCH_REVISION: &str = "gemma4-reasoning-stock-backends-v1";
+const PATCH_REVISION: &str = "curated-chat-gemma4-reasoning-stock-backends-v2";
 const CHECKSUM_FILE: &str = "../../packaging/lemonade-embeddable.sha256";
 const SKIP_ENV: &str = "UFORGE_SKIP_EMBEDDED_LEMONADE";
 const REQUIRE_ENV: &str = "UFORGE_REQUIRE_EMBEDDED_LEMONADE";
@@ -274,7 +274,7 @@ fn artifact_is_current(
     {
         return false;
     }
-    verify_reasoning_patch(model_manifest).is_ok()
+    verify_model_manifest(model_manifest).is_ok()
         && (!PIN_LLAMACPP_11_5_1_BACKENDS || verify_llamacpp_11_5_1_pins(backend_versions).is_ok())
 }
 
@@ -381,8 +381,8 @@ fn install_archive(
         }
     }
 
-    let patched = patch_reasoning_labels(&model_manifest)?;
-    verify_reasoning_patch(&model_manifest)?;
+    let (removed, patched) = patch_model_manifest(&model_manifest)?;
+    verify_model_manifest(&model_manifest)?;
     if PIN_LLAMACPP_11_5_1_BACKENDS {
         patch_llamacpp_11_5_1_pins(&backend_versions)?;
         verify_llamacpp_11_5_1_pins(&backend_versions)?;
@@ -411,7 +411,7 @@ fn install_archive(
         "kept upstream llama.cpp backend versions"
     };
     println!(
-        "cargo:warning=provisioned Embeddable Lemonade {LEMONADE_VERSION}; added reasoning to {patched} Gemma 4 GGUF models and {backend_policy}"
+        "cargo:warning=provisioned Embeddable Lemonade {LEMONADE_VERSION}; removed {removed} chat registrations, added reasoning to {patched} Gemma 4 GGUF models and {backend_policy}"
     );
     Ok(())
 }
@@ -421,11 +421,75 @@ fn copy_file(source: &Path, destination: &Path) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-fn patch_reasoning_labels(path: &Path) -> Result<usize, Box<dyn Error>> {
+// Review at each Lemonade pin: the manifest has no original release dates.
+// Use the year ending 2026-12-27, not the age of a quantization or backend.
+fn retire_chat(name: &str, model: &serde_json::Value) -> bool {
+    let Some(labels) = model.get("labels").and_then(serde_json::Value::as_array) else {
+        return false;
+    };
+    // Keep coding specialists for Code Mode and the three small/efficient exceptions.
+    if !labels.iter().any(|label| label == "chat")
+        || labels.iter().any(|label| label == "coding")
+        || name.starts_with("Qwen3-0.6B-")
+        || name.starts_with("Qwen3-4B-Instruct-2507-")
+        || name.starts_with("gpt-oss-20b-")
+    {
+        return false;
+    }
+    const RETIRED: &[&str] = &[
+        "Cogito-v2-",
+        "DeepSeek-Qwen3-",
+        "GLM-4.5-Air-",
+        "Gemma-3-",
+        "gemma-3-",
+        "granite-4.0-h-tiny-",
+        "gpt-oss-120b-",
+        "Hunyuan-",
+        "HyperCLOVAX-SEED-",
+        "Jan-nano-",
+        "Jan-v1-",
+        "LFM2-1.2B-",
+        "LFM2-8B-",
+        "Llama-3.",
+        "Meta-Llama-3",
+        "Llama-4-Scout-",
+        "MiniCPM3-",
+        "MiniCPM4-",
+        "MiniCPM4.1-",
+        "MiniCPM-V-4-",
+        "MiniCPM-V-4.5-",
+        "MiniCPM-o-2.6-",
+        "Ministral-3-3B-Instruct-2512-",
+        "Mistral-7B-",
+        "Mistral-Small-3.2-",
+        "Nemotron-3-Nano-",
+        "Phi-3",
+        "Phi-4-",
+        "Qwen2-",
+        "Qwen2.5-",
+        "Qwen-2.5-",
+        "Qwen3-",
+        "SmolLM2-",
+        "SmolLM3-",
+        "VideoChat-Flash-Qwen2.5-",
+        // Translation, prompt conversion, superseded revisions and test fixtures.
+        "HY-MT1.5-",
+        "Hy-MT2-",
+        "PromptBridge-",
+        "Ornith-1.0-",
+        "Tiny-Test-Model-",
+    ];
+    RETIRED.iter().any(|prefix| name.starts_with(prefix))
+}
+
+fn patch_model_manifest(path: &Path) -> Result<(usize, usize), Box<dyn Error>> {
     let mut manifest: serde_json::Value = serde_json::from_slice(&fs::read(path)?)?;
     let models = manifest
         .as_object_mut()
         .ok_or("Lemonade server_models.json must contain an object")?;
+    let original = models.len();
+    models.retain(|name, model| !retire_chat(name, model));
+    let removed = original - models.len();
     let mut matched = 0;
     for (name, model) in models {
         if !is_gemma4_gguf(name) {
@@ -453,14 +517,17 @@ fn patch_reasoning_labels(path: &Path) -> Result<usize, Box<dyn Error>> {
     let mut bytes = serde_json::to_vec_pretty(&manifest)?;
     bytes.push(b'\n');
     fs::write(path, bytes)?;
-    Ok(matched)
+    Ok((removed, matched))
 }
 
-fn verify_reasoning_patch(path: &Path) -> Result<(), Box<dyn Error>> {
+fn verify_model_manifest(path: &Path) -> Result<(), Box<dyn Error>> {
     let manifest: serde_json::Value = serde_json::from_slice(&fs::read(path)?)?;
     let models = manifest
         .as_object()
         .ok_or("Lemonade server_models.json must contain an object")?;
+    if let Some((name, _)) = models.iter().find(|(name, model)| retire_chat(name, model)) {
+        return Err(format!("Lemonade manifest still contains retired chat model {name}").into());
+    }
     let matching = models
         .iter()
         .filter(|(name, _)| is_gemma4_gguf(name))
