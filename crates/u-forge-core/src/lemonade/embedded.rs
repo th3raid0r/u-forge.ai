@@ -355,6 +355,17 @@ impl EmbeddedLemonade {
         self.connection.clone()
     }
 
+    /// For interactive actions that need this launch to still be running.
+    /// A retained connection alone can outlive its server and port assignment.
+    pub fn running_connection(&self) -> Option<Arc<LemonadeConnection>> {
+        if self.shutting_down.load(Ordering::Acquire) {
+            return None;
+        }
+        let mut child = self.child.try_lock().ok()?;
+        let exited = child_has_exited(child.as_mut()?).ok()?;
+        (!exited).then(|| self.connection())
+    }
+
     /// Actual spawned router PID for the private Make test runner bridge.
     #[cfg(target_os = "linux")]
     pub fn owned_router_pid(&self) -> Option<u32> {
@@ -1627,7 +1638,10 @@ mod tests {
 
         for _ in 0..2 {
             let embedded = launch_fixture(binary.clone(), &data, PORT_START..=PORT_END).await;
+            let active = embedded.running_connection().unwrap();
+            assert!(Arc::ptr_eq(&active, &embedded.connection()));
             embedded.shutdown().await;
+            assert!(embedded.running_connection().is_none());
             let actual: serde_json::Value =
                 serde_json::from_slice(&fs::read(&config).unwrap()).unwrap();
             assert_eq!(actual, expected);
