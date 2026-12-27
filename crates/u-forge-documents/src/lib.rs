@@ -1,0 +1,171 @@
+//! Blocking PDF conversion for the user's library. No world handle or model
+//! server is involved. Keep one importer on a worker for repeated conversions.
+mod passage;
+
+use std::time::Duration;
+
+pub use docling_pdf::{CancelToken, PageProgress, PageProgressHook};
+use docling_pdf::{Completion, PdfError, Pipeline};
+pub use passage::{Bounds, Header, Passage, Region, TableRow};
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+use thiserror::Error;
+use uuid::Uuid;
+
+/// A library-assigned identity and the SHA-256 of the exact bytes converted.
+/// A path, display title or similarly named book cannot stand in for either.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Source {
+    pub document_id: Uuid,
+    pub revision: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Import {
+    pub source: Source,
+    pub pages_done: usize,
+    pub pages_selected: usize,
+    pub issues: Vec<Issue>,
+    pub passages: Vec<Passage>,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Issue {
+    TimedOut,
+    ConversionNotice(String),
+    NoPassagesOnPage(usize),
+    MissingProvenance(String),
+}
+
+impl Import {
+    /// Conversion coverage, not a claim about indexing or retrieval.
+    pub fn is_complete(&self) -> bool {
+        self.issues.is_empty()
+            && self.pages_done > 0
+            && self.pages_done == self.pages_selected
+            && !self.passages.is_empty()
+    }
+}
+
+#[derive(Debug, Error)]
+pub enum ImportError {
+    #[error("PDF import cancelled")]
+    Cancelled,
+    #[error("Docling layout model missing at {0}")]
+    MissingLayout(String),
+    #[error("Docling conversion: {0}")]
+    Conversion(#[source] PdfError),
+    #[error("invalid Docling item: {0}")]
+    Item(#[from] serde_json::Error),
+}
+
+impl From<PdfError> for ImportError {
+    fn from(error: PdfError) -> Self {
+        match error {
+            PdfError::Cancelled => Self::Cancelled,
+            PdfError::Layout(_) => {
+                if let Some(model) = docling_pdf::model_inventory()
+                    .into_iter()
+                    .find(|model| model.stage == "layout" && !model.found)
+                {
+                    return Self::MissingLayout(model.path);
+                }
+                Self::Conversion(error)
+            }
+            _ => Self::Conversion(error),
+        }
+    }
+}
+
+pub struct PdfImporter(Pipeline);
+
+impl PdfImporter {
+    /// Layout loads lazily. Keep the digital text layer, page layout and
+    /// Docling's geometric grids; no OCR, text-only fallback or TableFormer.
+    pub fn new() -> Result<Self, ImportError> {
+        Ok(Self(Pipeline::new()?.skip_ocr(true).geometric_tables(true)))
+    }
+
+    /// Progress can arrive on Docling workers, out of page order. Cancellation
+    /// stops at a page boundary; a timeout instead returns the completed pages.
+    pub fn import(
+        &mut self,
+        document_id: Uuid,
+        pdf: &[u8],
+        cancel: &CancelToken,
+        timeout: Option<Duration>,
+        progress: Option<PageProgressHook>,
+    ) -> Result<Import, ImportError> {
+        if cancel.is_cancelled() {
+            return Err(ImportError::Cancelled);
+        }
+        self.0.set_document_timeout(timeout);
+        self.0.set_cancel(Some(cancel.clone()));
+        self.0.set_progress(progress);
+        let result = self.0.convert_outcome(pdf, None, "document");
+        self.0.set_progress(None);
+        self.0.set_cancel(None);
+        let converted = result?;
+        let source = Source {
+            document_id,
+            revision: hex::encode(Sha256::digest(pdf)),
+        };
+        project(source, converted, cancel)
+    }
+}
+
+fn project(
+    source: Source,
+    converted: docling_pdf::Converted,
+    cancel: &CancelToken,
+) -> Result<Import, ImportError> {
+    let doc = converted.document;
+    let mut issues = doc
+        .notices
+        .iter()
+        .map(|notice| Issue::ConversionNotice(notice.message.clone()))
+        .collect::<Vec<_>>();
+    let pages = doc
+        .nodes()
+        .iter()
+        .filter_map(|node| match node {
+            docling_core::Node::PageInfo { page_no, .. } => Some(*page_no),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let (pages_done, pages_selected) = match converted.completion {
+        Completion::Complete => (pages.len(), pages.len()),
+        Completion::TimedOut {
+            pages_done,
+            pages_selected,
+            ..
+        } => {
+            issues.push(Issue::TimedOut);
+            (pages_done, pages_selected)
+        }
+    };
+    let passages = passage::extract(&doc, &source, &mut issues, cancel)?;
+    let cited = passages
+        .iter()
+        .flat_map(|p| p.regions.iter().map(|r| r.page_no))
+        .collect::<std::collections::HashSet<_>>();
+    for page in pages {
+        if !cited.contains(&page) {
+            issues.push(Issue::NoPassagesOnPage(page));
+        }
+    }
+    if cancel.is_cancelled() {
+        return Err(ImportError::Cancelled);
+    }
+    Ok(Import {
+        source,
+        pages_done,
+        pages_selected,
+        issues,
+        passages,
+    })
+}
+
+#[cfg(test)]
+mod tests;

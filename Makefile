@@ -95,6 +95,7 @@ help:
 	@printf '%s\n' '  make test-canvas  Test graph view and desktop canvas offline'
 	@printf '%s\n' '  make test-ci    Test in parallel without provisioning or Lemonade tests'
 	@printf '%s\n' '  make test-js-worker lint-js-worker  Verify isolated JavaScript offline'
+	@printf '%s\n' '  make test-documents  Check PDF passage extraction and lint offline'
 	@printf '%s\n' '  make test-model-policy  Run offline catalog, routing and recorded chat fixtures'
 	@printf '%s\n' '  make test-backend-settings  Run offline GPUI, startup and provisioning fixtures'
 	@printf '%s\n' '  make check-lemonade-routes       Check the owned runtime pin (see BUILD.md)'
@@ -199,6 +200,11 @@ test-js-worker:
 
 lint-js-worker:
 	$(call run_silent,native JS worker lint,$(CI_OFFLINE_ENV) $(CARGO) clippy --offline --locked -p u-forge-js-worker --all-targets --no-deps -- -D warnings)
+
+.PHONY: test-documents
+test-documents:
+	$(call run_tests,document passages,$(CI_OFFLINE_ENV) $(CARGO) test --locked -p u-forge-documents)
+	$(call run_silent,document lint,$(CI_OFFLINE_ENV) $(CARGO) clippy --locked -p u-forge-documents --all-targets --no-deps -- -D warnings)
 
 .PHONY: test-model-policy
 test-model-policy:

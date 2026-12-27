@@ -1,0 +1,152 @@
+use super::*;
+use docling_core::{DoclingDocument, Node, Table};
+use docling_pdf::Converted;
+
+fn project_pages(doc: DoclingDocument, completion: Completion) -> Import {
+    project(
+        Source {
+            document_id: Uuid::from_u128(1),
+            revision: "test".into(),
+        },
+        Converted {
+            document: doc,
+            completion,
+        },
+        &CancelToken::new(),
+    )
+    .unwrap()
+}
+
+fn page(doc: &mut DoclingDocument, page_no: usize) {
+    doc.nodes_mut().push(Node::PageInfo {
+        page_no,
+        width: 600.,
+        height: 1000.,
+    });
+}
+
+fn harbor(repeat: bool) -> DoclingDocument {
+    let mut doc = DoclingDocument::new("Harbor");
+    for p in 1..=2 {
+        page(&mut doc, p);
+        doc.add_heading(1, "Dockside");
+        doc.nodes_mut().push(Node::Located {
+            location: [10, 20, 120, 40],
+            inner: Box::new(Node::Paragraph {
+                text: "A ship arrives.".into(),
+            }),
+        });
+        let mut rows = Vec::new();
+        if p == 1 || repeat {
+            rows.push(vec!["Roll d100".into(), "Harbor consequence".into()]);
+        }
+        rows.push(if p == 1 {
+            vec!["1".into(), "Wait".into()]
+        } else {
+            vec!["73".into(), "Open the floodgate".into()]
+        });
+        doc.nodes_mut().push(Node::Located {
+            location: [30, 50, 300, 400],
+            inner: Box::new(Node::Table(Table {
+                rows,
+                ..Default::default()
+            })),
+        });
+    }
+    doc
+}
+
+#[test]
+fn cites_local_grid_and_keeps_headerless_row_zero() {
+    for repeat in [true, false] {
+        let import = project_pages(harbor(repeat), Completion::Complete);
+        assert!(import.is_complete(), "{import:#?}");
+        assert_eq!(import.pages_done, 2);
+        let passage = import
+            .passages
+            .iter()
+            .find(|p| p.text == "73\tOpen the floodgate")
+            .unwrap();
+        assert_eq!(passage.source, import.source);
+        assert_eq!(passage.item_ref, "#/tables/1");
+        assert_eq!(passage.headings, ["Dockside"]);
+        assert_eq!(passage.regions[0].page_no, 2);
+        let table = passage.table.as_ref().unwrap();
+        assert_eq!(table.cells, ["73", "Open the floodgate"]);
+        assert_eq!(table.row, usize::from(repeat));
+        assert_eq!(
+            table.header,
+            if repeat {
+                Header::RepeatedFirstRow(vec!["Roll d100".into(), "Harbor consequence".into()])
+            } else {
+                Header::Ambiguous
+            }
+        );
+        assert!(
+            import
+                .passages
+                .iter()
+                .any(|p| p.text == "A ship arrives." && p.regions[0].page_no == 2)
+        );
+    }
+}
+
+#[test]
+fn timed_out_documents_keep_only_completed_evidence_and_never_report_complete() {
+    for done in [0, 1] {
+        let mut doc = DoclingDocument::new("Interrupted");
+        if done == 1 {
+            page(&mut doc, 1);
+            doc.nodes_mut().push(Node::Located {
+                location: [10, 20, 120, 40],
+                inner: Box::new(Node::Paragraph {
+                    text: "First page only".into(),
+                }),
+            });
+        }
+        let import = project_pages(
+            doc,
+            Completion::TimedOut {
+                pages_done: done,
+                pages_selected: 2,
+                budget: Duration::from_millis(100),
+            },
+        );
+        assert!(!import.is_complete());
+        assert_eq!(import.issues, [Issue::TimedOut]);
+        assert_eq!((import.pages_done, import.pages_selected), (done, 2));
+        assert_eq!(import.passages.len(), done);
+    }
+}
+
+#[test]
+fn distinguishes_uncitable_text_and_pages_without_passages() {
+    let mut doc = harbor(true);
+    page(&mut doc, 3);
+    doc.add_paragraph("No location");
+    let import = project_pages(doc, Completion::Complete);
+    assert!(!import.is_complete());
+    assert!(import.issues.contains(&Issue::NoPassagesOnPage(3)));
+    assert!(
+        import
+            .issues
+            .iter()
+            .any(|i| matches!(i, Issue::MissingProvenance(_)))
+    );
+    assert!(!import.passages.iter().any(|p| p.text == "No location"));
+}
+
+#[test]
+fn stop_before_loading_assets_and_distinguish_a_bad_pdf() {
+    let mut importer = PdfImporter::new().unwrap();
+    let token = CancelToken::new();
+    token.cancel();
+    assert!(matches!(
+        importer.import(Uuid::nil(), b"", &token, None, None),
+        Err(ImportError::Cancelled)
+    ));
+    assert!(matches!(
+        importer.import(Uuid::nil(), b"", &CancelToken::new(), None, None),
+        Err(ImportError::Conversion(_))
+    ));
+}
