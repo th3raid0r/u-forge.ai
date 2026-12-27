@@ -6,6 +6,45 @@ use rpi_ai::{
 };
 use serde_json::json;
 
+#[test]
+fn continuation_refits_the_loaded_window_and_keeps_the_snapshot() -> Result<()> {
+    use rpi_ai::{Context, Message, UserMessage};
+    let (_dir, graph) = world()?;
+    let snapshot = transport::Snapshot {
+        model: "selected-model".into(),
+        ontology: graph.ontology(),
+        reasoning: u_forge_core::ReasoningPolicy::Disabled,
+        params: crate::AgentParams {
+            seed: Some(7),
+            temperature: Some(0.25),
+            max_tokens: Some(8192),
+            assistant_mode: AssistantMode::Code,
+            ..Default::default()
+        },
+        prompt: "coral".into(),
+    };
+    let mut context = Context::new(vec![Message::User(UserMessage::new("coral", 0))]);
+    let (first, initial) = snapshot.fit(&context, Some(2048))?;
+    context.messages.extend(serde_json::from_value::<Vec<Message>>(json!([
+        {"role":"assistant","api":"openai-completions","provider":"lemonade","model":"selected-model","timestamp":0,
+          "content":[{"type":"toolCall","id":"c1","name":"codemode","arguments":{"code":SCRIPT}}],
+          "usage":rpi_ai::Usage::zero(),"stopReason":"tooluse"},
+        {"role":"toolResult","toolCallId":"c1","toolName":"codemode","content":[{"type":"text","text":LOCATION.repeat(30)}],"isError":false,"timestamp":0}
+    ]))?);
+    let (next, continued) = snapshot.fit(&context, Some(2048))?;
+    assert!(continued > initial && next["max_tokens"].as_u64() < first["max_tokens"].as_u64());
+    assert!(continued + next["max_tokens"].as_u64().unwrap() as usize <= 2048);
+    assert_eq!(next["messages"][2]["tool_call_id"], "c1");
+    assert_eq!(next["messages"][2]["content"], LOCATION.repeat(30));
+    for key in ["temperature", "seed", "model", "enable_thinking", "tools"] {
+        assert_eq!(next[key], first[key]);
+    }
+    assert_eq!(first["tool_choice"], "required");
+    assert!(next.get("tool_choice").is_none());
+    assert!(snapshot.fit(&context, Some(continued - 1)).is_err());
+    Ok(())
+}
+
 fn scripted(mut steps: Vec<FauxStep>) -> AgentBuilder {
     steps.push(FauxStep::text("answer"));
     let script = FauxScript::new();
@@ -42,7 +81,7 @@ async fn nested_read_reaches_sqlite_and_hybrid_keeps_direct_search() -> Result<(
             vec![FauxStep::tool_call("search_fts", json!({"query":"coral"}))]
         };
         let history = prompt(
-            scripted(steps),
+            |_| scripted(steps),
             mode,
             vec![search],
             || {
@@ -75,7 +114,7 @@ fn native() -> Result<Arc<dyn AgentTool>> {
 async fn code_requires_execution_not_listing_failure_or_a_previous_message() -> Result<()> {
     let execute = FauxStep::tool_call("codemode", json!({"code":"return 6 * 7;"}));
     let history = prompt(
-        scripted(vec![execute]),
+        |_| scripted(vec![execute]),
         AssistantMode::Code,
         vec![],
         native,
@@ -98,7 +137,7 @@ async fn code_requires_execution_not_listing_failure_or_a_previous_message() -> 
         )],
     ] {
         let error = prompt(
-            scripted(steps).messages(history.clone()),
+            |_| scripted(steps).messages(history.clone()),
             AssistantMode::Code,
             vec![],
             native,
@@ -118,7 +157,7 @@ async fn code_requires_execution_not_listing_failure_or_a_previous_message() -> 
 async fn only_code_depends_on_script_readiness() -> Result<()> {
     let missing = || plugin(Path::new("/missing/rpi-codemode.so"));
     prompt(
-        scripted(vec![]),
+        |_| scripted(vec![]),
         AssistantMode::Tool,
         vec![],
         || panic!("Tool probed the plugin"),
@@ -126,7 +165,7 @@ async fn only_code_depends_on_script_readiness() -> Result<()> {
     )
     .await?;
     prompt(
-        scripted(vec![]),
+        |_| scripted(vec![]),
         AssistantMode::Hybrid,
         vec![],
         missing,
@@ -135,7 +174,7 @@ async fn only_code_depends_on_script_readiness() -> Result<()> {
     .await?;
     assert!(
         prompt(
-            scripted(vec![]),
+            |_| scripted(vec![]),
             AssistantMode::Code,
             vec![],
             missing,

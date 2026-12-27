@@ -1,0 +1,314 @@
+//! Pi's OpenAI provider owns its HTTP client and keeps the encoder and chunk
+//! reducer private. Inject only the chat-completion mapping; Forge owns the wire.
+use super::*;
+use crate::{
+    AgentParams, GraphAgent,
+    budget::{ContextHook, estimate_tool_definitions},
+};
+use futures::{StreamExt, TryStreamExt};
+use rpi_ai::{
+    Api, AssistantMessage, AssistantMessageEvent as Event,
+    AssistantMessageEventStreamProducer as Producer, Content, Context as Conversation, DoneReason,
+    Message, Model, event_stream::create_assistant_message_event_stream_with_cancellation,
+};
+use serde_json::json;
+use std::collections::BTreeMap;
+use tokio::sync::mpsc;
+use u_forge_core::{
+    ReasoningPolicy,
+    lemonade::{ChatEvent, ChatEventSink, ChatUsage, chat::AgentChat},
+    schema::EffectiveOntology,
+};
+
+pub(super) struct Snapshot {
+    pub model: String,
+    pub params: AgentParams,
+    pub reasoning: ReasoningPolicy,
+    pub ontology: Arc<EffectiveOntology>,
+    pub prompt: String,
+}
+
+fn wire_message(message: &Message) -> Result<Value> {
+    Ok(match message {
+        Message::User(user) => {
+            json!({"role":"user", "content": user.content.as_text().context("expected text prompt")?})
+        }
+        Message::Assistant(reply) => {
+            let mut message =
+                json!({"role":"assistant", "content":Content::text_only(&reply.content, "")});
+            let calls = reply.content.iter().filter_map(|part| match part {
+                Content::ToolCall(call) => Some(json!({"id":call.id,"type":"function","function":{"name":call.name,"arguments":call.arguments.to_string()}})),
+                _ => None,
+            }).collect::<Vec<_>>();
+            if !calls.is_empty() {
+                message["tool_calls"] = Value::Array(calls);
+            }
+            message
+        }
+        Message::ToolResult(result) => {
+            json!({"role":"tool","tool_call_id":result.tool_call_id,"content":Content::text_only(&result.content, "")})
+        }
+    })
+}
+
+impl Snapshot {
+    pub(super) fn fit(
+        &self,
+        context: &Conversation,
+        loaded: Option<usize>,
+    ) -> Result<(Value, usize)> {
+        let mut messages = context
+            .messages
+            .iter()
+            .map(wire_message)
+            .collect::<Result<Vec<_>>>()?;
+        let tools = context
+            .tools
+            .iter()
+            .map(|tool| json!({"type":"function", "function":tool}))
+            .collect::<Vec<_>>();
+        let budget = ContextHook::new(
+            &self.params,
+            self.ontology.clone(),
+            context.system_prompt.clone().unwrap_or_default(),
+            &self.prompt,
+            estimate_tool_definitions(&tools.iter().map(Value::to_string).collect::<Vec<_>>()),
+        );
+        if let Some(tokens) = loaded {
+            budget.set_loaded_context(tokens);
+        }
+        let (system, input, reserve) = budget.fit_active_turn(&messages)?;
+        if !system.is_empty() {
+            messages.insert(0, json!({"role":"system","content":system}));
+        }
+        let mut body = GraphAgent::build_request_additional_params(&self.params, self.reasoning);
+        body["model"] = json!(self.model);
+        body["stream"] = json!(true);
+        body["stream_options"] = json!({"include_usage":true});
+        body["messages"] = Value::Array(messages);
+        body["tools"] = Value::Array(tools);
+        if self.params.assistant_mode == AssistantMode::Code && context.messages.len() == 1 {
+            body["tool_choice"] = json!("required");
+        }
+        if reserve > 0 {
+            body["max_tokens"] = json!(reserve);
+        }
+        if let Some(temp) = self.params.temperature {
+            body["temperature"] = json!(temp);
+        }
+        Ok((body, input))
+    }
+}
+
+pub(super) enum Route {
+    Ordinary(AgentChat),
+}
+
+/// Poll the producer and Pi together under ChatRunContext. A Stop drops the
+/// factory, the current stream and the prompt together, not a detached task.
+pub(super) async fn drive(
+    snapshot: Snapshot,
+    route: Route,
+    sink: ChatEventSink,
+    tool: Arc<dyn AgentTool>,
+) -> Result<String> {
+    let model = Model::new(
+        &snapshot.model,
+        &snapshot.model,
+        Api::OpenaiCompletions,
+        "lemonade",
+        "",
+    );
+    let (tx, mut rx) = mpsc::channel(1);
+    let mode = snapshot.params.assistant_mode;
+    let builder = |executed: Arc<AtomicBool>| {
+        AgentBuilder::new()
+            .model(model.clone())
+            .system_prompt(snapshot.params.system_prompt.clone().unwrap_or_default())
+            .async_stream_fn(rpi_agent::async_stream_fn(move |_, context, opts| {
+                let tx = tx.clone();
+                let publish = mode != AssistantMode::Code || executed.load(Ordering::Acquire);
+                Box::pin(async move {
+                    let (producer, stream) =
+                        create_assistant_message_event_stream_with_cancellation(&opts.signal);
+                    let _ = tx.send((context.clone(), producer, publish)).await;
+                    stream
+                })
+            }))
+    };
+    let run = prompt(
+        builder,
+        snapshot.params.assistant_mode,
+        vec![tool],
+        || plugin(Path::new(&std::env::var("UFORGE_TEST_PI_PLUGIN")?)),
+        &snapshot.prompt,
+    );
+    let dispatch = async {
+        while let Some((context, mut producer, publish)) = rx.recv().await {
+            for message in context
+                .messages
+                .iter()
+                .rev()
+                .take_while(|m| matches!(m, Message::ToolResult(_)))
+            {
+                if let Message::ToolResult(result) = message {
+                    sink.send(ChatEvent::ToolResult {
+                        internal_id: result.tool_call_id.clone(),
+                        content: Content::text_only(&result.content, ""),
+                    })
+                    .await
+                    .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+                }
+            }
+            let (body, input) = snapshot.fit(&context, sink.loaded_context())?;
+            eprintln!(
+                "Pi model={} loaded={:?} messages={} input={input} reserve={} tools={:?}",
+                snapshot.model,
+                sink.loaded_context(),
+                context.messages.len(),
+                body["max_tokens"],
+                context.tools.iter().map(|t| &t.name).collect::<Vec<_>>()
+            );
+            let mut reply =
+                AssistantMessage::empty(model.api.clone(), &model.provider, &model.id, 0);
+            producer
+                .push(Event::Start {
+                    partial: Arc::new(reply.clone()),
+                })
+                .await;
+            let reason = match &route {
+                Route::Ordinary(chat) => {
+                    stream(chat, body, input, &mut producer, &mut reply, &sink, publish).await?
+                }
+            };
+            for part in &reply.content {
+                if let Content::ToolCall(call) = part {
+                    sink.send(ChatEvent::ToolCallStart {
+                        internal_id: call.id.clone(),
+                        name: call.name.clone(),
+                        args_display: call.arguments.to_string(),
+                    })
+                    .await
+                    .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+                }
+            }
+            reply.stop_reason = reason.into();
+            producer
+                .push(Event::Done {
+                    reason,
+                    message: reply,
+                })
+                .await;
+        }
+        Ok(())
+    };
+    let (messages, ()) = tokio::try_join!(run, dispatch)?;
+    let Some(AgentMessage::Assistant(answer)) = messages.last() else {
+        anyhow::bail!("incomplete Pi answer");
+    };
+    ensure!(
+        answer.stop_reason == rpi_ai::StopReason::Stop,
+        "incomplete Pi answer: {:?}",
+        answer.stop_reason
+    );
+    let text = Content::text_only(&answer.content, "");
+    ensure!(!text.is_empty(), "empty Pi answer");
+    Ok(text)
+}
+
+#[derive(Default)]
+struct Call {
+    id: String,
+    name: String,
+    args: String,
+}
+
+async fn stream(
+    chat: &AgentChat,
+    body: Value,
+    input: usize,
+    producer: &mut Producer,
+    reply: &mut AssistantMessage,
+    sink: &ChatEventSink,
+    publish: bool,
+) -> Result<DoneReason> {
+    let blocks = chat
+        .stream_fitted(body, input)
+        .map_ok(bytes::Bytes::from)
+        .map_err(std::io::Error::other);
+    let mut events = std::pin::pin!(sse_stream::SseByteStream::new(blocks));
+    let mut calls = BTreeMap::<u64, Call>::new();
+    let mut finish = None;
+    // [DONE] is not settlement. Wait for AgentChat EOF before giving Pi a
+    // terminal message that could start a tool or another dispatch.
+    while let Some(event) = events.next().await {
+        let Some(data) = event?.data else {
+            continue;
+        };
+        if data == "[DONE]" {
+            continue;
+        }
+        let chunk: Value = serde_json::from_str(&data)?;
+        if !chunk["usage"].is_null() {
+            let usage: ChatUsage = serde_json::from_value(chunk["usage"].clone())?;
+            reply.usage.input = usage.prompt_tokens.into();
+            reply.usage.output = usage.completion_tokens.into();
+            reply.usage.total_tokens = usage.total_tokens.into();
+            sink.send(ChatEvent::Usage(usage))
+                .await
+                .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+        }
+        let choice = &chunk["choices"][0];
+        let delta = &choice["delta"];
+        if let Some(text) = delta["content"].as_str().filter(|s| !s.is_empty()) {
+            if publish {
+                sink.send(ChatEvent::TextDelta(text.into()))
+                    .await
+                    .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+            }
+            if let Some(Content::Text(part)) = reply.content.last_mut() {
+                part.text.push_str(text);
+            } else {
+                reply.content.push(Content::text(text));
+            }
+            producer
+                .push(Event::TextDelta {
+                    content_index: reply.content.len() - 1,
+                    delta: text.into(),
+                    partial: Arc::new(reply.clone()),
+                })
+                .await;
+        }
+        if let Some(parts) = delta["tool_calls"].as_array() {
+            for part in parts {
+                let call = calls
+                    .entry(part["index"].as_u64().context("tool call index")?)
+                    .or_default();
+                call.id.push_str(part["id"].as_str().unwrap_or_default());
+                call.name
+                    .push_str(part["function"]["name"].as_str().unwrap_or_default());
+                call.args
+                    .push_str(part["function"]["arguments"].as_str().unwrap_or_default());
+            }
+        }
+        if let Some(reason) = choice["finish_reason"].as_str() {
+            finish = Some(reason.to_owned());
+        }
+    }
+    for call in calls.into_values() {
+        ensure!(
+            !call.id.is_empty() && !call.name.is_empty(),
+            "incomplete tool call"
+        );
+        reply.content.push(Content::tool_call(
+            call.id,
+            call.name,
+            serde_json::from_str(&call.args)?,
+        ));
+    }
+    match finish.as_deref() {
+        Some("stop") => Ok(DoneReason::Stop),
+        Some("tool_calls") => Ok(DoneReason::ToolUse),
+        reason => anyhow::bail!("incomplete completion: {reason:?}"),
+    }
+}

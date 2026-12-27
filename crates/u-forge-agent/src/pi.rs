@@ -66,7 +66,7 @@ fn plugin(path: &Path) -> Result<Arc<dyn AgentTool>> {
 /// A fresh execution witness for each send or retry. Never infer execution
 /// from tool availability, a previous transcript, or text emitted by the model.
 async fn prompt(
-    builder: AgentBuilder,
+    builder: impl FnOnce(Arc<AtomicBool>) -> AgentBuilder,
     mode: AssistantMode,
     mut tools: Vec<Arc<dyn AgentTool>>,
     load: impl FnOnce() -> Result<Arc<dyn AgentTool>>,
@@ -79,7 +79,7 @@ async fn prompt(
     }
     let executed = Arc::new(AtomicBool::new(false));
     let witness = executed.clone();
-    let agent = builder
+    let agent = builder(executed.clone())
         .tools(tools)
         .tool_execution(ToolExecutionMode::Sequential)
         .after_tool_call(Arc::new(move |call, _| {
@@ -96,6 +96,14 @@ async fn prompt(
             Box::pin(async { None })
         }))
         .build()?;
+    // ChatRunContext drops this future on Stop or receiver loss.
+    struct Abort(rpi_agent::Agent);
+    impl Drop for Abort {
+        fn drop(&mut self) {
+            self.0.abort();
+        }
+    }
+    let _abort = Abort(agent.clone());
     agent.prompt(text).await?;
     let state = agent.state();
     if let Some(error) = state.error_message {
@@ -108,8 +116,10 @@ async fn prompt(
     Ok(state.messages)
 }
 
+mod live;
 mod read;
 mod tests;
+mod transport;
 
 fn world() -> Result<(tempfile::TempDir, Arc<u_forge_core::KnowledgeGraph>)> {
     use u_forge_core::{ChunkType, KnowledgeGraph, ObjectBuilder};

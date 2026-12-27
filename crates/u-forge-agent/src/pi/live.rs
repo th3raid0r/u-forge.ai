@@ -1,0 +1,140 @@
+use super::{
+    transport::{Route, Snapshot, drive},
+    *,
+};
+use crate::AgentParams;
+use u_forge_core::{
+    AgentBudgetConfig, KnowledgeGraph, ReasoningPolicy,
+    lemonade::{
+        Capability, ChatEvent, ChatRunContext, ChatRunError, ChatRunHandle,
+        CoordinatedChatProvider, LemonadeConnection, LemonadeServerCatalog, ModelSelector,
+        ProviderFactory, ProviderSlot,
+    },
+    queue::CancellationToken,
+};
+
+const MODEL: &str = "Gemma-4-E4B-it-GGUF";
+
+fn start(
+    provider: &CoordinatedChatProvider,
+    graph: Arc<KnowledgeGraph>,
+    params: AgentParams,
+) -> ChatRunHandle {
+    let snapshot = Snapshot {
+        model: provider.provider.model.clone(),
+        params,
+        reasoning: ReasoningPolicy::Disabled,
+        ontology: graph.ontology(),
+        prompt: format!(
+            "Search for coral by calling codemode once with action execute and this JavaScript code: {SCRIPT} Then answer with only the location name from the result."
+        ),
+    };
+    let cancellation = CancellationToken::new();
+    let tool = Arc::new(read::Search::new(
+        graph,
+        snapshot.params.assistant_mode,
+        cancellation.clone(),
+    ));
+    let connection = provider.runtime.connection().clone();
+    let selected = provider.provider.clone();
+    ChatRunContext {
+        profile: Some((provider.runtime.clone(), provider.profile.clone())),
+        cancellation,
+    }
+    .start_assistant(move |mut sink| async move {
+        if sink.loaded_context().is_none() {
+            return Err(ChatRunError::Incomplete("missing loaded context"));
+        }
+        let chat = sink
+            .agent_chat(connection, &snapshot.model)
+            .await
+            .map_err(|e| ChatRunError::Runtime(format!("{e:#}")))?;
+        drive(
+            snapshot,
+            Route::Ordinary(chat.with_provider(&selected)),
+            sink,
+            tool,
+        )
+        .await
+        .map(Some)
+        .map_err(|e| ChatRunError::Agent(format!("{e:#}")))
+    })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "make test-owned-pi starts the private Lemonade fixture and builds native Code Mode"]
+async fn embedded_read_via_provider_factory() -> Result<()> {
+    let connection = Arc::new(LemonadeConnection::external(&std::env::var(
+        "LEMONADE_URL",
+    )?)?);
+    let catalog = LemonadeServerCatalog::discover_with_connection(connection.clone()).await?;
+    let selected = ModelSelector::new(&catalog, &Default::default(), &Default::default())
+        .select_all_llm_models()
+        .into_iter()
+        .find(|m| m.model_id == MODEL)
+        .context("cached test Gemma not selected")?;
+    ensure!(selected.tool_capable, "selected registration lacks tools");
+    let limits = selected.reconcile_chat_limits(256, 512)?;
+    eprintln!(
+        "selected={} backend={:?} context={}",
+        selected.model_id, selected.backend, limits.context
+    );
+    let ProviderSlot::Chat(provider) = ProviderFactory::build_with_connection(
+        &selected,
+        Capability::TextGeneration,
+        connection,
+        1,
+        &[],
+    )
+    .await?
+    .provider
+    else {
+        anyhow::bail!("expected chat provider")
+    };
+    let params = AgentParams {
+        assistant_mode: AssistantMode::Code,
+        system_prompt: Some("Use native JavaScript to read the world. After the tool returns, answer directly using the evidence.".into()),
+        temperature: Some(0.), seed: Some(42), max_tokens: Some(limits.agent_generation as u64),
+        budget: AgentBudgetConfig::default().reconcile(limits.context)?, ..Default::default()
+    };
+    let (_dir, graph) = world()?;
+    let mut run = start(&provider, graph, params);
+    let mut calls = 0;
+    let mut call_id = None;
+    let mut evidence = false;
+    let mut streamed = String::new();
+    while let Some(event) = run.events.recv().await {
+        eprintln!("{event:?}");
+        match event {
+            ChatEvent::Usage(_) => calls += 1,
+            ChatEvent::ToolCallStart {
+                internal_id, name, ..
+            } => {
+                ensure!(name == "codemode");
+                call_id = Some(internal_id);
+            }
+            ChatEvent::ToolResult {
+                internal_id,
+                content,
+            } => {
+                ensure!(call_id.as_ref() == Some(&internal_id));
+                evidence |= content.contains(LOCATION);
+            }
+            ChatEvent::TextDelta(delta) => {
+                ensure!(evidence, "answer before nested graph result");
+                streamed.push_str(&delta);
+            }
+            _ => (),
+        }
+    }
+    let outcome = run.completion.await;
+    ensure!(
+        matches!(&outcome, Ok(Some(text)) if text.contains(LOCATION) && text == &streamed),
+        "{outcome:?}"
+    );
+    ensure!(
+        calls >= 2,
+        "expected reported usage for the read and continuation"
+    );
+    Ok(())
+}

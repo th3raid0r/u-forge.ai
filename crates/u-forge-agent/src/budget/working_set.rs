@@ -204,10 +204,19 @@ impl ContextHook {
         context: usize,
         citing: bool,
     ) -> Fit {
+        self.fit_serialized(serialize_message(prompt), history, context, citing)
+    }
+
+    pub(super) fn fit_serialized(
+        &self,
+        prompt_json: String,
+        history: &[impl std::borrow::Borrow<Message>],
+        context: usize,
+        citing: bool,
+    ) -> Fit {
         let reserve = self.fitting_reserve(context);
         let target = pressure(context).saturating_sub(1).saturating_sub(reserve);
         let limit = context.saturating_sub(reserve);
-        let prompt_json = serialize_message(prompt);
         let mut input = message_cost(&prompt_json).plus(self.definitions);
         input.tokens = input
             .tokens
