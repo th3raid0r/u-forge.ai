@@ -53,7 +53,7 @@ response_reserve = 1024         # generation limit for slots without max_tokens
 rerank = true
 
 [backend.performance.chat.gpu]
-# Leave model unset for automatic selection. Omit sampling keys for server defaults.
+# Leave model unset for automatic selection. Sampling is shared under backend.sampling.
 max_tokens = 262144
 
 [backend.performance.chat.npu]

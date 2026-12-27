@@ -439,9 +439,7 @@ async fn ordinary_policy_selects_one_actual_backend_in_both_pickers() {
         .unwrap();
     let mut config = AppConfig::default();
     config.initialize_hardware_profile(&catalog);
-    config.chat.gpu.temperature = Some(0.3);
-    config.chat.cpu.temperature = Some(0.7);
-    for (mode, backend, temperature) in [(Performance, "cuda", 0.3), (PowerSaver, "cpu", 0.7)] {
+    for (mode, backend) in [(Performance, "cuda"), (PowerSaver, "cpu")] {
         config.chat.routing_preference = Some(mode);
         for chat in startup_pickers(catalog.clone(), &config).await {
             assert_eq!(chat.models.len(), 1);
@@ -452,7 +450,10 @@ async fn ordinary_policy_selects_one_actual_backend_in_both_pickers() {
                 model.load_options.llamacpp_backend.as_deref(),
                 Some(backend)
             );
-            assert_eq!(model.sampling.temperature, Some(temperature));
+            assert_eq!(
+                model.logical,
+                chat.profile.as_ref().map(|p| p.logical.clone())
+            );
             assert!(model.tool_capable);
         }
     }
@@ -464,7 +465,7 @@ async fn ordinary_policy_selects_one_actual_backend_in_both_pickers() {
             chat.models[0].load_options.llamacpp_backend.as_deref(),
             Some("cuda")
         );
-        assert_eq!(chat.models[0].sampling.temperature, Some(0.3));
+        assert!(chat.models[0].logical.is_some());
     }
     config.chat.gpu.model = None;
     for chat in startup_pickers(catalog, &config).await {
@@ -509,7 +510,7 @@ async fn packaged_and_saved_generation_ceilings_reach_rig_on_gpu_and_npu() {
             let [model, _] = startup_profiles(inventory.clone(), &config).await;
             assert_eq!(model.recipe, recipe);
             assert!(model.tool_capable);
-            assert_eq!(model.sampling.max_tokens, Some(262_144));
+            assert_eq!(model.generation.max_tokens, Some(262_144));
             assert_eq!(model.agent_budget.context_tokens, 32_768);
             tokio::time::timeout(std::time::Duration::from_secs(10), assert_agent_wire(model))
                 .await
@@ -538,7 +539,7 @@ async fn assert_agent_wire(model: AvailableModel) {
         prompt: "Find lore".into(),
         history: vec![],
         reasoning: ReasoningPolicy::Default,
-        params: model.agent_params(u_forge_core::AssistantMode::Hybrid),
+        params: model.agent_params(u_forge_core::AssistantMode::Hybrid, Default::default()),
         context: ChatRunContext {
             profile: None,
             cancellation: Default::default(),
@@ -591,7 +592,7 @@ async fn assert_agent_wire(model: AvailableModel) {
 }
 
 #[tokio::test]
-async fn missing_pin_preserves_per_device_limits_and_sampling_in_both_pickers() {
+async fn missing_pin_preserves_generation_limits_and_model_identity_in_both_pickers() {
     let mut catalog = catalog(true);
     catalog.backends.push(InstalledBackend {
         recipe: "flm".into(),
@@ -614,11 +615,8 @@ async fn missing_pin_preserves_per_device_limits_and_sampling_in_both_pickers() 
     config.chat.preferred_device = ChatDevice::Npu;
     config.chat.npu.model = Some("missing".into());
     config.chat.npu.max_tokens = Some(1024);
-    config.chat.npu.temperature = Some(0.2);
     config.chat.gpu.max_tokens = Some(256);
-    config.chat.gpu.temperature = Some(0.3);
     config.chat.cpu.max_tokens = None;
-    config.chat.cpu.temperature = Some(0.4);
     config.chat.response_reserve = 128;
     config.chat.agent.repeated_call_limit = 3;
     config.chat.max_tool_turns = 7;
@@ -628,10 +626,10 @@ async fn missing_pin_preserves_per_device_limits_and_sampling_in_both_pickers() 
         assert!(chat.unavailable.contains("Pinned model unavailable"));
     }
     config.chat.npu.model = Some("NPU".into());
-    for (device, id, temp, generation, context) in [
-        (ChatDevice::Cpu, GGUF, 0.4, 128, usize::MAX),
-        (ChatDevice::Gpu, GUFO, 0.3, 256, usize::MAX),
-        (ChatDevice::Npu, "NPU", 0.2, 512, 512),
+    for (device, id, generation, context) in [
+        (ChatDevice::Cpu, GGUF, 128, usize::MAX),
+        (ChatDevice::Gpu, GUFO, 256, usize::MAX),
+        (ChatDevice::Npu, "NPU", 512, 512),
     ] {
         config.chat.preferred_device = device;
         for chat in startup_pickers(catalog.clone(), &config).await {
@@ -640,7 +638,10 @@ async fn missing_pin_preserves_per_device_limits_and_sampling_in_both_pickers() 
             assert_eq!(chat.models.len(), 1);
             let model = &chat.models[0];
             assert_eq!(model.model_id, id);
-            assert_eq!(model.sampling.temperature, Some(temp));
+            assert_eq!(
+                model.logical,
+                catalog.logical_id_for(u_forge_core::lemonade::Capability::TextGeneration, id)
+            );
             let limits = model.effective_limits.as_ref().unwrap();
             assert_eq!(limits.context, context);
             assert_eq!(limits.direct_generation, generation);
@@ -686,7 +687,6 @@ async fn auto_startup_uses_loom_on_gpu_only_and_gufo_with_xdna_without_flm() {
     let mut config = AppConfig::default();
     config.lemonade.hardware_profile_initialized = false;
     config.models.llm_model_preferences = vec![GGUF.into()];
-    config.chat.gpu.temperature = Some(0.25);
     for (id, ctx_size) in [(LOOM, 4096), (GUFO, 8192)] {
         config.models.load_params.insert(
             id.into(),
@@ -719,7 +719,7 @@ async fn auto_startup_uses_loom_on_gpu_only_and_gufo_with_xdna_without_flm() {
                     ..Default::default()
                 }
             );
-            assert_eq!(profile.sampling.temperature, Some(0.25));
+            assert!(profile.logical.is_some());
         }
     }
 }
@@ -801,7 +801,7 @@ llm_model_preferences = ["{DEFAULT_CPU}", "{GGUF}"]
                     ..Default::default()
                 }
             );
-            assert_eq!(profile.sampling.temperature, Some(0.25));
+            assert!(profile.logical.is_some());
         }
         assert_eq!(std::fs::read_to_string(&path).unwrap(), saved);
     }
