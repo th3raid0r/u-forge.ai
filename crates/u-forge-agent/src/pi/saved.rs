@@ -1,5 +1,5 @@
-//! Pi's direct-tool API excludes Code Mode. Resume a local tool call instead:
-//! the native plugin gets a real ToolProgram, but no provider is opened.
+//! Native Forge bindings shared by provider-issued Code and saved programs.
+//! Only saved programs resume a local tool call instead of opening a provider.
 mod refusals;
 
 use super::*;
@@ -13,14 +13,15 @@ use crate::{
         validation,
     },
 };
-use rpi_agent::{AgentContext, AgentLoopConfig, run_agent_loop_from_assistant, stream_fn};
 use rpi_agent::{AgentError, AgentToolResult, LiveToolExposure, ToolResultPartial};
+use rpi_agent::{run_agent_loop_from_assistant, stream_fn};
 use rpi_ai::Tool;
 use rpi_ai::{
     Api, AssistantMessage, Content, Model, StopReason,
     types::{ToolCall, ToolResultMessage},
 };
 use serde_json::json;
+use std::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 use u_forge_core::{EffectiveOntology, KnowledgeGraph};
 
@@ -44,32 +45,8 @@ pub(super) async fn execute(
     tools.push(plugin);
     let mut context = AgentContext::new(vec![AgentMessage::Assistant(Box::new(call))]);
     context.tools = tools;
-    let config = AgentLoopConfig {
-        model,
-        should_stop_after_turn: Some(Arc::new(|_| Box::pin(async { true }))),
-        convert_to_llm: rpi_agent::hooks::default_convert_to_llm_fn(),
-        convert_to_llm_incremental: None,
-        transform_context: None,
-        get_api_key: None,
-        prepare_next_turn: None,
-        after_tool_results: None,
-        get_steering_messages: None,
-        get_follow_up_messages: None,
-        pending_message_count: None,
-        before_tool_call: None,
-        after_tool_call: None,
-        provider_hooks: None,
-        tool_execution: ToolExecutionMode::Sequential,
-        thinking_level: rpi_ai::types::ThinkingLevel::Off,
-        api_key: None,
-        timeout: None,
-        stream_idle_timeout: None,
-        max_retries: None,
-        max_retry_delay: None,
-        cache_retention: Default::default(),
-        session_id: None,
-        signal: Default::default(),
-    };
+    let mut config = loop_config(model);
+    config.should_stop_after_turn = Some(Arc::new(|_| Box::pin(async { true })));
     let calls = Arc::new(refusals::Calls::default());
     let mut messages = run_agent_loop_from_assistant(
         context,
@@ -85,7 +62,7 @@ pub(super) async fn execute(
         messages.is_empty() && result.tool_name == "codemode",
         "unexpected script transcript"
     );
-    Ok((*result, calls.refused()))
+    Ok((*result, calls.take_refused()))
 }
 
 pub(super) struct Binding {
@@ -96,7 +73,7 @@ pub(super) struct Binding {
 enum Operation {
     Read(Arc<KnowledgeGraph>, Arc<EffectiveOntology>),
     Viewpoint(ViewpointTool),
-    Snapshot(String),
+    Snapshot(Arc<Mutex<Value>>),
     Write(Arc<Writes>),
 }
 
@@ -185,7 +162,7 @@ impl AgentTool for Binding {
                     .call(&mut ToolContext::new(), args)
                     .await
                     .map_err(|_| AgentError::Tool("read refused".into())),
-                Operation::Snapshot(snapshot) => Ok(snapshot.clone()),
+                Operation::Snapshot(snapshot) => Ok(snapshot.lock().unwrap().to_string()),
                 Operation::Write(writes) => {
                     // Saved helpers wrap every value. Direct native calls
                     // through globalThis.tools still pass plain objects.
@@ -224,18 +201,20 @@ impl AgentTool for Binding {
     }
 }
 
-pub(crate) async fn run(
-    plugin: Arc<dyn AgentTool>,
+fn program() -> String {
+    format!(
+        "const run = {};\nconst makeHelp = {};\n{}",
+        include_str!("../../../u-forge-js-worker/src/program.js"),
+        include_str!("../../../u-forge-js-worker/src/help.js"),
+        include_str!("saved.js")
+    )
+}
+
+fn bindings(
     agent: &GraphAgent,
     tools: &AgentTools,
-    script: ScriptMacro,
-) -> Result<Value, ToolError> {
-    use u_forge_js_worker::MAX_CODE_BYTES;
-    if script.code.len() > MAX_CODE_BYTES {
-        return Err(ToolError::Input(
-            "Macro exceeds 64 KiB of UTF-8 JavaScript".into(),
-        ));
-    }
+    source: Arc<Mutex<Value>>,
+) -> (Vec<Arc<dyn AgentTool>>, Arc<Writes>) {
     // Fetch source as data in one start. Neither the helper code nor the
     // rest of the library reduces the 64 KiB available to a saved body.
     let snapshot = Binding {
@@ -245,12 +224,7 @@ pub(crate) async fn run(
             parameters: rpi_ai::Schema::empty_object(),
             constrained_sampling: None,
         },
-        operation: Operation::Snapshot(
-            json!({
-                "code": script.code, "params":script.params, "macros":&*agent.macros,
-            })
-            .to_string(),
-        ),
+        operation: Operation::Snapshot(source),
     };
     let viewpoint = Binding {
         schema: read::schema(validation::VIEWPOINT_NAME),
@@ -260,13 +234,6 @@ pub(crate) async fn run(
         )),
     };
     let read = Binding::read(agent.graph.clone(), tools.ontology.clone());
-    let code = format!(
-        "const run = {};\nconst makeHelp = {};\n{}",
-        include_str!("../../../u-forge-js-worker/src/program.js"),
-        include_str!("../../../u-forge-js-worker/src/help.js"),
-        include_str!("saved.js")
-    );
-    let write_refusals = tools.writes.script_refusals();
     let writes = Arc::new(Writes {
         agent: agent.clone(),
         tools: tools.clone(),
@@ -291,22 +258,106 @@ pub(crate) async fn run(
             operation: Operation::Write(writes.clone()),
         }));
     }
-    let (result, refused) = execute(plugin, bindings, code)
-        .await
-        .map_err(|e| ToolError::Diagnostic(e.to_string()))?;
-    let details = result.details.unwrap_or_default();
-    let outcome = if result.is_error {
-        let error = details["error"]
+    (bindings, writes)
+}
+
+fn outcome(is_error: bool, details: &Value, content: &[Content]) -> Result<String, String> {
+    if is_error {
+        Err(details["error"]
             .as_str()
             .map(String::from)
-            .unwrap_or_else(|| Content::text_only(&result.content, ""));
-        Err(error)
+            .unwrap_or_else(|| Content::text_only(content, "")))
     } else {
         details["result"]["value"]
             .as_str()
             .map(String::from)
-            .ok_or_else(|| "Missing saved script result".to_string())
-    };
+            .ok_or_else(|| "Missing script result".to_string())
+    }
+}
+
+/// Pi validates and records the original model call. Only the native execution
+/// arguments change; the continuation sees the source and Forge's own receipts.
+pub(super) fn install(turn: &mut Turn, agent: &GraphAgent, tools: &AgentTools) {
+    use rpi_agent::{AfterToolCallResult, BeforeToolCallResult, TextContentOrImage};
+    let source = Arc::new(Mutex::new(json!({"macros":&*agent.macros})));
+    let (bindings, writes) = bindings(agent, tools, source.clone());
+    turn.context.tools.extend(bindings);
+    let calls = Arc::new(refusals::Calls::default());
+    turn.emitter = calls.clone();
+
+    // Sequential dispatch shares mutation slots across scripts, not script
+    // ordinals, result lists or refusal details.
+    let active = Arc::new(Mutex::new(None));
+    let begin = active.clone();
+    let log = tools.writes.clone();
+    turn.config.before_tool_call = Some(Arc::new(move |call, _| {
+        let mut update = None;
+        if executes(&call.tool_call.name, call.args) {
+            let code = call.args["code"].as_str().unwrap();
+            // Leave out-of-range source to the native validator unchanged.
+            if !code.trim().is_empty() && code.len() <= u_forge_js_worker::MAX_CODE_BYTES {
+                source.lock().unwrap()["code"] = json!(code);
+                *begin.lock().unwrap() = Some(log.script_refusals());
+                let mut args = call.args.clone();
+                args["code"] = Value::String(program());
+                update = Some(BeforeToolCallResult {
+                    args: Some(args),
+                    ..Default::default()
+                });
+            }
+        }
+        Box::pin(async move { update })
+    }));
+    turn.config.after_tool_call = Some(Arc::new(move |call, _| {
+        if call.tool_call.name != "codemode" {
+            return Box::pin(async { None });
+        }
+        let Some(details) = active.lock().unwrap().take() else {
+            return Box::pin(async { None });
+        };
+        let value = outcome(
+            call.is_error,
+            &call.result.details,
+            &call.result.clone().into_content(),
+        );
+        let refused = calls.take_refused();
+        let writes = writes.clone();
+        Box::pin(async move {
+            let committed = std::mem::take(&mut *writes.committed.lock().await);
+            let error = value.is_err();
+            let reply = script_reply(value, &committed, &refused, details());
+            Some(AfterToolCallResult {
+                content: Some(vec![TextContentOrImage::text(reply.to_string())]),
+                is_error: Some(error),
+                ..Default::default()
+            })
+        })
+    }));
+}
+
+pub(crate) async fn run(
+    plugin: Arc<dyn AgentTool>,
+    agent: &GraphAgent,
+    tools: &AgentTools,
+    script: ScriptMacro,
+) -> Result<Value, ToolError> {
+    use u_forge_js_worker::MAX_CODE_BYTES;
+    if script.code.len() > MAX_CODE_BYTES {
+        return Err(ToolError::Input(
+            "Macro exceeds 64 KiB of UTF-8 JavaScript".into(),
+        ));
+    }
+    let source = Arc::new(Mutex::new(
+        json!({"code":script.code,"params":script.params,"macros":&*agent.macros}),
+    ));
+    let (bindings, writes) = bindings(agent, tools, source);
+    let write_refusals = tools.writes.script_refusals();
+    let code = program();
+    let (result, refused) = execute(plugin, bindings, code)
+        .await
+        .map_err(|e| ToolError::Diagnostic(e.to_string()))?;
+    let details = result.details.unwrap_or_default();
+    let outcome = outcome(result.is_error, &details, &result.content);
     let committed = writes.committed.lock().await;
     Ok(script_reply(
         outcome,

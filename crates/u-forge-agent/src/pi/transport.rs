@@ -109,9 +109,71 @@ pub(super) enum Route {
 /// factory, the current stream and the prompt together, not a detached task.
 pub(super) async fn drive(
     snapshot: Snapshot,
-    mut route: Route,
+    route: Route,
     sink: ChatEventSink,
     tool: Arc<dyn AgentTool>,
+) -> Result<String> {
+    drive_with(snapshot, route, sink, |turn| turn.context.tools.push(tool)).await
+}
+
+#[cfg(target_arch = "x86_64")]
+impl GraphAgent {
+    /// Test-only Code turn with the same accepted request and durable binding as Rig.
+    pub(crate) fn start_pi_code_reported(
+        self: Arc<Self>,
+        request: crate::AgentRunRequest,
+        binding: u_forge_core::MutationRun,
+    ) -> (
+        u_forge_core::lemonade::ChatRunHandle,
+        crate::WriteReportHandle,
+    ) {
+        use crate::stream::AgentTools;
+        use u_forge_core::lemonade::ChatRunError;
+        let mut budget = self.prepare_budget(&request.prompt, &request.params);
+        if let Some(id) = binding.selection() {
+            budget.bind_selection(id);
+        }
+        let tools = AgentTools::new(
+            binding,
+            budget.ontology.clone(),
+            request.context.cancellation.clone(),
+        );
+        let report = tools.writes.handle(self.graph.clone());
+        let snapshot = Snapshot {
+            model: request.model_id,
+            params: request.params,
+            reasoning: request.reasoning,
+            ontology: tools.ontology.clone(),
+            prompt: request.prompt,
+        };
+        let run = request.context.start_assistant(move |mut sink| async move {
+            let chat = sink
+                .agent_chat(self.connection.clone(), &snapshot.model)
+                .await
+                .map_err(|e| ChatRunError::Runtime(format!("{e:#}")))?;
+            let result = drive_with(snapshot, Route::Ordinary(chat, None), sink, |turn| {
+                turn.context.system_prompt = format!(
+                    "{}\nCall codemode with action execute and a JavaScript body in code.\n{}",
+                    budget.base_preamble(),
+                    include_str!("../code_mode.md")
+                );
+                saved::install(turn, &self, &tools);
+            })
+            .await;
+            self.finish_indexing(&tools).await;
+            result
+                .map(Some)
+                .map_err(|e| ChatRunError::Agent(format!("{e:#}")))
+        });
+        (run, report)
+    }
+}
+
+async fn drive_with(
+    snapshot: Snapshot,
+    mut route: Route,
+    sink: ChatEventSink,
+    configure: impl FnOnce(&mut Turn),
 ) -> Result<String> {
     let model = Model::new(
         &snapshot.model,
@@ -123,10 +185,9 @@ pub(super) async fn drive(
     let (tx, mut rx) = mpsc::channel(1);
     let mode = snapshot.params.assistant_mode;
     let builder = |executed: Arc<AtomicBool>| {
-        AgentBuilder::new()
-            .model(model.clone())
-            .system_prompt(snapshot.params.system_prompt.clone().unwrap_or_default())
-            .async_stream_fn(rpi_agent::async_stream_fn(move |_, context, opts| {
+        let mut turn = Turn::new(
+            model.clone(),
+            rpi_agent::async_stream_fn(move |_, context, opts| {
                 let tx = tx.clone();
                 let publish = mode != AssistantMode::Code || executed.load(Ordering::Acquire);
                 Box::pin(async move {
@@ -135,12 +196,16 @@ pub(super) async fn drive(
                     let _ = tx.send((context.clone(), producer, publish)).await;
                     stream
                 })
-            }))
+            }),
+        );
+        turn.context.system_prompt = snapshot.params.system_prompt.clone().unwrap_or_default();
+        configure(&mut turn);
+        turn
     };
     let run = prompt(
         builder,
         snapshot.params.assistant_mode,
-        vec![tool],
+        vec![],
         || plugin(Path::new(&std::env::var("UFORGE_TEST_PI_PLUGIN")?)),
         &snapshot.prompt,
     );

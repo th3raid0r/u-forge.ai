@@ -136,17 +136,18 @@ async fn rejected_code_continuation_never_publishes_answer_deltas() -> Result<()
     }).await?
 }
 
-fn scripted(mut steps: Vec<FauxStep>) -> AgentBuilder {
+fn scripted(mut steps: Vec<FauxStep>) -> Turn {
     steps.push(FauxStep::text("answer"));
     let script = FauxScript::new();
     script.set_responses(steps);
     let provider = FauxProvider::new(script);
-    AgentBuilder::new()
-        .model(provider.default_model().clone())
-        .async_stream_fn(async_stream_fn(move |model, context, opts| {
+    Turn::new(
+        provider.default_model().clone(),
+        async_stream_fn(move |model, context, opts| {
             let provider = provider.clone();
             Box::pin(async move { provider.stream_simple(model, context, opts).await })
-        }))
+        }),
+    )
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -231,7 +232,11 @@ async fn code_requires_execution_not_listing_failure_or_a_previous_message() -> 
         )],
     ] {
         let error = prompt(
-            |_| scripted(steps).messages(history.clone()),
+            |_| {
+                let mut turn = scripted(steps);
+                turn.context.messages = history.clone();
+                turn
+            },
             AssistantMode::Code,
             vec![],
             native,

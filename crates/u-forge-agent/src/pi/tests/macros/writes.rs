@@ -1,3 +1,4 @@
+mod turn;
 use super::*;
 use crate::{WriteAttempt, WriteOperation, WriteStatus, tests::saved_writes::saved_receipt};
 use u_forge_core::{EdgeAnchor, EdgeKey, ObjectId};
@@ -39,7 +40,7 @@ const AUTHOR: &str = r#"
     const link = await graph.edit({op:"link",edge:{
         from:{id:a.node_id,anchor:secret.anchor},to:{id:b.node_id,anchor:null},
         edge_type:"shared_with"},metadata:{message:"The tunnel is not private."}});
-    if (params.finish) await graph.upsert_node({name:"After",object_type:"place"});
+    if (typeof params !== "undefined" && params.finish) await graph.upsert_node({name:"After",object_type:"place"});
     const page = await graph.viewpoint({viewpoint_id:b.node_id,subject_id:a.node_id});
     return {before, receipts:[a,b,place,plain,link], page};
 "#;
@@ -305,9 +306,13 @@ async fn native_writes_bind_slots_and_return_graph_identities() -> Result<()> {
     let agent = Arc::new(embedded(graph.clone())?);
     let binding = graph.begin_mutation_run(None, true)?;
     let (reply, attempts) = reported(&agent, &script(AUTHOR), binding).await?;
+    check_author(&graph, &reply, &attempts)
+}
+
+fn check_author(graph: &KnowledgeGraph, reply: &Value, attempts: &[WriteAttempt]) -> Result<()> {
     assert_eq!(reply["refused"], json!([]), "{reply}");
     assert_eq!(attempts.len(), 5, "{reply}");
-    let expected = author_receipts(&attempts, false);
+    let expected = author_receipts(attempts, false);
     assert_eq!(reply["committed"], json!(expected));
     let returned: Value = serde_json::from_str(reply["value"].as_str().context("no JS return")?)?;
     assert_eq!(returned["receipts"], reply["committed"]);

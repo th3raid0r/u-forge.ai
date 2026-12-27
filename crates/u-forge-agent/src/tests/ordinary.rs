@@ -26,9 +26,9 @@ use u_forge_core::{
 };
 
 const WAIT: Duration = Duration::from_secs(10);
-const WARM: &str = r#"{"status":"ok","all_models_loaded":[{"model_name":"model","recipe":"llamacpp","device":"gpu","recipe_options":{"llamacpp_backend":"vulkan"}}]}"#;
+pub(crate) const WARM: &str = r#"{"status":"ok","all_models_loaded":[{"model_name":"model","recipe":"llamacpp","device":"gpu","recipe_options":{"llamacpp_backend":"vulkan"}}]}"#;
 
-fn profile() -> LemonadeRuntimeProfile {
+pub(crate) fn profile() -> LemonadeRuntimeProfile {
     let options = u_forge_core::lemonade::ModelLoadOptions {
         llamacpp_backend: Some("vulkan".into()),
         ..Default::default()
@@ -59,7 +59,7 @@ pub(crate) async fn reply(socket: &mut TcpStream, kind: &str, body: &str, remain
     ).as_bytes()).await.unwrap();
 }
 
-async fn health(listener: &TcpListener, body: &str) {
+pub(crate) async fn health(listener: &TcpListener, body: &str) {
     let (mut socket, _) = receive(listener, "/v1/health").await;
     reply(&mut socket, "application/json", body, 0).await;
 }

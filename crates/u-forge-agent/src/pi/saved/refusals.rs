@@ -23,8 +23,11 @@ struct Starts {
 }
 
 impl Calls {
-    pub(super) fn refused(&self) -> Vec<u64> {
-        self.0.lock().unwrap().refused.iter().copied().collect()
+    pub(super) fn take_refused(&self) -> Vec<u64> {
+        std::mem::take(&mut *self.0.lock().unwrap())
+            .refused
+            .into_iter()
+            .collect()
     }
 }
 
