@@ -126,7 +126,11 @@ fn editable_world_needs_no_hash_or_earlier_release() -> Result<()> {
     let saved = temp.path().join("saved");
     let exported = desktop.export_desktop_world(&saved, &cancel)?;
     assert_eq!(u64::from(exported.package.version), version);
-    let (_, reopened, _) = wire::read_selected(&saved, None, &cancel)?;
+    let (_, reopened, saved_rules) = wire::read_selected(&saved, None, &cancel)?;
+    assert_eq!(
+        saved_rules.source().definitions["actor"]["properties"]["alias"],
+        json!({"type":"string"})
+    );
     assert!(reopened == snapshot);
     assert!(
         reopened
@@ -149,10 +153,36 @@ fn editable_world_needs_no_hash_or_earlier_release() -> Result<()> {
     graph.apply_migration(&upgrade, &cancel)?;
     let output = temp.path().join("next");
     graph.export_world(&successor, &output, &cancel)?;
-    let (summary, facts, _) = wire::read_selected(&output, None, &cancel)?;
+    let (summary, facts, next_rules) = wire::read_selected(&output, None, &cancel)?;
+    assert_eq!(
+        next_rules.source().definitions,
+        saved_rules.source().definitions
+    );
     assert_eq!(u64::from(summary.package.version), version + 2);
     assert!(facts == snapshot);
     assert_eq!(output.join("ontology").read_dir()?.count(), 1);
+    Ok(())
+}
+
+#[test]
+fn hand_edited_facts_never_silently_drop_a_field() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let cancel = CancellationToken::new();
+    let dir = temp.path();
+    wire::write(dir, &current_release()?, &history(), &cancel)?;
+    let nodes = dir.join("nodes.jsonl");
+    let data = fs::read_to_string(&nodes)?;
+    for edit in [
+        data.replace(
+            "\"objectives\":",
+            "\"role\":\"Pilot\",\"role\":\"Courier\",\"objectives\":",
+        ),
+        data.replace("\"properties\":", "\"role\":\"Pilot\",\"properties\":"),
+    ] {
+        assert_ne!(edit, data);
+        fs::write(&nodes, edit)?;
+        assert!(wire::read_selected(dir, None, &cancel).is_err());
+    }
     Ok(())
 }
 

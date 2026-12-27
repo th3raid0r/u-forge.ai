@@ -1,7 +1,13 @@
 //! Editable world snapshots and the legacy sealed v1/v2 reader.
 use super::{CancellationToken, Identity, Release, Snapshot, Summary};
 use anyhow::{Context, Result, ensure};
-use serde::{Serialize, de::DeserializeOwned};
+use serde::{
+    Serialize,
+    de::{
+        DeserializeOwned, DeserializeSeed, Deserializer, Error, IgnoredAny, MapAccess, SeqAccess,
+        Visitor,
+    },
+};
 use sha2::{Digest, Sha256};
 use std::{fs, io::Read, path::Path};
 
@@ -51,6 +57,55 @@ fn encode(rows: &[impl Serialize], cancel: &CancellationToken) -> Result<Vec<u8>
     Ok(data)
 }
 
+// A normal serde_json::Value parse has already discarded duplicate keys.
+// Consume the fields that survived typed decoding exactly once, independent
+// of ordering, whitespace and the spelling of numbers.
+struct SavedFields(serde_json::Value);
+
+impl<'de> DeserializeSeed<'de> for SavedFields {
+    type Value = ();
+
+    fn deserialize<D: Deserializer<'de>>(self, input: D) -> Result<(), D::Error> {
+        match self.0 {
+            serde_json::Value::Object(_) => input.deserialize_map(self),
+            serde_json::Value::Array(_) => input.deserialize_seq(self),
+            _ => input.deserialize_ignored_any(IgnoredAny).map(|_| ()),
+        }
+    }
+}
+
+impl<'de> Visitor<'de> for SavedFields {
+    type Value = ();
+
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a record matching the saved fields")
+    }
+
+    fn visit_map<M: MapAccess<'de>>(mut self, mut map: M) -> Result<(), M::Error> {
+        let fields = self
+            .0
+            .as_object_mut()
+            .expect("object selected by deserialize");
+        while let Some(key) = map.next_key::<String>()? {
+            let value = fields
+                .remove(&key)
+                .ok_or_else(|| M::Error::custom(format!("Unknown or duplicate field '{key}'")))?;
+            map.next_value_seed(SavedFields(value))?;
+        }
+        Ok(())
+    }
+
+    fn visit_seq<S: SeqAccess<'de>>(self, mut seq: S) -> Result<(), S::Error> {
+        let serde_json::Value::Array(items) = self.0 else {
+            unreachable!()
+        };
+        for item in items {
+            seq.next_element_seed(SavedFields(item))?;
+        }
+        Ok(())
+    }
+}
+
 fn decode<T: DeserializeOwned + Serialize>(
     sealed: bool,
     bytes: &[u8],
@@ -64,13 +119,17 @@ fn decode<T: DeserializeOwned + Serialize>(
         );
         cancel.check_cancelled()?;
         let row: T = serde_json::from_slice(record)?;
-        // Also rejects omitted fields, duplicates, unknowns, invalid numbers
-        // and a final record with no terminating LF.
-        ensure!(
-            !sealed || line(&row)? == record,
-            "Noncanonical handoff record {}",
-            rows.len() + 1
-        );
+        if sealed {
+            ensure!(
+                line(&row)? == record,
+                "Noncanonical handoff record {}",
+                rows.len() + 1
+            );
+        } else {
+            SavedFields(serde_json::to_value(&row)?)
+                .deserialize(&mut serde_json::Deserializer::from_slice(record))
+                .with_context(|| format!("Invalid record {}", rows.len() + 1))?;
+        }
         rows.push(row);
     }
     Ok(rows)

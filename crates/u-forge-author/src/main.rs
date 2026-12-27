@@ -31,7 +31,7 @@ fn command() -> Command {
     for (name, help) in [
         (
             "init",
-            "Create a new directory from legacy {source,directory,ontology} or package {source,directory,target}",
+            "Create from snapshot {source,file}, legacy {source,directory,ontology} or package {source,directory,target}",
         ),
         ("types", "List object and edge labels {offset?}"),
         ("describe", "Inspect fields and icon {object_type}"),
