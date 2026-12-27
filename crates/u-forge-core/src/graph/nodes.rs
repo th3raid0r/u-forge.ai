@@ -30,10 +30,10 @@ impl KnowledgeGraphStorage {
     }
 
     pub(super) fn upsert_nodes_on(
-        conn: &rusqlite::Connection,
+        tx: &rusqlite::Transaction<'_>,
         metadata: &[ObjectMetadata],
     ) -> Result<()> {
-        let mut statement = conn.prepare(
+        let mut statement = tx.prepare(
             "INSERT INTO nodes
                      (id, object_type, schema_name, name, properties, created_at, updated_at, visibility_overrides)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
@@ -46,8 +46,9 @@ impl KnowledgeGraphStorage {
                      updated_at = excluded.updated_at",
         )?;
         for node in metadata {
+            let id = node.id.to_string();
             statement.execute(params![
-                node.id.hyphenated().to_string(),
+                id,
                 &node.object_type,
                 &node.schema_name,
                 &node.name,
@@ -56,6 +57,7 @@ impl KnowledgeGraphStorage {
                 node.updated_at.to_rfc3339(),
                 serde_json::to_string(&node.visibility_overrides)?,
             ])?;
+            super::citations::assign(tx, &id, &node.object_type, &node.name)?;
         }
 
         Ok(())
@@ -69,7 +71,8 @@ impl KnowledgeGraphStorage {
     /// `edges` and `chunks` tables and wipe out every relationship and text
     /// chunk every time a node property changes.
     pub fn upsert_node(&self, metadata: ObjectMetadata) -> Result<()> {
-        Self::upsert_nodes_on(&self.conn.lock(), &[metadata]).context("Failed to upsert node")
+        self.upsert_nodes(&[metadata])
+            .context("Failed to upsert node")
     }
 
     /// Retrieve a node by its UUID.  Returns `Ok(None)` when the ID is unknown.

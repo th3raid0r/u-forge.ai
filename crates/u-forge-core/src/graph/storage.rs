@@ -1004,7 +1004,8 @@ mod tests {
         {
             let conn = storage.conn.lock();
             // The graph never mutates a primary key. Remove its dependent
-            // fixture ticket before deliberately corrupting the UUID.
+            // fixture rows before deliberately corrupting the UUID.
+            conn.execute("DELETE FROM citation_handles", []).unwrap();
             assert_eq!(
                 conn.execute("DELETE FROM pending_import_index", [])
                     .unwrap(),

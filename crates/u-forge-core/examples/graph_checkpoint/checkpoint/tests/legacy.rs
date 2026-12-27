@@ -47,7 +47,8 @@ async fn restore_migrates_only_the_copy_and_replays_the_existing_ticket() -> Res
     restore_development_world(0).await?;
     restore_development_world(2).await?;
     restore_development_world(3).await?;
-    restore_development_world(4).await
+    restore_development_world(4).await?;
+    restore_development_world(5).await
 }
 
 async fn restore_development_world(version: i64) -> Result<()> {
@@ -105,6 +106,11 @@ async fn restore_development_world(version: i64) -> Result<()> {
             "../../../../src/graph/storage/migrations/004.sql"
         ))?;
     }
+    if version >= 5 {
+        db.execute_batch(include_str!(
+            "../../../../src/graph/storage/migrations/005.sql"
+        ))?;
+    }
     db.pragma_update(None, "user_version", version)?;
     db.execute(
         "INSERT INTO pending_import_index VALUES (?1,?2)",
@@ -132,16 +138,18 @@ async fn restore_development_world(version: i64) -> Result<()> {
         old.prepare("SELECT source_key FROM edges").is_ok(),
         version >= 4
     );
-    assert!(
+    assert_eq!(
         old.prepare("SELECT visibility_overrides FROM nodes")
-            .is_err()
+            .is_ok(),
+        version >= 5
     );
+    assert!(!old.table_exists(None, "citation_handles")?);
     assert_eq!(fs::read(checkpoint.join(IMAGE))?, sealed);
 
     let copy = Connection::open(restored.join(GRAPH))?;
     assert_eq!(
         copy.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?,
-        5
+        6
     );
     assert!(
         copy.prepare("SELECT 1 FROM edges WHERE source_key='' AND target_key=''")?
@@ -229,7 +237,7 @@ fn released_world_upgrades_only_the_restored_copy() -> Result<()> {
     let copy = Connection::open(restored.join(GRAPH))?;
     assert_eq!(
         copy.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?,
-        5
+        6
     );
     assert!(
         !copy
@@ -335,6 +343,7 @@ fn checkpoint_rejects_near_misses_even_without_a_journal() -> Result<()> {
         "PRAGMA user_version=3",
         "PRAGMA user_version=4",
         "PRAGMA user_version=5",
+        "PRAGMA user_version=6",
     ] {
         let root = tempdir()?;
         let world = root.path().join("world");
@@ -390,7 +399,7 @@ fn restore_checks_the_sealed_catalog_and_journal_declaration() -> Result<()> {
     snapshot.has_import_journal = true;
     reject("invented-journal", &snapshot)?;
     snapshot.has_import_journal = false;
-    Connection::open(&image)?.execute_batch("PRAGMA user_version=6")?;
+    Connection::open(&image)?.execute_batch("PRAGMA user_version=7")?;
     reject("newer", &snapshot)?;
     Connection::open(&image)?.execute_batch("PRAGMA user_version=0; DROP INDEX idx_nodes_name")?;
     reject("partial", &snapshot)?;

@@ -32,11 +32,25 @@ retain its tickets, otherwise create the journal empty.
 [Ordered migrations](crates/u-forge-core/src/graph/storage/migrations.rs)
 commit together. Step 1 isn't a supported on-disk version. Versions 2–4
 resume after chunk identity, mutation receipts or endpoint selectors,
-respectively. Version 5 adds empty local visibility maps. Preserve chunk
+respectively. Version 5 adds empty local visibility maps. Version 6 assigns
+[ordinary citation handles](crates/u-forge-core/src/graph/citations.rs) in UUID
+order from the existing type and name, without editing facts. Preserve chunk
 rowids and copy old edges as plain links; never infer selectors from metadata.
 Check both vector tables against **stored** widths. Unknown layouts, partial
 catalogs, inconsistent widths or unreadable definitions stop opening. Opening
 doesn't rebuild indexes, resize lanes or replay pending edits.
+
+### Ordinary citation handles
+
+A handle belongs to the persisted `world_id`, not the directory. New nodes
+reserve a spelling such as `place:echo-north` in the node transaction. Use
+lowercase alphanumeric words from the initial type and name, joined with
+hyphens; use `node` and `unnamed` for empty parts. Try `-2`, `-3`, … on
+collision. Renames and retyping do not change it. Deleting a node, including
+via Clear Data or Clear All, nulls the reference but keeps its spelling
+reserved, even if an import later supplies the same UUID. Checkpoints preserve
+this history. Handoffs create facts in the destination world, not a copy of
+the source's citation namespace.
 
 ## Editing facts
 
