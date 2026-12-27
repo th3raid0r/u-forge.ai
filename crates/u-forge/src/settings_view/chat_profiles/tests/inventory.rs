@@ -907,6 +907,101 @@ fn edit_both_profiles_save_once_reopen_and_change_only_inactive(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn managed_refresh_updates_thinking_before_dispatch_and_reuses_unchanged_routes(
+    cx: &mut TestAppContext,
+) {
+    use u_forge_core::lemonade::LemonadeOwnership;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("u-forge.toml");
+    std::fs::write(&path, "[lemonade]\nhardware_profile_initialized=true\n[chat]\npreferred_device='gpu'\nrerank=false\n[chat.gpu]\nmodel='Chat-GGUF'\n[embedding]\nhigh_quality_embedding=false\n[embedding.standard]\nnpu_enabled=false\nllamacpp_device='disabled'\n").unwrap();
+    let config = AppConfig::load(&path).unwrap();
+    let mut pair = config.backend_profiles();
+    pair.sampling.set(chat_id(), true, sample(0.75, None));
+    pair.sampling.set(chat_id(), false, sample(0., None));
+    config.persist_backend_profiles(&pair).unwrap();
+    let server = cpu_gpu_server();
+    let respond = |labels: &[&str]| {
+        server.respond(
+            "/v1/models",
+            Some(json!({"data": [{
+                "id": "Chat-GGUF", "recipe": "llamacpp", "labels": labels,
+                "checkpoint": "same-gguf", "downloaded": true
+            }]})),
+        );
+    };
+    respond(&["chat", "reasoning"]);
+    let (app, _, cx) = open_with_connection(
+        cx,
+        server.connection_with_ownership(LemonadeOwnership::Embedded),
+        &path,
+    );
+    let (panel, rt, startup) = app.read_with(cx, |a, _| {
+        (
+            a.chat_panel.clone(),
+            a.state.tokio_rt.clone(),
+            a.startup.clone(),
+        )
+    });
+    let activations = || {
+        startup
+            .events()
+            .iter()
+            .filter(|e| e.phase == "lemonade_activation_ui_apply")
+            .count()
+    };
+    let initial = activations();
+    assert_eq!(
+        panel.read_with(cx, |p, _| p.active_sampling()),
+        Some((chat_id(), true))
+    );
+    let turns = server.hold_turns();
+    let (send, requests) = std::sync::mpsc::channel();
+    let _observer = app.update(cx, |_, cx| {
+        cx.observe(&panel, move |_, panel, cx| {
+            if let Some(task) = panel.read(cx).test_completion() {
+                let turn = turns
+                    .recv_timeout(std::time::Duration::from_secs(3))
+                    .unwrap();
+                send.send(turn.request).unwrap();
+                turn.reply.send(done("Chat-GGUF")).unwrap();
+                rt.block_on(task).unwrap();
+            }
+        })
+    });
+    let dispatch = |cx: &mut VisualTestContext| {
+        let reads = server.request_count("/v1/models?show_all=true");
+        panel.update(cx, |p, cx| p.queue_startup_turn(cx));
+        cx.run_until_parked();
+        assert!(server.request_count("/v1/models?show_all=true") > reads);
+        let request = requests.try_recv().unwrap();
+        assert_eq!(request["model"], "Chat-GGUF");
+        assert_eq!(request["temperature"], 0.);
+        assert_eq!(
+            panel.read_with(cx, |p, _| p.active_sampling()),
+            Some((chat_id(), false))
+        );
+    };
+    respond(&["chat"]);
+    dispatch(cx);
+    assert_eq!(activations(), initial + 1);
+    press(cx, "settings-expert");
+    press(cx, "settings-sampling-on");
+    press(cx, "settings-sampling-temp-plus");
+    click(cx, "settings-save");
+    assert_eq!(
+        AppConfig::load(&path)
+            .unwrap()
+            .chat
+            .sampling
+            .get(&chat_id(), true),
+        sample(0.85, None)
+    );
+    dispatch(cx);
+    assert_eq!(activations(), initial + 1);
+    assert!(server.pulls().is_empty());
+}
+
+#[gpui::test]
 fn saver_gpu_save_dispatches_cached_target_and_inactive_edit_does_not_reload(
     cx: &mut TestAppContext,
 ) {
