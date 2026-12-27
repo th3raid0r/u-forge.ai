@@ -106,6 +106,7 @@ impl SetupPanel {
                         }),
                 ),
             )
+            .child(self.management_row(service, theme))
             .when_some(
                 self.chat_diagnostic.clone().filter(|_| !self.has_schema),
                 |row, status| row.child(div().w_full().child(status)),

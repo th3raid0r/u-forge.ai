@@ -1462,6 +1462,7 @@ impl AppView {
         );
         let mut setup =
             SetupPanel::new(metadata.connection.ownership(), &metadata.catalog, &profile)
+                .with_managed_server(self.state.embedded_lemonade.as_ref())
                 .with_schema_loaded(self.state.schema_loaded)
                 .with_startup_timeline(self.startup.clone());
         match metadata.downloads {

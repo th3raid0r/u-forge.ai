@@ -1,5 +1,6 @@
 //! Service state and management intents. Only SettingsView renders the editor.
 mod controls;
+mod management;
 
 use std::collections::BTreeMap;
 
@@ -619,6 +620,7 @@ pub(crate) fn manual_setup_backend(
 
 pub(crate) struct SetupPanel {
     ownership: LemonadeOwnership,
+    managed: std::sync::Weak<u_forge_core::lemonade::EmbeddedLemonade>,
     catalog: LemonadeServerCatalog,
     backend_groups: Vec<BackendGroup>,
     show_all_backends: bool,
@@ -661,6 +663,7 @@ impl SetupPanel {
         let component_rows = component_rows(catalog, config, roles, high_quality_embedding);
         let mut panel = Self {
             ownership,
+            managed: Default::default(),
             catalog: catalog.clone(),
             backend_groups: Vec::new(),
             show_all_backends: false,
