@@ -1,5 +1,6 @@
 //! Blocking PDF conversion for the user's library. No world handle or model
 //! server is involved. Keep one importer on a worker for repeated conversions.
+mod index;
 mod library;
 mod passage;
 mod words;
@@ -8,6 +9,7 @@ use std::time::Duration;
 
 pub use docling_pdf::{CancelToken, PageProgress, PageProgressHook};
 use docling_pdf::{Completion, PdfError, Pipeline};
+pub use index::Retrieval;
 pub use library::{Coverage, Edition, Library, LibraryError};
 pub use passage::{Bounds, Header, Passage, Region, TableRow};
 use serde::{Deserialize, Serialize};

@@ -29,6 +29,16 @@ pub enum LibraryError {
     SourceMismatch,
     #[error("query contains no searchable words")]
     EmptyQuery,
+    #[error("embedding queue has no verified space")]
+    NoEmbeddingSpace,
+    #[error("passages or embedding space changed while indexing")]
+    IndexChanged,
+    #[error("invalid embedding batch, width or cosine vector")]
+    InvalidEmbedding,
+    #[error(transparent)]
+    Inference(#[from] u_forge_core::queue::InferenceError),
+    #[error("library worker: {0}")]
+    Worker(#[from] tokio::task::JoinError),
     #[error("document operation cancelled")]
     Cancelled,
 }

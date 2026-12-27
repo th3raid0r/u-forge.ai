@@ -37,6 +37,7 @@ mod traversal;
 mod vector_space;
 pub mod viewpoint;
 
+pub use fts::vector_bytes;
 pub(crate) use fts::{Rebuild, RepairGuard};
 pub(crate) use vector_space::EmbeddingLaneAccess;
 

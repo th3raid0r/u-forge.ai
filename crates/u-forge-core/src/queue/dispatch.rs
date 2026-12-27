@@ -250,7 +250,8 @@ impl InferenceQueue {
         self.embedding_space.as_deref()
     }
 
-    pub(crate) fn begin_bulk_publication(
+    /// Keep routing persistence outside a bulk job through index COMMIT.
+    pub fn begin_bulk_publication(
         &self,
     ) -> InferenceResult<Option<crate::routing_activation::BulkPublication>> {
         #[cfg(target_os = "linux")]
