@@ -12,19 +12,27 @@ pub fn starter_schema() -> Result<u_forge_core::SchemaDefinition> {
     SchemaIngestion::load_import_directory(&u_forge_core::DataConfig::schema_in(&defaults))
 }
 
-pub fn seed(graph: &KnowledgeGraph) -> Result<[ObjectId; 5]> {
+fn add(
+    graph: &KnowledgeGraph,
+    index: usize,
+    kind: &str,
+    name: &str,
+    properties: serde_json::Value,
+) -> Result<ObjectId> {
+    let mut object = ObjectMetadata::new(kind.into(), name.into());
+    object.id = ObjectId::parse_str(&format!("{index:08}-0000-4000-8000-000000000000"))?;
+    object.properties = properties;
+    graph.add_object(object)
+}
+
+fn actors(graph: &KnowledgeGraph) -> Result<[ObjectId; 3]> {
     let schema = starter_schema()?;
     graph.activate_schemas(
         &graph.preview_imported_schemas(schema)?,
         &CancellationToken::new(),
     )?;
-    let add = |index: usize, kind: &str, name: &str, properties| {
-        let mut object = ObjectMetadata::new(kind.into(), name.into());
-        object.id = ObjectId::parse_str(&format!("{index:08}-0000-4000-8000-000000000000"))?;
-        object.properties = properties;
-        graph.add_object(object)
-    };
     let mara = add(
+        graph,
         1,
         "actor",
         "Mara",
@@ -33,10 +41,40 @@ pub fn seed(graph: &KnowledgeGraph) -> Result<[ObjectId; 5]> {
             {"id":"password","title":"Passphrase","fact":"Nine crows."}
         ]}),
     )?;
-    let ivo = add(2, "actor", "Ivo", json!({}))?;
-    let stranger = add(3, "actor", "Ivo", json!({}))?;
-    let mill = add(4, "place", "Mill", json!({}))?;
-    let yard = add(5, "place", "Yard", json!({}))?;
+    let ivo = add(graph, 2, "actor", "Ivo", json!({}))?;
+    let stranger = add(graph, 3, "actor", "Ivo", json!({}))?;
+    Ok([mara, ivo, stranger])
+}
+
+/// Five directed keys at Mara but only two external neighbors (#532).
+#[cfg(test)]
+pub fn connections(graph: &KnowledgeGraph) -> Result<[ObjectId; 4]> {
+    let [a, b, c] = actors(graph)?;
+    let isolated = add(graph, 4, "actor", "Alba", json!({}))?;
+    for key in ["entrance", "password"] {
+        let edge = Edge::new(a, b, EdgeType::new("shared_with"))
+            .with_from_anchor(EdgeAnchor::new("secrets", key))
+            .with_metadata("message".into(), format!("A hint about {key}."));
+        graph.apply_mutation(GraphMutation::UpsertEdge(edge))?;
+    }
+    for (from, to) in [(b, a), (a, a), (a, c)] {
+        let edge = Edge::new(from, to, EdgeType::new("stance_toward"))
+            .with_metadata("stance".into(), "trust".into());
+        graph.apply_mutation(GraphMutation::UpsertEdge(edge))?;
+    }
+    graph.save_layout(&[
+        (a, 0., 0.),
+        (b, 180., 0.),
+        (c, -150., 60.),
+        (isolated, 80., 100.),
+    ])?;
+    Ok([a, b, c, isolated])
+}
+
+pub fn seed(graph: &KnowledgeGraph) -> Result<[ObjectId; 5]> {
+    let [mara, ivo, stranger] = actors(graph)?;
+    let mill = add(graph, 4, "place", "Mill", json!({}))?;
+    let yard = add(graph, 5, "place", "Yard", json!({}))?;
     for link in [
         Edge::new(mara, ivo, EdgeType::new("shared_with"))
             .with_from_anchor(EdgeAnchor::new("secrets", "entrance"))

@@ -57,6 +57,9 @@ pub struct EdgeView {
 pub struct GraphSnapshot {
     pub nodes: Vec<NodeView>,
     pub edges: Vec<EdgeView>,
+    /// Incident relationships by node index, including item links. Independent
+    /// of layout springs, viewport culling and level of detail.
+    pub connections: Vec<usize>,
     /// Item relationships are display-only, not owner-to-owner layout springs.
     pub item_links: Vec<u_forge_core::EdgeKey>,
     pub spatial_index: RTree<NodeEntry>,
@@ -287,12 +290,17 @@ pub fn build_snapshot(graph: &KnowledgeGraph) -> Result<GraphSnapshot> {
         .collect();
 
     // Convert edges — skip any referencing unknown nodes
+    let mut connections = vec![0; nodes.len()];
     let mut item_links = Vec::new();
     let edges: Vec<EdgeView> = raw_edges
         .into_iter()
         .filter_map(|e| {
             let src = *id_to_idx.get(&e.from)?;
             let tgt = *id_to_idx.get(&e.to)?;
+            connections[src] += 1;
+            if tgt != src {
+                connections[tgt] += 1;
+            }
             if e.is_anchored() {
                 item_links.push(u_forge_core::EdgeKey::from(&e));
                 return None;
@@ -351,6 +359,7 @@ pub fn build_snapshot(graph: &KnowledgeGraph) -> Result<GraphSnapshot> {
         nodes,
         edges,
         item_links,
+        connections,
         spatial_index,
         legend_types,
         markers,

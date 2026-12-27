@@ -296,6 +296,36 @@ mod tests {
     use u_forge_graph_view::build_snapshot;
 
     #[test]
+    fn count_incident_keys_like_details_and_viewpoint() -> anyhow::Result<()> {
+        let temp = TempDir::new()?;
+        let graph = KnowledgeGraph::new(temp.path())?;
+        let ids @ [a, b, ..] = super::super::viewpoint_fixture::connections(&graph)?;
+        let snap = build_snapshot(&graph)?;
+        let view = Viewpoint::read(&graph, b)?;
+        assert_eq!(snap.edges.len(), 3, "only ordinary layout springs");
+        assert_eq!(snap.item_links.len(), 2);
+        for (id, count) in ids.into_iter().zip([5, 3, 1, 0]) {
+            let draft = graph.begin_patch(id)?;
+            let details = draft.original().unwrap().edges();
+            assert_eq!(snap.connections[snap.id_to_idx[&id]], count);
+            assert_eq!(details.len(), count);
+            // The unrestricted incident page backing graph.related.
+            let page = graph.incident_edges(id, 0)?.unwrap();
+            assert_eq!(page.next_offset, None);
+            assert_eq!(page.items.len(), count);
+            assert_eq!(view.nodes[&id].incident.len(), count);
+            assert!(
+                view.nodes[&id]
+                    .incident
+                    .iter()
+                    .all(|k| details.contains_key(k))
+            );
+        }
+        assert!(snap.item_links.iter().all(|k| k.from == a && k.to == b));
+        Ok(())
+    }
+
+    #[test]
     fn avatar_and_package_icons_share_geometry_and_leave_room_for_labels() -> anyhow::Result<()> {
         use u_forge_core::{ObjectMetadata, queue::CancellationToken};
         let temp = TempDir::new()?;
