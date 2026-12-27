@@ -1,3 +1,4 @@
+mod arrows;
 mod scene;
 mod viewpoint;
 #[cfg(test)]
@@ -19,13 +20,15 @@ use u_forge_core::{KnowledgeGraph, ObjectId};
 use u_forge_graph_view::{GraphSnapshot, Viewport, ViewportError};
 
 use crate::selection_model::SelectionModel;
-use crate::ui::graph_icon::paint_world_icon;
+use crate::ui::{graph_icon::paint_world_icon, theme::UiColors};
 use scene::{IconSizes, prepare_scene};
 
 // ── Graph canvas ─────────────────────────────────────────────────────────────
 
 /// Edges per batched PathBuilder.
 const EDGE_BATCH_SIZE: usize = 500;
+const RING_SCALE: f32 = 1.45;
+const ANCHOR_RADIUS: f32 = 3.5;
 
 pub(crate) struct GraphCanvas {
     focus: FocusHandle,
@@ -282,40 +285,65 @@ fn panels_fit(size: gpui::Size<Pixels>, window: &Window) -> bool {
     size.width >= rem * 25. && size.height >= rem * 14.
 }
 
+fn edge_style(emphasis: Availability, colors: &UiColors) -> (f32, gpui::Rgba) {
+    match emphasis {
+        Availability::Background => (1.5, colors.text_muted),
+        Availability::Connected => (3., colors.warning),
+        Availability::Unavailable => (1., colors.text_disabled),
+    }
+}
+
 // The Viewpoint key uses the same strokes and markers as the graph.
-fn paint_edges(window: &mut Window, origin: Point<Pixels>, edges: &[scene::LineCmd]) {
+fn paint_edges(
+    window: &mut Window,
+    origin: Point<Pixels>,
+    edges: &[arrows::Arrow],
+    colors: &UiColors,
+) {
     for batch in edges.chunk_by(|a, b| a.emphasis == b.emphasis) {
-        let (width, color) = match batch[0].emphasis {
-            Availability::Background => (1., 0x585b70),
-            Availability::Connected => (3., 0xf9e2af),
-            Availability::Unavailable => (1., 0x81818b),
-        };
+        let (width, color) = edge_style(batch[0].emphasis, colors);
         for lines in batch.chunks(EDGE_BATCH_SIZE) {
             let mut builder = PathBuilder::stroke(px(width));
             let at = |v: Vec2| origin + point(px(v.x), px(v.y));
             for edge in lines {
                 builder.move_to(at(edge.from));
-                builder.line_to(at(edge.to));
-                if edge.item {
-                    let center = edge.from.lerp(edge.to, 0.35);
-                    let x = Vec2::X * 4.;
-                    let y = Vec2::Y * 4.;
-                    builder.move_to(at(center - x));
-                    for corner in [center - y, center + x, center + y, center - x] {
-                        builder.line_to(at(corner));
-                    }
+                if let Some([a, b]) = edge.controls {
+                    builder.cubic_bezier_to(at(edge.to), at(a), at(b));
+                } else {
+                    builder.line_to(at(edge.to));
                 }
+                let [a, b] = edge.head();
+                builder.move_to(at(a));
+                builder.line_to(at(edge.to));
+                builder.line_to(at(b));
                 if edge.emphasis == Availability::Unavailable {
-                    let mid = (edge.from + edge.to) * 0.5;
-                    let tick = (edge.to - edge.from).normalize_or_zero().perp() * 5.;
+                    let (mid, tangent) = edge.sample(0.5);
+                    let tick = tangent.normalize_or_zero().perp() * 5.;
                     builder.move_to(at(mid - tick));
                     builder.line_to(at(mid + tick));
                 }
             }
             if let Ok(path) = builder.build() {
-                window.paint_path(path, rgb(color));
+                window.paint_path(path, color);
             }
         }
+    }
+}
+
+// Paint above the selection ring so it can't obscure the source circle.
+fn paint_anchors(
+    window: &mut Window,
+    origin: Point<Pixels>,
+    edges: &[arrows::Arrow],
+    colors: &UiColors,
+) {
+    let diameter = px(ANCHOR_RADIUS * 2.);
+    for edge in edges.iter().filter(|e| e.item) {
+        let center = origin + point(px(edge.from.x), px(edge.from.y));
+        let marker = Bounds::centered_at(center, size(diameter, diameter));
+        let (_, color) = edge_style(edge.emphasis, colors);
+        window.paint_quad(fill(marker, color).corner_radii(diameter));
+        window.paint_quad(fill(marker.dilate(px(-1.5)), colors.app_surface).corner_radii(diameter));
     }
 }
 
@@ -495,14 +523,15 @@ impl Render for GraphCanvas {
                         Some((commands, legend))
                     },
                     move |bounds, scene, window, cx| {
-                        window.paint_quad(fill(bounds, rgb(0x1e1e2e)));
+                        let colors = crate::UiTheme::get(cx).colors;
+                        window.paint_quad(fill(bounds, colors.app_surface));
                         let Some((commands, legend_types)) = scene else {
                             return;
                         };
                         let ox = f32::from(bounds.origin.x);
                         let oy = f32::from(bounds.origin.y);
 
-                        paint_edges(window, bounds.origin, &commands.edges);
+                        paint_edges(window, bounds.origin, &commands.edges, &colors);
 
                         for node in &commands.nodes {
                             let r = px(node.radius);
@@ -513,7 +542,7 @@ impl Render for GraphCanvas {
                                 marker.color = 0x9395a4;
                             }
                             if node.selected {
-                                let hr = r * 1.45;
+                                let hr = r * RING_SCALE;
                                 let ring = Bounds::centered_at(c, size(hr * 2., hr * 2.));
                                 window.paint_quad(
                                     gpui::outline(ring, rgb(0xffffff), gpui::BorderStyle::Solid)
@@ -546,13 +575,15 @@ impl Render for GraphCanvas {
                             }
                             // A cap above the node stays separate from the white selection ring.
                             if node.emphasis == Availability::Connected {
-                                let y = c.y - r * 1.45 - px(5.);
+                                let y = c.y - r * RING_SCALE - px(5.);
                                 window.paint_quad(fill(
                                     Bounds::new(point(c.x - r, y), size(r * 2., px(3.))),
-                                    rgb(0xf9e2af),
+                                    colors.warning,
                                 ));
                             }
                         }
+
+                        paint_anchors(window, bounds.origin, &commands.edges, &colors);
 
                         // ── Node labels ──────────────────────────────────────────────
                         let text_system = window.text_system().clone();
@@ -597,7 +628,7 @@ impl Render for GraphCanvas {
                             let run = TextRun {
                                 len: label.content.len(),
                                 font: sys_font.clone(),
-                                color: Hsla::from(rgb(0xcdd6f4)),
+                                color: Hsla::from(colors.text),
                                 background_color: None,
                                 underline: None,
                                 strikethrough: None,

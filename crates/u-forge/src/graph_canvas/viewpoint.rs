@@ -462,15 +462,19 @@ fn off_button(return_focus: FocusHandle, cx: &mut Context<GraphCanvas>) -> Butto
 fn legend_row(emphasis: Availability, item: bool, label: &'static str) -> gpui::Div {
     let sample = canvas(
         |_, _, _| (),
-        move |bounds, _, window, _| {
+        move |bounds, _, window, cx| {
+            let colors = UiTheme::get(cx).colors;
             let center = point(bounds.left(), bounds.center().y);
-            let line = scene::LineCmd {
-                from: Vec2::ZERO,
-                to: Vec2::new(36., 0.),
+            let line = arrows::Arrow {
+                from: Vec2::new(if item { ANCHOR_RADIUS } else { 0. }, 0.),
+                controls: None,
+                to: Vec2::new(if item { 36. } else { 24. }, 0.),
                 emphasis,
                 item,
             };
-            paint_edges(window, center, &[line]);
+            let sample = [line];
+            paint_edges(window, center, &sample, &colors);
+            paint_anchors(window, center, &sample, &colors);
             if !item {
                 let node = Bounds::new(center + point(px(26.), px(-5.)), size(px(12.), px(12.)));
                 let (color, radius) = match emphasis {

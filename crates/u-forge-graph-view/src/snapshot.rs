@@ -199,16 +199,6 @@ impl GraphSnapshot {
         .min_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
         .map(|(idx, _)| idx)
     }
-
-    /// Return indices of edges where at least one endpoint is visible.
-    pub fn edges_in_viewport(&self, visible_nodes: &[bool]) -> Vec<usize> {
-        self.edges
-            .iter()
-            .enumerate()
-            .filter(|(_, e)| visible_nodes[e.source_idx] || visible_nodes[e.target_idx])
-            .map(|(i, _)| i)
-            .collect()
-    }
 }
 
 fn build_spatial_index(nodes: &[NodeView]) -> RTree<NodeEntry> {

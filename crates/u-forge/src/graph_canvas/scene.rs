@@ -1,4 +1,8 @@
 //! Owned canvas-local geometry. Painting needs no snapshot borrow.
+use super::{
+    RING_SCALE,
+    arrows::{self, Arrow},
+};
 use glam::Vec2;
 use rstar::{AABB, RTree, RTreeObject};
 use std::sync::Arc;
@@ -19,15 +23,6 @@ pub(super) struct NodeCmd {
     pub(super) emphasis: Availability,
 }
 
-/// An edge primitive (straight line) in screen space.
-#[derive(Debug, Clone)]
-pub(super) struct LineCmd {
-    pub(super) from: Vec2,
-    pub(super) to: Vec2,
-    pub(super) item: bool,
-    pub(super) emphasis: Availability,
-}
-
 /// A text primitive (node label, etc.) in screen space.
 #[derive(Debug, Clone)]
 pub(super) struct TextCmd {
@@ -40,7 +35,7 @@ pub(super) struct TextCmd {
 pub(super) struct PreparedScene {
     pub(super) use_dots: bool,
     pub(super) nodes: Vec<NodeCmd>,
-    pub(super) edges: Vec<LineCmd>,
+    pub(super) edges: Vec<Arrow>,
     pub(super) labels: Vec<TextCmd>,
 }
 
@@ -62,7 +57,7 @@ impl IconSizes<'_> {
         }
     }
 
-    fn radius(&self, index: usize) -> f32 {
+    pub(super) fn radius(&self, index: usize) -> f32 {
         if !self.by_connections {
             return self.base();
         }
@@ -122,60 +117,16 @@ pub(super) fn prepare_scene(
         (p + r).cmpge(world_min).all() && (p - r).cmple(world_max).all()
     });
 
-    // Build a visibility bitset for edge culling
-    let mut visible_set = vec![false; snapshot.nodes.len()];
-    for &idx in &visible_indices {
-        visible_set[idx] = true;
-    }
-
     let mut out = PreparedScene {
         use_dots: lod == LodLevel::Dot,
         ..Default::default()
     };
-
-    // Edges first (drawn behind nodes)
-    if lod != LodLevel::Dot {
-        let mut line = |source: usize, target: usize, emphasis, item| {
-            let from = viewport.world_to_screen(snapshot.nodes[source].position);
-            let to = viewport.world_to_screen(snapshot.nodes[target].position);
-            out.edges.push(LineCmd {
-                from,
-                to,
-                emphasis,
-                item,
-            });
-        };
-        if let Some(view) = lens {
-            // Draw the strongest coincident stroke last. Inspection retains
-            // every sibling; speech never promotes the underlying private row.
-            for (key, link) in &view.links {
-                if let (Some(&from), Some(&to)) = (
-                    snapshot.id_to_idx.get(&key.from),
-                    snapshot.id_to_idx.get(&key.to),
-                ) && (visible_set[from] || visible_set[to])
-                {
-                    line(from, to, link.cue.row.availability, key.is_anchored());
-                }
-            }
-            out.edges.sort_unstable_by_key(|e| e.emphasis);
-        } else {
-            for idx in snapshot.edges_in_viewport(&visible_set) {
-                let edge = &snapshot.edges[idx];
-                line(
-                    edge.source_idx,
-                    edge.target_idx,
-                    Availability::Background,
-                    false,
-                );
-            }
-            for key in &snapshot.item_links {
-                let from = snapshot.id_to_idx[&key.from];
-                let to = snapshot.id_to_idx[&key.to];
-                if visible_set[from] || visible_set[to] {
-                    line(from, to, Availability::Background, true);
-                }
-            }
+    if !out.use_dots {
+        let mut visible = vec![false; snapshot.nodes.len()];
+        for &idx in &visible_indices {
+            visible[idx] = true;
         }
+        out.edges = arrows::route(&sizes, &visible);
     }
 
     out.nodes.reserve(visible_indices.len());
@@ -244,10 +195,23 @@ impl LabelBox {
             .all()
     }
 
-    fn crosses(self, edge: &LineCmd) -> bool {
+    fn crosses(self, edge: &Arrow) -> bool {
+        if edge.controls.is_none() {
+            return self.crosses_segment(edge.from, edge.to);
+        }
+        let mut from = edge.from;
+        (1..=12).any(|i| {
+            let to = edge.sample(i as f32 / 12.).0;
+            let crosses = self.crosses_segment(from, to);
+            from = to;
+            crosses
+        })
+    }
+
+    fn crosses_segment(self, from: Vec2, to: Vec2) -> bool {
         // Separating axes: the two box axes and the segment normal.
-        let delta = edge.to - edge.from;
-        let offset = self.center - (edge.from + edge.to) * 0.5;
+        let delta = to - from;
+        let offset = self.center - (from + to) * 0.5;
         let normal = delta.perp();
         offset.abs().cmple(self.half + delta.abs() * 0.5).all()
             && offset.dot(normal).abs() <= self.half.dot(normal.abs())
@@ -256,9 +220,9 @@ impl LabelBox {
 
 impl NodeCmd {
     fn clearance(&self) -> LabelBox {
-        let r = self.radius * if self.selected { 1.45 } else { 1. };
+        let r = self.radius * if self.selected { RING_SCALE } else { 1. };
         let top = if self.emphasis == Availability::Connected {
-            self.radius * 1.45 + 5.
+            self.radius * RING_SCALE + 5.
         } else {
             r
         };
@@ -274,7 +238,23 @@ impl PreparedScene {
         if self.labels.is_empty() {
             return RTree::new();
         }
-        RTree::bulk_load(self.nodes.iter().map(NodeCmd::clearance).collect())
+        let mut boxes: Vec<_> = self.nodes.iter().map(NodeCmd::clearance).collect();
+        for edge in &self.edges {
+            let [a, b] = edge.head();
+            let min = edge.to.min(a).min(b);
+            let max = edge.to.max(a).max(b);
+            boxes.push(LabelBox {
+                center: (min + max) * 0.5,
+                half: (max - min) * 0.5 + Vec2::ONE,
+            });
+            if edge.item {
+                boxes.push(LabelBox {
+                    center: edge.from,
+                    half: Vec2::splat(super::ANCHOR_RADIUS),
+                });
+            }
+        }
+        RTree::bulk_load(boxes)
     }
 
     /// Prefer a caption below the icon. Slide it along that row to clear
@@ -329,7 +309,7 @@ impl PreparedScene {
             candidates.min_by_key(|b| {
                 let below = b.center.y > node.center.y;
                 let crosses = self.edges.iter().any(|edge| b.crosses(edge));
-                (!below, crosses)
+                (crosses, !below)
             })
         }
     }
@@ -667,7 +647,8 @@ mod tests {
         assert_eq!(node.marker, snapshot.type_marker("character"));
         assert_eq!(scene.edges.len(), 1);
         assert_eq!(scene.edges[0].from, node.center);
-        assert_eq!(scene.edges[0].to, Vec2::new(260.0, 100.0));
+        assert_eq!(scene.edges[0].to.y, 100.);
+        assert!(scene.edges[0].to.x < 260. - 20.);
         assert_eq!(scene.labels.len(), 1);
         let label = scene
             .place_label(
