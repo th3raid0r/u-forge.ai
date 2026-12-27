@@ -24,6 +24,9 @@ mod backend;
 mod backend_file;
 #[path = "config/logical.rs"]
 mod logical;
+#[path = "config/sampling.rs"]
+mod sampling;
+pub use sampling::{SamplingOverrides, SamplingProfiles};
 use crate::lemonade::catalog::LogicalModelId;
 pub use logical::{ChatBackend, ChatPicker, LegacyModelSlot, LogicalModels};
 #[cfg(test)]
@@ -876,6 +879,9 @@ pub enum AssistantMode {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ChatConfig {
+    /// Shared by both power profiles; serialized once under backend.
+    #[serde(skip)]
+    pub sampling: SamplingProfiles,
     /// Shared across modes, projected here for Auto acquisition policy.
     #[serde(skip)]
     pub logical_model: Option<LogicalModelId>,
@@ -1041,6 +1047,7 @@ impl ChatConfig {
 impl Default for ChatConfig {
     fn default() -> Self {
         Self {
+            sampling: SamplingProfiles::default(),
             logical_model: None,
             local_models_only: true,
             remote_chat: None,
@@ -1571,6 +1578,7 @@ impl AppConfig {
         if disk.manual_routing_preference != self.manual_routing_preference
             || disk.chat.routing_preference != self.chat.routing_preference
             || disk.inactive_backend != self.inactive_backend
+            || disk.chat.sampling != self.chat.sampling
             || LogicalModels::capture(&disk) != LogicalModels::capture(self)
             || BackendProfile::capture(&disk) != BackendProfile::capture(self)
             || disk.lemonade.hardware_profile_initialized
@@ -1776,6 +1784,7 @@ impl AppConfig {
         let mut desired = serialized.parse::<DocumentMut>()?;
         if self.inactive_backend.is_some()
             || settings.inactive_backend.is_some()
+            || !settings.chat.sampling.is_empty()
             || !LogicalModels::capture(settings).is_empty()
             || settings.selections != BackendSelections::default()
             || settings.workload != WorkloadPlan::default()

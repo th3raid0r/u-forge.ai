@@ -269,6 +269,8 @@ impl BackendProfile {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BackendProfiles {
+    #[serde(default, skip_serializing_if = "SamplingProfiles::is_empty")]
+    pub sampling: SamplingProfiles,
     #[serde(default, skip_serializing_if = "LogicalModels::is_empty")]
     pub logical: LogicalModels,
     pub active: Mode,
@@ -296,6 +298,7 @@ impl BackendProfiles {
         let mut config = application.clone();
         self.get(self.active).apply(&mut config);
         self.logical.apply(&mut config);
+        config.chat.sampling.clone_from(&self.sampling);
         let picker = self.get(self.active).picker.as_ref();
         config.chat_backends = picker.map(|p| p.backends.clone());
         if let Some(picker) = picker {
@@ -337,6 +340,7 @@ impl AppConfig {
             Mode::PowerSaver => (other, current),
         };
         BackendProfiles {
+            sampling: self.chat.sampling.clone(),
             logical: LogicalModels::capture(self),
             active,
             performance,
