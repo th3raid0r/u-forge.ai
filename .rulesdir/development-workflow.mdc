@@ -38,9 +38,23 @@ workers do not manage a queue.
   head and have the changes reviewed again.
 - **CI-eligible final PR:** [Hosted CI](#hosted-ci-gate) owns the broad checks once.
 - **Before release:** Run unfiltered `make test` with the owned runtime on
-  the integrated `main` release candidate. Record the revision and results
-  with the release evidence. Keep release-specific, [pin](../BUILD.md#lemonade-pin-review)
-  and hardware checks; don't defer those to the full suite.
+  the exact commit to be tagged from the [release branch](#release-branches).
+  Record the revision and results with the release evidence. Keep
+  release-specific, [pin](../BUILD.md#lemonade-pin-review) and hardware checks;
+  don't defer those to the full suite.
+
+## Release branches
+
+Merge the first RC's version and release notes into `main` through a PR.
+Cut `release/v0.2.0` from that exact merge commit, not from a later `main` tip.
+`main` then remains open for `v0.2.1` integration; the `v0.2.0` feature freeze
+applies to the release branch, not `main`.
+
+Target `release/v0.2.0` for changes needed to ship `v0.2.0`, including an
+updated RC or the stable version bump. Carry fixes that also apply to the
+next release into `main` separately; don't merge ongoing `main` work into
+`release/v0.2.0`. Use a new tag for each release, never move an existing tag.
+Build and publish from the verified commit SHA, not the moving branch name.
 
 ## Review and merge signals
 
