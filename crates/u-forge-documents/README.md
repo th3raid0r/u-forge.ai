@@ -1,8 +1,54 @@
-# Inspect PDF passages
+# Import and find PDF passages
 
-`PdfImporter` takes a library UUID and a PDF byte snapshot, not a world or a
-path to a database. Keep it on a blocking worker to reuse the Docling pipeline.
-This slice returns evidence in memory; it does not store, index or publish it.
+`Library::open(&UserPaths)` uses the user's `data_dir/documents/library.db`,
+not a world directory. This SQLite file holds source bytes, editions, passage
+evidence and the Words index. It needs neither a model nor a server to reopen,
+search or resolve a citation. `Library::open_in` takes an explicit **profile
+data root** for tests or tools. Keep the library and `PdfImporter` on a
+blocking worker; conversion runs outside the database transaction.
+
+## Import, retry and replace
+
+1. `let source = library.stage(title, &bytes)?;` saves a snapshot before
+   conversion. Identical bytes recover their UUID even under a new title;
+   same-title books with different bytes stay distinct. `editions()` lists
+   current and pending sources. `coverage: None` means not yet published.
+2. Call `importer.import(source.document_id, &bytes, &cancel, timeout, progress)`
+   on that snapshot. On restart, get the bytes from `library.pdf(&source)`.
+   A conversion error or cancellation leaves previously published data alone.
+3. `library.publish(&import, &cancel)` commits passages, coverage and Words
+   together. A first partial import makes just the completed evidence
+   searchable. A timeout with zero completed pages still records the issue.
+   Retry with a fresh token; a complete edition is immutable on duplicate
+   delivery. The return value describes the retained coverage.
+4. For a new revision use `stage_replacement(document_id, title, &bytes)`.
+   Its pending coverage is visible, but Words keeps using the current edition
+   until a complete replacement commits. A later replacement supersedes the
+   pending one; late publication cannot displace it. Explicitly choosing the
+   current bytes again also supersedes a pending replacement. An ordinary
+   duplicate `stage` does not. Bytes already stored as history or under a
+   different UUID return `AlreadyStored` with that source.
+
+## Read a citation
+
+`library.words("Roll d100 73", Some(document_id), 10, &cancel)` uses core's
+`queue::CancellationToken`; pass `None` for the whole library. Free-text
+terms must all match the passage text, headings or observed repeated labels.
+The returned hits are in native FTS5 order (lower score first). `truncated`
+reports an additional match, not incomplete import coverage. Check `editions`
+from the same snapshot, even on an empty result. Invalid input, missing scope,
+query failure and cancellation are errors, not empty searches. No semantic
+stage runs. A caller composing searches owns the query, scope and stage
+outcomes separately from these source-specific hits.
+
+Keep the matched `Passage` as the citation. `library.resolve(&passage)` checks
+its entire evidence against the stored item and row, including retired
+editions. `Ok(None)` means unavailable (for example, another profile or a
+changed quote after partial retry); display the original citation, not a
+similar title or a different revision. Only `pdf(&passage.source)` reads the
+whole PDF for page inspection.
+
+## Exercise the converter and library
 
 `make test-documents` runs model-free tests and Clippy. For real digital PDFs,
 use the CPU [Docling layout model](https://github.com/docling-project/docling.rs/blob/v2.127.1/docs/MODELS.md).
@@ -24,6 +70,9 @@ make inspect-pdf DOCUMENT_ID=67d7747f-eab0-47c6-8beb-52727d6eb1aa \
 from an unrelated working directory, first without the asset and then with
 `.models/layout_heron_int8.onnx` beside the staged binary and no environment
 override. This exercises Docling's own lookup, not AppImage distribution.
+It also checks scoped and combined Words after reopen: Salt and Iron disagree
+on roll 73, Broken replaces Salt with an ambiguous continuation, and the
+original Salt citation still resolves. `inspect-pdf` only converts in memory.
 
 The example prints one JSON passage per line, progress and coverage on stderr.
 A partial import can still have passages; the example exits nonzero for it.

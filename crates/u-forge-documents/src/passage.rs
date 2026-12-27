@@ -11,7 +11,7 @@ use crate::{CancelToken, ImportError, Issue, Source};
 
 /// Within a source revision, a Docling item ref plus an optional zero-based
 /// table row locates the passage. Preserve all regions of joined paragraphs.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Passage {
     pub source: Source,
     pub item_ref: String,
@@ -38,7 +38,7 @@ pub struct Bounds {
     pub coord_origin: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TableRow {
     /// Zero-based grid row, including row zero even if it resembles a header.
     pub row: usize,
@@ -49,7 +49,7 @@ pub struct TableRow {
 
 /// Geometric grids mark *every* first row as a header. Report observed
 /// repetition rather than inferring labels across a page break.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Header {
     RepeatedFirstRow(Vec<String>),
