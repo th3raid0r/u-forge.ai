@@ -50,7 +50,7 @@ impl SetupPanel {
         self
     }
 
-    fn managed_connection(&self) -> Option<Arc<LemonadeConnection>> {
+    pub(super) fn managed_connection(&self) -> Option<Arc<LemonadeConnection>> {
         if self.ownership != LemonadeOwnership::Embedded {
             return None;
         }
@@ -103,19 +103,6 @@ impl SetupPanel {
             .flex_wrap()
             .items_center()
             .gap(px(theme.metrics.space_2));
-        if self.managed_connection().is_none() {
-            let reason = if self.ownership == LemonadeOwnership::External
-                && !self.catalog.base_url.is_empty()
-            {
-                "Management UI and API keys are available only for Lemonade started by u-forge."
-            } else {
-                "Managed Lemonade is not running. Its management UI and API keys are unavailable."
-            };
-            return row
-                .text_color(theme.colors.text_muted)
-                .child(reason)
-                .into_any_element();
-        }
         let open = service.clone();
         let copy = |id: &'static str, label: &'static str, key| {
             let service = service.clone();

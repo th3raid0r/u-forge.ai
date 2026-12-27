@@ -71,12 +71,23 @@ impl SetupPanel {
     pub(crate) fn header(&self, service: &Entity<Self>, theme: &UiTheme) -> AnyElement {
         let recheck = service.clone();
         let offline = service.clone();
-        let label = if self.catalog.base_url.is_empty() {
-            "Lemonade · Offline"
-        } else if self.ownership == LemonadeOwnership::Embedded {
-            "Lemonade · Managed"
+        let (label, unavailable) = if self.managed_connection().is_some() {
+            ("Lemonade · Managed", None)
+        } else if self.ownership == LemonadeOwnership::External && !self.catalog.base_url.is_empty()
+        {
+            (
+                "Lemonade · External",
+                Some(
+                    "Management UI and API keys are available only for Lemonade started by u-forge.",
+                ),
+            )
         } else {
-            "Lemonade · External"
+            (
+                "Lemonade · Offline",
+                Some(
+                    "Managed Lemonade is not running. Its management UI and API keys are unavailable.",
+                ),
+            )
         };
         div()
             .debug_selector(|| "backend-service".into())
@@ -106,7 +117,14 @@ impl SetupPanel {
                         }),
                 ),
             )
-            .child(self.management_row(service, theme))
+            .child(match unavailable {
+                Some(reason) => Label::new(reason)
+                    .w_full()
+                    .whitespace_normal()
+                    .text_color(theme.colors.text_muted)
+                    .into_any_element(),
+                None => self.management_row(service, theme),
+            })
             .when_some(
                 self.chat_diagnostic.clone().filter(|_| !self.has_schema),
                 |row, status| row.child(div().w_full().child(status)),
