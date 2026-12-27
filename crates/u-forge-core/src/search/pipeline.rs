@@ -364,7 +364,13 @@ pub fn search_fts_evidence(
     let chunk_limit = limit.saturating_mul(4);
     let mut groups = Vec::<(ObjectId, Vec<MatchedChunk>)>::new();
     let mut positions = HashMap::new();
-    let fts = fts_stage(graph, query, chunk_limit).context("FTS search failed")?;
+    let fts = fts_stage(graph, query, chunk_limit).unwrap_or_else(|error| {
+        warn!(%error, "FTS5 search failed");
+        RetrievalStageResult::empty(
+            RetrievalLane::Fts,
+            SearchStageOutcome::failed("FTS search failed"),
+        )
+    });
     for row in fts.evidence {
         let index = *positions.entry(row.object_id).or_insert_with(|| {
             groups.push((row.object_id, Vec::new()));

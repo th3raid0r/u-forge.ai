@@ -131,6 +131,9 @@ impl Tool for FtsSearchTool {
         raw: Self::Args,
     ) -> Result<Self::Output, Self::Error> {
         let response = self.evidence(raw)?;
+        if response.outcomes.fts.status == SearchStageStatus::Failed {
+            return Err(ToolError::Diagnostic("FTS search failed".to_string()));
+        }
         let query = &response.query;
         let count = response.coverage.nodes.count;
         if count == 0 {
@@ -595,8 +598,12 @@ mod tests {
         ));
         // A bare FTS5 operator reaches SQLite but isn't a valid expression.
         let invalid = json!({"query":"OR"});
+        let failed = tool.evidence(invalid.clone())?;
+        assert_eq!(failed.query, "OR");
+        assert_eq!(failed.outcomes.fts.status, SearchStageStatus::Failed);
+        assert!(failed.coverage.fts.is_none());
         assert!(matches!(
-            tool.evidence(invalid.clone()),
+            tool.call(&mut ToolContext::new(), invalid.clone()).await,
             Err(ToolError::Diagnostic(_))
         ));
         let hybrid = HybridSearchTool::new(graph, Arc::new(InferenceQueueBuilder::new().build()));
