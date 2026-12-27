@@ -1,11 +1,13 @@
 //! Blocking PDF conversion for the user's library. No world handle or model
 //! server is involved. Keep one importer on a worker for repeated conversions.
+mod library;
 mod passage;
 
 use std::time::Duration;
 
 pub use docling_pdf::{CancelToken, PageProgress, PageProgressHook};
 use docling_pdf::{Completion, PdfError, Pipeline};
+pub use library::{Library, LibraryError};
 pub use passage::{Bounds, Header, Passage, Region, TableRow};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -18,6 +20,15 @@ use uuid::Uuid;
 pub struct Source {
     pub document_id: Uuid,
     pub revision: String,
+}
+
+impl Source {
+    fn new(document_id: Uuid, pdf: &[u8]) -> Self {
+        Self {
+            document_id,
+            revision: hex::encode(Sha256::digest(pdf)),
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -107,10 +118,7 @@ impl PdfImporter {
         self.0.set_progress(None);
         self.0.set_cancel(None);
         let converted = result?;
-        let source = Source {
-            document_id,
-            revision: hex::encode(Sha256::digest(pdf)),
-        };
+        let source = Source::new(document_id, pdf);
         project(source, converted, cancel)
     }
 }
