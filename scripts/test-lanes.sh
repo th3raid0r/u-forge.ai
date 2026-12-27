@@ -40,6 +40,7 @@ while IFS= read -r entry; do
         lemonade::embedded::tests::shutdown_terminates_backend_descendants|\
         lemonade::embedded::tests::unexpected_post_readiness_exit_is_detected|\
         app_view::graph_refresh_tests::*|ingest::embedding::tests::*|\
+        app_view::lemonade::live::assistant::tests::missed_replies_allow_switching_and_meaning_search_in_the_same_chat|\
         queue::dispatch::tests::bulk_demand_*|queue::retrieval_tests::a_waiting_generation_*|\
         *::exact_saver_retrieval_pulls_only_selected_ids_and_dispatches_on_selected_backend|\
         *::portable_retrieval_pulls_only_selected_ids_and_dispatches_on_enabled_backend|\

@@ -16,22 +16,24 @@ Assistant to trace the evidence.
 > **Start a new world for the v0.2.0 beta.** Migration of existing worlds and
 > custom schemas is unsupported. [Back up your world](docs/graph-checkpoint.md)
 > and leave the original untouched. Startup can upgrade the database before
-> the window opens. Test old data only on a disposable copy in a separate profile.
+> the window opens. Beta 4 also upgrades older settings files. Back up
+> `u-forge.toml` before opening an existing profile, and test old data only
+> on a disposable copy in a separate profile.
 
-Get the **v0.2.0-beta.3** [Linux x86_64 AppImage](COMPAT.md) and its `.sha256`
-file from [GitHub Releases](https://github.com/th3raid0r/u-forge.ai/releases/tag/v0.2.0-beta.3)
+Get the **v0.2.0-beta.4** [Linux x86_64 AppImage](COMPAT.md) and its `.sha256`
+file from [GitHub Releases](https://github.com/th3raid0r/u-forge.ai/releases/tag/v0.2.0-beta.4)
 or [build from source](BUILD.md). In the download directory, run the block
 below each time to keep beta settings and worlds separate from your usual
 profile. Double-clicking the AppImage won’t select this beta profile.
 
 ```bash
-app=u-forge-0.2.0-beta.3-x86_64.AppImage
-beta="$HOME/.local/share/u-forge-beta.3"
+app=u-forge-0.2.0-beta.4-x86_64.AppImage
+beta="$HOME/.local/share/u-forge-beta.4"
 sha256sum --check "$app.sha256" && chmod +x "$app" &&
   XDG_CONFIG_HOME="$beta/config" XDG_DATA_HOME="$beta/data" "./$app"
 ```
 
-[What’s new in beta 3](docs/releases/v0.2.0-beta.3.md)
+[What’s new in beta 4](docs/releases/v0.2.0-beta.4.md)
 
 **Feature freeze:** the [v0.2.0 beta](https://github.com/th3raid0r/u-forge.ai/issues/294)
 is for bug fixes and small corrections. [Tell us what broke](https://github.com/th3raid0r/u-forge.ai/issues/new)
