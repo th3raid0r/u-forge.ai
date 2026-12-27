@@ -3,6 +3,7 @@
 mod index;
 mod library;
 mod passage;
+mod search;
 mod words;
 
 use std::time::Duration;
@@ -12,6 +13,7 @@ use docling_pdf::{Completion, PdfError, Pipeline};
 pub use index::Retrieval;
 pub use library::{Coverage, Edition, Library, LibraryError};
 pub use passage::{Bounds, Header, Passage, Region, TableRow};
+pub use search::{PassageEvidence, PassageHit, PassageMode, PassageSearch, SemanticCoverage};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;

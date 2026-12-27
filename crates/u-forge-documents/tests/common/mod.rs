@@ -40,6 +40,10 @@ impl Model {
 impl EmbeddingProvider for Model {
     async fn embed(&self, text: &str) -> anyhow::Result<Vec<f32>> {
         self.inputs.lock().unwrap().push(text.into());
+        if let Some((started, resume)) = &self.pause {
+            started.notify_one();
+            resume.notified().await;
+        }
         anyhow::ensure!(text != "fail", "query failed");
         Ok(Self::vector(text))
     }

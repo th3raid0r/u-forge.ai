@@ -68,6 +68,7 @@ impl Retrieval {
                 Inputs::read(&tx, source, token)
             })
             .await?;
+        cancel.check_cancelled()?;
         if snapshot.passages.is_empty() {
             return Ok(0);
         }

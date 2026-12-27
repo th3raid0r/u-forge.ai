@@ -95,6 +95,7 @@ impl Library {
     pub fn open_in(data_dir: &Path) -> Result<Self> {
         let directory = data_dir.join("documents");
         std::fs::create_dir_all(&directory)?;
+        u_forge_core::graph::register_sqlite_vec();
         let mut db = Connection::open(directory.join("library.db"))?;
         db.pragma_update(None, "foreign_keys", true)?;
         Migrations::new(vec![
