@@ -11,9 +11,12 @@
 //! reranker scores those nodes using metadata, edge evidence and matched text.
 //! Keep fused scores if reranking is unavailable or returns invalid results.
 
+mod evidence;
 mod pipeline;
+pub use evidence::{GraphHit, GraphSearchEvidence, GraphSearchMode};
 #[cfg(target_os = "linux")]
 pub(crate) use pipeline::execute_native_awaited;
+pub use pipeline::search_fts_evidence;
 mod sanitize;
 
 pub use sanitize::fts5_sanitize;
@@ -126,7 +129,7 @@ impl NodeSearchResult {
 }
 
 /// A chunk that contributed retrieval evidence for a [`NodeSearchResult`].
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct MatchedChunk {
     /// Chunk identifier.
     pub id: crate::types::ChunkId,
@@ -137,11 +140,16 @@ pub struct MatchedChunk {
     /// Conservative token estimate for the matched chunk content.
     pub token_count: usize,
 
-    /// Chunk-level RRF score after merging all contributing search paths.
-    pub score: f32,
+    /// Chunk-level RRF score; absent for first-match keyword grouping.
+    pub score: Option<f32>,
 
-    /// FTS5 rank position if this chunk matched the keyword path.
+    /// Zero-based position in each lane before fusion.
     pub fts_rank: Option<usize>,
+    pub semantic_rank: Option<usize>,
+    pub hq_semantic_rank: Option<usize>,
+
+    /// SQLite's native FTS5 rank (lower is better), not the RRF contribution.
+    pub fts_score: Option<f64>,
 
     /// Standard semantic distance if this chunk matched the semantic path.
     pub semantic_distance: Option<f32>,
@@ -186,7 +194,8 @@ pub struct SearchSources {
 }
 
 /// Result of attempting one search stage.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum SearchStageStatus {
     Applied,
     IntentionallySkipped,
@@ -195,7 +204,7 @@ pub enum SearchStageStatus {
 }
 
 /// Structured, safe-to-display outcome for one retrieval or ranking stage.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct SearchStageOutcome {
     pub status: SearchStageStatus,
     pub diagnostic: Option<String>,
@@ -232,12 +241,59 @@ impl SearchStageOutcome {
 }
 
 /// Outcomes for every independently degradable hybrid-search stage.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct SearchStageOutcomes {
     pub fts: SearchStageOutcome,
     pub standard_semantic: SearchStageOutcome,
     pub high_quality_semantic: SearchStageOutcome,
     pub reranking: SearchStageOutcome,
+}
+
+/// Whether a candidate window is known to have excluded additional matches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WindowEnd {
+    Exhausted,
+    Truncated,
+    /// A top-k vector read filled its budget. Raising k can change the
+    /// selected neighbors at tied distances, so don't infer another row.
+    AtLimit,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub struct SearchWindow {
+    pub count: usize,
+    pub limit: usize,
+    pub end: WindowEnd,
+}
+
+impl SearchWindow {
+    fn take<T>(items: &mut Vec<T>, limit: usize) -> Self {
+        let end = if items.len() > limit {
+            items.truncate(limit);
+            WindowEnd::Truncated
+        } else {
+            WindowEnd::Exhausted
+        };
+        Self {
+            count: items.len(),
+            limit,
+            end,
+        }
+    }
+}
+
+/// Applied lanes report their chunk windows even for zero matches. A missing
+/// window means no usable response; see the corresponding stage outcome.
+/// Node selection is over these candidates, not over the entire graph.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct SearchCoverage {
+    pub fts: Option<SearchWindow>,
+    pub standard_semantic: Option<SearchWindow>,
+    pub high_quality_semantic: Option<SearchWindow>,
+    pub nodes: SearchWindow,
+    /// Winners that disappeared between retrieval and hydration.
+    pub missing_nodes: usize,
 }
 
 /// Structured hybrid-search response for UI and API consumers.
@@ -246,6 +302,7 @@ pub struct SearchResponse {
     pub query: String,
     pub results: Vec<NodeSearchResult>,
     pub outcomes: SearchStageOutcomes,
+    pub coverage: SearchCoverage,
 }
 
 impl SearchSources {
@@ -1050,6 +1107,7 @@ mod tests {
         );
         let focus = add("Archive", "Vault Vault Vault");
 
+        let scored = graph.search_chunks_fts_scored("Vault", 2).unwrap();
         for fts_limit in [1, 2] {
             let config = HybridSearchConfig {
                 alpha: 0.5,
@@ -1066,6 +1124,17 @@ mod tests {
                 SearchStageStatus::Unavailable
             );
             assert_eq!(response.results.len(), fts_limit);
+            let window = response.coverage.fts.unwrap();
+            assert_eq!(window.count, fts_limit);
+            assert_eq!(
+                window.end,
+                if fts_limit == 1 {
+                    WindowEnd::Truncated
+                } else {
+                    WindowEnd::Exhausted
+                }
+            );
+            assert_eq!(response.coverage.standard_semantic, None);
             for (rank, result) in response.results.iter().enumerate() {
                 let (node, chunk) = [focus, story][rank];
                 assert_eq!(result.node.id, node);
@@ -1074,8 +1143,11 @@ mod tests {
                 let evidence = &result.matched_chunks[0];
                 assert_eq!(evidence.id, chunk);
                 assert_eq!(evidence.fts_rank, Some(rank));
+                assert_eq!(evidence.fts_score, Some(scored[rank].3));
+                assert_eq!(evidence.semantic_rank, None);
+                assert_eq!(evidence.hq_semantic_rank, None);
                 let score = 0.5 / (60.0 + rank as f32);
-                assert!((evidence.score - score).abs() < f32::EPSILON);
+                assert!((evidence.score.unwrap() - score).abs() < f32::EPSILON);
                 assert!((result.score - score).abs() < f32::EPSILON);
             }
         }
@@ -1202,9 +1274,114 @@ mod tests {
             result.sources.semantic_distance.is_some()
                 && result.sources.hq_semantic_distance.is_some()
                 && result.matched_chunks.iter().all(|chunk| {
-                    chunk.semantic_distance.is_some() && chunk.hq_semantic_distance.is_some()
+                    chunk.semantic_distance.is_some()
+                        && chunk.hq_semantic_distance.is_some()
+                        && chunk.semantic_rank.is_some()
+                        && chunk.hq_semantic_rank.is_some()
+                        && chunk.fts_score.is_none()
                 })
         }));
+    }
+
+    #[tokio::test]
+    async fn unavailable_query_keeps_compatible_hq_retrieval() -> Result<()> {
+        use crate::lemonade::{ProviderFactory, QualityTier, SelectedModel, model_fixture};
+        use serde_json::json;
+        use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
+
+        // Only the dimension probe reaches this offline service. The ordinary
+        // queue rejects the oversized query before dispatching inference.
+        let _guard = crate::lemonade::serving_admission::SHARED_OWNER_TEST
+            .lock()
+            .await;
+        let model = "embed-gemma-300m-FLM";
+        let checkpoint = "embed-gemma:300m";
+        let server = MockServer::start().await;
+        let row = model_fixture::row(model, "flm", "embeddings", checkpoint);
+        for (route, reply) in [
+            (format!("/v1/models/user.{model}"), row.clone()),
+            (format!("/v1/models/{model}"), row),
+            (
+                "/v1/health".into(),
+                json!({"status":"ok", "all_models_loaded":[{
+                    "model_name":model,"recipe":"flm","device":"npu","checkpoint":checkpoint,"recipe_options":{"ctx_size":2048}
+                }]}),
+            ),
+            (
+                "/v1/load".into(),
+                json!({"status":"success","model_name":model,"recipe":"flm","checkpoint":checkpoint}),
+            ),
+            (
+                "/v1/embeddings".into(),
+                json!({"object":"list","model":checkpoint,
+                "data":[{"index":0,"object":"embedding","embedding":vec![1.0;768]}],
+                "usage":{"prompt_tokens":1,"total_tokens":1}}),
+            ),
+        ] {
+            Mock::given(path(route))
+                .respond_with(ResponseTemplate::new(200).set_body_json(reply))
+                .mount(&server)
+                .await;
+        }
+        let selected = SelectedModel {
+            model_id: model.into(),
+            recipe: "flm".into(),
+            backend: None,
+            checkpoint: checkpoint.into(),
+            quality_tier: QualityTier::Standard,
+            load_opts: crate::lemonade::ModelLoadOptions {
+                ctx_size: Some(2048),
+                ..Default::default()
+            },
+            max_context_window: None,
+            tool_capable: false,
+            reasoning_capable: false,
+            diagnostics: Vec::new(),
+        };
+        let provider = ProviderFactory::build(
+            &selected,
+            Capability::Embedding,
+            &format!("{}/v1", server.uri()),
+            1,
+            &[],
+        )
+        .await?;
+        let queue = InferenceQueueBuilder::new().with_provider(provider).build();
+        let tmp = TempDir::new()?;
+        let graph = KnowledgeGraph::new(tmp.path())?;
+        let node = ObjectBuilder::location("Harbor".into()).add_to_graph(&graph)?;
+        let chunk = graph.add_text_chunk(node, "Port".into(), ChunkType::UserNote)?[0];
+        graph.upsert_chunk_embedding(queue.embedding_space().unwrap(), chunk, &vec![1.0; 768])?;
+        populate_hq_embeddings(&graph);
+        let hq = make_named_embed_queue("mock-hq", Arc::new(MockHqEmbeddingProvider("mock-hq")));
+        let config = HybridSearchConfig {
+            alpha: 1.0,
+            rerank: false,
+            ..Default::default()
+        };
+        let response =
+            search_hybrid_response(&graph, &queue, Some(&hq), &"a".repeat(65_537), &config).await?;
+        assert_eq!(
+            response.outcomes.standard_semantic.status,
+            SearchStageStatus::Unavailable
+        );
+        assert_eq!(response.coverage.standard_semantic, None);
+        assert_eq!(
+            response.outcomes.high_quality_semantic.status,
+            SearchStageStatus::Applied
+        );
+        assert_eq!(response.results[0].matched_chunks[0].id, chunk);
+        assert_eq!(
+            server
+                .received_requests()
+                .await
+                .unwrap()
+                .iter()
+                .filter(|req| req.url.path() == "/v1/embeddings")
+                .count(),
+            1
+        );
+        Ok(())
     }
 
     #[tokio::test]
@@ -1452,7 +1629,7 @@ mod tests {
             .unwrap();
 
         let queue = make_keyword_rerank_queue("vault protocol");
-        let results = search_hybrid(
+        let response = search_hybrid_response(
             &graph,
             &queue,
             None,
@@ -1468,10 +1645,115 @@ mod tests {
         .await
         .unwrap();
 
+        let results = &response.results;
         assert_eq!(results.len(), 2);
         assert_eq!(results[0].node.id, vault_keeper);
         assert_eq!(results[0].sources.rerank_score, Some(1.0));
         assert_eq!(results[1].sources.rerank_score, Some(0.1));
+        let evidence = response.into_evidence(
+            GraphSearchMode::Hybrid {
+                alpha: 0.0,
+                rerank: true,
+            },
+            false,
+        );
+        assert_eq!(
+            evidence.outcomes.reranking.status,
+            SearchStageStatus::Applied
+        );
+        let winner = &evidence.hits[0];
+        assert_eq!((winner.rank, winner.id), (1, vault_keeper));
+        assert_eq!(winner.rerank_score, Some(1.0));
+        assert_eq!(winner.rrf_score, Some(1.0 / 61.0));
+    }
+
+    #[tokio::test]
+    async fn overlapping_graph_evidence_keeps_query_and_projected_chunk_identity() -> Result<()> {
+        let tmp = TempDir::new()?;
+        let graph = KnowledgeGraph::new(tmp.path())?;
+        let mut records = HashMap::new();
+        for description in ["Iron gate", "Salt pier"] {
+            let id = ObjectBuilder::location("Echo [North]".into())
+                .with_description(description.into())
+                .add_to_graph(&graph)?;
+            records.insert(id, description);
+        }
+        graph.refresh_search(&CancellationToken::new())?;
+        for &id in records.keys() {
+            for chunk in graph.get_text_chunks(id)? {
+                graph.upsert_chunk_embedding(
+                    &EmbeddingSpace::fixture("mock-embed", 768),
+                    chunk.id,
+                    &mock_embedding(&chunk.content, 768),
+                )?;
+            }
+        }
+
+        let queue = make_embed_queue();
+        let ranked = async |query: &str, alpha| {
+            search_hybrid_response(
+                &graph,
+                &queue,
+                None,
+                query,
+                &HybridSearchConfig {
+                    alpha,
+                    rerank: false,
+                    ..Default::default()
+                },
+            )
+            .await
+        };
+        let fts = search_fts_evidence(&graph, "Echo [North]", 2)?;
+        let semantic = ranked("northern refuge", 1.0)
+            .await?
+            .into_evidence(GraphSearchMode::Semantic, false);
+        let hybrid = ranked("Echo?", 0.5).await?.into_evidence(
+            GraphSearchMode::Hybrid {
+                alpha: 0.5,
+                rerank: false,
+            },
+            false,
+        );
+        assert_eq!(fts.query, "Echo [North]");
+        assert_eq!(semantic.query, "northern refuge");
+        assert_eq!(hybrid.query, "Echo?");
+        let mut merged = HashMap::new();
+        for response in [&fts, &semantic, &hybrid] {
+            assert_eq!(response.hits.len(), 2);
+            let serialized = serde_json::to_value(response)?;
+            assert_eq!(serialized["scope"], "graph");
+            for (index, hit) in response.hits.iter().enumerate() {
+                assert_eq!(hit.query_id, response.query_id);
+                assert_eq!(hit.rank, index + 1);
+                assert_eq!(hit.name, "Echo [North]");
+                assert_eq!(hit.object_type, "location");
+                assert_eq!(serialized["hits"][index]["id"], hit.id.to_string());
+                assert_eq!(graph.get_object(hit.id)?.unwrap().name, hit.name);
+                let chunk = &hit.matched_chunks[0];
+                assert_eq!(graph.get_text_chunks(hit.id)?[0].id, chunk.id);
+                assert!(
+                    chunk
+                        .content
+                        .contains(&format!("/properties/description: {}", records[&hit.id]))
+                );
+                assert_eq!(
+                    chunk.fts_score.is_some(),
+                    response.requested != GraphSearchMode::Semantic
+                );
+                assert_eq!(
+                    chunk.semantic_distance.is_some(),
+                    response.requested != GraphSearchMode::Fts
+                );
+                merged
+                    .entry(hit.id)
+                    .or_insert_with(std::collections::HashSet::new)
+                    .insert(hit.query_id);
+            }
+        }
+        assert_eq!(merged.len(), 2);
+        assert!(merged.values().all(|queries| queries.len() == 3));
+        Ok(())
     }
 
     #[tokio::test]
@@ -1504,6 +1786,47 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn coverage_separates_capped_lanes_node_truncation_and_failed_queries() {
+        let (graph, _tmp) = make_graph_with_data();
+        let queue = make_embed_queue();
+        let config = HybridSearchConfig {
+            semantic_limit: 2,
+            limit: 0,
+            rerank: false,
+            ..Default::default()
+        };
+        let limited = search_hybrid_response(&graph, &queue, None, "wizard", &config)
+            .await
+            .unwrap();
+        assert!(limited.results.is_empty());
+        assert_eq!(limited.coverage.nodes.end, WindowEnd::Truncated);
+        let semantic = limited.coverage.standard_semantic.unwrap();
+        assert_eq!(semantic.count, 2);
+        assert_eq!(semantic.end, WindowEnd::AtLimit);
+        assert_eq!(limited.coverage.high_quality_semantic, None);
+
+        let failed = search_hybrid_response(
+            &graph,
+            &make_custom_embed_queue(Arc::new(FailingEmbeddingProvider)),
+            None,
+            "wizard",
+            &HybridSearchConfig {
+                alpha: 1.0,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert!(failed.results.is_empty());
+        assert_eq!(
+            failed.outcomes.standard_semantic.status,
+            SearchStageStatus::Failed
+        );
+        assert_eq!(failed.coverage.standard_semantic, None);
+        assert_eq!(failed.coverage.fts, None);
+    }
+
+    #[tokio::test]
     async fn test_hybrid_empty_graph_returns_empty() {
         let tmp = TempDir::new().unwrap();
         let graph = KnowledgeGraph::new(tmp.path()).unwrap();
@@ -1514,14 +1837,17 @@ mod tests {
             ..Default::default()
         };
 
-        let results = search_hybrid(&graph, &queue, None, "anything at all", &config)
+        let response = search_hybrid_response(&graph, &queue, None, "anything at all", &config)
             .await
             .unwrap();
 
-        assert!(
-            results.is_empty(),
-            "Expected empty results for an empty graph"
-        );
+        assert!(response.results.is_empty());
+        assert_eq!(response.coverage.nodes.end, WindowEnd::Exhausted);
+        for lane in [response.coverage.fts, response.coverage.standard_semantic] {
+            let window = lane.unwrap();
+            assert_eq!(window.count, 0);
+            assert_eq!(window.end, WindowEnd::Exhausted);
+        }
     }
 
     #[tokio::test]

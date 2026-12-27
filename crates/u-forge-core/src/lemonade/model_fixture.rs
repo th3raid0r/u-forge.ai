@@ -1,10 +1,37 @@
-//! Disposable model endpoint for ordinary HTTP fixtures. Keep the scripted
+//! Test fixtures for the owned runner and ordinary HTTP tests. Keep the scripted
 //! admission, load and response exchanges on the very same listener.
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
 };
+
+/// Use the runner's authenticated connection, not an external service.
+#[cfg(target_os = "linux")]
+pub async fn owned_connection() -> Option<std::sync::Arc<super::LemonadeConnection>> {
+    use super::{LemonadeConnection, LemonadeOwnership};
+    use std::env::var;
+
+    let url = crate::test_helpers::require_integration_url!(None);
+    if var("UFORGE_REQUIRE_EMBEDDED_LEMONADE").as_deref() != Ok("1") {
+        eprintln!("SKIP: proof requires the owned Make fixture");
+        return None;
+    }
+    let pid = var("UFORGE_TEST_OWNED_LEMOND_PID")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let connection = LemonadeConnection::with_credentials(
+        &url,
+        LemonadeOwnership::Embedded,
+        var("LEMONADE_API_KEY").ok(),
+        var("LEMONADE_ADMIN_API_KEY").ok(),
+        Default::default(),
+    )
+    .unwrap()
+    .with_owned_router_pid(Some(pid));
+    Some(std::sync::Arc::new(connection))
+}
 
 pub fn row(id: &str, recipe: &str, label: &str, checkpoint: &str) -> Value {
     json!({"id": id, "recipe": recipe, "labels":[label], "checkpoint": checkpoint,

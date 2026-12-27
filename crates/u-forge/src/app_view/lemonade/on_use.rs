@@ -7,6 +7,9 @@ type Registration = (String, String, String, Option<String>);
 #[derive(Clone, PartialEq)]
 pub(in crate::app_view) struct Routes {
     pub(super) chat: Option<ChatProfile>,
+    // A label-only change can alter effective thinking without changing the
+    // exact route that admitted the queued turn.
+    reasoning_capable: bool,
     remote: Option<RemoteRoute>,
     acquiring: Option<ChatProfile>,
     retrieval: [Option<Registration>; 3],
@@ -30,6 +33,10 @@ impl Routes {
     pub(super) fn new(chat: &LemonadeChatActivation, plan: &RetrievalPlan) -> Self {
         Self {
             chat: chat.profile.clone(),
+            reasoning_capable: chat
+                .models
+                .get(chat.preferred_idx)
+                .is_some_and(|model| model.reasoning_capable),
             remote: chat.remote().cloned(),
             acquiring: chat.acquiring.clone(),
             retrieval: [&plan.standard, &plan.hq, &plan.rerank].map(|route| {
