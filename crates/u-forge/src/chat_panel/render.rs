@@ -204,7 +204,26 @@ impl ChatPanel {
                 .flex()
                 .flex_col()
                 .w_full()
-                .child(msg.clone())
+                .child(if let Some(expanded) = msg.read(cx).section_expanded() {
+                    let section = msg.clone();
+                    let transcript = panel.transcript.clone();
+                    div()
+                        .id("message-section")
+                        .child(msg.clone())
+                        .on_click(move |event, _, cx| {
+                            let folded = section.update(cx, |row, cx| {
+                                row.section_click(expanded, event.click_count(), cx)
+                            });
+                            // Drop the offset into a tall row before it shrinks.
+                            // Otherwise the list can skip far past the folded row.
+                            if folded && transcript.read(cx).logical_scroll_top().item_ix == ix {
+                                transcript.update(cx, |state, cx| state.scroll_to_item(ix, cx));
+                            }
+                        })
+                        .into_any_element()
+                } else {
+                    msg.clone().into_any_element()
+                })
                 .children(panel.reference_links(msg.read(cx), &list_entity, cx));
 
             // Right-click anywhere on the row to open the context menu.
@@ -338,10 +357,13 @@ impl ChatPanel {
         };
         MessageScroller::new("assistant-transcript", self.transcript.clone(), render_row)
             .jump_button(false)
-            .scrollbar(false)
-            // Message rows already supply their own spacing.
+            // Keep actions and selectable text clear of the overlay scrollbar.
             .with_list_style(gpui::StyleRefinement::default().p_0())
-            .with_row_style(gpui::StyleRefinement::default().p_0())
+            .with_row_style(
+                gpui::StyleRefinement::default()
+                    .p_0()
+                    .pr(gpui::component::scroll::Scrollbar::width()),
+            )
     }
 }
 
@@ -585,11 +607,11 @@ impl Render for ChatPanel {
             .h_full()
             .min_h_0()
             .bg(rgb(0x181825))
-            .border_l_1()
+            // A one-pixel width change on focus can rewrap a long block
+            // by hundreds of pixels between clicks.
+            .border_1()
             .border_color(rgb(0x313244))
-            .when(panel_focused, |panel| {
-                panel.border_1().border_color(rgba(0xb4befeff))
-            });
+            .when(panel_focused, |panel| panel.border_color(rgba(0xb4befeff)));
         if let Some(page) = &self.macro_page {
             return root.child(self.macro_view(page, cx));
         }
@@ -655,7 +677,23 @@ impl Render for ChatPanel {
             )
             // ── Message area (virtualized list) ──────────────────────────────
             .child({
+                let width = window
+                    .use_keyed_state("transcript-width", cx, |_, _| std::cell::Cell::new(px(0.)));
+                let transcript = self.transcript.clone();
                 let mut msg_area = div()
+                    // GPUI discards even the unmeasured height hints on width
+                    // changes. Reapply them after layout without losing the reader.
+                    .on_children_prepainted(move |bounds, _, cx| {
+                        let next = bounds[0].size.width;
+                        let old = width.read(cx).replace(next);
+                        if old != next && old > px(0.) && next > px(0.) {
+                            transcript.update(cx, |state, cx| {
+                                let anchor = state.logical_scroll_top();
+                                state.reset(state.item_count(), cx);
+                                state.scroll_to_offset(anchor, cx);
+                            });
+                        }
+                    })
                     .id("chat-messages")
                     .flex()
                     .flex_col()

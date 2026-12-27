@@ -65,6 +65,8 @@ pub(crate) struct ChatMessageView {
     tool_internal_id: Option<String>,
     /// Whether the block body is collapsed. Defaults true for Thinking blocks.
     collapsed: bool,
+    show_top_collapse: bool,
+    body_click_pending: bool,
     /// Read-only selectable body for User/Assistant/Thinking messages.
     /// ToolCall messages keep plain div rendering and have no body entity.
     body: Option<Entity<MessageBody>>,
@@ -93,6 +95,8 @@ impl ChatMessageView {
             tool_result: None,
             tool_internal_id: None,
             collapsed: is_thinking,
+            show_top_collapse: false,
+            body_click_pending: false,
             recovery: None,
             body,
             references: Default::default(),
@@ -115,6 +119,8 @@ impl ChatMessageView {
             tool_result: None,
             tool_internal_id: Some(internal_id),
             collapsed: true,
+            show_top_collapse: false,
+            body_click_pending: false,
             recovery: None,
             body: None,
             references: Default::default(),
@@ -324,9 +330,103 @@ impl ChatMessageView {
         self.copy_text()
     }
 
+    pub(crate) fn section_expanded(&self) -> Option<bool> {
+        match self.role {
+            ChatMessageRole::Thinking | ChatMessageRole::ToolCall => Some(!self.collapsed),
+            ChatMessageRole::Recovery => self
+                .recovery
+                .as_ref()
+                .filter(|report| !report.details.is_empty())
+                .map(|_| !self.collapsed),
+            _ => None,
+        }
+    }
+
     fn toggle_collapsed(&mut self, cx: &mut Context<Self>) {
         self.collapsed = !self.collapsed;
         cx.notify();
+    }
+
+    /// A button handles the first click before it bubbles to the section.
+    /// Only pair two body clicks: the first click can replace a button with
+    /// content (or another button) under the pointer. Return true on collapse.
+    pub(crate) fn section_click(
+        &mut self,
+        was_expanded: bool,
+        clicks: usize,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if clicks == 2 && self.body_click_pending {
+            self.toggle_collapsed(cx);
+        }
+        let changed = self.section_expanded() != Some(was_expanded);
+        self.body_click_pending = clicks == 1 && !changed;
+        was_expanded && changed
+    }
+
+    fn section(
+        &self,
+        summary: Option<gpui::Div>,
+        expand: Button,
+        collapse_label: &'static str,
+        content: impl FnOnce() -> gpui::Div,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let toggle = || {
+            cx.listener(|this, event: &gpui::ClickEvent, _, cx| {
+                if event.click_count() == 1 {
+                    this.toggle_collapsed(cx);
+                }
+            })
+        };
+        let section = div().flex().flex_col().w_full();
+        if self.collapsed {
+            return section.children(summary).child(
+                expand
+                    .ghost()
+                    .small()
+                    .aria_expanded(false)
+                    .on_click(toggle()),
+            );
+        }
+
+        let collapse = |id: &'static str| {
+            Button::new(id)
+                .ghost()
+                .small()
+                .icon(IconName::ChevronUp)
+                .label(collapse_label)
+                .aria_expanded(true)
+                .on_click(toggle())
+        };
+        let message = cx.entity();
+        section
+            .when(self.show_top_collapse, |el| {
+                el.child(collapse("collapse-top"))
+            })
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .children(summary)
+                    .child(content())
+                    .child(collapse("collapse-bottom"))
+                    // The list clips each row to its viewport. Compare the natural
+                    // wrapped height, excluding the optional button itself, so
+                    // scrolling or resizing near the threshold can't flip it.
+                    .on_children_prepainted(move |bounds, window, cx| {
+                        let bottom = bounds.last().expect("collapse button").bottom();
+                        let height = bottom - bounds[0].top();
+                        let viewport = window.content_mask().bounds.size.height;
+                        let overflow = height > viewport;
+                        if viewport > px(0.) && message.read(cx).show_top_collapse != overflow {
+                            message.update(cx, |row, cx| {
+                                row.show_top_collapse = overflow;
+                                cx.notify();
+                            });
+                        }
+                    }),
+            )
     }
 
     fn render_text(&mut self, cx: &mut Context<Self>) -> gpui::Div {
@@ -360,14 +460,9 @@ impl ChatMessageView {
                 .into_any_element()
         });
 
-        div()
+        let body = div()
             .flex()
             .flex_col()
-            .w_full()
-            .px_2()
-            .py_1()
-            .bg(bg)
-            .text_color(text_color)
             .child(
                 div()
                     .text_base()
@@ -375,27 +470,20 @@ impl ChatMessageView {
                     .pb(px(2.0))
                     .child(label),
             )
-            .child(body_el)
-            .when_some(
-                self.recovery.as_ref().filter(|r| !r.details.is_empty()),
-                |el, report| {
-                    el.child(
-                        Button::new("recovery-details")
-                            .ghost()
-                            .small()
-                            .aria_expanded(!self.collapsed)
-                            .label(if self.collapsed {
-                                "Show details"
-                            } else {
-                                "Hide details"
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| this.toggle_collapsed(cx))),
-                    )
-                    .when(!self.collapsed, |el| {
-                        el.child(div().text_sm().child(report.details.clone()))
-                    })
-                },
+            .child(body_el);
+        let message = if let Some(report) = self.recovery.as_ref().filter(|r| !r.details.is_empty())
+        {
+            self.section(
+                Some(body),
+                Button::new("recovery-details").label("Show details"),
+                "Hide details",
+                || div().text_sm().child(report.details.clone()),
+                cx,
             )
+        } else {
+            body
+        };
+        message.w_full().px_2().py_1().bg(bg).text_color(text_color)
     }
 
     /// Collapsible thinking block. Collapsed by default so the virtual list
@@ -410,56 +498,27 @@ impl ChatMessageView {
             collapsed = self.collapsed,
         )
         .entered();
-        let collapsed = self.collapsed;
-        let chevron = if collapsed {
-            IconName::ChevronRight
-        } else {
-            IconName::ChevronDown
-        };
-
-        let mut el = div()
-            .flex()
-            .flex_col()
-            .w_full()
-            .px_2()
-            .py_1()
-            .bg(rgb(0x181825))
-            .child(
+        div().px_2().py_1().bg(rgb(0x181825)).child(
+            self.section(
+                None,
                 Button::new("thinking-hdr")
-                    .ghost()
-                    .small()
-                    .icon(chevron)
-                    .aria_expanded(!collapsed)
-                    .tooltip(if collapsed {
-                        "Expand thinking"
-                    } else {
-                        "Collapse thinking"
-                    })
-                    .label("Thinking")
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_collapsed(cx))),
-            );
-
-        if !collapsed {
-            let body_el = self
-                .body
-                .clone()
-                .map(|b| b.into_any_element())
-                .unwrap_or_else(|| {
+                    .icon(IconName::ChevronRight)
+                    .tooltip("Expand thinking")
+                    .label("Thinking"),
+                "Collapse thinking",
+                || {
                     div()
-                        .text_base()
-                        .text_color(rgba(0x6c7086ff))
-                        .mt_1()
-                        .child(self.text.clone())
-                        .into_any_element()
-                });
-            el = el.child(body_el);
-        }
-
-        el
+                        .flex()
+                        .flex_col()
+                        .child(div().text_sm().child("Thinking"))
+                        .child(self.body.clone().expect("thinking body"))
+                },
+                cx,
+            ),
+        )
     }
 
     fn render_tool_call(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let collapsed = self.collapsed;
         let script = self.text() == "run_js";
         let envelope = self
             .tool_result
@@ -471,45 +530,24 @@ impl ChatMessageView {
                 result["value"].is_string()
                     && result["refused"].as_array().is_some_and(Vec::is_empty)
             });
-        let chevron = if collapsed {
-            IconName::ChevronRight
-        } else {
-            IconName::ChevronDown
-        };
-
-        let mut el = div()
-            .flex()
-            .flex_col()
-            .w_full()
-            .px_2()
-            .py_1()
-            .bg(rgb(0x1e1e2e))
-            .border_l_1()
-            .border_color(rgba(0xcba6f7aa))
-            .child(
-                Button::new("tc-hdr")
-                    .ghost()
-                    .small()
-                    .icon(chevron)
-                    .aria_expanded(!collapsed)
-                    .tooltip(if collapsed {
-                        "Expand tool details"
-                    } else {
-                        "Collapse tool details"
-                    })
-                    .label(self.text.clone())
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_collapsed(cx)))
-                    .when(self.tool_result.is_some(), |button| {
-                        let icon = if warning {
-                            IconName::Info
-                        } else {
-                            IconName::Check
-                        };
-                        button.child(gpui::component::Icon::new(icon).small())
-                    }),
-            );
-
-        if !collapsed {
+        let status = self.tool_result.as_ref().map(|_| {
+            if warning {
+                IconName::Info
+            } else {
+                IconName::Check
+            }
+        });
+        let details = || {
+            let header = div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .text_sm()
+                .child(self.text.clone())
+                .when_some(status, |el, icon| {
+                    el.child(gpui::component::Icon::new(icon).small())
+                });
+            let mut el = div().flex().flex_col().child(header);
             // Present the program and returned text, not the JSON transport
             // escapes. Copy and history still use the original wire values.
             let args = self.tool_args.as_deref().unwrap_or_default();
@@ -579,15 +617,29 @@ impl ChatMessageView {
                         }),
                 );
             }
-            el = el.child(
-                Button::new("tc-collapse")
-                    .ghost()
-                    .small()
-                    .label("Collapse tool details")
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_collapsed(cx))),
-            );
-        }
-        el
+            el
+        };
+        div()
+            .px_2()
+            .py_1()
+            .bg(rgb(0x1e1e2e))
+            .border_l_1()
+            .border_color(rgba(0xcba6f7aa))
+            .child(
+                self.section(
+                    None,
+                    Button::new("tc-hdr")
+                        .icon(IconName::ChevronRight)
+                        .tooltip("Expand tool details")
+                        .label(self.text.clone())
+                        .when_some(status, |button, icon| {
+                            button.child(gpui::component::Icon::new(icon).small())
+                        }),
+                    "Collapse tool details",
+                    details,
+                    cx,
+                ),
+            )
     }
 }
 
