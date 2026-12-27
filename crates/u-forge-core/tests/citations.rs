@@ -3,7 +3,7 @@
 use anyhow::Result;
 use tempfile::tempdir;
 use u_forge_core::{
-    KnowledgeGraph, KnowledgeGraphStorage, ObjectBuilder, ObjectId, ObjectMetadata,
+    ChunkType, KnowledgeGraph, KnowledgeGraphStorage, ObjectBuilder, ObjectId, ObjectMetadata,
 };
 
 fn echo(cue: &str) -> ObjectMetadata {
@@ -16,6 +16,30 @@ fn check(graph: &KnowledgeGraph, id: ObjectId, handle: &str) -> Result<()> {
     let origin = graph.world_id()?;
     assert_eq!(graph.citation_handle(origin, id)?.as_deref(), Some(handle));
     assert_eq!(graph.resolve_citation_handle(origin, handle)?, Some(id));
+    Ok(())
+}
+
+#[test]
+fn matched_notes_distinguish_same_name_locations_by_owner_id() -> Result<()> {
+    let root = tempdir()?;
+    let graph = KnowledgeGraph::new(root.path())?;
+    let mut expected = std::collections::HashMap::new();
+    for (note, handle) in [
+        ("pier salt", "location:echo-north"),
+        ("pier iron", "location:echo-north-2"),
+    ] {
+        let id = ObjectBuilder::location("Echo [North]".into()).add_to_graph(&graph)?;
+        let chunk = graph.add_text_chunk(id, note.into(), ChunkType::UserNote)?[0];
+        expected.insert(note, (chunk, id, handle));
+    }
+
+    // Join evidence by UUID, not by rank or by parsing the bracketed name.
+    for (chunk, owner, text) in graph.search_chunks_fts("pier", 2)? {
+        let (expected_chunk, expected_owner, handle) = expected.remove(text.as_str()).unwrap();
+        assert_eq!((chunk, owner), (expected_chunk, expected_owner));
+        check(&graph, owner, handle)?;
+    }
+    assert!(expected.is_empty());
     Ok(())
 }
 
