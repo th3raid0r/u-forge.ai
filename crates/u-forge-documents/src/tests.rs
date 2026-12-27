@@ -92,6 +92,29 @@ fn cites_local_grid_and_keeps_headerless_row_zero() {
 }
 
 #[test]
+fn cites_the_full_paragraph_when_inline_spans_share_a_reference() {
+    let mut doc = DoclingDocument::new("Gate");
+    page(&mut doc, 1);
+    doc.add_heading(1, "Watch orders");
+    let rule = "Open the gate *only* at dusk.";
+    for text in [rule, "Report to the captain."] {
+        doc.nodes_mut().push(Node::Located {
+            location: [10, 20, 120, 40],
+            inner: Box::new(Node::Paragraph { text: text.into() }),
+        });
+    }
+    let import = project_pages(doc, Completion::Complete);
+    assert!(import.is_complete());
+    assert_eq!(import.passages.len(), 2);
+    let passage = &import.passages[0];
+    assert_eq!(passage.text, rule);
+    assert_eq!(passage.item_ref, "#/texts/1");
+    assert_eq!(passage.regions[0].page_no, 1);
+    assert_eq!(passage.headings, ["Watch orders"]);
+    assert_eq!(import.passages[1].text, "Report to the captain.");
+}
+
+#[test]
 fn timed_out_documents_keep_only_completed_evidence_and_never_report_complete() {
     for done in [0, 1] {
         let mut doc = DoclingDocument::new("Interrupted");

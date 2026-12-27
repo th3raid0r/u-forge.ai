@@ -147,8 +147,16 @@ pub(super) fn extract(
                         ));
                     }
                 }
-            } else if !item.text.trim().is_empty() {
-                passages.push(passage(item.text.to_string(), None));
+            } else {
+                // Inline runs can share one reference. The chunk keeps only
+                // the first fragment; the cited item has the full text.
+                let text = match item.kind {
+                    ChunkItemKind::Text => value["text"].as_str().unwrap_or(&item.text),
+                    _ => &item.text,
+                };
+                if !text.trim().is_empty() {
+                    passages.push(passage(text.to_owned(), None));
+                }
             }
         }
     }
