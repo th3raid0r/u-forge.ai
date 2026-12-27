@@ -277,7 +277,12 @@ fn outcome(is_error: bool, details: &Value, content: &[Content]) -> Result<Strin
 
 /// Pi validates and records the original model call. Only the native execution
 /// arguments change; the continuation sees the source and Forge's own receipts.
-pub(super) fn install(turn: &mut Turn, agent: &GraphAgent, tools: &AgentTools) {
+pub(super) fn install(
+    turn: &mut Turn,
+    agent: &GraphAgent,
+    tools: &AgentTools,
+    budget: crate::budget::ContextHook,
+) {
     use rpi_agent::{AfterToolCallResult, BeforeToolCallResult, TextContentOrImage};
     let source = Arc::new(Mutex::new(json!({"macros":&*agent.macros})));
     let (bindings, writes) = bindings(agent, tools, source.clone());
@@ -320,6 +325,10 @@ pub(super) fn install(turn: &mut Turn, agent: &GraphAgent, tools: &AgentTools) {
             &call.result.details,
             &call.result.clone().into_content(),
         );
+        // Only a successful script's own return value can supply citations.
+        if let Ok(text) = &value {
+            budget.observe_script_value(text);
+        }
         let refused = calls.take_refused();
         let writes = writes.clone();
         Box::pin(async move {

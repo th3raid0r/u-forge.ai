@@ -122,13 +122,16 @@ fn continuation(body: &Value, index: usize, code: &str) -> Result<Value> {
     Ok(serde_json::from_str(result["content"].as_str().unwrap())?)
 }
 
-async fn finish(mut run: ChatRunHandle, results: &[Value], success: bool) -> Result<()> {
+async fn finish(mut run: ChatRunHandle, results: &[Value], expected: Option<&str>) -> Result<()> {
     let mut text = String::new();
     let mut delivered = vec![];
     while let Some(event) = run.events.recv().await {
         match event {
             ChatEvent::TextDelta(s) => {
-                ensure!(success, "answer before successful Code execution: {s}");
+                ensure!(
+                    expected.is_some(),
+                    "answer before successful Code execution: {s}"
+                );
                 text.push_str(&s);
             }
             ChatEvent::ToolResult {
@@ -143,9 +146,9 @@ async fn finish(mut run: ChatRunHandle, results: &[Value], success: bool) -> Res
     }
     assert_eq!(delivered, results);
     let outcome = run.completion.await;
-    if success {
-        assert_eq!(text, "Recorded.");
-        assert_eq!(outcome.unwrap().as_deref(), Some("Recorded."));
+    if let Some(answer) = expected {
+        assert_eq!(text, answer);
+        assert_eq!(outcome.unwrap().as_deref(), Some(answer));
     } else {
         assert_eq!(text, "");
         ensure!(
@@ -167,7 +170,7 @@ async fn provider_issued_keyed_edit_refits_and_answers_from_host_receipts() -> R
         host.respond(0, Some(AUTHOR), &mut reserve).await;
         let body = host.respond(1, None, &mut reserve).await;
         let result = continuation(&body, 0, AUTHOR)?;
-        finish(run, std::slice::from_ref(&result), true).await?;
+        finish(run, std::slice::from_ref(&result), Some("Recorded.")).await?;
         check_author(&graph, &result, &report.resolve())
     })
     .await?
@@ -188,7 +191,7 @@ async fn provider_cannot_authorize_writes_or_answer_after_a_failed_script() -> R
         let mut reserve = 65_536;
         host.respond(0, Some(PARTIAL), &mut reserve).await;
         let result = continuation(&host.respond(1, None, &mut reserve).await, 0, PARTIAL)?;
-        finish(run, std::slice::from_ref(&result), false).await?;
+        finish(run, std::slice::from_ref(&result), None).await?;
         let attempts = report.resolve();
         assert_eq!(attempts.len(), 1);
         assert_eq!(attempts[0].script_call, Some(1));
@@ -216,7 +219,7 @@ async fn provider_retries_partial_turn_and_recovers_with_a_second_script() -> Re
         let mut reserve = 65_536;
         host.respond(0, Some(PARTIAL), &mut reserve).await;
         let partial = continuation(&host.respond(1, None, &mut reserve).await, 0, PARTIAL)?;
-        finish(run, std::slice::from_ref(&partial), false).await?;
+        finish(run, std::slice::from_ref(&partial), None).await?;
         let attempts = report.resolve();
         assert_eq!(attempts.len(), 2);
         let mut mara = saved_receipt(&attempts[0], 1, WriteOperation::UpsertNode, false);
@@ -255,7 +258,7 @@ async fn provider_retries_partial_turn_and_recovers_with_a_second_script() -> Re
             let answer = host.respond(2, None, &mut reserve).await;
             assert_eq!(continuation(&answer, 0, PARTIAL)?, failed);
             let fixed = continuation(&answer, 1, &repair)?;
-            finish(run, &[failed.clone(), fixed.clone()], true).await?;
+            finish(run, &[failed.clone(), fixed.clone()], Some("Recorded.")).await?;
             let attempts = report.resolve();
             assert_eq!(attempts.len(), 3);
             assert_eq!(
@@ -303,7 +306,7 @@ async fn provider_retries_partial_turn_and_recovers_with_a_second_script() -> Re
         let (run, report) = host.start(binding);
         let mut reserve = 65_536;
         host.respond(0, None, &mut reserve).await;
-        finish(run, &[], false).await?;
+        finish(run, &[], None).await?;
         assert!(!report.has_attempts());
         Ok(())
     })
@@ -367,7 +370,7 @@ async fn advertised_discovery_and_read_work_after_a_commit() -> Result<()> {
         "#;
         send(socket, 0, Some(code)).await;
         let result = continuation(&host.respond(1, None, &mut reserve).await, 0, code)?;
-        finish(run, std::slice::from_ref(&result), true).await?;
+        finish(run, std::slice::from_ref(&result), Some("Recorded.")).await?;
         let returned: Value =
             serde_json::from_str(result["value"].as_str().context("discovery failed")?)?;
         assert!(returned["catalog"]["graph.read"].is_string());
@@ -386,6 +389,61 @@ async fn advertised_discovery_and_read_work_after_a_commit() -> Result<()> {
             json!(graph.find_by_name_only("Mara")?[0].id)
         );
         assert_eq!(result["committed"], json!([receipt]));
+        Ok(())
+    })
+    .await?
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
+async fn latest_explicit_script_sources_reach_both_answers_once() -> Result<()> {
+    const CREATE: &str = r#"
+        const receipt=await graph.upsert_node({name:"Mara",object_type:"actor"});
+        return {sourceIds:{Mara:receipt.node_id}};
+    "#;
+    const READ: &str = "return await graph.read({op:'stats'});";
+    const FAILED: &str = r#"throw Error('{"sourceIds":{}}');"#;
+    const REPLACE: &str = "return {sourceIds:{Sender:(await graph.resolve('Mara')).id}};";
+    const CLEAR: &str = "return {sourceIds:{}};";
+    timeout(Duration::from_secs(30), async {
+        for (steps, label) in [
+            (vec![CREATE], Some("Mara")),
+            (vec![CREATE, READ, FAILED, "return [{}];"], Some("Mara")),
+            (vec![CREATE, REPLACE, READ], Some("Sender")),
+            (vec![CREATE, CLEAR, READ], None),
+        ] {
+            let (_dir, graph) = authoring()?;
+            let host = Provider::new(graph.clone()).await?;
+            let (run, report) = host.start(graph.begin_mutation_run(None, true)?);
+            let mut reserve = 65_536;
+            host.respond(0, Some(CREATE), &mut reserve).await;
+            let mut results = vec![];
+            for (i, code) in steps.iter().enumerate() {
+                let body = host
+                    .respond(i + 1, steps.get(i + 1).copied(), &mut reserve)
+                    .await;
+                let result = continuation(&body, i, code)?;
+                assert_eq!(result["error"].is_string(), *code == FAILED, "{result}");
+                results.push(result);
+            }
+            let id = graph.find_by_name_only("Mara")?[0].id;
+            let mut expected = "Recorded.".to_owned();
+            if let Some(label) = label {
+                expected.push_str(&format!("\n\nScript sources:\n- {label}: `{id}`"));
+            }
+            finish(run, &results, Some(&expected)).await?;
+            let attempts = report.resolve();
+            assert_eq!(attempts.len(), 1);
+            let receipt = saved_receipt(&attempts[0], 1, WriteOperation::UpsertNode, false);
+            assert_eq!(receipt["node_id"], json!(id));
+            assert_eq!(results[0]["committed"], json!([receipt]));
+            assert!(
+                results
+                    .iter()
+                    .skip(1)
+                    .all(|result| result["committed"] == json!([]))
+            );
+        }
         Ok(())
     })
     .await?

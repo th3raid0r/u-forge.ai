@@ -113,7 +113,7 @@ pub(super) async fn drive(
     sink: ChatEventSink,
     tool: Arc<dyn AgentTool>,
 ) -> Result<String> {
-    drive_with(snapshot, route, sink, None, |turn| {
+    drive_with(snapshot, route, &sink, None, |turn| {
         turn.context.tools.push(tool)
     })
     .await
@@ -166,7 +166,7 @@ impl GraphAgent {
             let result = drive_with(
                 snapshot,
                 Route::Ordinary(chat, None),
-                sink,
+                &sink,
                 Some(GRAPH_CODE),
                 |turn| {
                     turn.context.system_prompt = format!(
@@ -174,14 +174,13 @@ impl GraphAgent {
                         budget.base_preamble(),
                         include_str!("../code_mode.md")
                     );
-                    saved::install(turn, &self, &tools);
+                    saved::install(turn, &self, &tools, budget.clone());
                 },
             )
             .await;
             self.finish_indexing(&tools).await;
-            result
-                .map(Some)
-                .map_err(|e| ChatRunError::Agent(format!("{e:#}")))
+            let answer = result.map_err(|e| ChatRunError::Agent(format!("{e:#}")))?;
+            budget.finish_answer(&sink, answer).await
         });
         (run, report)
     }
@@ -190,7 +189,7 @@ impl GraphAgent {
 async fn drive_with(
     snapshot: Snapshot,
     mut route: Route,
-    sink: ChatEventSink,
+    sink: &ChatEventSink,
     code_description: Option<&str>,
     configure: impl FnOnce(&mut Turn),
 ) -> Result<String> {
@@ -275,7 +274,7 @@ async fn drive_with(
                 Route::Staged(stage) => {
                     let (reason, usage) = stage.turn(body, &snapshot.prompt, &mut reply).await?;
                     if let Some(usage) = usage {
-                        record_usage(&sink, &mut reply, usage).await?;
+                        record_usage(sink, &mut reply, usage).await?;
                     }
                     if reason == DoneReason::Stop {
                         sink.send(ChatEvent::TextDelta(Content::text_only(&reply.content, "")))
@@ -289,7 +288,7 @@ async fn drive_with(
                         chat.stream_fitted(body, input),
                         &mut producer,
                         &mut reply,
-                        &sink,
+                        sink,
                         publish,
                         first_delta,
                     )
