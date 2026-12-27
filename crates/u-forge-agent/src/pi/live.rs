@@ -19,6 +19,7 @@ fn start(
     provider: &CoordinatedChatProvider,
     graph: Arc<KnowledgeGraph>,
     params: AgentParams,
+    pause: Option<tokio::sync::mpsc::Sender<tokio_util::sync::CancellationToken>>,
 ) -> ChatRunHandle {
     let snapshot = Snapshot {
         model: provider.provider.model.clone(),
@@ -30,11 +31,8 @@ fn start(
         ),
     };
     let cancellation = CancellationToken::new();
-    let tool = Arc::new(read::Search::new(
-        graph,
-        snapshot.params.assistant_mode,
-        cancellation.clone(),
-    ));
+    let mut tool = read::Search::new(graph, snapshot.params.assistant_mode, cancellation.clone());
+    tool.pause = pause;
     let connection = provider.runtime.connection().clone();
     let selected = provider.provider.clone();
     ChatRunContext {
@@ -53,7 +51,7 @@ fn start(
             snapshot,
             Route::Ordinary(chat.with_provider(&selected)),
             sink,
-            tool,
+            Arc::new(tool),
         )
         .await
         .map(Some)
@@ -98,7 +96,56 @@ async fn embedded_read_via_provider_factory() -> Result<()> {
         budget: AgentBudgetConfig::default().reconcile(limits.context)?, ..Default::default()
     };
     let (_dir, graph) = world()?;
-    let mut run = start(&provider, graph, params);
+    tokio::time::timeout(std::time::Duration::from_secs(120), async {
+        let fresh = || start(&provider, graph.clone(), params.clone(), None);
+        let mut generating = fresh();
+        while let Some(event) = generating.events.recv().await {
+            if let ChatEvent::TextDelta(text) = event {
+                eprintln!("Stop during streaming answer at {text:?}");
+                generating.cancellation.cancel();
+                break;
+            }
+        }
+        interrupted(generating).await?;
+        answer(fresh()).await?;
+
+        let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+        let nested = start(&provider, graph.clone(), params.clone(), Some(tx));
+        let child = rx.recv().await.context("nested search never ran")?;
+        ensure!(!child.is_cancelled());
+        eprintln!("Stop during native nested search, before returning the SQLite result");
+        nested.cancellation.cancel();
+        child.cancelled().await;
+        interrupted(nested).await?;
+        answer(fresh()).await
+    })
+    .await?
+}
+
+async fn interrupted(mut run: ChatRunHandle) -> Result<()> {
+    let outcome = run.completion.await;
+    ensure!(
+        matches!(
+            outcome,
+            Err(ChatRunError::Interrupted(
+                u_forge_core::queue::InferenceError::Cancelled
+            ))
+        ),
+        "{outcome:?}"
+    );
+    while let Some(event) = run.events.recv().await {
+        ensure!(
+            !matches!(
+                event,
+                ChatEvent::ToolResult { .. } | ChatEvent::TextDelta(_)
+            ),
+            "late event {event:?}"
+        );
+    }
+    Ok(())
+}
+
+async fn answer(mut run: ChatRunHandle) -> Result<()> {
     let mut calls = 0;
     let mut call_id = None;
     let mut evidence = false;

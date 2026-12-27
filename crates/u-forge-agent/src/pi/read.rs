@@ -20,6 +20,8 @@ pub(super) struct Search {
     tool: FtsSearchTool,
     mode: AssistantMode,
     parent: queue::CancellationToken,
+    // Optional rendezvous for stopping a real nested read before Pi receives it.
+    pub(super) pause: Option<tokio::sync::mpsc::Sender<CancellationToken>>,
 }
 
 impl Search {
@@ -33,6 +35,7 @@ impl Search {
             tool: FtsSearchTool::new(graph),
             mode,
             parent,
+            pause: None,
         }
     }
 }
@@ -67,6 +70,16 @@ impl AgentTool for Search {
             .await
             .map_err(|_| AgentError::Tool("Search worker failed".into()))?;
         if signal.is_cancelled() || self.parent.is_cancelled() {
+            return Err(AgentError::Abort);
+        }
+        if let Some(pause) = &self.pause
+            && result.is_ok()
+        {
+            pause
+                .send(signal.clone())
+                .await
+                .map_err(|_| AgentError::Abort)?;
+            signal.cancelled().await;
             return Err(AgentError::Abort);
         }
         result
