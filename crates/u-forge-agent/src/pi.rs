@@ -119,7 +119,7 @@ async fn prompt(
 mod live;
 mod read;
 #[cfg(target_arch = "x86_64")]
-mod saved;
+pub(crate) mod saved;
 mod staged;
 mod tests;
 mod transport;

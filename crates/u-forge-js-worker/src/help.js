@@ -152,7 +152,7 @@ do {
 const retired = rows.filter(r => r.value.retired).map(fact);
 return {sourceIds, targets, retired};`
     });
-    entries.set("example.batch", {
+    if (graph.upsert_node && graph.upsert_edge) entries.set("example.batch", {
         task: "Create numbered records, link and verify them",
         example: `const place = await graph.upsert_node({name:'Harbor',object_type:'place'});
 const target = place.node_id;
@@ -170,7 +170,7 @@ for (let i = 1; i <= 3; i++) {
 }
 return {verified};`
     });
-    entries.set("example.disclosure", {
+    if (graph.upsert_node && graph.edit) entries.set("example.disclosure", {
         task: "Add a secret and share only quoted speech",
         example: `const a = await graph.resolve('Mara'), b = await graph.resolve('Siv');
 if (!a.id || !b.id) return {a,b};

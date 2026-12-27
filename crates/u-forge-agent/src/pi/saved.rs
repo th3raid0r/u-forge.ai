@@ -1,7 +1,15 @@
 //! Pi's direct-tool API excludes Code Mode. Resume a local tool call instead:
 //! the native plugin gets a real ToolProgram, but no provider is opened.
 use super::*;
-use crate::tools::code_mode::{Read, graph_read};
+use crate::{
+    GraphAgent, ScriptMacro, ToolError,
+    stream::AgentTools,
+    tools::{
+        ViewpointTool,
+        code_mode::{Read, graph_read},
+        validation,
+    },
+};
 use rpi_agent::{
     AgentContext, AgentLoopConfig, events::BroadcastEmitter, run_agent_loop_from_assistant,
     stream_fn,
@@ -79,14 +87,19 @@ pub(super) async fn execute(
     Ok(*result)
 }
 
-pub(super) struct GraphRead {
+pub(super) struct Binding {
     schema: Tool,
-    graph: Arc<KnowledgeGraph>,
-    ontology: Arc<EffectiveOntology>,
+    operation: Operation,
 }
 
-impl GraphRead {
-    pub(super) fn new(graph: Arc<KnowledgeGraph>, ontology: Arc<EffectiveOntology>) -> Self {
+enum Operation {
+    Read(Arc<KnowledgeGraph>, Arc<EffectiveOntology>),
+    Viewpoint(ViewpointTool),
+    Snapshot(String),
+}
+
+impl Binding {
+    pub(super) fn read(graph: Arc<KnowledgeGraph>, ontology: Arc<EffectiveOntology>) -> Self {
         Self {
             schema: Tool {
                 name: "read".into(),
@@ -94,14 +107,13 @@ impl GraphRead {
                 parameters: rpi_ai::Schema::new(json!(schemars::schema_for!(Read))),
                 constrained_sampling: None,
             },
-            graph,
-            ontology,
+            operation: Operation::Read(graph, ontology),
         }
     }
 }
 
 #[async_trait::async_trait]
-impl AgentTool for GraphRead {
+impl AgentTool for Binding {
     fn schema(&self) -> &Tool {
         &self.schema
     }
@@ -118,15 +130,90 @@ impl AgentTool for GraphRead {
         signal: CancellationToken,
         _: Arc<dyn Fn(ToolResultPartial) + Send + Sync>,
     ) -> Result<AgentToolResult, AgentError> {
-        let graph = self.graph.clone();
-        let ontology = self.ontology.clone();
+        use rig::tool::{Tool as _, ToolContext};
+        let operation = async {
+            match &self.operation {
+                Operation::Read(graph, ontology) => {
+                    let (graph, ontology) = (graph.clone(), ontology.clone());
+                    tokio::task::spawn_blocking(move || graph_read(&graph, &ontology, args))
+                        .await
+                        .map_err(|e| AgentError::Tool(e.to_string()))?
+                        .map_err(|e| AgentError::Tool(e.into()))
+                }
+                Operation::Viewpoint(tool) => tool
+                    .call(&mut ToolContext::new(), args)
+                    .await
+                    .map_err(|_| AgentError::Tool("read refused".into())),
+                Operation::Snapshot(snapshot) => Ok(snapshot.clone()),
+            }
+        };
         tokio::select! {
             biased;
             _ = signal.cancelled() => Err(AgentError::Abort),
-            result = tokio::task::spawn_blocking(move || graph_read(&graph, &ontology, args)) =>
-                result.map_err(|e| AgentError::Tool(e.to_string()))?
-                    .map(AgentToolResult::text)
-                    .map_err(|e| AgentError::Tool(e.into())),
+            result = operation => result.map(AgentToolResult::text),
         }
     }
+}
+
+pub(crate) async fn run(
+    plugin: Arc<dyn AgentTool>,
+    agent: &GraphAgent,
+    tools: &AgentTools,
+    script: ScriptMacro,
+) -> Result<Value, ToolError> {
+    use u_forge_js_worker::MAX_CODE_BYTES;
+    if script.code.len() > MAX_CODE_BYTES {
+        return Err(ToolError::Input(
+            "Macro exceeds 64 KiB of UTF-8 JavaScript".into(),
+        ));
+    }
+    // Fetch source as data in one start. Neither the helper code nor the
+    // rest of the library reduces the 64 KiB available to a saved body.
+    let snapshot = Binding {
+        schema: Tool {
+            name: "saved_script".into(),
+            description: "This run's saved body, parameters and macro library".into(),
+            parameters: rpi_ai::Schema::empty_object(),
+            constrained_sampling: None,
+        },
+        operation: Operation::Snapshot(
+            json!({
+                "code": script.code, "params":script.params, "macros":&*agent.macros,
+            })
+            .to_string(),
+        ),
+    };
+    let viewpoint = Binding {
+        schema: read::schema(validation::VIEWPOINT_NAME),
+        operation: Operation::Viewpoint(ViewpointTool::new(
+            agent.graph.clone(),
+            tools.cancellation.clone(),
+        )),
+    };
+    let read = Binding::read(agent.graph.clone(), tools.ontology.clone());
+    let code = format!(
+        "const run = {};\nconst makeHelp = {};\n{}",
+        include_str!("../../../u-forge-js-worker/src/program.js"),
+        include_str!("../../../u-forge-js-worker/src/help.js"),
+        include_str!("saved.js")
+    );
+    let result = execute(
+        plugin,
+        vec![Arc::new(snapshot), Arc::new(read), Arc::new(viewpoint)],
+        code,
+    )
+    .await
+    .map_err(|e| ToolError::Diagnostic(e.to_string()))?;
+    let details = result.details.unwrap_or_default();
+    if result.is_error {
+        let error = details["error"]
+            .as_str()
+            .map(String::from)
+            .unwrap_or_else(|| Content::text_only(&result.content, ""));
+        return Ok(json!({"error":error,"retry":false}));
+    }
+    details["result"]["value"]
+        .as_str()
+        .map(|value| json!({"value":value}))
+        .ok_or_else(|| ToolError::Diagnostic("Missing saved script result".into()))
 }
