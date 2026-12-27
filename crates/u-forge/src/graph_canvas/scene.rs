@@ -117,6 +117,13 @@ pub(super) fn prepare_scene(
         (p + r).cmpge(world_min).all() && (p - r).cmple(world_max).all()
     });
 
+    let avatar = |i: usize| {
+        if lod == LodLevel::Full {
+            avatars.get(&snapshot.nodes[i].id)
+        } else {
+            None
+        }
+    };
     let mut out = PreparedScene {
         use_dots: lod == LodLevel::Dot,
         ..Default::default()
@@ -126,7 +133,7 @@ pub(super) fn prepare_scene(
         for &idx in &visible_indices {
             visible[idx] = true;
         }
-        out.edges = arrows::route(&sizes, &visible);
+        out.edges = arrows::route(&sizes, &visible, |i| avatar(i).is_some());
     }
 
     out.nodes.reserve(visible_indices.len());
@@ -145,11 +152,7 @@ pub(super) fn prepare_scene(
             } else {
                 node.icon.clone()
             },
-            avatar: if lod == LodLevel::Full {
-                avatars.get(&node.id).cloned()
-            } else {
-                None
-            },
+            avatar: avatar(idx).cloned(),
             center: screen_pos,
             radius: screen_radius,
             marker,
@@ -431,6 +434,51 @@ mod tests {
             );
         }
         assert!(snap.item_links.iter().all(|k| k.from == a && k.to == b));
+        Ok(())
+    }
+
+    #[test]
+    fn diagonal_arrow_clears_opaque_portraits_in_both_directions() -> anyhow::Result<()> {
+        let temp = TempDir::new()?;
+        let graph = KnowledgeGraph::new(temp.path())?;
+        let link = super::super::viewpoint_fixture::anchored_only(&graph)?;
+        let mut snap = build_snapshot(&graph)?;
+        let avatar = Arc::new(gpui::RenderImage::new([image::Frame::new(
+            image::RgbaImage::from_pixel(8, 8, image::Rgba([15, 88, 143, 255])),
+        )]));
+        let viewport = Viewport::new(Vec2::ZERO, Vec2::splat(800.), 8.)?;
+        let source = viewport.world_to_screen(Vec2::ZERO);
+        for offset in [Vec2::splat(22.), Vec2::splat(-22.)] {
+            snap.move_node(snap.id_to_idx[&link.to], offset);
+            let target = viewport.world_to_screen(offset);
+            let axis = offset.normalize();
+            for both in [false, true] {
+                let mut avatars = crate::avatar::Images::from([(link.to, avatar.clone())]);
+                if both {
+                    avatars.insert(link.from, avatar.clone());
+                }
+                let scene = prepare_scene(&snap, &viewport, None, 1., None, &avatars, false);
+                let [arrow] = scene.edges.as_slice() else {
+                    panic!("expected one link")
+                };
+                assert!(arrow.item && arrow.controls.is_none());
+                // At 8× the corner is a 32 px arc centered 48 px from
+                // the portrait center on both axes. The badge sits at (44,44).
+                let clearance = |p: Vec2, center: Vec2| {
+                    let v = p - center;
+                    let corner = (v.abs() - Vec2::splat(48.)).max(Vec2::ZERO).length() - 32.;
+                    corner.min(v.distance(Vec2::splat(44.)) - 48.)
+                };
+                let [a, b] = arrow.head();
+                for p in [arrow.to, a, b] {
+                    assert!(clearance(p, target) > 0., "head under portrait: {arrow:?}");
+                    assert!((p - arrow.from).dot(axis) > arrow.marker_radius());
+                }
+                if both {
+                    assert!(clearance(arrow.from, source) >= arrow.marker_radius() - 0.001);
+                }
+            }
+        }
         Ok(())
     }
 

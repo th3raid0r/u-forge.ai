@@ -1,5 +1,5 @@
 //! Route in canvas pixels, after resolving the active set of directed links.
-use super::scene::IconSizes;
+use super::{AVATAR_CORNER, BADGE_OFFSET, BADGE_PADDING, scene::IconSizes};
 use glam::Vec2;
 use std::collections::HashMap;
 use std::f32::consts::{FRAC_PI_2, SQRT_2, TAU};
@@ -55,6 +55,14 @@ struct Link {
     emphasis: Availability,
 }
 
+/// Furthest painted point along the outward unit axis. Project the
+/// rounded portrait (inner square plus corner radius) and its type badge.
+fn portrait_extent(radius: f32, axis: Vec2) -> f32 {
+    let portrait = (1. - AVATAR_CORNER) * axis.abs().element_sum() + AVATAR_CORNER;
+    let badge = BADGE_OFFSET * axis.element_sum() + 0.5 + BADGE_PADDING;
+    radius * portrait.max(badge)
+}
+
 impl Link {
     fn pair(self) -> (usize, usize) {
         (self.source.min(self.target), self.source.max(self.target))
@@ -83,7 +91,14 @@ impl Link {
         }
     }
 
-    fn route(self, sizes: &IconSizes, lane: usize, siblings: usize, multiple: bool) -> Arrow {
+    fn route(
+        self,
+        sizes: &IconSizes,
+        lane: usize,
+        siblings: usize,
+        multiple: bool,
+        has_avatar: &impl Fn(usize) -> bool,
+    ) -> Arrow {
         let center = |i: usize| {
             sizes
                 .viewport
@@ -93,8 +108,10 @@ impl Link {
         let target = center(self.target);
         // The icon box (including a portrait) fits inside this circle. Keep
         // heads outside the selection ring even as the selection changes.
-        let start = sizes.radius(self.source) * SQRT_2;
-        let end = sizes.radius(self.target) * super::RING_SCALE + 2.;
+        let source_radius = sizes.radius(self.source);
+        let target_radius = sizes.radius(self.target);
+        let start = source_radius * SQRT_2;
+        let end = target_radius * super::RING_SCALE + 2.;
         let lane = lane as f32;
         let mut arrow = Arrow {
             from: source,
@@ -106,18 +123,32 @@ impl Link {
         let delta = target - source;
         let axis = delta.normalize_or_zero();
         if !multiple {
-            // Close icons can leave less room than the usual enclosing
-            // circles. Spend at most 10% of the free gap on each inset,
-            // leaving the rest for the marker, shaft and head.
+            // Clip against the facing sides of the two portraits, not
+            // their inscribed circles. The badge is not centered.
+            let source_avatar = has_avatar(self.source);
+            let source_extent = if source_avatar {
+                portrait_extent(source_radius, axis)
+            } else {
+                source_radius
+            };
+            let target_extent = if has_avatar(self.target) {
+                portrait_extent(target_radius, -axis)
+            } else {
+                target_radius
+            };
             let distance = delta.length();
-            let source_radius = sizes.radius(self.source);
-            let target_radius = sizes.radius(self.target);
-            let gap = (distance - source_radius - target_radius).max(0.);
+            let gap = (distance - source_extent - target_extent).max(0.);
             let inset = gap * 0.1;
-            let clip = end.min(target_radius + inset).min(distance);
+            let clip = end.min(target_extent + inset).min(distance);
             arrow.to -= axis * clip;
             if self.item {
-                arrow.from += axis * start.min(source_radius + inset).min(distance - clip);
+                let mut marker = start.min(source_extent + inset);
+                if source_avatar {
+                    // Leave the hollow marker outside the portrait when
+                    // possible, reserving most of a short gap for the head.
+                    marker = marker.max(source_extent + super::ANCHOR_RADIUS.min(gap * 0.25));
+                }
+                arrow.from += axis * marker.min(distance - clip);
             }
             return arrow;
         }
@@ -157,7 +188,11 @@ fn loop_turn(angles: &mut [f32]) -> Vec2 {
     Vec2::from_angle(middle + FRAC_PI_2)
 }
 
-pub(super) fn route(sizes: &IconSizes, visible: &[bool]) -> Vec<Arrow> {
+pub(super) fn route(
+    sizes: &IconSizes,
+    visible: &[bool],
+    has_avatar: impl Fn(usize) -> bool,
+) -> Vec<Arrow> {
     let snap = sizes.snapshot;
     let mut links = Vec::new();
     let mut add = |source: usize, target: usize, emphasis, item| {
@@ -219,7 +254,7 @@ pub(super) fn route(sizes: &IconSizes, visible: &[bool]) -> Vec<Arrow> {
     for pair in lanes.chunk_by(|a, b| a.pair() == b.pair()) {
         for direction in pair.chunk_by(|a, b| a.source == b.source) {
             for (lane, link) in direction.iter().enumerate() {
-                let arrow = link.route(sizes, lane, direction.len(), pair.len() > 1);
+                let arrow = link.route(sizes, lane, direction.len(), pair.len() > 1, &has_avatar);
                 if !occupied.is_empty() {
                     if let Some(angles) = occupied.get_mut(&link.source) {
                         angles.push(arrow.sample(0.).1.to_angle());
@@ -276,7 +311,7 @@ mod tests {
                         lens,
                         by_connections,
                     };
-                    let arrows = route(&sizes, &[true; 4]);
+                    let arrows = route(&sizes, &[true; 4], |_| false);
                     assert_eq!(arrows.len(), 5);
                     let forward: Vec<_> = arrows.iter().filter(|e| e.item).collect();
                     assert_eq!(forward.len(), 2);
@@ -333,7 +368,7 @@ mod tests {
                 lens: None,
                 by_connections: true,
             };
-            let arrows = route(&sizes, &[true; 4]);
+            let arrows = route(&sizes, &[true; 4], |_| false);
             let looped = arrows
                 .iter()
                 .find(|e| e.from == source && e.controls.is_some())
@@ -367,7 +402,7 @@ mod tests {
                 lens: None,
                 by_connections: false,
             };
-            let arrows = route(&sizes, &[true; 5]);
+            let arrows = route(&sizes, &[true; 5], |_| false);
             let arrow = arrows.iter().find(|edge| edge.item).unwrap();
             assert!(arrow.controls.is_none());
             let clearance = arrow.to.x - arrow.from.x - arrow.marker_radius();
@@ -412,7 +447,7 @@ mod tests {
         };
         let mut visible = vec![false; snap.nodes.len()];
         visible[snap.id_to_idx[&a]] = true;
-        let arrows = route(&sizes, &visible);
+        let arrows = route(&sizes, &visible, |_| false);
         assert_eq!(arrows.len(), 3);
         let source = viewport.world_to_screen(Vec2::ZERO);
         let target = viewport.world_to_screen(snap.nodes[snap.id_to_idx[&b]].position);

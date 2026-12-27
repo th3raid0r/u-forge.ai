@@ -29,6 +29,10 @@ use scene::{IconSizes, prepare_scene};
 const EDGE_BATCH_SIZE: usize = 500;
 const RING_SCALE: f32 = 1.45;
 const ANCHOR_RADIUS: f32 = 4.;
+// Portrait geometry, in multiples of the displayed icon radius.
+const AVATAR_CORNER: f32 = 0.4;
+const BADGE_OFFSET: f32 = 0.55;
+const BADGE_PADDING: f32 = 0.1;
 
 pub(crate) struct GraphCanvas {
     focus: FocusHandle,
@@ -562,17 +566,20 @@ impl Render for GraphCanvas {
                                     let _ = window.paint_image(
                                         node_bounds,
                                         node_bounds,
-                                        (r * 0.4).into(),
+                                        (r * AVATAR_CORNER).into(),
                                         image.clone(),
                                         0,
                                         node.emphasis == Availability::Unavailable,
                                     );
                                     // Keep the type visible without tinting the portrait.
-                                    let badge = c + point(r * 0.55, r * 0.55);
+                                    let badge = c + point(r * BADGE_OFFSET, r * BADGE_OFFSET);
                                     icon_bounds = Bounds::centered_at(badge, size(r, r));
                                     window.paint_quad(
-                                        fill(icon_bounds.dilate(r * 0.1), colors.app_surface)
-                                            .corner_radii(r),
+                                        fill(
+                                            icon_bounds.dilate(r * BADGE_PADDING),
+                                            colors.app_surface,
+                                        )
+                                        .corner_radii(r),
                                     );
                                 }
                                 paint_world_icon(window, icon_bounds, marker, node.icon.as_deref());
