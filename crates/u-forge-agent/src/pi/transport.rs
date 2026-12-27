@@ -101,7 +101,7 @@ impl Snapshot {
 }
 
 pub(super) enum Route {
-    Ordinary(AgentChat),
+    Ordinary(AgentChat, Option<tokio::sync::oneshot::Sender<()>>),
     Staged(Arc<super::staged::Staged>),
 }
 
@@ -109,7 +109,7 @@ pub(super) enum Route {
 /// factory, the current stream and the prompt together, not a detached task.
 pub(super) async fn drive(
     snapshot: Snapshot,
-    route: Route,
+    mut route: Route,
     sink: ChatEventSink,
     tool: Arc<dyn AgentTool>,
 ) -> Result<String> {
@@ -177,7 +177,7 @@ pub(super) async fn drive(
                     partial: Arc::new(reply.clone()),
                 })
                 .await;
-            let reason = match &route {
+            let reason = match &mut route {
                 Route::Staged(stage) => {
                     let (reason, usage) = stage.turn(body, &snapshot.prompt, &mut reply).await?;
                     if let Some(usage) = usage {
@@ -190,8 +190,16 @@ pub(super) async fn drive(
                     }
                     reason
                 }
-                Route::Ordinary(chat) => {
-                    stream(chat, body, input, &mut producer, &mut reply, &sink, publish).await?
+                Route::Ordinary(chat, first_delta) => {
+                    stream(
+                        chat.stream_fitted(body, input),
+                        &mut producer,
+                        &mut reply,
+                        &sink,
+                        publish,
+                        first_delta,
+                    )
+                    .await?
                 }
             };
             for part in &reply.content {
@@ -250,16 +258,14 @@ struct Call {
 }
 
 async fn stream(
-    chat: &AgentChat,
-    body: Value,
-    input: usize,
+    blocks: impl futures::Stream<Item = Result<Vec<u8>>>,
     producer: &mut Producer,
     reply: &mut AssistantMessage,
     sink: &ChatEventSink,
     publish: bool,
+    first_delta: &mut Option<tokio::sync::oneshot::Sender<()>>,
 ) -> Result<DoneReason> {
-    let blocks = chat
-        .stream_fitted(body, input)
+    let blocks = blocks
         .map_ok(bytes::Bytes::from)
         .map_err(std::io::Error::other);
     let mut events = std::pin::pin!(sse_stream::SseByteStream::new(blocks));
@@ -286,6 +292,12 @@ async fn stream(
                 sink.send(ChatEvent::TextDelta(text.into()))
                     .await
                     .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+                // The generation Stop fixture pauses *after* publishing, before
+                // consuming another delta. ChatRunContext drops this wait on Stop.
+                if let Some(ready) = first_delta.take() {
+                    let _ = ready.send(());
+                    std::future::pending::<()>().await;
+                }
             }
             if let Some(Content::Text(part)) = reply.content.last_mut() {
                 part.text.push_str(text);

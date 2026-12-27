@@ -3,6 +3,10 @@ use super::{
     *,
 };
 use crate::AgentParams;
+use tokio::{
+    sync::{mpsc, oneshot},
+    time::{Duration, Instant, timeout_at},
+};
 use u_forge_core::{
     AgentBudgetConfig, KnowledgeGraph, ReasoningPolicy,
     lemonade::{
@@ -15,11 +19,16 @@ use u_forge_core::{
 
 const MODEL: &str = "Gemma-4-E4B-it-GGUF";
 
+enum Pause {
+    FirstDelta(oneshot::Sender<()>),
+    Nested(mpsc::Sender<tokio_util::sync::CancellationToken>),
+}
+
 fn start(
     provider: &CoordinatedChatProvider,
     graph: Arc<KnowledgeGraph>,
     params: AgentParams,
-    pause: Option<tokio::sync::mpsc::Sender<tokio_util::sync::CancellationToken>>,
+    pause: Option<Pause>,
 ) -> ChatRunHandle {
     let snapshot = Snapshot {
         model: provider.provider.model.clone(),
@@ -32,7 +41,14 @@ fn start(
     };
     let cancellation = CancellationToken::new();
     let mut tool = read::Search::new(graph, snapshot.params.assistant_mode, cancellation.clone());
-    tool.pause = pause;
+    let first_delta = match pause {
+        Some(Pause::FirstDelta(ready)) => Some(ready),
+        Some(Pause::Nested(tx)) => {
+            tool.pause = Some(tx);
+            None
+        }
+        None => None,
+    };
     let connection = provider.runtime.connection().clone();
     let selected = provider.provider.clone();
     ChatRunContext {
@@ -49,7 +65,7 @@ fn start(
             .map_err(|e| ChatRunError::Runtime(format!("{e:#}")))?;
         drive(
             snapshot,
-            Route::Ordinary(chat.with_provider(&selected)),
+            Route::Ordinary(chat.with_provider(&selected), first_delta),
             sink,
             Arc::new(tool),
         )
@@ -98,7 +114,16 @@ async fn embedded_read_via_provider_factory() -> Result<()> {
     let (_dir, graph) = world()?;
     tokio::time::timeout(std::time::Duration::from_secs(120), async {
         let fresh = || start(&provider, graph.clone(), params.clone(), None);
-        let mut generating = fresh();
+        let (ready, published) = oneshot::channel();
+        let mut generating = start(
+            &provider,
+            graph.clone(),
+            params.clone(),
+            Some(Pause::FirstDelta(ready)),
+        );
+        published
+            .await
+            .context("producer did not pause after first answer delta")?;
         while let Some(event) = generating.events.recv().await {
             if let ChatEvent::TextDelta(text) = event {
                 eprintln!("Stop during streaming answer at {text:?}");
@@ -109,13 +134,56 @@ async fn embedded_read_via_provider_factory() -> Result<()> {
         interrupted(generating).await?;
         answer(fresh()).await?;
 
-        let (tx, mut rx) = tokio::sync::mpsc::channel(1);
-        let nested = start(&provider, graph.clone(), params.clone(), Some(tx));
+        let code = plugin(Path::new(&std::env::var("UFORGE_TEST_PI_PLUGIN")?))?;
+        let schema = code.schema().parameters.as_value();
+        let (tx, mut rx) = mpsc::channel(1);
+        // Start the clock before even the model request. The plugin's deadline
+        // starts later, at execution, and includes discovery and the child read.
+        let started = Instant::now();
+        let mut nested = start(
+            &provider,
+            graph.clone(),
+            params.clone(),
+            Some(Pause::Nested(tx)),
+        );
         let child = rx.recv().await.context("nested search never ran")?;
+        let mut script_timeout = None;
+        while let Ok(event) = nested.events.try_recv() {
+            match event {
+                ChatEvent::ToolCallStart {
+                    name, args_display, ..
+                } => {
+                    ensure!(
+                        name == "codemode" && script_timeout.is_none(),
+                        "expected one native execution"
+                    );
+                    let args: Value = serde_json::from_str(&args_display)?;
+                    ensure!(args["code"].is_string());
+                    let ms = args
+                        .get("timeoutMs")
+                        .unwrap_or(&schema["properties"]["timeoutMs"]["default"])
+                        .as_u64()
+                        .context("missing native script deadline")?;
+                    script_timeout = Some(Duration::from_millis(ms));
+                }
+                ChatEvent::ToolResult { .. } | ChatEvent::TextDelta(_) => {
+                    anyhow::bail!("unexpected delivery before nested Stop")
+                }
+                _ => (),
+            }
+        }
+        let deadline = script_timeout.context("missing native call")?;
+        let ack_by = started + deadline / 2;
         ensure!(!child.is_cancelled());
-        eprintln!("Stop during native nested search, before returning the SQLite result");
         nested.cancellation.cancel();
-        child.cancelled().await;
+        timeout_at(ack_by, child.cancelled())
+            .await
+            .context("nested Stop did not reach Pi before half the script deadline")?;
+        ensure!(Instant::now() < ack_by, "late nested cancellation");
+        eprintln!(
+            "Nested Stop acknowledged after {:?} from admission start; script timeout {deadline:?}",
+            started.elapsed()
+        );
         interrupted(nested).await?;
         answer(fresh()).await
     })

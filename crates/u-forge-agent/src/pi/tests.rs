@@ -98,7 +98,7 @@ async fn rejected_code_continuation_never_publishes_answer_deltas() -> Result<()
         let chat = sink.agent_chat(connection, &request.model).await.unwrap();
         transport::drive(
             request,
-            transport::Route::Ordinary(chat),
+            transport::Route::Ordinary(chat, None),
             sink,
             Arc::new(tool),
         )
