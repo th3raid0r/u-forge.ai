@@ -16,6 +16,11 @@ use crate::{
 pub const MODEL: &str = "Gemma-4-E4B-it-GGUF";
 pub const CONTEXT: usize = 2048;
 
+/// This isolated route always serves the verified Gemma E4B artifact.
+pub fn logical_model() -> super::catalog::LogicalModelId {
+    super::catalog::LogicalModelId("gemma-4-E4B-it".into())
+}
+
 /// Ordinary unavailability is safe to ignore on quit; an unconfirmed private
 /// tree is not. Keep the distinction even for shared startup waiters.
 #[derive(Clone, Debug, thiserror::Error)]

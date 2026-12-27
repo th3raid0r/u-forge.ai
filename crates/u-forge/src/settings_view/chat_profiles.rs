@@ -24,6 +24,7 @@ pub(crate) fn copy_device_request_options(to: &mut ChatDeviceConfig, from: &Chat
 }
 
 pub(crate) fn copy_chat_request_options(to: &mut ChatConfig, from: &ChatConfig) {
+    to.sampling.clone_from(&from.sampling);
     copy_device_request_options(&mut to.gpu, &from.gpu);
     copy_device_request_options(&mut to.npu, &from.npu);
     copy_device_request_options(&mut to.cpu, &from.cpu);
@@ -44,6 +45,8 @@ pub(super) struct Chooser {
     pub(super) advanced_details: bool,
     session_mode: Option<ManualRoutingPreference>,
 
+    pub(super) active_sampling: Option<super::sampling::Combination>,
+    pub(super) edit_sampling: Option<super::sampling::Combination>,
     session_name: Option<String>,
     session_route: Option<String>,
     session_details: Option<String>,
@@ -66,6 +69,8 @@ impl Chooser {
             advanced_details: false,
             session_mode: config.chat.routing_preference,
 
+            active_sampling: None,
+            edit_sampling: None,
             session_name: None,
             session_route: None,
             session_details: None,
@@ -135,6 +140,7 @@ impl SettingsView {
     ) {
         self.chooser.session_mode = launch.routing_preference;
 
+        self.chooser.active_sampling = panel.read(cx).active_sampling();
         self.chooser.session_name = panel.read(cx).selected_chat_name();
         self.chooser.session_route = panel.read(cx).selected_chat_route();
         self.chooser.session_details = panel.read(cx).selected_chat_details();
@@ -143,10 +149,13 @@ impl SettingsView {
                 let name = panel.read(cx).selected_chat_name();
                 let route = panel.read(cx).selected_chat_route();
                 let details = panel.read(cx).selected_chat_details();
-                if name != view.chooser.session_name
+                let sampling = panel.read(cx).active_sampling();
+                if sampling != view.chooser.active_sampling
+                    || name != view.chooser.session_name
                     || route != view.chooser.session_route
                     || details != view.chooser.session_details
                 {
+                    view.chooser.active_sampling = sampling;
                     view.chooser.session_name = name;
                     view.chooser.session_details = details;
                     view.chooser.session_route = route;
@@ -245,6 +254,7 @@ impl SettingsView {
         if draft == baseline {
             return false;
         }
+        baseline.sampling.clone_from(&draft.sampling);
         for mode in [Performance, PowerSaver] {
             copy_backend_chat_request_options(
                 &mut baseline.get_mut(mode).chat,

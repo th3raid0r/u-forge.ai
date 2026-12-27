@@ -24,8 +24,11 @@ mod backend;
 mod backend_file;
 #[path = "config/logical.rs"]
 mod logical;
+#[path = "config/sampling.rs"]
+mod sampling;
 use crate::lemonade::catalog::LogicalModelId;
 pub use logical::{ChatBackend, ChatPicker, LegacyModelSlot, LogicalModels};
+pub use sampling::{LegacySampling, SamplingOverrides, SamplingProfiles};
 #[cfg(test)]
 #[path = "config/backend_tests.rs"]
 mod backend_tests;
@@ -752,38 +755,6 @@ pub struct ChatDeviceConfig {
     /// Token ceiling for generation requests on this device.
     pub max_tokens: Option<u32>,
 
-    /// Sampling temperature (0.0 = deterministic, 2.0 = very creative).
-    /// Lower values make tool calls more reliable.
-    pub temperature: Option<f32>,
-
-    /// Nucleus sampling: only consider tokens whose cumulative probability
-    /// exceeds this threshold (0.0–1.0). Lower = more focused.
-    pub top_p: Option<f32>,
-
-    /// Top-k sampling: only consider the k most likely tokens.
-    /// Supported by llama.cpp backends. 0 = disabled.
-    pub top_k: Option<u32>,
-
-    /// Min-p sampling: discard tokens with probability below
-    /// `min_p * max_token_probability`. Supported by llama.cpp backends.
-    pub min_p: Option<f32>,
-
-    /// Penalise tokens that have already appeared in the output,
-    /// scaled by how often they appeared (-2.0 to 2.0). Reduces repetition.
-    pub frequency_penalty: Option<f32>,
-
-    /// Penalise tokens that have appeared at all in the output (-2.0 to 2.0).
-    /// Encourages topic diversity.
-    pub presence_penalty: Option<f32>,
-
-    /// Repetition penalty (llama.cpp style, typically 1.0–1.5).
-    /// Values > 1.0 discourage repeating previous tokens.
-    pub repetition_penalty: Option<f32>,
-
-    /// RNG seed for reproducible generation. Same seed + same prompt
-    /// should yield the same output (backend-dependent).
-    pub seed: Option<u64>,
-
     /// Stop sequences: generation halts when any of these strings is emitted.
     pub stop: Option<Vec<String>>,
 }
@@ -876,6 +847,9 @@ pub enum AssistantMode {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ChatConfig {
+    /// Shared by both power profiles; serialized once under backend.
+    #[serde(skip)]
+    pub sampling: SamplingProfiles,
     /// Shared across modes, projected here for Auto acquisition policy.
     #[serde(skip)]
     pub logical_model: Option<LogicalModelId>,
@@ -895,15 +869,15 @@ pub struct ChatConfig {
     #[serde(default)]
     pub reasoning_control: ReasoningControl,
 
-    /// GPU device overrides — model, token limit, temperature.
+    /// GPU model, token limit and stop sequences.
     #[serde(default)]
     pub gpu: ChatDeviceConfig,
 
-    /// NPU device overrides — model, token limit, temperature.
+    /// NPU model, token limit and stop sequences.
     #[serde(default)]
     pub npu: ChatDeviceConfig,
 
-    /// CPU device overrides — model, token limit, temperature.
+    /// CPU model, token limit and stop sequences.
     #[serde(default)]
     pub cpu: ChatDeviceConfig,
 
@@ -981,7 +955,7 @@ impl ChatConfig {
     /// Return the device config that matches the current `preferred_device`.
     ///
     /// Auto reads the GPU pin for compatibility. The effective route may
-    /// select a different device; use its own sampling settings at activation.
+    /// select a different device; use its own generation limits at activation.
     pub fn active_device_config(&self) -> &ChatDeviceConfig {
         match self.preferred_device {
             ChatDevice::Auto | ChatDevice::Gpu => &self.gpu,
@@ -1041,6 +1015,7 @@ impl ChatConfig {
 impl Default for ChatConfig {
     fn default() -> Self {
         Self {
+            sampling: SamplingProfiles::default(),
             logical_model: None,
             local_models_only: true,
             remote_chat: None,
@@ -1351,10 +1326,12 @@ impl AppConfig {
     }
 
     pub(crate) fn parse_profile(text: &str) -> Result<Self> {
-        Self::from_profile(toml::from_str(text)?)
+        Ok(Self::from_profile(toml::from_str(text)?)?.0)
     }
 
-    fn from_profile(document: toml::Value) -> Result<Self> {
+    // The flag lets the desktop publish an upgraded versioned pair once.
+    fn from_profile(document: toml::Value) -> Result<(Self, bool)> {
+        use crate::routing_policy::ManualRoutingPreference::{Performance, PowerSaver};
         let mut current = document.clone();
         let versioned = backend_file::take_version(&mut current)?;
         // Retired opt-in; accept old XDG profiles without relaxing unknown-key checks.
@@ -1374,18 +1351,34 @@ impl AppConfig {
         let pair = current
             .as_table_mut()
             .and_then(|root| root.remove("backend"));
+        let mut flat = sampling::take_legacy(&mut current, Performance)?;
         let mut config: Self = current.try_into()?;
         if let Some(mut pair) = pair {
             backend_file::reject_mixed_profile(&document)?;
             backend_file::discard_chat_limits(&mut pair)?;
-            let profiles: BackendProfiles = pair.try_into()?;
+            let mut legacy = Vec::new();
+            for (key, mode) in [("performance", Performance), ("power_saver", PowerSaver)] {
+                if let Some(profile) = pair.get_mut(key) {
+                    legacy.extend(sampling::take_legacy(profile, mode)?);
+                }
+            }
+            let mut profiles: BackendProfiles = pair.try_into()?;
             profiles.validate_models()?;
+            let migrated = !legacy.is_empty();
+            for entry in &mut legacy {
+                entry.model = profiles.picker(entry.mode).chat;
+            }
+            profiles.sampling.legacy.extend(legacy);
             let mut projected = profiles.project(&config);
             if versioned && !config.lemonade.hardware_profile_initialized {
                 projected.custom_hardware_profile = profiles != backend_file::factory_profiles()?;
             }
-            return Ok(projected);
+            return Ok((projected, migrated));
         }
+        for entry in &mut flat {
+            entry.mode = config.chat.mode();
+        }
+        config.chat.sampling.legacy = flat;
         let has_lane_config = document
             .get("embedding")
             .and_then(toml::Value::as_table)
@@ -1437,7 +1430,7 @@ impl AppConfig {
                 .any(|key| document.get(*key).is_some())
                 && config.backend_profiles() != backend_file::factory_profiles()?;
         }
-        Ok(config)
+        Ok((config, false))
     }
 
     /// Apply the one-time, VRAM-balanced defaults derived from a successful
@@ -1571,6 +1564,7 @@ impl AppConfig {
         if disk.manual_routing_preference != self.manual_routing_preference
             || disk.chat.routing_preference != self.chat.routing_preference
             || disk.inactive_backend != self.inactive_backend
+            || disk.chat.sampling != self.chat.sampling
             || LogicalModels::capture(&disk) != LogicalModels::capture(self)
             || BackendProfile::capture(&disk) != BackendProfile::capture(self)
             || disk.lemonade.hardware_profile_initialized
@@ -1776,6 +1770,15 @@ impl AppConfig {
         let mut desired = serialized.parse::<DocumentMut>()?;
         if self.inactive_backend.is_some()
             || settings.inactive_backend.is_some()
+            // An unrelated application save must not turn a flat baseline
+            // into a pair behind the caller's back. Its untouched legacy
+            // keys survive the non-sync merge below.
+            || self.chat.sampling != settings.chat.sampling
+            || (!self.chat.sampling.legacy.is_empty()
+                && (self.chat.mode() != settings.chat.mode()
+                    || self.chat.gpu.model != settings.chat.gpu.model
+                    || self.chat.npu.model != settings.chat.npu.model
+                    || self.chat.cpu.model != settings.chat.cpu.model))
             || !LogicalModels::capture(settings).is_empty()
             || settings.selections != BackendSelections::default()
             || settings.workload != WorkloadPlan::default()
@@ -2758,7 +2761,10 @@ model = "also-keep"
         let restarted = AppConfig::load(&path).unwrap();
         assert_eq!(restarted.chat.preferred_device, ChatDevice::Auto);
         assert_eq!(restarted.chat.gpu.model, None);
-        assert_eq!(restarted.chat.gpu.temperature, Some(0.2));
+        assert_eq!(
+            restarted.chat.sampling.legacy[0].values.temperature,
+            Some(0.2)
+        );
         assert_eq!(restarted.chat.npu.model.as_deref(), Some("keep"));
         assert_eq!(restarted.chat.cpu.model.as_deref(), Some("also-keep"));
 

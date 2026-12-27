@@ -4,6 +4,105 @@ use u_forge_core::{EdgeEdit, queue::CancellationToken};
 use u_forge_graph_view::build_snapshot;
 
 #[gpui::test]
+fn sizing_is_live_without_moving_nodes_or_camera(cx: &mut gpui::TestAppContext) {
+    const LABEL: &str = "Size icons by connection count";
+    cx.update(crate::UiTheme::init);
+    let dir = tempfile::tempdir().unwrap();
+    let graph = Arc::new(KnowledgeGraph::new(dir.path()).unwrap());
+    let ids @ [a, b, ..] = super::super::viewpoint_fixture::connections(&graph).unwrap();
+    let snapshot = Arc::new(RwLock::new(build_snapshot(&graph).unwrap()));
+    let selection = cx.new(|_| SelectionModel::new(snapshot.clone()));
+    let canvas = cx.new(|cx| {
+        GraphCanvas::new(
+            snapshot.clone(),
+            graph.clone(),
+            selection,
+            cx.new(|_| Default::default()),
+            cx,
+        )
+    });
+    let (_, cx) =
+        cx.add_window_view(|window, cx| gpui::component::Root::new(canvas.clone(), window, cx));
+    cx.simulate_resize(size(px(360.), px(360.)));
+    cx.run_until_parked();
+    let checkbox = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|window, _| {
+            gpui::base::test_support::snapshots(window)
+                .into_iter()
+                .find(|el| el.label() == Some(LABEL))
+                .unwrap()
+        })
+    };
+    let layout = graph.load_layout().unwrap();
+    let radii = |cx: &mut gpui::VisualTestContext| {
+        canvas.read_with(cx, |canvas, _| {
+            assert_eq!((canvas.camera, canvas.zoom), (Vec2::ZERO, 1.));
+            let snap = snapshot.read();
+            let viewport = canvas.viewport(Vec2::splat(600.)).unwrap();
+            let scene = prepare_scene(
+                &snap,
+                &viewport,
+                None,
+                1.,
+                canvas.lens.view.as_deref(),
+                &Default::default(),
+                canvas.by_connections,
+            );
+            ids.map(|id| {
+                let p = Vec2::from(layout[&id]);
+                assert_eq!(snap.nodes[snap.id_to_idx[&id]].position, p);
+                scene
+                    .nodes
+                    .iter()
+                    .find(|n| n.center == viewport.world_to_screen(p))
+                    .unwrap()
+                    .radius
+            })
+        })
+    };
+    let before = radii(cx);
+    assert_eq!(checkbox(cx).role(), Some(gpui::Role::CheckBox));
+    assert_eq!(checkbox(cx).checked(), Some(true));
+    cx.simulate_keystrokes("tab");
+    assert_eq!(checkbox(cx).focused(), Some(true));
+    cx.simulate_keystrokes("space");
+    cx.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("space").unwrap(),
+    });
+    cx.run_until_parked();
+    assert_eq!(checkbox(cx).checked(), Some(false));
+    assert_eq!(radii(cx), [10.; 4]);
+    click_control(cx, LABEL);
+    assert_eq!(radii(cx), before);
+
+    let edge = u_forge_core::Edge::new(a, b, u_forge_core::EdgeType::new("stance_toward"))
+        .with_metadata("stance".into(), "trust".into());
+    canvas.update(cx, |c, cx| c.pin(b, cx));
+    cx.run_until_parked();
+    for edit in [
+        EdgeEdit::Put(edge.clone()),
+        EdgeEdit::Remove((&edge).into()),
+    ] {
+        let adding = matches!(edit, EdgeEdit::Put(_));
+        let mut patch = graph.begin_patch(a).unwrap();
+        patch.edges.push(edit);
+        graph
+            .commit_edit(&patch, &CancellationToken::new())
+            .unwrap();
+        *snapshot.write() = build_snapshot(&graph).unwrap();
+        canvas.update(cx, |c, cx| c.refresh_viewpoint(&graph, cx));
+        cx.run_until_parked();
+        let after = radii(cx);
+        if adding {
+            assert!(after[0] > before[0] && after[1] > before[1]);
+            assert_eq!(&after[2..], &before[2..]);
+        } else {
+            assert_eq!(after, before);
+        }
+    }
+}
+
+#[gpui::test]
 fn releasing_over_explanation_finishes_canvas_gestures(cx: &mut gpui::TestAppContext) {
     cx.update(crate::UiTheme::init);
     let dir = tempfile::tempdir().unwrap();
@@ -203,6 +302,7 @@ fn pin_inspect_switch_unlink_and_clear(cx: &mut gpui::TestAppContext) {
         1.,
         Some(&lens),
         &Default::default(),
+        true,
     );
     assert_eq!(
         scene
@@ -218,7 +318,7 @@ fn pin_inspect_switch_unlink_and_clear(cx: &mut gpui::TestAppContext) {
             .iter()
             .any(|n| n.selected && n.emphasis == Availability::Connected)
     );
-    let ordinary = prepare_scene(&snap, &viewport, None, 1., None, &Default::default());
+    let ordinary = prepare_scene(&snap, &viewport, None, 1., None, &Default::default(), true);
     assert_eq!(ordinary.edges.len(), scene.edges.len());
     assert_eq!(ordinary.edges.iter().filter(|e| e.item).count(), 1);
     assert_eq!(snap.edges.len(), 2, "no additional layout springs");

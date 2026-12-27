@@ -296,6 +296,9 @@ fn prepare_lemonade_chat(
                 .diagnostics
                 .push(selection_diagnostic.clone());
             let mut model = AvailableModel::from(selected);
+            if remote.is_none() {
+                model.logical = profile.as_ref().map(|p| p.logical.clone());
+            }
             model.base_name = profile
                 .as_ref()
                 .and_then(|p| {
@@ -1610,7 +1613,7 @@ fn chat_device_config_for_model<'a>(
     chat: &'a u_forge_core::ChatConfig,
     model: &u_forge_core::lemonade::SelectedModel,
 ) -> &'a u_forge_core::ChatDeviceConfig {
-    crate::chat_panel::device_sampling(
+    crate::chat_panel::device_generation(
         chat,
         u_forge_core::lemonade::selector::chat_device_slot(&model.recipe, model.backend.as_deref()),
     )
@@ -1715,11 +1718,9 @@ mod tests {
     }
 
     #[test]
-    fn activation_uses_only_runnable_amd_chat_models_with_gpu_sampling() {
+    fn activation_uses_only_runnable_amd_chat_models_with_catalog_identity() {
         use u_forge_core::lemonade::{CatalogModel, InstalledBackend, system_info::AmdDevices};
         let mut config = AppConfig::default();
-        config.chat.gpu.temperature = Some(0.25);
-        config.chat.cpu.temperature = Some(0.8);
         let mut catalog = LemonadeServerCatalog {
             amd_devices: AmdDevices::from_system_info(&serde_json::json!({"devices":{
                 "amd_npu":{"available":true,"family":"XDNA2"},
@@ -1755,18 +1756,13 @@ mod tests {
             chat.models[chat.preferred_idx].clone()
         };
         // Installed AMD software is not evidence of usable AMD hardware.
-        for (devices, backend, temperature) in [
+        for (devices, backend) in [
             (
                 serde_json::json!({"nvidia_gpu":[{"available":true}]}),
                 "cuda",
-                0.25,
             ),
-            (
-                serde_json::json!({"amd_gpu":[{"available":true}]}),
-                "cpu",
-                0.8,
-            ),
-            (serde_json::json!({"cpu":{"available":true}}), "cpu", 0.8),
+            (serde_json::json!({"amd_gpu":[{"available":true}]}), "cpu"),
+            (serde_json::json!({"cpu":{"available":true}}), "cpu"),
         ] {
             let mut other = catalog.clone();
             let mut devices = devices;
@@ -1784,7 +1780,7 @@ mod tests {
             let profile = activation(&other, &config);
             assert_eq!(profile.recipe, "llamacpp");
             assert_eq!(profile.backend.as_deref(), Some(backend));
-            assert_eq!(profile.sampling.temperature, Some(temperature));
+            assert_eq!(profile.logical.unwrap().as_str(), "registration:old-pin");
         }
         config.lemonade.hardware_profile_initialized = false;
         catalog.backends[1].state = "action_required".into();
@@ -1797,11 +1793,11 @@ mod tests {
         assert_eq!(selected.model_id, "Qwen4-35B-A3B-Gufo");
         assert_eq!(selected.recipe, "gufo");
         assert_eq!(selected.backend, None);
-        assert_eq!(selected.sampling.temperature, Some(0.25));
+        assert_eq!(selected.logical.unwrap().as_str(), "Qwen4-35B-A3B");
         catalog.models[2].downloaded = false;
         let selected = activation(&catalog, &config);
         assert_eq!(selected.recipe, "loom");
-        assert_eq!(selected.sampling.temperature, Some(0.25));
+        assert_eq!(selected.logical.unwrap().as_str(), "gemma-4-E4B-it");
         assert!(
             selected
                 .effective_limits
@@ -1818,7 +1814,7 @@ mod tests {
         config.chat.preferred_device = u_forge_core::ChatDevice::Cpu;
         let selected = activation(&catalog, &config);
         assert_eq!(selected.model_id, "old-pin");
-        assert_eq!(selected.sampling.temperature, Some(0.8));
+        assert_eq!(selected.logical.unwrap().as_str(), "registration:old-pin");
 
         // A legacy conflicting pin must not silently move CPU chat to GPU.
         config.chat.cpu.model = Some("Qwen4-35B-A3B-Gufo".into());
@@ -1841,24 +1837,24 @@ mod tests {
     }
 
     #[test]
-    fn model_picker_profiles_use_their_own_device_sampling() {
+    fn model_picker_profiles_use_their_own_device_generation_limits() {
         let mut chat = u_forge_core::ChatConfig::default();
-        chat.gpu.temperature = Some(0.1);
-        chat.npu.temperature = Some(0.2);
-        chat.cpu.temperature = Some(0.3);
+        chat.gpu.max_tokens = Some(1000);
+        chat.npu.max_tokens = Some(2000);
+        chat.cpu.max_tokens = Some(3000);
         assert_eq!(
             chat_device_config_for_model(&chat, &selected("gpu", "llamacpp", Some("vulkan")))
-                .temperature,
-            Some(0.1)
+                .max_tokens,
+            Some(1000)
         );
         assert_eq!(
-            chat_device_config_for_model(&chat, &selected("npu", "flm", None)).temperature,
-            Some(0.2)
+            chat_device_config_for_model(&chat, &selected("npu", "flm", None)).max_tokens,
+            Some(2000)
         );
         assert_eq!(
             chat_device_config_for_model(&chat, &selected("cpu", "llamacpp", Some("cpu")))
-                .temperature,
-            Some(0.3)
+                .max_tokens,
+            Some(3000)
         );
     }
 }
