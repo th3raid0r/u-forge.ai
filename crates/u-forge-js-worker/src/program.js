@@ -61,7 +61,9 @@
             if (!page) return null;
             // The host accepts simple, hyphenated, braced and URN UUIDs,
             // but serializes endpoints as lowercase hyphenated UUIDs.
-            const owner = id.toLowerCase().replace(/^urn:uuid:|[{}-]/g, "");
+            const lower = id.toLowerCase();
+            const uuid = lower.startsWith("urn:uuid:") ? lower.slice(9) : lower;
+            const owner = uuid.replaceAll("{", "").replaceAll("}", "").replaceAll("-", "");
             for (const edge of page.items) {
                 const outgoing = edge.from.replaceAll("-", "") === owner;
                 edge.direction = edge.from === edge.to ? "self" : outgoing ? "out" : "in";

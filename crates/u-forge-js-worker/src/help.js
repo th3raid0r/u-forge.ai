@@ -193,11 +193,22 @@ return await graph.viewpoint({viewpoint_id:b.id,subject_id:a.id});`
     }
     return (query = "") => {
         const q = query.trim().toLowerCase();
+        // trim recognizes the same JS whitespace as the old RegExp tokenizer.
+        const words = [];
+        let word = "";
+        for (const ch of q) {
+            if (ch.trim()) word += ch;
+            else if (word) {
+                words.push(word);
+                word = "";
+            }
+        }
+        if (word) words.push(word);
         const matches = {};
         for (const [name, doc] of entries) {
             if (name.toLowerCase() === q) return doc;
             const summary = `${name} ${doc.task}`.toLowerCase();
-            if (q.split(/\s+/).every(word => summary.includes(word))) matches[name] = doc.task;
+            if (words.every(word => summary.includes(word))) matches[name] = doc.task;
         }
         if (Object.keys(matches).length) return matches;
         return {hint: "No match. Try a keyword or pass one full name to help().", alternatives: [...entries.keys()]};
