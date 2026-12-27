@@ -196,6 +196,9 @@ async fn nested_read_reaches_sqlite_and_hybrid_keeps_direct_search() -> Result<(
     Ok(())
 }
 
+#[cfg(target_arch = "x86_64")]
+mod macros;
+
 fn native() -> Result<Arc<dyn AgentTool>> {
     plugin(Path::new(&std::env::var("UFORGE_TEST_PI_PLUGIN")?))
 }

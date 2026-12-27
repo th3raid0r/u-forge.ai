@@ -66,7 +66,7 @@ pub(super) struct Program {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
-pub(super) enum Read {
+pub(crate) enum Read {
     Stats,
     Exact {
         name: String,
@@ -313,66 +313,7 @@ impl CodeMode {
         committed: &mut Vec<MutationOutcome>,
     ) -> Result<String, &'static str> {
         if name == READ {
-            let guidance = if args["op"] == "edges" && args["offset"].is_string() {
-                "graph.related(ref, offset) takes a numeric offset starting at 0, not a label. Filter page.items by edge_type and direction in JS."
-            } else {
-                "invalid read"
-            };
-            let read = validation::decode_read(args).ok_or(guidance)?;
-            let graph = &self.graph;
-            let ontology = &self.tools.ontology;
-            let id = |s: &str| ObjectId::parse_str(s).map_err(|_| "invalid UUID");
-            return match read {
-                Read::Stats => {
-                    let stats = graph.get_stats().map_err(|_| "world report failed")?;
-                    encode(&json!({"nodes":stats.node_count,"relationships":stats.edge_count}))
-                }
-                Read::Exact { name, offset } => encode(
-                    &graph
-                        .find_exact(&name, offset)
-                        .map_err(|_| "lookup failed")?,
-                ),
-                Read::Node { id: key } => {
-                    let Some(fact) = graph
-                        .get_object(id(&key)?)
-                        .map_err(|_| "node read failed")?
-                    else {
-                        return encode(&Value::Null);
-                    };
-                    // Reject oversized raw facts before canonicalizing for the version.
-                    encode(&fact)?;
-                    let version = fact.revision_digest().map_err(|_| "node version failed")?;
-                    encode(&Versioned { fact, version })
-                }
-                Read::Edges { id: key, offset } => {
-                    let Some(page) = graph
-                        .incident_edges(id(&key)?, offset)
-                        .map_err(|_| "edge read failed")?
-                    else {
-                        return encode(&Value::Null);
-                    };
-                    encode(&page)?;
-                    let items = page
-                        .items
-                        .into_iter()
-                        .map(|fact| {
-                            let version =
-                                fact.revision_digest().map_err(|_| "edge version failed")?;
-                            Ok(Versioned { fact, version })
-                        })
-                        .collect::<Result<Vec<_>, &'static str>>()?;
-                    encode(&u_forge_core::graph::read::Page {
-                        items,
-                        next_offset: page.next_offset,
-                    })
-                }
-                Read::ObjectSchema { name, schema } => encode(
-                    &ontology
-                        .object(&name, schema.as_deref())
-                        .map(|s| s.definition),
-                ),
-                Read::EdgeSchema { name } => encode(&ontology.edge(&name).map(|s| s.definition)),
-            };
+            return graph_read(&self.graph, &self.tools.ontology, args);
         }
         // Reuse the normal validation, retrieval and viewpoint projection.
         // Search replies are evidence text, not JSON receipts.
@@ -482,6 +423,70 @@ impl CodeMode {
         .map_err(|_| "write refused")?;
         committed.push(outcome);
         encode(committed.last().expect("just recorded"))
+    }
+}
+
+pub(crate) fn graph_read(
+    graph: &KnowledgeGraph,
+    ontology: &u_forge_core::EffectiveOntology,
+    args: Value,
+) -> Result<String, &'static str> {
+    let guidance = if args["op"] == "edges" && args["offset"].is_string() {
+        "graph.related(ref, offset) takes a numeric offset starting at 0, not a label. Filter page.items by edge_type and direction in JS."
+    } else {
+        "invalid read"
+    };
+    let read = validation::decode_read(args).ok_or(guidance)?;
+    let id = |s: &str| ObjectId::parse_str(s).map_err(|_| "invalid UUID");
+    match read {
+        Read::Stats => {
+            let stats = graph.get_stats().map_err(|_| "world report failed")?;
+            encode(&json!({"nodes":stats.node_count,"relationships":stats.edge_count}))
+        }
+        Read::Exact { name, offset } => encode(
+            &graph
+                .find_exact(&name, offset)
+                .map_err(|_| "lookup failed")?,
+        ),
+        Read::Node { id: key } => {
+            let Some(fact) = graph
+                .get_object(id(&key)?)
+                .map_err(|_| "node read failed")?
+            else {
+                return encode(&Value::Null);
+            };
+            // Reject oversized raw facts before canonicalizing for the version.
+            encode(&fact)?;
+            let version = fact.revision_digest().map_err(|_| "node version failed")?;
+            encode(&Versioned { fact, version })
+        }
+        Read::Edges { id: key, offset } => {
+            let Some(page) = graph
+                .incident_edges(id(&key)?, offset)
+                .map_err(|_| "edge read failed")?
+            else {
+                return encode(&Value::Null);
+            };
+            encode(&page)?;
+            let items = page
+                .items
+                .into_iter()
+                .map(|fact| {
+                    let version = fact.revision_digest().map_err(|_| "edge version failed")?;
+                    Ok(Versioned { fact, version })
+                })
+                .collect::<Result<Vec<_>, &'static str>>()?;
+            encode(&u_forge_core::graph::read::Page {
+                items,
+                next_offset: page.next_offset,
+            })
+        }
+        Read::ObjectSchema { name, schema } => encode(
+            &ontology
+                .object(&name, schema.as_deref())
+                .map(|s| s.definition),
+        ),
+        Read::EdgeSchema { name } => encode(&ontology.edge(&name).map(|s| s.definition)),
     }
 }
 
