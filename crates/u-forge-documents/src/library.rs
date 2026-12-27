@@ -27,7 +27,9 @@ pub enum LibraryError {
     AlreadyStored(Source),
     #[error("import does not match a current or pending edition")]
     SourceMismatch,
-    #[error("document publication cancelled")]
+    #[error("query contains no searchable words")]
+    EmptyQuery,
+    #[error("document operation cancelled")]
     Cancelled,
 }
 
@@ -72,7 +74,7 @@ impl Coverage {
 }
 
 /// Blocking, per-user storage. No world handle, Docling assets or server required.
-pub struct Library(Connection);
+pub struct Library(pub(crate) Connection);
 
 impl Library {
     pub fn open(paths: &UserPaths) -> Result<Self> {
@@ -88,6 +90,7 @@ impl Library {
         Migrations::new(vec![
             M::up(include_str!("library.sql")),
             M::up(include_str!("passages.sql")),
+            M::up(include_str!("words.sql")),
         ])
         .to_latest(&mut db)?;
         Ok(Self(db))
@@ -256,7 +259,7 @@ fn grid_row(passage: &Passage) -> i64 {
     passage.table.as_ref().map_or(-1, |table| table.row as i64)
 }
 
-fn editions(db: &Connection, scope: Option<Uuid>) -> Result<Vec<Edition>> {
+pub(crate) fn editions(db: &Connection, scope: Option<Uuid>) -> Result<Vec<Edition>> {
     let mut statement = db.prepare(
         "SELECT document_id, revision, title, state = 'current', coverage FROM editions
          WHERE state != 'historical' AND (?1 IS NULL OR document_id = ?1)

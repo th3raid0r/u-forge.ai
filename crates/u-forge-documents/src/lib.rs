@@ -2,6 +2,7 @@
 //! server is involved. Keep one importer on a worker for repeated conversions.
 mod library;
 mod passage;
+mod words;
 
 use std::time::Duration;
 
@@ -13,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 use uuid::Uuid;
+pub use words::{WordHit, Words};
 
 /// A library-assigned identity and the SHA-256 of the exact bytes converted.
 /// A path, display title or similarly named book cannot stand in for either.

@@ -1,6 +1,104 @@
 use super::*;
 use crate::tests::harbor;
 use docling_pdf::{Completion, Converted};
+use u_forge_core::queue::CancellationToken;
+
+#[test]
+fn words_distinguish_missing_empty_limited_failed_and_cancelled() -> anyhow::Result<()> {
+    let profile = tempfile::tempdir()?;
+    let mut library = Library::open_in(profile.path())?;
+    let token = CancellationToken::new();
+    let salt = library.stage("Salt", b"Salt")?;
+    let scope = Some(salt.document_id);
+    let convert = CancelToken::new();
+    library.publish(&partial(&salt, 1), &convert)?;
+    let iron = library.stage("Iron", b"Iron")?;
+    library.publish(&extraction(&iron), &convert)?;
+    let none = library.words("73", scope, 5, &token)?;
+    assert!(none.hits.is_empty() && !none.truncated);
+    assert_eq!(none.editions[0].coverage.as_ref().unwrap().pages_done, 1);
+    let combined = library.words("73", None, 5, &token)?;
+    assert_eq!(combined.editions.len(), 2);
+    assert_eq!(combined.hits.len(), 1);
+    assert_eq!(combined.hits[0].passage.source, iron);
+    let partial = library.words("wait", scope, 5, &token)?;
+    assert_eq!(partial.hits.len(), 1);
+    assert_eq!(partial.hits[0].passage.source, salt);
+    library.publish(&extraction(&salt), &convert)?;
+    let limited = library.words("Dockside, d100: 73?", None, 1, &token)?;
+    assert!(limited.truncated && limited.hits.len() == 1);
+    assert!(limited.hits[0].score.is_finite());
+    assert_eq!(
+        library.words("73", scope, 5, &token)?.hits[0]
+            .passage
+            .source,
+        salt
+    );
+    assert!(library.words("AND", None, 1, &token)?.hits.is_empty());
+    assert!(matches!(
+        library.words("?!", None, 1, &token),
+        Err(LibraryError::EmptyQuery)
+    ));
+    assert!(matches!(
+        library.words("73", Some(Uuid::new_v4()), 1, &token),
+        Err(LibraryError::UnknownDocument(_))
+    ));
+    let stop = CancellationToken::new();
+    stop.cancel();
+    assert!(matches!(
+        library.words("73", None, 1, &stop),
+        Err(LibraryError::Cancelled)
+    ));
+    library.0.execute_batch("DROP TABLE words")?;
+    assert!(matches!(
+        library.words("73", None, 1, &token),
+        Err(LibraryError::Storage(_))
+    ));
+    Ok(())
+}
+
+#[test]
+fn only_the_current_edition_contributes_to_words() -> anyhow::Result<()> {
+    let profile = tempfile::tempdir()?;
+    let mut library = Library::open_in(profile.path())?;
+    let token = CancellationToken::new();
+    let convert = CancelToken::new();
+    let salt = library.stage("Harbor", b"Salt")?;
+    let original = extraction(&salt);
+    library.publish(&original, &convert)?;
+    let citation = library
+        .words("floodgate", None, 1, &token)?
+        .hits
+        .remove(0)
+        .passage;
+    let iron = library.stage_replacement(salt.document_id, "Harbor", b"Iron")?;
+    let mut pending = partial(&iron, 1);
+    pending.passages[0].text = "vault".into();
+    library.publish(&pending, &convert)?;
+    assert!(library.words("vault", None, 1, &token)?.hits.is_empty());
+    let current = library.words("floodgate", None, 1, &token)?;
+    assert_eq!(current.hits[0].passage, citation);
+    assert_eq!(current.editions.len(), 2);
+    let mut new = extraction(&iron);
+    new.passages[0].text = "vault".into();
+    new.passages.retain(|p| !p.text.contains("floodgate"));
+    library.publish(&new, &convert)?;
+    library.publish(&new, &convert)?;
+    drop(library);
+    let library = Library::open_in(profile.path())?;
+    assert!(library.words("floodgate", None, 1, &token)?.hits.is_empty());
+    assert!(
+        library
+            .words("73", Some(salt.document_id), 5, &token)?
+            .hits
+            .is_empty()
+    );
+    let hits = library.words("vault", None, 5, &token)?.hits;
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].passage.source, iron);
+    assert_eq!(library.resolve(&citation)?, Some(citation));
+    Ok(())
+}
 
 fn extraction(source: &Source) -> Import {
     crate::project(
