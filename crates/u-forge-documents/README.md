@@ -2,7 +2,7 @@
 
 `Library::open(&UserPaths)` uses the user's `data_dir/documents/library.db`,
 not a world directory. This SQLite file holds source bytes, editions, passage
-evidence and the Words index. It needs neither a model nor a server to reopen,
+evidence, the Words index and optional passage vectors. It needs neither a model nor a server to reopen,
 search or resolve a citation. `Library::open_in` takes an explicit **profile
 data root** for tests or tools. Keep the library and `PdfImporter` on a
 blocking worker; conversion runs outside the database transaction.
@@ -48,6 +48,40 @@ changed quote after partial retry); display the original citation, not a
 similar title or a different revision. Only `pdf(&passage.source)` reads the
 whole PDF for page inspection.
 
+## Retrieve evidence before answering
+
+Use `Retrieval::from(library)` with a dedicated library handle on Tokio. Call
+`retrieval.index(&source, &queue, &cancel).await` explicitly on a current
+edition. The Standard queue embeds each published passage's headings, observed
+repeated labels and body. This includes completed pages of partial imports.
+A retry or retirement invalidates the vectors in the same transaction as
+Words publication. Reindex to cover the new passages. A failed or cancelled
+reindex doesn't replace the last committed vectors. No library lock is held
+during inference.
+
+Call `retrieval.search(query, scope, limit, route, &cancel).await` with a
+document UUID or `None` for the library:
+
+- `PassageSearch::Words` uses the same FTS query as `Library::words`.
+- `PassageSearch::Semantic(Some(&queue))` runs **before** acquiring the
+  generation slot. The original query goes to the queue. Exact sqlite-vec
+  cosine ranks current passages in the same embedding space, not every
+  edition with the same vector width. Only the winning passages are read
+  back as citations. An unavailable or failed semantic stage tries Words.
+  Pass `Semantic(None)` when there is no queue.
+- `PassageSearch::SemanticDuringGeneration` records the requested semantic
+  operation but uses Words without submitting inference on the held slot.
+
+Inspect `outcomes` before interpreting `hits`. Only an applied stage has a
+window. Successful semantic evidence includes compatible vector counts for
+each current edition in scope, including zero. Check these against `editions`
+for missing books, partial conversions and pending replacements. A match in
+another book isn't evidence for an unindexed one. Semantic ranks are nearest
+neighbors, not a guarantee of relevance; use Words for exact roll numbers.
+Retain each hit's query UUID, one-based rank, score and full `passage`. Cancel
+through the parent queue token and await the operation; cancellation is an
+error, not an empty result or a request to fall back.
+
 ## Exercise the converter and library
 
 `make test-documents` runs model-free tests and Clippy. For real digital PDFs,
@@ -72,7 +106,9 @@ from an unrelated working directory, first without the asset and then with
 override. This exercises Docling's own lookup, not AppImage distribution.
 It also checks scoped and combined Words after reopen: Salt and Iron disagree
 on roll 73, Broken replaces Salt with an ambiguous continuation, and the
-original Salt citation still resolves. `inspect-pdf` only converts in memory.
+original Salt citation still resolves. A deterministic queue also checks
+scoped and combined semantic retrieval and Words fallback on these real
+extractions, not model quality. `inspect-pdf` only converts in memory.
 
 The example prints one JSON passage per line, progress and coverage on stderr.
 A partial import can still have passages; the example exits nonzero for it.

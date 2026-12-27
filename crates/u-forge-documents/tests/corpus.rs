@@ -4,8 +4,19 @@ use std::{
     time::{Duration, Instant},
 };
 
-use u_forge_core::queue::CancellationToken;
+mod common;
+
+use common::Model;
+use u_forge_core::{
+    queue::CancellationToken,
+    search::{SearchStageStatus as Status, WindowEnd},
+};
 use u_forge_documents::{CancelToken, Header, ImportError, Issue, Library, PdfImporter};
+use u_forge_documents::{
+    Passage,
+    PassageSearch::{Semantic, SemanticDuringGeneration, Words},
+    Retrieval,
+};
 use uuid::Uuid;
 
 const SALT: &[u8] = include_bytes!("../../../benchmarks/documents/Salt.pdf");
@@ -35,6 +46,10 @@ fn packaged_import() {
     let salt = library.stage("Salt", SALT).unwrap();
     let token = CancelToken::new();
     let search = CancellationToken::new();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
     let mut first = None;
     for (name, bytes, answer) in [
         ("Salt", SALT, "Open the floodgate"),
@@ -145,6 +160,13 @@ fn packaged_import() {
             );
             let labeled = library.words("Roll d100 73", None, 10, &search).unwrap();
             assert_eq!(labeled.hits.len(), 2);
+            runtime
+                .block_on(check_semantics(
+                    profile.path(),
+                    first.as_ref().unwrap(),
+                    hit,
+                ))
+                .unwrap();
         }
         if name == "Broken" {
             assert!(
@@ -163,6 +185,34 @@ fn packaged_import() {
             );
             assert_eq!(library.resolve(first.as_ref().unwrap()).unwrap(), first);
             assert_eq!(library.pdf(&salt).unwrap().unwrap(), SALT);
+            runtime.block_on(async {
+                let model = Arc::new(Model::default());
+                let queue = model.queue();
+                let reader = Retrieval::from(Library::open_in(profile.path()).unwrap());
+                let fallback = reader
+                    .search("73", Some(doc_id), 5, Semantic(Some(&queue)), &search)
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    fallback.outcomes.standard_semantic.status,
+                    Status::Unavailable
+                );
+                assert_eq!(&fallback.hits[0].passage, hit);
+                assert!(model.inputs.lock().unwrap().is_empty());
+                let combined = reader
+                    .search("release water?", None, 1, Semantic(Some(&queue)), &search)
+                    .await
+                    .unwrap();
+                assert_eq!(combined.outcomes.standard_semantic.status, Status::Applied);
+                assert_eq!(combined.editions.len(), 2);
+                assert_eq!(combined.hits[0].passage.headings, ["Iron Harbor"]);
+                assert!(
+                    combined
+                        .semantic_coverage
+                        .iter()
+                        .any(|c| c.source == source && c.indexed == 0)
+                );
+            });
         }
         eprintln!(
             "{name} after reopen: {} combined hits for 73, scoped p.2 row {}: {answer}",
@@ -224,4 +274,117 @@ fn packaged_import() {
         library.words("73", None, 1, &search).unwrap().hits[0].passage,
         expected
     );
+}
+
+async fn check_semantics(
+    root: &std::path::Path,
+    salt: &Passage,
+    iron: &Passage,
+) -> anyhow::Result<()> {
+    let model = Arc::new(Model::default());
+    let queue = model.queue();
+    let token = CancellationToken::new();
+    let reader = Retrieval::from(Library::open_in(root)?);
+    let mut indexed = 0;
+    for citation in [salt, iron] {
+        indexed += reader.index(&citation.source, &queue, &token).await?;
+    }
+    drop(reader);
+    let library = Library::open_in(root)?;
+    let expected: usize = library
+        .editions()?
+        .iter()
+        .map(|e| e.coverage.as_ref().unwrap().passage_count)
+        .sum();
+    assert_eq!(indexed, expected);
+    {
+        let inputs = model.inputs.lock().unwrap();
+        assert_eq!(inputs.len(), indexed);
+        assert!(
+            inputs
+                .iter()
+                .any(|s| s == "Salt Harbor\nRoll d100 Harbor consequence\n73\tOpen the floodgate")
+        );
+        assert!(
+            inputs
+                .iter()
+                .any(|s| s == "Iron Harbor\nRoll d100 Harbor consequence\n73\tSeal the vault")
+        );
+    }
+
+    let reader = Retrieval::from(Library::open_in(root)?);
+    for (query, citation) in [("release water?", salt), ("protect riches!", iron)] {
+        let words = reader.search(query, None, 1, Words, &token).await?;
+        assert_eq!(words.outcomes.fts.status, Status::Applied);
+        assert!(words.hits.is_empty());
+        for scope in [Some(citation.source.document_id), None] {
+            let evidence = reader
+                .search(query, scope, 1, Semantic(Some(&queue)), &token)
+                .await?;
+            assert_eq!(evidence.outcomes.fts.status, Status::IntentionallySkipped);
+            assert_eq!(evidence.outcomes.standard_semantic.status, Status::Applied);
+            assert_eq!(
+                evidence.standard_semantic.unwrap().end,
+                WindowEnd::Truncated
+            );
+            assert_eq!(
+                evidence.semantic_coverage.len(),
+                if scope.is_some() { 1 } else { 2 }
+            );
+            for coverage in &evidence.semantic_coverage {
+                let edition = evidence
+                    .editions
+                    .iter()
+                    .find(|e| e.source == coverage.source)
+                    .unwrap();
+                assert_eq!(
+                    coverage.indexed,
+                    edition.coverage.as_ref().unwrap().passage_count
+                );
+            }
+            let winner = &evidence.hits[0];
+            assert_eq!(winner.semantic_distance, Some(0.));
+            assert_eq!(&winner.passage, citation);
+            assert_eq!(library.resolve(&winner.passage)?.as_ref(), Some(citation));
+            eprintln!(
+                "semantic {query:?} scope={scope:?}: {:?} p.{} {:?}, distance={:?}",
+                winner.passage.headings,
+                winner.passage.regions[0].page_no,
+                winner.passage.text,
+                winner.semantic_distance
+            );
+        }
+    }
+    let before = model.inputs.lock().unwrap().len();
+    assert_eq!(before, indexed + 4);
+    // A better neighbor in another edition must not consume the scoped limit.
+    let scoped = reader
+        .search(
+            "release water?",
+            Some(iron.source.document_id),
+            1,
+            Semantic(Some(&queue)),
+            &token,
+        )
+        .await?;
+    assert_eq!(scoped.hits[0].passage.source, iron.source);
+    assert_eq!(scoped.hits[0].semantic_distance, Some(1.));
+    let held = reader
+        .search("Roll d100 73", None, 5, SemanticDuringGeneration, &token)
+        .await?;
+    assert!(held.generation_slot_fallback);
+    assert_eq!(
+        held.outcomes.standard_semantic.status,
+        Status::IntentionallySkipped
+    );
+    assert_eq!(held.outcomes.fts.status, Status::Applied);
+    assert_eq!(held.hits.len(), 2);
+    for citation in [salt, iron] {
+        assert!(held.hits.iter().any(|hit| &hit.passage == citation));
+    }
+    assert_eq!(model.inputs.lock().unwrap().len(), before + 1);
+    eprintln!(
+        "deterministic: {indexed} indexed + 5 queries; generation fallback 2 Words hits, 0 requests"
+    );
+    Ok(())
 }
