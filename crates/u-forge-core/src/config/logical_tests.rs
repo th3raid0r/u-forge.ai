@@ -38,7 +38,7 @@ fn promotion_requires_evidence_and_separate_release_of_device_and_other_mode() {
     }));
     pair.performance.chat.npu.model = Some("offline-npu".into());
     pair.performance.chat.cpu.model = Some("offline-cpu".into());
-    pair.performance.chat.gpu.temperature = Some(0.7);
+    pair.performance.chat.gpu.max_tokens = Some(700);
     pair.performance.workload.auto_chat = AutoChat::ReadyOnly;
     let baseline = app.persist_backend_profiles(&pair).unwrap();
     let before = fs::read(&path).unwrap();
@@ -68,7 +68,7 @@ fn promotion_requires_evidence_and_separate_release_of_device_and_other_mode() {
         "Qwen4-35B-A3B"
     );
     assert_eq!(draft.performance.chat.preferred_device, ChatDevice::Gpu);
-    assert_eq!(draft.performance.chat.gpu.temperature, Some(0.7));
+    assert_eq!(draft.performance.chat.gpu.max_tokens, Some(700));
     assert_eq!(
         draft.performance.legacy_model(Chat(Npu)),
         Some("offline-npu")
@@ -96,7 +96,7 @@ fn promotion_requires_evidence_and_separate_release_of_device_and_other_mode() {
     assert_eq!(fs::read(&path).unwrap(), before);
     assert_eq!(baseline.backend_profiles(), pair); // Discard by dropping the draft.
     draft.power_saver.release_legacy_model(Chat(Gpu));
-    assert_eq!(draft.power_saver.chat.gpu.temperature, Some(0.25));
+    assert_eq!(draft.sampling.legacy[0].values.temperature, Some(0.25));
     draft.active = Performance;
     baseline.persist_backend_profiles(&draft).unwrap();
     let moved = AppConfig::load(&path).unwrap();

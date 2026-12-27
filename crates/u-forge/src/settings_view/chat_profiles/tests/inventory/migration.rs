@@ -37,15 +37,17 @@ fn dispatch(
         .recv_timeout(std::time::Duration::from_secs(3))
         .unwrap();
     assert_eq!(turn.request["model"], model);
-    let chat = &saved.get(saved.active).chat;
-    let (temperature, backend) = match model {
-        GPU => (chat.gpu.temperature, Some("cuda")),
-        NPU => (chat.npu.temperature, None),
-        _ => (chat.cpu.temperature, Some("cpu")),
+    let backend = match model {
+        GPU => Some("cuda"),
+        NPU => None,
+        _ => Some("cpu"),
     };
+    let id = panel.read_with(cx, |p, _| p.active_sampling().unwrap().0);
     assert_eq!(
-        turn.request["temperature"].as_f64().unwrap() as f32,
-        temperature.unwrap()
+        turn.request
+            .get("temperature")
+            .map(|v| v.as_f64().unwrap() as f32),
+        saved.sampling.get(&id, false).temperature
     );
     let options = server.loaded_options();
     assert_eq!(options["model_name"], model);
@@ -99,7 +101,10 @@ llamacpp_device = 'disabled'
             dispatch(&app, cx, &server, "A", read());
             pin_model(cx, "backend-Chat-registration:B");
             press(cx, "settings-expert");
-            press(cx, "settings-cpu-temp-plus");
+            press(cx, "settings-sampling-model");
+            click_control(cx, "registration:B");
+            press(cx, "sampling-copy-1"); // Old CPU slot, not the dormant NPU pin.
+            press(cx, "settings-sampling-temp-plus");
             if save_pin {
                 click(cx, "settings-save");
                 dispatch(&app, cx, &server, "B", read());
@@ -118,7 +123,9 @@ llamacpp_device = 'disabled'
             click(cx, "settings-save");
             dispatch(&app, cx, &server, "A", read());
             expected.picker_mut(PowerSaver).chat = None;
-            expected.power_saver.chat.cpu.temperature = Some(0.5);
+            expected
+                .sampling
+                .set(sampling_id("registration:B"), false, sample(0.5, None));
             assert_eq!(read(), expected);
         }
         let server = two_model_server();
@@ -167,7 +174,7 @@ llamacpp_device = 'disabled'
             };
             let imported = draft(cx);
             assert_eq!(imported.active, PowerSaver);
-            assert_eq!(imported.power_saver.chat.npu.temperature, Some(0.6));
+            assert_eq!(imported.sampling.legacy[0].values.temperature, Some(0.6));
             // Only the newly created profile gets portable placement.
             // The legacy saver above keeps its disabled lane.
             let mut fresh = AppConfig::default().backend_profiles().performance;
@@ -183,11 +190,13 @@ llamacpp_device = 'disabled'
             assert_eq!(imported.power_saver.chat.selection().unwrap().model, NPU);
             assert!(cx.debug_bounds("release-PowerSaver-Chat(Npu)").is_some());
             press(cx, "settings-expert");
-            press(cx, "settings-npu-temp-plus");
+            press(cx, "sampling-copy-0");
+            press(cx, "settings-sampling-temp-plus");
             press(cx, "settings-standard-npu");
             let mut saver = draft(cx).power_saver;
             assert_eq!(saver.chat.selection().unwrap().target, ExecutionTarget::Npu);
-            assert!(saver.chat.npu.temperature.unwrap() > 0.6);
+            let npu = settings.read_with(cx, |s, _| s.chooser.active_sampling.clone().unwrap().0);
+            assert_eq!(draft(cx).sampling.get(&npu, false).temperature, Some(0.7));
             assert!(saver.embedding.standard.npu_enabled);
             if separate {
                 click(cx, "settings-save");
@@ -199,7 +208,9 @@ llamacpp_device = 'disabled'
             pin_model(cx, "backend-Chat-registration:Desktop-GGUF");
             // The first picker edit materializes both inherited lineups.
             saver.picker = Some(imported.picker(PowerSaver));
-            press(cx, "settings-gpu-temp-plus");
+            press(cx, "settings-sampling-model");
+            click_control(cx, "registration:Desktop-GGUF");
+            press(cx, "settings-sampling-temp-plus");
             if draft(cx).performance.embedding.standard.npu_enabled {
                 press(cx, "settings-standard-npu");
             }
@@ -208,8 +219,14 @@ llamacpp_device = 'disabled'
                 draft(cx).picker(Performance).chat.unwrap().as_str(),
                 "registration:Desktop-GGUF"
             );
-            assert!(performance.chat.gpu.temperature.is_some());
-            assert_ne!(performance.chat.gpu.temperature, saver.chat.npu.temperature);
+            assert_eq!(
+                draft(cx)
+                    .sampling
+                    .get(&sampling_id("registration:Desktop-GGUF"), false)
+                    .temperature,
+                Some(0.1)
+            );
+            assert_eq!(draft(cx).sampling.get(&npu, false).temperature, Some(0.7));
             assert_ne!(performance.embedding.standard, saver.embedding.standard);
             assert_eq!(std::fs::read(&path).unwrap(), before);
             dispatch(&app, cx, &server, NPU, read()); // Preview must not change the running provider.
@@ -249,21 +266,32 @@ llamacpp_device = 'disabled'
             *expected.get(mode)
         );
         press(cx, "settings-expert");
-        press(
-            cx,
-            if next == GPU {
-                "settings-gpu-temp-plus"
-            } else {
-                "settings-npu-temp-plus"
-            },
-        );
+        press(cx, "settings-sampling-model");
+        let id = if next == GPU {
+            sampling_id("registration:Desktop-GGUF")
+        } else {
+            settings.read_with(cx, |s, _| {
+                s.chooser
+                    .catalog
+                    .as_ref()
+                    .unwrap()
+                    .logical_id_for(u_forge_core::lemonade::Capability::TextGeneration, NPU)
+                    .unwrap()
+            })
+        };
+        click_control(cx, id.as_str());
+        press(cx, "settings-sampling-temp-plus");
         assert_eq!(read(), expected);
         dispatch(&app, cx, &server, current, read());
         click(cx, "settings-save");
         let edited = read();
         assert_eq!(edited.active, mode);
         assert_eq!(edited.get(active), expected.get(active));
-        assert_ne!(edited.get(mode), expected.get(mode));
+        assert_eq!(edited.get(mode), expected.get(mode));
+        assert_ne!(
+            edited.sampling.get(&id, false),
+            expected.sampling.get(&id, false)
+        );
         dispatch(&app, cx, &server, next, read());
     }
 }

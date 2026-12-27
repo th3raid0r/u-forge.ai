@@ -326,8 +326,15 @@ mod tests {
         pair.performance.max_loaded_models += 1;
         let staged = pair.project(&launch);
         assert!(!route_changed(&launch, &staged));
-        pair.performance.chat.gpu.temperature = Some(0.5);
-        pair.performance.chat.gpu.top_p = Some(0.75);
+        pair.sampling.set(
+            pair.picker(pair.active).lineup[0].clone(),
+            false,
+            u_forge_core::config::SamplingOverrides {
+                temperature: Some(0.5),
+                top_p: Some(0.75),
+                ..Default::default()
+            },
+        );
         pair.performance.chat.npu.max_tokens = Some(128);
         assert!(!route_changed(&staged, &pair.project(&launch)));
         pair.performance.chat.gpu.model = Some("explicit".into());

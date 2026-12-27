@@ -802,20 +802,24 @@ seed = 0
     assert_eq!(std::fs::read_to_string(&path).unwrap(), legacy);
 
     press(cx, "settings-expert");
-    press(cx, "settings-cpu-temp-minus");
-    press(cx, "settings-gpu-top-p-clear");
+    press(cx, "sampling-copy-0");
+    press(cx, "settings-sampling-top-p-clear");
+    press(cx, "settings-sampling-on");
+    press(cx, "sampling-copy-1");
+    press(cx, "settings-sampling-temp-minus");
+    press(cx, "sampling-remove-0");
     click(cx, "settings-save");
-    expected.performance.chat.cpu.temperature = Some(0.0);
-    expected.performance.chat.gpu.top_p = None;
+    let mut off = expected.sampling.legacy.remove(0).values;
+    off.top_p = None;
+    let mut on = expected.sampling.legacy[0].values;
+    on.temperature = Some(0.);
+    expected.sampling.set(chat_id(), false, off);
+    expected.sampling.set(chat_id(), true, on);
     assert_eq!(AppConfig::load(&path).unwrap().backend_profiles(), expected);
 
     press(cx, "settings-sampling-defaults");
     click(cx, "settings-save");
-    let chat = &mut expected.performance.chat;
-    chat.gpu.temperature = None;
-    chat.gpu.frequency_penalty = None;
-    chat.npu = Default::default();
-    chat.cpu.temperature = None;
+    expected.sampling.set(chat_id(), true, Default::default());
     assert_eq!(AppConfig::load(&path).unwrap().backend_profiles(), expected);
 }
 
@@ -841,7 +845,8 @@ fn edit_both_profiles_save_once_reopen_and_change_only_inactive(cx: &mut TestApp
     let initial = settings.read_with(cx, |s, _| s.draft.backend_profiles());
     pin_model(cx, "backend-Chat-registration:Chat-GGUF");
     press(cx, "settings-expert");
-    press(cx, "settings-cpu-temp-plus");
+    press(cx, "sampling-copy-0");
+    press(cx, "settings-sampling-temp-plus");
     press(cx, "settings-standard-npu");
     press(cx, "policy-saver");
     pin_model(cx, "backend-Chat-registration:Pending");
@@ -853,16 +858,13 @@ fn edit_both_profiles_save_once_reopen_and_change_only_inactive(cx: &mut TestApp
         draft.picker(Performance).chat.unwrap().as_str(),
         "registration:Chat-GGUF"
     );
-    assert_eq!(draft.performance.chat.cpu.temperature, Some(0.5));
+    assert_eq!(draft.sampling.get(&chat_id(), false).temperature, Some(0.5));
     assert_ne!(
         draft.performance.embedding.standard.npu_enabled,
         initial.performance.embedding.standard.npu_enabled
     );
     assert_eq!(draft.power_saver.embedding, initial.power_saver.embedding);
-    assert_eq!(
-        draft.power_saver.chat.cpu.temperature,
-        initial.power_saver.chat.cpu.temperature
-    );
+    assert_eq!(draft.sampling.legacy, initial.sampling.legacy);
     assert_eq!(
         draft.picker(PowerSaver).chat.unwrap().as_str(),
         "registration:Pending"
@@ -927,7 +929,7 @@ fn saver_gpu_save_dispatches_cached_target_and_inactive_edit_does_not_reload(
         |cx: &mut VisualTestContext| panel.read_with(cx, |p, _| p.selected_chat_route().unwrap());
     assert_eq!(route(cx), "GPU · Chat-GGUF");
     press(cx, "settings-expert");
-    press(cx, "settings-gpu-temp-plus");
+    press(cx, "settings-sampling-temp-plus");
     assert!(cx.debug_bounds("chat-power-warning").is_some());
     click(cx, "settings-save");
     let saved = AppConfig::load(&path).unwrap().backend_profiles();
@@ -1015,7 +1017,7 @@ fn saver_gpu_then_auto_reopens_with_cpu_retrieval(cx: &mut TestAppContext) {
         assert_eq!(plan.rerank.unwrap().backend.as_deref(), Some("cpu"));
     };
     press(cx, "settings-expert");
-    press(cx, "settings-cpu-temp-plus");
+    press(cx, "settings-sampling-temp-plus");
     server.respond(
         "/v1/system-info",
         Some(json!({
@@ -1035,7 +1037,7 @@ fn saver_gpu_then_auto_reopens_with_cpu_retrieval(cx: &mut TestAppContext) {
     let saved = AppConfig::load(&path).unwrap().backend_profiles();
     assert!(saved.power_saver.selections.standard.is_none());
     assert!(saved.power_saver.selections.reranking.is_none());
-    assert!(saved.power_saver.chat.cpu.temperature.is_some());
+    assert!(saved.sampling.get(&chat_id(), false).temperature.is_some());
     cx.update(|window, cx| {
         app.update(cx, |app, cx| {
             app.request_close_settings(window, cx);

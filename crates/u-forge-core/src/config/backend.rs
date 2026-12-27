@@ -373,7 +373,7 @@ mod tests {
         assert_eq!(pair.performance.chat.selection(), Some(choice.clone()));
         pair.performance.selections.standard = Some(choice.clone());
         pair.power_saver.chat.select(None);
-        pair.power_saver.chat.cpu.temperature = Some(0.75);
+        pair.power_saver.chat.cpu.max_tokens = Some(3072);
         for mode in [Performance, PowerSaver, Performance] {
             pair.active = mode;
             let projection = pair.project(&app);
