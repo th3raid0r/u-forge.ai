@@ -65,5 +65,107 @@ async fn inventory_discovers_every_gm_identity_without_seeds_or_changing_viewpoi
         .map(|n| json!({"id":n.id,"name":n.name,"object_type":n.object_type}))
         .collect();
     assert_eq!(found["rows"], json!(rows));
+    let help = saved(&graph, "return help('graph.inventory');").await;
+    let sample = saved(&graph, help["example"].as_str().unwrap()).await;
+    assert_eq!(sample, json!({"sample":rows[..3].to_vec(),"more":true}));
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+async fn coverage_example_separates_enumeration_reads_and_complete_scores() -> anyhow::Result<()> {
+    let dir = TempDir::new()?;
+    let graph = Arc::new(discovery::world(dir.path())?);
+    let example = saved(&graph, "return help('example.coverage');").await;
+    let code = example["example"].as_str().unwrap();
+    let report = saved(&graph, code).await;
+    // The five Lantern links contribute 9 incidences (the self-link only
+    // once), and the separate Admiral component contributes 70.
+    assert_eq!(
+        report,
+        json!({
+            "scope":"GM: all nodes; score actors", "enumerated":41, "read":41, "eligible":40,
+            "scored":40, "incidentTotal":79, "exhaustive":true, "complete":true,
+            "omitted":{"missing":0,"readFailed":0,"notActor":1,"linksIncomplete":0}
+        })
+    );
+
+    // Simulate a vanished isolate and an interrupted second neighborhood
+    // page. Keep the other 38 complete scores, not 32 partial Admiral links.
+    let partial = saved(
+        &graph,
+        &format!(
+            r#"
+        const nodeRead = graph.node, edges = graph.related;
+        graph.node = row => row.name === 'Hidden isolate' ? null : nodeRead(row);
+        graph.related = (node, offset) => {{
+          if (offset) throw new Error('interrupted');
+          return edges(node, offset);
+        }};
+        {code}
+    "#
+        ),
+    )
+    .await;
+    assert_eq!(partial["enumerated"], 41);
+    assert_eq!(partial["read"], 40);
+    assert_eq!(partial["eligible"], 39);
+    assert_eq!(partial["scored"], 38);
+    assert_eq!(partial["incidentTotal"], 44);
+    assert_eq!(partial["omitted"]["missing"], 1);
+    assert_eq!(partial["omitted"]["linksIncomplete"], 1);
+    assert_eq!(partial["exhaustive"], true);
+    assert_eq!(partial["complete"], false);
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+async fn coverage_example_requires_restart_on_interruption_or_edit() -> anyhow::Result<()> {
+    let dir = TempDir::new()?;
+    let graph = Arc::new(discovery::world(dir.path())?);
+    let example = saved(&graph, "return help('example.coverage');").await;
+    let code = example["example"].as_str().unwrap();
+    let interrupted = saved(
+        &graph,
+        &format!(
+            r#"
+        const fetch = graph.inventory;
+        graph.inventory = cursor => {{
+          if (cursor) throw new Error('interrupted');
+          return fetch(cursor);
+        }};
+        {code}
+    "#
+        ),
+    )
+    .await;
+    assert_eq!(interrupted["enumerated"], 32);
+    assert_eq!(interrupted["exhaustive"], false);
+    assert_eq!(interrupted["complete"], false);
+    assert!(interrupted["restart"].is_string());
+
+    // Commit an actual edit between pages. The host refuses the stale
+    // continuation; the example must not turn the refusal into exhaustion.
+    let binding = graph.begin_mutation_run(None, true)?;
+    let result = turn(
+        &graph,
+        &binding,
+        &format!(
+            r#"
+        const fetch = graph.inventory;
+        graph.inventory = async cursor => {{
+          if (cursor) await graph.upsert_node({{name:'Arrival',object_type:'actor'}});
+          return fetch(cursor);
+        }};
+        {code}
+    "#
+        ),
+    )
+    .await;
+    assert_eq!(result["committed"].as_array().unwrap().len(), 1, "{result}");
+    assert_eq!(result["refused"].as_array().unwrap().len(), 1, "{result}");
+    let changed: Value = serde_json::from_str(result["value"].as_str().unwrap())?;
+    assert_eq!(changed, interrupted);
     Ok(())
 }
