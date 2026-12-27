@@ -16,7 +16,9 @@ Assistant to trace the evidence.
 > **Start a new world for the v0.2.0 beta.** Migration of existing worlds and
 > custom schemas is unsupported. [Back up your world](docs/graph-checkpoint.md)
 > and leave the original untouched. Startup can upgrade the database before
-> the window opens. Test old data only on a disposable copy in a separate profile.
+> the window opens. Beta 4 also upgrades older settings files. Back up
+> `u-forge.toml` before opening an existing profile, and test old data only
+> on a disposable copy in a separate profile.
 
 Get the **v0.2.0-beta.4** [Linux x86_64 AppImage](COMPAT.md) and its `.sha256`
 file from [GitHub Releases](https://github.com/th3raid0r/u-forge.ai/releases/tag/v0.2.0-beta.4)
