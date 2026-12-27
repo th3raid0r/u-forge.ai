@@ -256,7 +256,11 @@ impl SettingsView {
                         window,
                         cx,
                         |view| &mut view.chooser.backend_menu,
-                        |menu| items.into_iter().fold(menu, |menu, item| menu.item(item)),
+                        |menu| {
+                            items
+                                .into_iter()
+                                .fold(menu.scrollable(true), |menu, item| menu.item(item))
+                        },
                     ));
                 }),
             );
