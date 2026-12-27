@@ -8,7 +8,8 @@ use crate::{
     stream::AgentTools,
     tools::{
         ViewpointTool,
-        code_mode::{Read, graph_read},
+        code_mode::{Read, Stop, graph_read, script_reply, script_write},
+        mutation::MutationOutcome,
         validation,
     },
 };
@@ -27,7 +28,7 @@ pub(super) async fn execute(
     plugin: Arc<dyn AgentTool>,
     mut tools: Vec<Arc<dyn AgentTool>>,
     code: String,
-) -> Result<(ToolResultMessage, Vec<usize>)> {
+) -> Result<(ToolResultMessage, Vec<u64>)> {
     let model = Model::new("local", "local", Api::Other("local".into()), "forge", "");
     let mut call = AssistantMessage::empty(model.api.clone(), &model.provider, &model.id, 0);
     call.stop_reason = StopReason::ToolUse;
@@ -96,6 +97,46 @@ enum Operation {
     Read(Arc<KnowledgeGraph>, Arc<EffectiveOntology>),
     Viewpoint(ViewpointTool),
     Snapshot(String),
+    Write(Arc<Writes>),
+}
+
+struct Writes {
+    agent: GraphAgent,
+    tools: AgentTools,
+    committed: tokio::sync::Mutex<Vec<MutationOutcome>>,
+}
+
+impl Writes {
+    async fn dispatch(self: Arc<Self>, name: String, args: Value) -> Result<String, AgentError> {
+        let call = refusals::script_call()
+            .ok_or_else(|| AgentError::Tool("missing native script call".into()))?;
+        // Pi may drop this future while SQLite is running. Fence publication
+        // through the same child token used by the worker, not a second grant.
+        let stop = Stop(self.tools.cancellation.child_token());
+        let mut tools = self.tools.clone();
+        tools.cancellation = stop.0.clone();
+        tokio::task::spawn_blocking(move || {
+            tools
+                .cancellation
+                .check_cancelled()
+                .map_err(|_| AgentError::Abort)?;
+            let (nodes, edges) = self.agent.mutation_tools(&tools);
+            let mut committed = self.committed.blocking_lock();
+            tokio::runtime::Handle::current()
+                .block_on(script_write(
+                    &tools,
+                    &nodes,
+                    &edges,
+                    call,
+                    &name,
+                    args,
+                    &mut committed,
+                ))
+                .map_err(|reason| AgentError::Tool(reason.into()))
+        })
+        .await
+        .map_err(|e| AgentError::Tool(e.to_string()))?
+    }
 }
 
 impl Binding {
@@ -145,6 +186,12 @@ impl AgentTool for Binding {
                     .await
                     .map_err(|_| AgentError::Tool("read refused".into())),
                 Operation::Snapshot(snapshot) => Ok(snapshot.clone()),
+                Operation::Write(writes) => {
+                    writes
+                        .clone()
+                        .dispatch(self.schema.name.clone(), args)
+                        .await
+                }
             }
         };
         tokio::select! {
@@ -197,23 +244,52 @@ pub(crate) async fn run(
         include_str!("../../../u-forge-js-worker/src/help.js"),
         include_str!("saved.js")
     );
-    let (result, refused) = execute(
-        plugin,
-        vec![Arc::new(snapshot), Arc::new(read), Arc::new(viewpoint)],
-        code,
-    )
-    .await
-    .map_err(|e| ToolError::Diagnostic(e.to_string()))?;
+    let write_refusals = tools.writes.script_refusals();
+    let writes = Arc::new(Writes {
+        agent: agent.clone(),
+        tools: tools.clone(),
+        committed: Default::default(),
+    });
+    let mut bindings: Vec<Arc<dyn AgentTool>> =
+        vec![Arc::new(snapshot), Arc::new(read), Arc::new(viewpoint)];
+    for name in [
+        validation::UPSERT_NODE_NAME,
+        validation::UPSERT_EDGE_NAME,
+        "edit",
+    ] {
+        // Pass the original object to Forge, not Pi's schema coercion. Forge
+        // validates it and records even preflight refusals in the write log.
+        bindings.push(Arc::new(Binding {
+            schema: Tool {
+                name: name.into(),
+                description: "Bound graph mutation".into(),
+                parameters: rpi_ai::Schema::new(json!({"type":"object"})),
+                constrained_sampling: None,
+            },
+            operation: Operation::Write(writes.clone()),
+        }));
+    }
+    let (result, refused) = execute(plugin, bindings, code)
+        .await
+        .map_err(|e| ToolError::Diagnostic(e.to_string()))?;
     let details = result.details.unwrap_or_default();
-    if result.is_error {
+    let outcome = if result.is_error {
         let error = details["error"]
             .as_str()
             .map(String::from)
             .unwrap_or_else(|| Content::text_only(&result.content, ""));
-        return Ok(json!({"error":error,"retry":false,"refused":refused}));
-    }
-    details["result"]["value"]
-        .as_str()
-        .map(|value| json!({"value":value,"refused":refused}))
-        .ok_or_else(|| ToolError::Diagnostic("Missing saved script result".into()))
+        Err(error)
+    } else {
+        details["result"]["value"]
+            .as_str()
+            .map(String::from)
+            .ok_or_else(|| "Missing saved script result".to_string())
+    };
+    let committed = writes.committed.lock().await;
+    Ok(script_reply(
+        outcome,
+        &committed,
+        &refused,
+        write_refusals(),
+    ))
 }

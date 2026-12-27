@@ -9,10 +9,19 @@ const text = async reply => {
     }
 };
 const bindings = JSON.parse(await text(tools.saved_script({})));
-const raw = {
-    read: args => text(tools.read(args)),
-    viewpoint: args => text(tools.viewpoint(args))
-};
+// Keep the worker's sequential dispatch order, including Promise.all.
+// A refused call must not prevent the next requested operation.
+let pending = Promise.resolve();
+const raw = Object.create(null);
+for (const name of ["read", "viewpoint", "upsert_node", "upsert_edge", "edit"]) {
+    raw[name] = async (args = {}) => {
+        // Capture the call now, before the caller can reuse its argument object.
+        const input = JSON.parse(JSON.stringify(args));
+        const next = pending.then(() => text(tools[name](input)));
+        pending = next.catch(() => {});
+        return next;
+    };
+}
 const fitsSource = code => unescape(encodeURIComponent(code)).length <= 65536;
 const savedConsole = Object.freeze({...console, debug: console.log});
 const value = await run(bindings.code, raw, savedConsole, makeHelp, bindings, fitsSource);

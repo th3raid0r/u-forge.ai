@@ -17,13 +17,13 @@ use tokio_util::sync::CancellationToken;
 pub(super) struct Calls(Arc<Mutex<BTreeMap<usize, bool>>>);
 
 impl Calls {
-    pub(super) fn refused(&self) -> Vec<usize> {
+    pub(super) fn refused(&self) -> Vec<u64> {
         self.0
             .lock()
             .unwrap()
             .values()
             .enumerate()
-            .filter_map(|(i, failed)| failed.then_some(i + 1))
+            .filter_map(|(i, failed)| failed.then_some(i as u64 + 1))
             .collect()
     }
 }
@@ -38,7 +38,16 @@ impl AgentEmitter for Calls {
     }
 }
 
+// This invocation's public observation ID is the native start ordinal,
+// independent of the private Pi request ID. Only the bootstrap precedes
+// user calls, so the second native start is script call one.
+pub(super) fn script_call() -> Option<u64> {
+    let observation = rpi_agent::tool_program_observation::current_observation()?;
+    observation.id().parse::<u64>().ok()?.checked_sub(1)
+}
+
 struct Call {
+    id: String,
     child: ToolProgramChild,
     calls: Calls,
 }
@@ -51,6 +60,7 @@ impl ToolProgramObserver for Calls {
         _: CancellationToken,
     ) -> BoxFuture<'a, Result<Arc<dyn ToolProgramObservation>, String>> {
         let call: Arc<dyn ToolProgramObservation> = Arc::new(Call {
+            id: child.ordinal.to_string(),
             child,
             calls: self.clone(),
         });
@@ -60,7 +70,7 @@ impl ToolProgramObserver for Calls {
 
 impl ToolProgramObservation for Call {
     fn id(&self) -> &str {
-        &self.child.request_id
+        &self.id
     }
 
     fn finish<'a>(

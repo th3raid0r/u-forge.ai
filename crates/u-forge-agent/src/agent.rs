@@ -235,15 +235,7 @@ Public does not mean learned. Distinguish personal facts and connections from at
         .await;
     }
 
-    fn generation_tools(
-        &self,
-        tools: &AgentTools,
-    ) -> (
-        UpsertNodeTool,
-        UpsertEdgeTool,
-        HybridSearchTool,
-        SemanticSearchTool,
-    ) {
+    pub(crate) fn mutation_tools(&self, tools: &AgentTools) -> (UpsertNodeTool, UpsertEdgeTool) {
         let nodes = UpsertNodeTool::new(
             self.graph.clone(),
             self.queue.clone(),
@@ -256,6 +248,19 @@ Public does not mean learned. Distinguish personal facts and connections from at
             self.hq_queue.clone(),
         )
         .during_generation(tools.clone());
+        (nodes, edges)
+    }
+
+    fn generation_tools(
+        &self,
+        tools: &AgentTools,
+    ) -> (
+        UpsertNodeTool,
+        UpsertEdgeTool,
+        HybridSearchTool,
+        SemanticSearchTool,
+    ) {
+        let (nodes, edges) = self.mutation_tools(tools);
         let hybrid = HybridSearchTool::new(self.graph.clone(), self.queue.clone())
             .with_hq_queue(self.hq_queue.clone());
         let semantic = SemanticSearchTool::new(self.graph.clone(), self.queue.clone())

@@ -128,7 +128,7 @@ pub(crate) struct CodeMode {
     pub(crate) edges: UpsertEdgeTool,
 }
 
-struct Stop(CancellationToken);
+pub(crate) struct Stop(pub(crate) CancellationToken);
 impl Drop for Stop {
     fn drop(&mut self) {
         self.0.cancel();
@@ -205,19 +205,7 @@ impl CodeMode {
         let result = self
             .drive(bridge, params, &mut committed, &mut refused)
             .await;
-        let mut reply = json!({"committed":committed,"refused":refused});
-        let details = write_refusals();
-        if !details.is_empty() {
-            reply["write_refusals"] = Value::Object(details);
-        }
-        match result {
-            Ok(value) => reply["value"] = Value::String(value),
-            Err(error) => {
-                reply["error"] = Value::String(error);
-                reply["retry"] = Value::Bool(false);
-            }
-        }
-        reply
+        script_reply(result, &committed, &refused, write_refusals())
     }
 
     async fn drive(
@@ -331,7 +319,18 @@ impl CodeMode {
                     .call(&mut context, args)
                     .await
             }
-            _ => return self.write(call, name, args, committed).await,
+            _ => {
+                return script_write(
+                    &self.tools,
+                    &self.nodes,
+                    &self.edges,
+                    call,
+                    name,
+                    args,
+                    committed,
+                )
+                .await;
+            }
         };
         let text = read.map_err(|_| "read refused")?;
         if text.len() > u_forge_js_worker::FRAME {
@@ -339,40 +338,60 @@ impl CodeMode {
         }
         Ok(text)
     }
+}
 
-    async fn write(
-        &self,
-        call: u64,
-        name: &str,
-        args: Value,
-        committed: &mut Vec<MutationOutcome>,
-    ) -> Result<String, &'static str> {
-        let operation = write_operation(name).ok_or("unknown operation")?;
-        let refuse = |reason| {
-            self.tools
-                .writes
-                .begin(operation, Some(call))
-                .refuse(reason)
-        };
-        let selector_size = |field: &str| {
-            encode(&args[field])
-                .map(|value| value.len())
-                .inspect_err(|_| refuse("The link selector is too large."))
-        };
-        // Bound the serialized selectors (including escaping), not the
-        // unrelated property/metadata payload.
-        if (name == EDIT && (selector_size("edge")? > 512 || selector_size("to")? > 192))
-            || args["edge_type"]
-                .as_str()
-                .is_some_and(|label| label.len() > 128)
-        {
-            let reason = "The link selector or type is too large.";
-            refuse(reason);
-            return Err(reason);
+pub(crate) fn script_reply(
+    result: Result<String, String>,
+    committed: &[MutationOutcome],
+    refused: &[u64],
+    details: serde_json::Map<String, Value>,
+) -> Value {
+    let mut reply = json!({"committed":committed,"refused":refused});
+    if !details.is_empty() {
+        reply["write_refusals"] = Value::Object(details);
+    }
+    match result {
+        Ok(value) => reply["value"] = Value::String(value),
+        Err(error) => {
+            reply["error"] = Value::String(error);
+            reply["retry"] = Value::Bool(false);
         }
-        let outcome = match name {
+    }
+    reply
+}
+
+/// The script host, not the guest, supplies the call number and bound tools.
+/// Decode here so both hosts record the same validation failures and receipts.
+pub(crate) async fn script_write(
+    tools: &AgentTools,
+    nodes: &UpsertNodeTool,
+    edges: &UpsertEdgeTool,
+    call: u64,
+    name: &str,
+    args: Value,
+    committed: &mut Vec<MutationOutcome>,
+) -> Result<String, &'static str> {
+    let operation = write_operation(name).ok_or("unknown operation")?;
+    let refuse = |reason| tools.writes.begin(operation, Some(call)).refuse(reason);
+    let selector_size = |field: &str| {
+        encode(&args[field])
+            .map(|value| value.len())
+            .inspect_err(|_| refuse("The link selector is too large."))
+    };
+    // Bound the serialized selectors (including escaping), not the
+    // unrelated property/metadata payload.
+    if (name == EDIT && (selector_size("edge")? > 512 || selector_size("to")? > 192))
+        || args["edge_type"]
+            .as_str()
+            .is_some_and(|label| label.len() > 128)
+    {
+        let reason = "The link selector or type is too large.";
+        refuse(reason);
+        return Err(reason);
+    }
+    let outcome = match name {
             EDIT => {
-                self.nodes
+                nodes
                     .edit(
                         validation::decode_edit(args)
                             .ok_or("invalid edit")
@@ -384,7 +403,7 @@ impl CodeMode {
                     .await
             }
             validation::UPSERT_NODE_NAME => {
-                self.nodes
+                nodes
                     .upsert(
                         args.try_into()
                             .inspect_err(|_| {
@@ -409,7 +428,7 @@ impl CodeMode {
                 } else {
                     "invalid edge"
                 };
-                self.edges
+                edges
                     .upsert(
                         args.try_into()
                             .inspect_err(|_| refuse(guidance))
@@ -421,9 +440,8 @@ impl CodeMode {
             _ => return Err("unknown operation"),
         }
         .map_err(|_| "write refused")?;
-        committed.push(outcome);
-        encode(committed.last().expect("just recorded"))
-    }
+    committed.push(outcome);
+    encode(committed.last().expect("just recorded"))
 }
 
 pub(crate) fn graph_read(

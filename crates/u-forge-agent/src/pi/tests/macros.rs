@@ -1,3 +1,5 @@
+mod writes;
+
 use super::*;
 use crate::{GraphAgent, ScriptMacro};
 use u_forge_core::{
@@ -21,12 +23,24 @@ fn embedded(graph: Arc<KnowledgeGraph>) -> Result<GraphAgent> {
 }
 
 async fn saved(agent: &Arc<GraphAgent>, script: &ScriptMacro) -> Result<Value> {
-    let mut run = agent.clone().start_macro(
+    let (reply, attempts) =
+        reported(agent, script, agent.graph.begin_mutation_run(None, false)?).await?;
+    assert!(attempts.is_empty());
+    assert_eq!(reply["committed"], json!([]));
+    Ok(reply)
+}
+
+async fn reported(
+    agent: &Arc<GraphAgent>,
+    script: &ScriptMacro,
+    binding: u_forge_core::MutationRun,
+) -> Result<(Value, Vec<crate::WriteAttempt>)> {
+    let (mut run, report) = agent.clone().start_macro_reported(
         ChatRunContext {
             profile: None,
             cancellation: Default::default(),
         },
-        agent.graph.begin_mutation_run(None, false)?,
+        binding,
         script.clone(),
     );
     let Some(ChatEvent::ToolCallStart {
@@ -53,7 +67,7 @@ async fn saved(agent: &Arc<GraphAgent>, script: &ScriptMacro) -> Result<Value> {
     assert_eq!(internal_id, script.name);
     assert_eq!(run.completion.await.unwrap(), None);
     assert!(run.events.recv().await.is_none());
-    Ok(serde_json::from_str(&content)?)
+    Ok((serde_json::from_str(&content)?, report.resolve()))
 }
 
 async fn value(agent: &Arc<GraphAgent>, script: &ScriptMacro) -> Result<Value> {
@@ -119,7 +133,7 @@ async fn asterion_saved_brief_nested_helpers_and_projected_speech() -> Result<()
     assert_eq!(answer["brief"]["code"], brief.code);
     let names = answer["names"].as_array().unwrap();
     assert!(names.contains(&json!("graph.viewpoint")));
-    assert!(!names.contains(&json!("graph.edit")) && !names.contains(&json!("example.batch")));
+    assert!(names.contains(&json!("graph.edit")) && names.contains(&json!("example.batch")));
 
     // A separate personal question, not supplemented by the GM join.
     join.params = serde_json::from_value(json!({"viewpoint_id":bren,"subject_id":rhea}))?;
