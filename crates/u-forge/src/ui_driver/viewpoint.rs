@@ -46,6 +46,52 @@ fn actors(graph: &KnowledgeGraph) -> Result<[ObjectId; 3]> {
     Ok([mara, ivo, stranger])
 }
 
+/// An anchoredEdges-only world: no narrative rule or plain owner relationship.
+pub fn anchored_only(graph: &KnowledgeGraph) -> Result<Edge> {
+    let dir = tempfile::tempdir()?;
+    let fixture = json!({
+        "name":"actor",
+        "properties":{
+            "name":{"type":"string","visibility":"public"},
+            "secrets":{"type":"array","items":{"type":"object","properties":{
+                "token":{"type":"string","required":true},"fact":{"type":"text"}
+            }}},
+            "rumors":{"type":"array","items":{"type":"object","properties":{
+                "id":{"type":"string","required":true},"claim":{"type":"text"}
+            }}}
+        },
+        "anchors":{"secrets":{"key":"token"},"rumors":{"key":"id"}},
+        "anchoredEdges":[{"edgeType":"supports","sourceCollection":"secrets",
+            "targetType":"actor","targetCollection":"rumors"}]
+    });
+    std::fs::write(dir.path().join("actor.schema.json"), fixture.to_string())?;
+    let schema = SchemaIngestion::load_schemas_from_directory(dir.path(), "imported_schemas", "1")?;
+    graph.activate_schemas(
+        &graph.preview_imported_schemas(schema)?,
+        &CancellationToken::new(),
+    )?;
+    let mara = add(
+        graph,
+        1,
+        "actor",
+        "Mara",
+        json!({"secrets":[{"token":"a","fact":"Door"}]}),
+    )?;
+    let ivo = add(
+        graph,
+        2,
+        "actor",
+        "Ivo",
+        json!({"rumors":[{"id":"a","claim":"Door"}]}),
+    )?;
+    let edge = Edge::new(mara, ivo, EdgeType::new("supports"))
+        .with_from_anchor(EdgeAnchor::new("secrets", "a"))
+        .with_to_anchor(EdgeAnchor::new("rumors", "a"));
+    graph.apply_mutation(GraphMutation::UpsertEdge(edge.clone()))?;
+    graph.save_layout(&[(mara, 0., 0.), (ivo, 120., 0.)])?;
+    Ok(edge)
+}
+
 /// Five directed keys at Mara but only two external neighbors (#532).
 pub fn connections(graph: &KnowledgeGraph) -> Result<[ObjectId; 4]> {
     let [a, b, c] = actors(graph)?;

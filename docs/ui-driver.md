@@ -79,6 +79,12 @@ and one straight arrow toward the left Ivo. In **Relationships** scroll to
 see both disclosures and three stances. Unlink the incoming stance and save:
 both linked icons should shrink, with two separate outgoing arrows remaining.
 
+For a world with only an `anchoredEdges` declaration (no narrative rule),
+use `target/debug/ui-driver --wayland-anchors` instead. Mara's secret
+supports Ivo's rumor. Look for one straight arrow in GM mode and the same
+item link with an unavailable tick when Ivo is pinned. Check both selectors
+under **Mara → Relationships**.
+
 ### Viewpoint
 
 `make test-ui-viewpoint` uses the [shipped ontology](../defaults/schemas/u-forge-default/v2/)

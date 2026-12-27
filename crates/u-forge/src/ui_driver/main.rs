@@ -30,7 +30,10 @@ fn main() -> Result<()> {
             "missing isolated driver home"
         );
         let scenario = env::args().nth(2);
-        if matches!(scenario.as_deref(), Some("--wayland" | "--wayland-graph")) {
+        if matches!(
+            scenario.as_deref(),
+            Some("--wayland" | "--wayland-graph" | "--wayland-anchors")
+        ) {
             return wayland(scenario);
         }
         return drive(scenario.as_deref());
@@ -66,9 +69,11 @@ fn main() -> Result<()> {
         }
         Some("--smoke") => smoke::run(child, &artifacts)?,
         #[cfg(not(target_os = "linux"))]
-        Some("--wayland" | "--wayland-graph") => anyhow::bail!("Wayland capture requires Linux"),
+        Some("--wayland" | "--wayland-graph" | "--wayland-anchors") => {
+            anyhow::bail!("Wayland capture requires Linux")
+        }
         #[cfg(target_os = "linux")]
-        Some(mode @ ("--wayland" | "--wayland-graph")) => {
+        Some(mode @ ("--wayland" | "--wayland-graph" | "--wayland-anchors")) => {
             use std::os::unix::fs::FileTypeExt;
             ensure!(
                 cfg!(debug_assertions),
@@ -91,7 +96,7 @@ fn main() -> Result<()> {
                 .arg(mode)
                 .env("WAYLAND_DISPLAY", socket)
                 .env("GPUI_KIT_DRIVER", "stdin");
-            if mode == "--wayland-graph" {
+            if mode != "--wayland" {
                 ensure!(child.status()?.success(), "native graph driver failed");
             } else {
                 smoke::wayland(child, &artifacts)?;
@@ -134,7 +139,10 @@ fn open_workspace(
     }
     let config = Arc::new(config);
     let mut prepared = prepare_app(&config, &StartupTimeline::default())?;
-    if scenario == Some("--wayland-graph") {
+    if scenario == Some("--wayland-anchors") {
+        viewpoint::anchored_only(&prepared.graph)?;
+        prepared.snapshot = u_forge_graph_view::build_snapshot(&prepared.graph)?;
+    } else if scenario == Some("--wayland-graph") {
         viewpoint::connections(&prepared.graph)?;
         prepared.snapshot = u_forge_graph_view::build_snapshot(&prepared.graph)?;
     }

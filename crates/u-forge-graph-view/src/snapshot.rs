@@ -227,31 +227,13 @@ pub fn build_snapshot(graph: &KnowledgeGraph) -> Result<GraphSnapshot> {
     let total_start = std::time::Instant::now();
     let read_start = std::time::Instant::now();
     let ontology = graph.ontology();
+    // GM display needs both kinds of link even without narrative rules.
+    // Leave classification to Viewpoint so invalid worlds remain repairable.
     let u_forge_core::CanvasRows {
         objects,
         edges: raw_edges,
         positions: saved_positions,
-    } = {
-        // Use one transaction for both kinds of line in narrative worlds.
-        // Do not require classification for legacy or invalid worlds: the
-        // GM must still be able to open them and repair their definitions.
-        let narrative = ontology.edge_names().any(|name| {
-            ontology
-                .edge(name)
-                .is_some_and(|edge| edge.definition.rule.is_some())
-        });
-        if narrative {
-            graph
-                .viewpoint_canvas(None)
-                .map(|(rows, _)| rows)
-                .or_else(|error| {
-                    tracing::warn!(%error, "Showing ordinary canvas without item links");
-                    graph.canvas_rows()
-                })?
-        } else {
-            graph.canvas_rows()?
-        }
-    };
+    } = graph.display_rows()?;
     let read_duration_us = read_start.elapsed().as_micros() as u64;
 
     // Build ObjectId → usize index map

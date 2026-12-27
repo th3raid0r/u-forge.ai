@@ -379,6 +379,32 @@ mod tests {
     }
 
     #[test]
+    fn anchors_without_narrative_rules_are_displayed_not_springs() -> anyhow::Result<()> {
+        let temp = TempDir::new()?;
+        let graph = KnowledgeGraph::new(temp.path())?;
+        let edge = super::super::viewpoint_fixture::anchored_only(&graph)?;
+        let key = u_forge_core::EdgeKey::from(&edge);
+        assert!(graph.canvas_rows()?.edges.is_empty());
+        assert_eq!(
+            graph.begin_patch(edge.from)?.original().unwrap().edges()[&key],
+            edge
+        );
+        let view = Viewpoint::read(&graph, edge.to)?;
+        assert_eq!(view.links.len(), 1);
+        let snap = build_snapshot(&graph)?;
+        assert!(snap.edges.is_empty());
+        assert_eq!(snap.connections, [1, 1]);
+        assert_eq!(snap.item_links, [key]);
+        let viewport = Viewport::new(Vec2::ZERO, Vec2::splat(500.), 1.)?;
+        for lens in [None, Some(&view)] {
+            let scene = prepare_scene(&snap, &viewport, None, 1., lens, &Default::default(), true);
+            assert_eq!(scene.edges.len(), 1);
+            assert!(scene.edges[0].item && scene.edges[0].controls.is_none());
+        }
+        Ok(())
+    }
+
+    #[test]
     fn count_incident_keys_like_details_and_viewpoint() -> anyhow::Result<()> {
         let temp = TempDir::new()?;
         let graph = KnowledgeGraph::new(temp.path())?;
