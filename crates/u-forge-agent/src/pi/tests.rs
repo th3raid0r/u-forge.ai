@@ -6,12 +6,9 @@ use rpi_ai::{
 };
 use serde_json::json;
 
-#[test]
-fn continuation_refits_the_loaded_window_and_keeps_the_snapshot() -> Result<()> {
-    use rpi_ai::{Context, Message, UserMessage};
-    let (_dir, graph) = world()?;
-    let snapshot = transport::Snapshot {
-        model: "selected-model".into(),
+fn snapshot(graph: &u_forge_core::KnowledgeGraph) -> transport::Snapshot {
+    transport::Snapshot {
+        model: "model".into(),
         ontology: graph.ontology(),
         reasoning: u_forge_core::ReasoningPolicy::Disabled,
         params: crate::AgentParams {
@@ -22,11 +19,43 @@ fn continuation_refits_the_loaded_window_and_keeps_the_snapshot() -> Result<()> 
             ..Default::default()
         },
         prompt: "coral".into(),
-    };
+    }
+}
+
+fn assert_snapshot(body: &Value, tools: &Value) {
+    assert_eq!(body["temperature"], 0.25);
+    assert_eq!(body["seed"], 7);
+    assert_eq!(body["model"], "model");
+    assert_eq!(body["enable_thinking"], false);
+    assert_eq!(&body["tools"], tools);
+}
+
+#[test]
+fn continuation_refits_the_loaded_window() -> Result<()> {
+    check_fit(vec![])
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
+async fn continuation_refits_the_loaded_window_and_keeps_the_snapshot() -> Result<()> {
+    let code = native()?;
+    assert_eq!(code.schema().name, "codemode");
+    check_fit(vec![code.schema().clone()])
+}
+
+fn check_fit(tools: Vec<rpi_ai::Tool>) -> Result<()> {
+    use rpi_ai::{Context, Message, UserMessage};
+    let (_dir, graph) = world()?;
+    let snapshot = snapshot(&graph);
+    let expected = tools
+        .iter()
+        .map(|tool| json!({"type":"function", "function":tool}))
+        .collect::<Value>();
     let mut context = Context::new(vec![Message::User(UserMessage::new("coral", 0))]);
+    context.tools = tools;
     let (first, initial) = snapshot.fit(&context, Some(2048))?;
     context.messages.extend(serde_json::from_value::<Vec<Message>>(json!([
-        {"role":"assistant","api":"openai-completions","provider":"lemonade","model":"selected-model","timestamp":0,
+        {"role":"assistant","api":"openai-completions","provider":"lemonade","model":"model","timestamp":0,
           "content":[{"type":"toolCall","id":"c1","name":"codemode","arguments":{"code":SCRIPT}}],
           "usage":rpi_ai::Usage::zero(),"stopReason":"tooluse"},
         {"role":"toolResult","toolCallId":"c1","toolName":"codemode","content":[{"type":"text","text":LOCATION.repeat(30)}],"isError":false,"timestamp":0}
@@ -36,13 +65,75 @@ fn continuation_refits_the_loaded_window_and_keeps_the_snapshot() -> Result<()> 
     assert!(continued + next["max_tokens"].as_u64().unwrap() as usize <= 2048);
     assert_eq!(next["messages"][2]["tool_call_id"], "c1");
     assert_eq!(next["messages"][2]["content"], LOCATION.repeat(30));
-    for key in ["temperature", "seed", "model", "enable_thinking", "tools"] {
-        assert_eq!(next[key], first[key]);
-    }
+    assert_snapshot(&first, &expected);
+    assert_snapshot(&next, &expected);
     assert_eq!(first["tool_choice"], "required");
     assert!(next.get("tool_choice").is_none());
     assert!(snapshot.fit(&context, Some(continued - 1)).is_err());
     Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
+async fn rejected_code_continuation_never_publishes_answer_deltas() -> Result<()> {
+    use crate::tests::ordinary::{call, delta, receive, reply};
+    use u_forge_core::lemonade::{ChatEvent, ChatRunContext, ChatRunError, LemonadeConnection};
+
+    let (_dir, graph) = world()?;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("http://{}/v1", listener.local_addr()?);
+    let connection = Arc::new(LemonadeConnection::external(&url)?);
+    let context = ChatRunContext {
+        profile: None,
+        cancellation: Default::default(),
+    };
+    let tool = read::Search::new(
+        graph.clone(),
+        AssistantMode::Code,
+        context.cancellation.clone(),
+    );
+    let expected = json!([{"type":"function","function":native()?.schema()}]);
+    let mut run = context.start_assistant(move |mut sink| async move {
+        let request = snapshot(&graph);
+        let chat = sink.agent_chat(connection, &request.model).await.unwrap();
+        transport::drive(
+            request,
+            transport::Route::Ordinary(chat),
+            sink,
+            Arc::new(tool),
+        )
+        .await
+        .map(Some)
+        .map_err(|err| ChatRunError::Agent(err.to_string()))
+    });
+
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        let list = call(0, "codemode", json!({"action":"list"}));
+        for (message, finish) in [
+            (json!({"role":"assistant","tool_calls":[list]}), "tool_calls"),
+            (json!({"role":"assistant","content":"must not escape"}), "stop"),
+        ] {
+            let (mut socket, request) = receive(&listener, "/v1/chat/completions").await;
+            assert_snapshot(&request, &expected);
+            if finish == "stop" {
+                assert_eq!(request["messages"][2]["tool_call_id"], "call-0");
+            }
+            let body = delta(message, Value::Null) + &delta(json!({}), json!(finish)) + "data: [DONE]\n\n";
+            reply(&mut socket, "text/event-stream", &body, 0).await;
+        }
+        let mut listed = false;
+        while let Some(event) = run.events.recv().await {
+            match event {
+                ChatEvent::TextDelta(text) => anyhow::bail!("leaked answer delta: {text}"),
+                ChatEvent::ToolResult {content, ..} => listed = content.contains("search_fts"),
+                _ => (),
+            }
+        }
+        ensure!(listed, "expected the real nested tool catalog");
+        let outcome = run.completion.await;
+        ensure!(matches!(&outcome, Err(ChatRunError::Agent(reason)) if reason.contains("requires successful script")), "{outcome:?}");
+        Ok(())
+    }).await?
 }
 
 fn scripted(mut steps: Vec<FauxStep>) -> AgentBuilder {

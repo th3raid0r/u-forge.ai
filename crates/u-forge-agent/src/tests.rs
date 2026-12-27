@@ -1,7 +1,7 @@
 #[path = "../../u-forge-core/tests/support/location_world.rs"]
 mod location_world;
 mod mutations;
-mod ordinary;
+pub(crate) mod ordinary;
 #[path = "../../u-forge-core/tests/support/pairs.rs"]
 mod pairs;
 
