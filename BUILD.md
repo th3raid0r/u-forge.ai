@@ -171,6 +171,12 @@ Install `desktop-file-utils` and `patchelf`. Run `make release` with Cargo's
 normal `target/release` directory or set `CARGO_TARGET_DIR` to relocate
 `target`. Packaging requires the desktop, helper and embedded runtime,
 checks the pinned `linuxdeploy` download and writes the AppImage and SHA-256
-file to `dist/`. `RELEASE_VERSION=v0.2.0-beta.4` overrides the crate version in the
-filename. The [manual release workflow](.github/workflows/release-ubuntu-x64.yml)
-builds a selected ref and creates a **draft** GitHub release.
+file to `dist/`. The filename uses the desktop crate version by default;
+`RELEASE_VERSION` can override it. For a release, keep the crate version,
+artifact version and tag in sync.
+
+Follow the [release branch workflow](.rulesdir/development-workflow.mdc#release-branches).
+If using the [manual release workflow](.github/workflows/release-ubuntu-x64.yml),
+pass the verified release commit SHA as `source_ref`, not `main` or a branch name.
+The workflow creates a **draft** GitHub release. Use the version's release
+notes and publish RCs as prereleases, with the AppImage and checksum together.

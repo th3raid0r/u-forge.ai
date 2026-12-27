@@ -13,30 +13,29 @@ Assistant to trace the evidence.
 ## Run on Linux
 
 > [!CAUTION]
-> **Start a new world for the v0.2.0 beta.** Migration of existing worlds and
-> custom schemas is unsupported. [Back up your world](docs/graph-checkpoint.md)
-> and leave the original untouched. Startup can upgrade the database before
-> the window opens. Beta 4 also upgrades older settings files. Back up
-> `u-forge.toml` before opening an existing profile, and test old data only
-> on a disposable copy in a separate profile.
+> **Start a new world for the v0.2.0 release candidate.** Migration of existing
+> worlds and custom schemas is unsupported. [Back up your world](docs/graph-checkpoint.md)
+> and leave the original untouched. Startup can upgrade the database and older
+> `u-forge.toml` settings before the window opens. Test old data only on a
+> disposable copy in a separate profile.
 
-Get the **v0.2.0-beta.4** [Linux x86_64 AppImage](COMPAT.md) and its `.sha256`
-file from [GitHub Releases](https://github.com/th3raid0r/u-forge.ai/releases/tag/v0.2.0-beta.4)
+Get the **v0.2.0-rc.1** [Linux x86_64 AppImage](COMPAT.md) and its `.sha256`
+file from [GitHub Releases](https://github.com/th3raid0r/u-forge.ai/releases/tag/v0.2.0-rc.1)
 or [build from source](BUILD.md). In the download directory, run the block
-below each time to keep beta settings and worlds separate from your usual
-profile. Double-clicking the AppImage won’t select this beta profile.
+below each time to keep RC settings and worlds separate from your usual
+profile. Double-clicking the AppImage won’t select this RC profile.
 
 ```bash
-app=u-forge-0.2.0-beta.4-x86_64.AppImage
-beta="$HOME/.local/share/u-forge-beta.4"
+app=u-forge-0.2.0-rc.1-x86_64.AppImage
+profile="$HOME/.local/share/u-forge-rc.1"
 sha256sum --check "$app.sha256" && chmod +x "$app" &&
-  XDG_CONFIG_HOME="$beta/config" XDG_DATA_HOME="$beta/data" "./$app"
+  XDG_CONFIG_HOME="$profile/config" XDG_DATA_HOME="$profile/data" "./$app"
 ```
 
-[What’s new in beta 4](docs/releases/v0.2.0-beta.4.md)
+[What’s new in RC 1](docs/releases/v0.2.0-rc.1.md)
 
-**Feature freeze:** the [v0.2.0 beta](https://github.com/th3raid0r/u-forge.ai/issues/294)
-is for bug fixes and small corrections. [Tell us what broke](https://github.com/th3raid0r/u-forge.ai/issues/new)
+The [v0.2.0 release candidate](https://github.com/th3raid0r/u-forge.ai/issues/294)
+is for testing before stable. [Report a bug](https://github.com/th3raid0r/u-forge.ai/issues/new)
 with your Linux distribution, what you tried and what happened.
 
 ## Start a world
