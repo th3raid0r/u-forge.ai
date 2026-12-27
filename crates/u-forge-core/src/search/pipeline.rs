@@ -15,8 +15,8 @@ use tracing::{debug, info, warn};
 
 use super::{
     ConnectedNode, HybridSearchConfig, MatchedChunk, NodeSearchResult, SearchCaller,
-    SearchResponse, SearchSources, SearchStageOutcome, SearchStageOutcomes, SearchStageStatus,
-    fts5_sanitize,
+    SearchCoverage, SearchResponse, SearchSources, SearchStageOutcome, SearchStageOutcomes,
+    SearchStageStatus, SearchWindow, WindowEnd, fts5_sanitize,
 };
 use crate::error::{
     EmbeddingDimensionMismatch, EmbeddingLaneChanged, EmbeddingSpaceMismatch,
@@ -133,6 +133,7 @@ struct RetrievalStageResult {
     lane: RetrievalLane,
     evidence: Vec<RankedChunkEvidence>,
     outcome: SearchStageOutcome,
+    window: Option<SearchWindow>,
     admission_denied: bool,
 }
 
@@ -153,14 +154,20 @@ impl RetrievalStageResult {
             lane,
             evidence: Vec::new(),
             outcome,
+            window: None,
             admission_denied: false,
         }
     }
 
-    fn applied(lane: RetrievalLane, evidence: Vec<RankedChunkEvidence>) -> Self {
+    fn applied(lane: RetrievalLane, mut evidence: Vec<RankedChunkEvidence>, limit: usize) -> Self {
+        let mut window = SearchWindow::take(&mut evidence, limit);
+        if lane != RetrievalLane::Fts && window.count == limit {
+            window.end = WindowEnd::AtLimit;
+        }
         Self {
             lane,
             evidence,
+            window: Some(window),
             outcome: SearchStageOutcome::applied(),
             admission_denied: false,
         }
@@ -310,9 +317,11 @@ fn retrieve_fts(request: &SearchRequest<'_>) -> RetrievalStageResult {
             "Running FTS5 search"
         );
     }
+    // One extra row distinguishes an exact fit from a truncated prefix.
+    // Only the configured prefix contributes to fusion.
     match request
         .graph
-        .search_chunks_fts_scored(&fts_query, request.config.fts_limit)
+        .search_chunks_fts_scored(&fts_query, request.config.fts_limit.saturating_add(1))
     {
         Ok(results) => RetrievalStageResult::applied(
             lane,
@@ -331,6 +340,7 @@ fn retrieve_fts(request: &SearchRequest<'_>) -> RetrievalStageResult {
                     },
                 )
                 .collect(),
+            request.config.fts_limit,
         ),
         Err(error) => {
             warn!(%error, "FTS5 search failed; retaining other search paths");
@@ -517,6 +527,7 @@ async fn retrieve_semantic_with(
                 },
             )
             .collect(),
+        request.config.semantic_limit,
     ))
 }
 
@@ -609,10 +620,7 @@ struct NodeAccumulator {
     matched_chunks: Vec<MatchedChunk>,
 }
 
-fn aggregate_nodes(
-    fused_chunks: Vec<ChunkMerge>,
-    limit: usize,
-) -> Vec<(ObjectId, NodeAccumulator)> {
+fn aggregate_nodes(fused_chunks: Vec<ChunkMerge>) -> Vec<(ObjectId, NodeAccumulator)> {
     let mut nodes: HashMap<ObjectId, NodeAccumulator> = HashMap::new();
 
     for chunk in fused_chunks {
@@ -659,8 +667,6 @@ fn aggregate_nodes(
         descending_score(left.1.total_score, right.1.total_score)
             .then_with(|| left.0.0.cmp(&right.0.0))
     });
-    ranked.truncate(limit);
-    log_aggregated_nodes(&ranked, limit);
     ranked
 }
 
@@ -1028,7 +1034,9 @@ async fn assemble(
     if request.queue.is_some() {
         log_fused_chunks(&fused);
     }
-    let ranked_nodes = aggregate_nodes(fused, request.config.limit);
+    let mut ranked_nodes = aggregate_nodes(fused);
+    let nodes = SearchWindow::take(&mut ranked_nodes, request.config.limit);
+    log_aggregated_nodes(&ranked_nodes, request.config.limit);
 
     request.check_cancelled()?;
     let hydrated = hydrate_nodes(request.graph, ranked_nodes)?;
@@ -1048,6 +1056,13 @@ async fn assemble(
     );
     Ok(SearchResponse {
         query: request.query.to_string(),
+        coverage: SearchCoverage {
+            fts: fts.window,
+            standard_semantic: standard.window,
+            high_quality_semantic: high_quality.window,
+            nodes,
+            missing_nodes: nodes.count - reranked.results.len(),
+        },
         results: reranked.results,
         outcomes: SearchStageOutcomes {
             fts: fts.outcome,
@@ -1094,6 +1109,7 @@ mod tests {
                 evidence(RetrievalLane::Fts, 0, shared_chunk, shared_node, None),
                 evidence(RetrievalLane::Fts, 1, other_chunk, other_node, None),
             ],
+            20,
         );
         let standard = RetrievalStageResult::applied(
             RetrievalLane::StandardSemantic,
@@ -1104,6 +1120,7 @@ mod tests {
                 shared_node,
                 Some(0.2),
             )],
+            20,
         );
         let high_quality = RetrievalStageResult::applied(
             RetrievalLane::HighQualitySemantic,
@@ -1114,6 +1131,7 @@ mod tests {
                 shared_node,
                 Some(0.1),
             )],
+            20,
         );
         let config = NormalizedSearchConfig {
             alpha: 0.5,
@@ -1136,7 +1154,7 @@ mod tests {
         assert_eq!(shared.semantic_distance, Some(0.2));
         assert_eq!(shared.hq_semantic_distance, Some(0.1));
 
-        let nodes = aggregate_nodes(fused, 3);
+        let nodes = aggregate_nodes(fused);
         assert_eq!(nodes[0].0, shared_node);
         assert_eq!(nodes[0].1.matched_chunks.len(), 1);
         let matched = &nodes[0].1.matched_chunks[0];
@@ -1160,6 +1178,7 @@ mod tests {
                 high_object,
                 None,
             )],
+            20,
         );
         let standard = RetrievalStageResult::applied(
             RetrievalLane::StandardSemantic,
@@ -1170,9 +1189,10 @@ mod tests {
                 low_object,
                 Some(0.1),
             )],
+            20,
         );
         let high_quality =
-            RetrievalStageResult::applied(RetrievalLane::HighQualitySemantic, Vec::new());
+            RetrievalStageResult::applied(RetrievalLane::HighQualitySemantic, Vec::new(), 20);
         let config = NormalizedSearchConfig {
             alpha: 0.5,
             fts_limit: 20,
@@ -1187,7 +1207,7 @@ mod tests {
             fused.iter().map(|chunk| chunk.chunk_id).collect::<Vec<_>>(),
             vec![low_chunk, high_chunk]
         );
-        let nodes = aggregate_nodes(fused, 3);
+        let nodes = aggregate_nodes(fused);
         assert_eq!(
             nodes
                 .iter()

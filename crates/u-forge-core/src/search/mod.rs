@@ -245,12 +245,59 @@ pub struct SearchStageOutcomes {
     pub reranking: SearchStageOutcome,
 }
 
+/// Whether a candidate window is known to have excluded additional matches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowEnd {
+    Exhausted,
+    Truncated,
+    /// A top-k vector read filled its budget. Raising k can change the
+    /// selected neighbors at tied distances, so don't infer another row.
+    AtLimit,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SearchWindow {
+    pub count: usize,
+    pub limit: usize,
+    pub end: WindowEnd,
+}
+
+impl SearchWindow {
+    fn take<T>(items: &mut Vec<T>, limit: usize) -> Self {
+        let end = if items.len() > limit {
+            items.truncate(limit);
+            WindowEnd::Truncated
+        } else {
+            WindowEnd::Exhausted
+        };
+        Self {
+            count: items.len(),
+            limit,
+            end,
+        }
+    }
+}
+
+/// Applied lanes report their chunk windows even for zero matches. A missing
+/// window means no usable response; see the corresponding stage outcome.
+/// Node selection is over these candidates, not over the entire graph.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SearchCoverage {
+    pub fts: Option<SearchWindow>,
+    pub standard_semantic: Option<SearchWindow>,
+    pub high_quality_semantic: Option<SearchWindow>,
+    pub nodes: SearchWindow,
+    /// Winners that disappeared between retrieval and hydration.
+    pub missing_nodes: usize,
+}
+
 /// Structured hybrid-search response for UI and API consumers.
 #[derive(Debug, Clone)]
 pub struct SearchResponse {
     pub query: String,
     pub results: Vec<NodeSearchResult>,
     pub outcomes: SearchStageOutcomes,
+    pub coverage: SearchCoverage,
 }
 
 impl SearchSources {
@@ -1072,6 +1119,17 @@ mod tests {
                 SearchStageStatus::Unavailable
             );
             assert_eq!(response.results.len(), fts_limit);
+            let window = response.coverage.fts.unwrap();
+            assert_eq!(window.count, fts_limit);
+            assert_eq!(
+                window.end,
+                if fts_limit == 1 {
+                    WindowEnd::Truncated
+                } else {
+                    WindowEnd::Exhausted
+                }
+            );
+            assert_eq!(response.coverage.standard_semantic, None);
             for (rank, result) in response.results.iter().enumerate() {
                 let (node, chunk) = [focus, story][rank];
                 assert_eq!(result.node.id, node);
@@ -1517,6 +1575,47 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn coverage_separates_capped_lanes_node_truncation_and_failed_queries() {
+        let (graph, _tmp) = make_graph_with_data();
+        let queue = make_embed_queue();
+        let config = HybridSearchConfig {
+            semantic_limit: 2,
+            limit: 0,
+            rerank: false,
+            ..Default::default()
+        };
+        let limited = search_hybrid_response(&graph, &queue, None, "wizard", &config)
+            .await
+            .unwrap();
+        assert!(limited.results.is_empty());
+        assert_eq!(limited.coverage.nodes.end, WindowEnd::Truncated);
+        let semantic = limited.coverage.standard_semantic.unwrap();
+        assert_eq!(semantic.count, 2);
+        assert_eq!(semantic.end, WindowEnd::AtLimit);
+        assert_eq!(limited.coverage.high_quality_semantic, None);
+
+        let failed = search_hybrid_response(
+            &graph,
+            &make_custom_embed_queue(Arc::new(FailingEmbeddingProvider)),
+            None,
+            "wizard",
+            &HybridSearchConfig {
+                alpha: 1.0,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert!(failed.results.is_empty());
+        assert_eq!(
+            failed.outcomes.standard_semantic.status,
+            SearchStageStatus::Failed
+        );
+        assert_eq!(failed.coverage.standard_semantic, None);
+        assert_eq!(failed.coverage.fts, None);
+    }
+
+    #[tokio::test]
     async fn test_hybrid_empty_graph_returns_empty() {
         let tmp = TempDir::new().unwrap();
         let graph = KnowledgeGraph::new(tmp.path()).unwrap();
@@ -1527,14 +1626,17 @@ mod tests {
             ..Default::default()
         };
 
-        let results = search_hybrid(&graph, &queue, None, "anything at all", &config)
+        let response = search_hybrid_response(&graph, &queue, None, "anything at all", &config)
             .await
             .unwrap();
 
-        assert!(
-            results.is_empty(),
-            "Expected empty results for an empty graph"
-        );
+        assert!(response.results.is_empty());
+        assert_eq!(response.coverage.nodes.end, WindowEnd::Exhausted);
+        for lane in [response.coverage.fts, response.coverage.standard_semantic] {
+            let window = lane.unwrap();
+            assert_eq!(window.count, 0);
+            assert_eq!(window.end, WindowEnd::Exhausted);
+        }
     }
 
     #[tokio::test]
