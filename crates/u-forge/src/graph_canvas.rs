@@ -1,3 +1,4 @@
+mod arrows;
 mod scene;
 mod viewpoint;
 #[cfg(test)]
@@ -19,13 +20,19 @@ use u_forge_core::{KnowledgeGraph, ObjectId};
 use u_forge_graph_view::{GraphSnapshot, Viewport, ViewportError};
 
 use crate::selection_model::SelectionModel;
-use crate::ui::graph_icon::paint_world_icon;
-use scene::{NODE_RADIUS, prepare_scene};
+use crate::ui::{graph_icon::paint_world_icon, theme::UiColors};
+use scene::{IconSizes, prepare_scene};
 
 // ── Graph canvas ─────────────────────────────────────────────────────────────
 
 /// Edges per batched PathBuilder.
 const EDGE_BATCH_SIZE: usize = 500;
+const RING_SCALE: f32 = 1.45;
+const ANCHOR_RADIUS: f32 = 4.;
+// Portrait geometry, in multiples of the displayed icon radius.
+const AVATAR_CORNER: f32 = 0.4;
+const BADGE_OFFSET: f32 = 0.55;
+const BADGE_PADDING: f32 = 0.1;
 
 pub(crate) struct GraphCanvas {
     focus: FocusHandle,
@@ -38,6 +45,7 @@ pub(crate) struct GraphCanvas {
     /// Camera center in world space.
     camera: Vec2,
     zoom: f32,
+    by_connections: bool,
     /// True when the user is panning the canvas (drag on empty space).
     panning: bool,
     /// Identity of the node being dragged, if any.
@@ -88,6 +96,7 @@ impl GraphCanvas {
             selection,
             camera: Vec2::ZERO,
             zoom: 1.0,
+            by_connections: true,
             panning: false,
             dragging_node: None,
             first_click: None,
@@ -121,13 +130,13 @@ impl GraphCanvas {
         };
         let size = Vec2::new(bounds.size.width.into(), bounds.size.height.into());
         let local = event.position - bounds.origin;
-        let world = self
-            .viewport(size)
-            .ok()?
-            .screen_to_world(Vec2::new(local.x.into(), local.y.into()));
-        self.snapshot
-            .read()
-            .node_at_point_aabb(world, NODE_RADIUS * 1.5)
+        IconSizes {
+            snapshot: &self.snapshot.read(),
+            viewport: &self.viewport(size).ok()?,
+            lens: self.lens.view.as_deref(),
+            by_connections: self.by_connections,
+        }
+        .hit(Vec2::new(local.x.into(), local.y.into()))
     }
 
     fn covered_click(&self, position: Point<Pixels>) -> bool {
@@ -280,46 +289,74 @@ fn panels_fit(size: gpui::Size<Pixels>, window: &Window) -> bool {
     size.width >= rem * 25. && size.height >= rem * 14.
 }
 
+fn edge_style(emphasis: Availability, colors: &UiColors) -> (f32, gpui::Rgba) {
+    match emphasis {
+        Availability::Background => (1.5, colors.text_muted),
+        Availability::Connected => (3., colors.warning),
+        Availability::Unavailable => (1., colors.text_disabled),
+    }
+}
+
 // The Viewpoint key uses the same strokes and markers as the graph.
-fn paint_edges(window: &mut Window, origin: Point<Pixels>, edges: &[scene::LineCmd]) {
+fn paint_edges(
+    window: &mut Window,
+    origin: Point<Pixels>,
+    edges: &[arrows::Arrow],
+    colors: &UiColors,
+) {
     for batch in edges.chunk_by(|a, b| a.emphasis == b.emphasis) {
-        let (width, color) = match batch[0].emphasis {
-            Availability::Background => (1., 0x585b70),
-            Availability::Connected => (3., 0xf9e2af),
-            Availability::Unavailable => (1., 0x81818b),
-        };
+        let (width, color) = edge_style(batch[0].emphasis, colors);
         for lines in batch.chunks(EDGE_BATCH_SIZE) {
             let mut builder = PathBuilder::stroke(px(width));
             let at = |v: Vec2| origin + point(px(v.x), px(v.y));
             for edge in lines {
                 builder.move_to(at(edge.from));
-                builder.line_to(at(edge.to));
-                if edge.item {
-                    let center = edge.from.lerp(edge.to, 0.35);
-                    let x = Vec2::X * 4.;
-                    let y = Vec2::Y * 4.;
-                    builder.move_to(at(center - x));
-                    for corner in [center - y, center + x, center + y, center - x] {
-                        builder.line_to(at(corner));
-                    }
+                if let Some([a, b]) = edge.controls {
+                    builder.cubic_bezier_to(at(edge.to), at(a), at(b));
+                } else {
+                    builder.line_to(at(edge.to));
                 }
+                let [a, b] = edge.head();
+                builder.move_to(at(a));
+                builder.line_to(at(edge.to));
+                builder.line_to(at(b));
                 if edge.emphasis == Availability::Unavailable {
-                    let mid = (edge.from + edge.to) * 0.5;
-                    let tick = (edge.to - edge.from).normalize_or_zero().perp() * 5.;
+                    let (mid, tangent) = edge.sample(0.5);
+                    let tick = tangent.normalize_or_zero().perp() * 5.;
                     builder.move_to(at(mid - tick));
                     builder.line_to(at(mid + tick));
                 }
             }
             if let Ok(path) = builder.build() {
-                window.paint_path(path, rgb(color));
+                window.paint_path(path, color);
             }
         }
+    }
+}
+
+// Paint above the selection ring so it can't obscure the source circle.
+fn paint_anchors(
+    window: &mut Window,
+    origin: Point<Pixels>,
+    edges: &[arrows::Arrow],
+    colors: &UiColors,
+) {
+    for edge in edges.iter().filter(|e| e.item) {
+        let radius = px(edge.marker_radius());
+        let diameter = radius * 2.;
+        let center = origin + point(px(edge.from.x), px(edge.from.y));
+        let marker = Bounds::centered_at(center, size(diameter, diameter));
+        let (_, color) = edge_style(edge.emphasis, colors);
+        window.paint_quad(fill(marker, color).corner_radii(radius));
+        let rim = px(1.5).min(radius * 0.5);
+        window.paint_quad(fill(marker.dilate(-rim), colors.app_surface).corner_radii(radius - rim));
     }
 }
 
 impl Render for GraphCanvas {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let zoom = self.zoom;
+        let by_connections = self.by_connections;
         let camera = self.camera;
         let snapshot = self.snapshot.clone();
         let avatars = self.avatars.clone();
@@ -476,6 +513,7 @@ impl Render for GraphCanvas {
                             font_scale,
                             lens.as_deref(),
                             &avatars.read(cx).images,
+                            by_connections,
                         );
                         let legend = snap
                             .legend_types
@@ -491,14 +529,26 @@ impl Render for GraphCanvas {
                         Some((commands, legend))
                     },
                     move |bounds, scene, window, cx| {
-                        window.paint_quad(fill(bounds, rgb(0x1e1e2e)));
+                        let colors = crate::UiTheme::get(cx).colors;
+                        window.paint_quad(fill(bounds, colors.app_surface));
                         let Some((commands, legend_types)) = scene else {
                             return;
                         };
                         let ox = f32::from(bounds.origin.x);
                         let oy = f32::from(bounds.origin.y);
 
-                        paint_edges(window, bounds.origin, &commands.edges);
+                        // A compact arrow can cross the ring when icons are close.
+                        if let Some(node) = commands.nodes.iter().find(|n| n.selected) {
+                            let c = point(px(node.center.x + ox), px(node.center.y + oy));
+                            let hr = px(node.radius * RING_SCALE);
+                            let ring = Bounds::centered_at(c, size(hr * 2., hr * 2.));
+                            window.paint_quad(
+                                gpui::outline(ring, rgb(0xffffff), gpui::BorderStyle::Solid)
+                                    .border_widths(px(if commands.use_dots { 1. } else { 2. }))
+                                    .corner_radii(hr),
+                            );
+                        }
+                        paint_edges(window, bounds.origin, &commands.edges, &colors);
 
                         for node in &commands.nodes {
                             let r = px(node.radius);
@@ -508,15 +558,6 @@ impl Render for GraphCanvas {
                             if node.emphasis == Availability::Unavailable {
                                 marker.color = 0x9395a4;
                             }
-                            if node.selected {
-                                let hr = r * 1.45;
-                                let ring = Bounds::centered_at(c, size(hr * 2., hr * 2.));
-                                window.paint_quad(
-                                    gpui::outline(ring, rgb(0xffffff), gpui::BorderStyle::Solid)
-                                        .border_widths(px(if commands.use_dots { 1. } else { 2. }))
-                                        .corner_radii(hr),
-                                );
-                            }
                             if commands.use_dots {
                                 window.paint_quad(fill(node_bounds, rgb(marker.color)));
                             } else {
@@ -525,34 +566,55 @@ impl Render for GraphCanvas {
                                     let _ = window.paint_image(
                                         node_bounds,
                                         node_bounds,
-                                        (r * 0.4).into(),
+                                        (r * AVATAR_CORNER).into(),
                                         image.clone(),
                                         0,
                                         node.emphasis == Availability::Unavailable,
                                     );
                                     // Keep the type visible without tinting the portrait.
-                                    let badge = c + point(r * 0.55, r * 0.55);
+                                    let badge = c + point(r * BADGE_OFFSET, r * BADGE_OFFSET);
                                     icon_bounds = Bounds::centered_at(badge, size(r, r));
                                     window.paint_quad(
-                                        fill(icon_bounds.dilate(r * 0.1), rgb(0x1e1e2e))
-                                            .corner_radii(r),
+                                        fill(
+                                            icon_bounds.dilate(r * BADGE_PADDING),
+                                            colors.app_surface,
+                                        )
+                                        .corner_radii(r),
                                     );
                                 }
                                 paint_world_icon(window, icon_bounds, marker, node.icon.as_deref());
                             }
                             // A cap above the node stays separate from the white selection ring.
                             if node.emphasis == Availability::Connected {
-                                let y = c.y - r * 1.45 - px(5.);
+                                let y = c.y - r * RING_SCALE - px(5.);
                                 window.paint_quad(fill(
                                     Bounds::new(point(c.x - r, y), size(r * 2., px(3.))),
-                                    rgb(0xf9e2af),
+                                    colors.warning,
                                 ));
                             }
                         }
 
+                        paint_anchors(window, bounds.origin, &commands.edges, &colors);
+
                         // ── Node labels ──────────────────────────────────────────────
                         let text_system = window.text_system().clone();
                         let sys_font: Font = font(".SystemUIFont");
+                        let shape = |text: String, font_size| {
+                            let run = TextRun {
+                                len: text.len(),
+                                font: sys_font.clone(),
+                                color: Hsla::from(colors.text),
+                                background_color: None,
+                                underline: None,
+                                strikethrough: None,
+                            };
+                            text_system.shape_line(
+                                SharedString::from(text),
+                                font_size,
+                                &[run],
+                                None,
+                            )
+                        };
                         // Reserve exactly the legend painted on top of the graph.
                         let canvas_size =
                             Vec2::new(bounds.size.width.into(), bounds.size.height.into());
@@ -561,20 +623,35 @@ impl Render for GraphCanvas {
                         } else {
                             bounds
                         };
-                        let entry_h = 20.0_f32;
+                        let label_size = crate::UiTheme::get(cx)
+                            .typography
+                            .label
+                            .to_pixels(window.rem_size());
+                        let mut entry_h = 20_f32;
                         let pad = 8.0_f32;
                         let legend = (!legend_types.is_empty() && panels_fit(pane.size, window))
                             .then(|| {
-                                let half =
-                                    Vec2::new(80., legend_types.len() as f32 * entry_h * 0.5 + pad);
-                                scene::LabelBox {
-                                    center: canvas_size - half - Vec2::splat(pad),
-                                    half,
-                                }
+                                let lines = legend_types
+                                    .into_iter()
+                                    .map(|(name, marker, icon)| {
+                                        let line = shape(name, label_size);
+                                        entry_h =
+                                            entry_h.max(f32::from(line.ascent + line.descent));
+                                        (line, marker, icon)
+                                    })
+                                    .collect::<Vec<_>>();
+                                let half = Vec2::new(80., lines.len() as f32 * entry_h * 0.5 + pad);
+                                (
+                                    lines,
+                                    scene::LabelBox {
+                                        center: canvas_size - half - Vec2::splat(pad),
+                                        half,
+                                    },
+                                )
                             });
                         let mut placed = commands.label_obstacles();
-                        if let Some(rect) = legend {
-                            placed.insert(rect);
+                        if let Some((_, rect)) = &legend {
+                            placed.insert(*rect);
                         }
                         if let Some(panel) = panel_bounds.get() {
                             let origin = panel.origin - bounds.origin;
@@ -589,22 +666,8 @@ impl Render for GraphCanvas {
                             if label.content.is_empty() {
                                 continue;
                             }
-                            let font_size = px(label.size);
-                            let run = TextRun {
-                                len: label.content.len(),
-                                font: sys_font.clone(),
-                                color: Hsla::from(rgb(0xcdd6f4)),
-                                background_color: None,
-                                underline: None,
-                                strikethrough: None,
-                            };
-                            let shaped = text_system.shape_line(
-                                SharedString::from(label.content.clone()),
-                                font_size,
-                                &[run],
-                                None,
-                            );
-                            let line_height = font_size * 1.2;
+                            let shaped = shape(label.content.clone(), px(label.size));
+                            let line_height = shaped.ascent + shaped.descent;
                             let text_size = Vec2::new(shaped.width.into(), line_height.into());
                             let Some(rect) =
                                 commands.place_label(index, text_size, canvas_size, &placed)
@@ -634,7 +697,7 @@ impl Render for GraphCanvas {
                         }
 
                         // ── Color legend (bottom-right of canvas pane) ───────────────
-                        if let Some(rect) = legend {
+                        if let Some((lines, rect)) = legend {
                             let swatch = 18.;
                             let origin = rect.center - rect.half + Vec2::new(ox, oy);
                             let (lx, ly) = (origin.x, origin.y);
@@ -646,10 +709,9 @@ impl Render for GraphCanvas {
                                 rgba(0x1e1e2ed8),
                             ));
 
-                            let label_size = window.rem_size() * 0.875;
-                            let line_h = label_size * 1.3;
+                            let line_h = px(entry_h);
 
-                            for (i, (type_name, marker, icon)) in legend_types.iter().enumerate() {
+                            for (i, (shaped, marker, icon)) in lines.iter().enumerate() {
                                 let row_y = ly + pad + i as f32 * entry_h;
                                 let center_y = row_y + entry_h / 2.0;
 
@@ -663,20 +725,6 @@ impl Render for GraphCanvas {
                                     icon.as_deref(),
                                 );
 
-                                let run = TextRun {
-                                    len: type_name.len(),
-                                    font: sys_font.clone(),
-                                    color: Hsla::from(rgba(0xcdd6f4ff)),
-                                    background_color: None,
-                                    underline: None,
-                                    strikethrough: None,
-                                };
-                                let shaped = text_system.shape_line(
-                                    SharedString::from(type_name.clone()),
-                                    label_size,
-                                    &[run],
-                                    None,
-                                );
                                 let text_x = lx + pad + swatch + 6.0;
                                 let text_y = center_y - f32::from(line_h) / 2.0;
                                 let _ = shaped.paint(
