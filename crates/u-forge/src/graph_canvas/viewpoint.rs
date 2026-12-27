@@ -6,6 +6,7 @@ use crate::UiTheme;
 use gpui::component::{
     Selectable, Sizable,
     button::{Button, ButtonVariants},
+    checkbox::Checkbox,
     scroll::{ScrollableElement, Scrollbar, ScrollbarMode},
     tooltip::Tooltip,
 };
@@ -126,7 +127,7 @@ impl GraphCanvas {
     ) -> impl IntoElement + use<> {
         let panel = self.viewpoint_panel(cx);
         // A pin still affects the drawing. Keep it identifiable and reversible.
-        let compact = self.lens.pin.and_then(|id| {
+        let compact_pin = self.lens.pin.and_then(|id| {
             let snap = self.snapshot.read();
             let node = &snap.nodes[*snap.id_to_idx.get(&id)?];
             let theme = UiTheme::get(cx);
@@ -135,7 +136,7 @@ impl GraphCanvas {
                 node.name
             );
             Some(
-                overlay(theme)
+                div()
                     .id("compact-viewpoint")
                     .tooltip(move |window, cx| Tooltip::new(detail.clone()).build(window, cx))
                     .p_1()
@@ -150,11 +151,15 @@ impl GraphCanvas {
                     ),
             )
         });
+        let compact = overlay(UiTheme::get(cx))
+            .p_1()
+            .children(compact_pin)
+            .child(self.sizing_control(cx));
         gpui::container_query(move |size, window, _| {
             let overlay = if panels_fit(size, window) {
-                Some(panel.id("viewpoint-panel"))
+                panel.id("viewpoint-panel")
             } else {
-                compact
+                compact.id("compact-graph-controls")
             };
             div()
                 .relative()
@@ -162,11 +167,24 @@ impl GraphCanvas {
                 .on_children_prepainted(move |bounds, _, _| {
                     panel_bounds.set(bounds.first().copied());
                 })
-                .children(overlay)
+                .child(overlay)
         })
         .absolute()
         .top_0()
         .left_0()
+    }
+
+    fn sizing_control(&self, cx: &mut Context<Self>) -> Checkbox {
+        Checkbox::new("graph-size-connections")
+            .small()
+            .label("Size by links")
+            .accessibility_label("Size icons by connection count")
+            .tooltip("Size icons by connection count")
+            .checked(self.by_connections)
+            .on_change(cx.listener(|this, checked: &bool, _, cx| {
+                this.by_connections = *checked;
+                cx.notify();
+            }))
     }
 
     fn viewpoint_panel(&self, cx: &mut Context<Self>) -> gpui::Div {
@@ -254,7 +272,7 @@ impl GraphCanvas {
                 )
                 .child(off_button(self.viewpoint_trigger.clone(), cx));
         }
-        panel = panel.child(bar);
+        panel = panel.child(bar).child(self.sizing_control(cx));
         if self.lens.choosing {
             let mut actors = snap.nodes.iter().filter(|n| actor(n)).collect::<Vec<_>>();
             actors.sort_by_cached_key(|n| (n.name.to_lowercase(), n.id.to_string()));

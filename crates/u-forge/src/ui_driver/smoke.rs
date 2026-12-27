@@ -108,6 +108,9 @@ pub(super) fn avatar(command: Command, artifacts: &Path) -> Result<()> {
             ("click id:avatar-reset", Success),
             ("frame 3", Success),
             ("screenshot reset.png", Capture),
+            ("click id:graph-size-connections", Success),
+            ("frame 3", Success),
+            ("screenshot uniform.png", Capture),
         ],
     )?;
     // The narrow viewport is 1600 × 1400 physical pixels at 2×.
@@ -127,10 +130,21 @@ pub(super) fn avatar(command: Command, artifacts: &Path) -> Result<()> {
     let reset = image::open(artifacts.join("reset.png"))?.into_rgba8();
     // The selection ring must not recolor or invert the restored bust.
     check_bust(&reset, 1086, 411, "Mara's reset node")?;
+    let uniform = image::open(artifacts.join("uniform.png"))?.into_rgba8();
+    let ink = |image: &image::RgbaImage| {
+        (1260..1312)
+            .flat_map(|x| (285..337).map(move |y| (x, y)))
+            .filter(|&(x, y)| actor_ink(image, x, y))
+            .count()
+    };
+    ensure!(
+        ink(&reset) > ink(&uniform),
+        "Ivo has two links to Mara's one"
+    );
     for y in 397..425 {
         for x in 1072..1100 {
             ensure!(
-                actor_ink(&reset, x, y) == actor_ink(&reset, x + 200, y - 100),
+                actor_ink(&uniform, x, y) == actor_ink(&uniform, x + 200, y - 100),
                 "different reset silhouette at {x},{y}"
             );
         }

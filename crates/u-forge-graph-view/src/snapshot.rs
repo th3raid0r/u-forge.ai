@@ -171,18 +171,24 @@ impl GraphSnapshot {
     }
 
     /// Return the index of the closest node whose AABB (centered on the node,
-    /// half-extent `half_size` in each axis) contains `world_pos`.
+    /// half-extent `half_size(index)` in each axis) contains `world_pos`.
     ///
     /// Keep the whole icon box clickable, including gaps in the silhouette.
-    pub fn node_at_point_aabb(&self, world_pos: Vec2, half_size: f32) -> Option<usize> {
+    pub fn node_at_point_aabb(
+        &self,
+        world_pos: Vec2,
+        max_half_size: f32,
+        half_size: impl Fn(usize) -> f32,
+    ) -> Option<usize> {
         self.nodes_in_viewport(
-            world_pos - Vec2::splat(half_size),
-            world_pos + Vec2::splat(half_size),
+            world_pos - Vec2::splat(max_half_size),
+            world_pos + Vec2::splat(max_half_size),
         )
         .into_iter()
         .filter_map(|idx| {
             let delta = (self.nodes[idx].position - world_pos).abs();
-            if delta.x <= half_size && delta.y <= half_size {
+            let extent = half_size(idx);
+            if delta.x <= extent && delta.y <= extent {
                 // Use L∞ distance so the closest node in AABB sense is preferred.
                 let dist = delta.x.max(delta.y);
                 Some((idx, dist))
@@ -574,7 +580,7 @@ mod tests {
         assert_eq!(snap.spatial_index.size(), 2);
         assert_eq!(snap.node_at_position(Vec2::ZERO, 0.0), Some(0));
         let corner = moved + Vec2::splat(2.0);
-        assert_eq!(snap.node_at_point_aabb(corner, 2.0), Some(1));
+        assert_eq!(snap.node_at_point_aabb(corner, 2.0, |_| 2.), Some(1));
         assert_eq!(snap.node_at_position(corner, 2.0), None);
         Ok(())
     }

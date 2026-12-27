@@ -20,7 +20,7 @@ use u_forge_graph_view::{GraphSnapshot, Viewport, ViewportError};
 
 use crate::selection_model::SelectionModel;
 use crate::ui::graph_icon::paint_world_icon;
-use scene::{NODE_RADIUS, prepare_scene};
+use scene::{IconSizes, prepare_scene};
 
 // ── Graph canvas ─────────────────────────────────────────────────────────────
 
@@ -38,6 +38,7 @@ pub(crate) struct GraphCanvas {
     /// Camera center in world space.
     camera: Vec2,
     zoom: f32,
+    by_connections: bool,
     /// True when the user is panning the canvas (drag on empty space).
     panning: bool,
     /// Identity of the node being dragged, if any.
@@ -88,6 +89,7 @@ impl GraphCanvas {
             selection,
             camera: Vec2::ZERO,
             zoom: 1.0,
+            by_connections: true,
             panning: false,
             dragging_node: None,
             first_click: None,
@@ -121,13 +123,13 @@ impl GraphCanvas {
         };
         let size = Vec2::new(bounds.size.width.into(), bounds.size.height.into());
         let local = event.position - bounds.origin;
-        let world = self
-            .viewport(size)
-            .ok()?
-            .screen_to_world(Vec2::new(local.x.into(), local.y.into()));
-        self.snapshot
-            .read()
-            .node_at_point_aabb(world, NODE_RADIUS * 1.5)
+        IconSizes {
+            snapshot: &self.snapshot.read(),
+            viewport: &self.viewport(size).ok()?,
+            lens: self.lens.view.as_deref(),
+            by_connections: self.by_connections,
+        }
+        .hit(Vec2::new(local.x.into(), local.y.into()))
     }
 
     fn covered_click(&self, position: Point<Pixels>) -> bool {
@@ -320,6 +322,7 @@ fn paint_edges(window: &mut Window, origin: Point<Pixels>, edges: &[scene::LineC
 impl Render for GraphCanvas {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let zoom = self.zoom;
+        let by_connections = self.by_connections;
         let camera = self.camera;
         let snapshot = self.snapshot.clone();
         let avatars = self.avatars.clone();
@@ -476,6 +479,7 @@ impl Render for GraphCanvas {
                             font_scale,
                             lens.as_deref(),
                             &avatars.read(cx).images,
+                            by_connections,
                         );
                         let legend = snap
                             .legend_types

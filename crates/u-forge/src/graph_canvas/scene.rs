@@ -44,9 +44,52 @@ pub(super) struct PreparedScene {
     pub(super) labels: Vec<TextCmd>,
 }
 
-/// Node radius in world units. Exported so the GPUI renderer can compute hit-test distances.
-pub(super) const NODE_RADIUS: f32 = 10.0;
-const DOT_RADIUS: f32 = 3.0;
+/// Screen geometry shared by the spatial query, hit test, and drawing.
+/// Compute from the active scope, never from the set of visible strokes.
+pub(super) struct IconSizes<'a> {
+    pub snapshot: &'a GraphSnapshot,
+    pub viewport: &'a Viewport,
+    pub lens: Option<&'a Viewpoint>,
+    pub by_connections: bool,
+}
+
+impl IconSizes<'_> {
+    fn base(&self) -> f32 {
+        if self.viewport.lod_level() == LodLevel::Dot {
+            3.
+        } else {
+            10. * self.viewport.zoom()
+        }
+    }
+
+    fn radius(&self, index: usize) -> f32 {
+        if !self.by_connections {
+            return self.base();
+        }
+        let degree = match self.lens {
+            Some(view) => view
+                .nodes
+                .get(&self.snapshot.nodes[index].id)
+                .map_or(0, |n| n.incident.len()),
+            None => self.snapshot.connections[index],
+        } as f32;
+        // One link keeps the original size. Isolates retain 80% and even
+        // very large hubs stay below 2.8 times the base radius.
+        self.base() * (0.8 + 2. * degree / (degree + 9.))
+    }
+
+    fn max_world_radius(&self) -> f32 {
+        self.base() * if self.by_connections { 2.8 } else { 1. } / self.viewport.zoom()
+    }
+
+    pub(super) fn hit(&self, screen: Vec2) -> Option<usize> {
+        self.snapshot.node_at_point_aabb(
+            self.viewport.screen_to_world(screen),
+            self.max_world_radius(),
+            |i| self.radius(i) / self.viewport.zoom(),
+        )
+    }
+}
 
 /// Prepare visible geometry from a graph snapshot and viewport.
 ///
@@ -60,15 +103,24 @@ pub(super) fn prepare_scene(
     font_scale: f32,
     lens: Option<&Viewpoint>,
     avatars: &crate::avatar::Images,
+    by_connections: bool,
 ) -> PreparedScene {
     let (world_min, world_max) = viewport.world_rect();
     let lod = viewport.lod_level();
 
-    // Determine which nodes are visible using the R-tree spatial index
-    let visible_indices = snapshot.nodes_in_viewport(
-        world_min - Vec2::splat(NODE_RADIUS),
-        world_max + Vec2::splat(NODE_RADIUS),
-    );
+    let sizes = IconSizes {
+        snapshot,
+        viewport,
+        lens,
+        by_connections,
+    };
+    let margin = Vec2::splat(sizes.max_world_radius());
+    let mut visible_indices = snapshot.nodes_in_viewport(world_min - margin, world_max + margin);
+    visible_indices.retain(|&i| {
+        let r = Vec2::splat(sizes.radius(i) / viewport.zoom());
+        let p = snapshot.nodes[i].position;
+        (p + r).cmpge(world_min).all() && (p - r).cmple(world_max).all()
+    });
 
     // Build a visibility bitset for edge culling
     let mut visible_set = vec![false; snapshot.nodes.len()];
@@ -126,15 +178,10 @@ pub(super) fn prepare_scene(
         }
     }
 
-    let screen_radius = if out.use_dots {
-        DOT_RADIUS
-    } else {
-        NODE_RADIUS * viewport.zoom()
-    };
-
     out.nodes.reserve(visible_indices.len());
     for &idx in &visible_indices {
         let node = &snapshot.nodes[idx];
+        let screen_radius = sizes.radius(idx);
         let screen_pos = viewport.world_to_screen(node.position);
         let is_selected = selected_idx == Some(idx);
         let emphasis = lens
@@ -296,6 +343,51 @@ mod tests {
     use u_forge_graph_view::build_snapshot;
 
     #[test]
+    fn displayed_bounds_follow_degree_not_culling_or_zoom() -> anyhow::Result<()> {
+        let temp = TempDir::new()?;
+        let graph = KnowledgeGraph::new(temp.path())?;
+        let [a, b, c, isolated] = super::super::viewpoint_fixture::connections(&graph)?;
+        let snap = build_snapshot(&graph)?;
+        let view = Viewpoint::read(&graph, b)?;
+        for zoom in [0.2, 0.5, 1., 2.] {
+            let viewport = Viewport::new(Vec2::ZERO, Vec2::splat(104.), zoom)?;
+            for lens in [None, Some(&view)] {
+                let sizes = IconSizes {
+                    snapshot: &snap,
+                    viewport: &viewport,
+                    lens,
+                    by_connections: true,
+                };
+                let [hub, three, one, zero] =
+                    [a, b, c, isolated].map(|id| sizes.radius(snap.id_to_idx[&id]));
+                assert!(hub > three && three > one && one > zero && zero > 0.);
+                let center = viewport.size() * 0.5;
+                let scene =
+                    prepare_scene(&snap, &viewport, None, 1., lens, &Default::default(), true);
+                assert_eq!(
+                    scene
+                        .nodes
+                        .iter()
+                        .find(|n| n.center == center)
+                        .unwrap()
+                        .radius,
+                    hub
+                );
+                let corner = center + Vec2::splat(hub * 0.95);
+                assert_eq!(sizes.hit(corner), Some(snap.id_to_idx[&a]));
+                assert_eq!(sizes.hit(center + Vec2::X * (hub + 0.1)), None);
+                let uniform = IconSizes {
+                    by_connections: false,
+                    ..sizes
+                };
+                assert_eq!(uniform.hit(corner), None);
+                assert!(snap.id_to_idx.values().all(|&i| uniform.radius(i) == one));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn count_incident_keys_like_details_and_viewpoint() -> anyhow::Result<()> {
         let temp = TempDir::new()?;
         let graph = KnowledgeGraph::new(temp.path())?;
@@ -367,7 +459,7 @@ mod tests {
         let avatars = crate::avatar::Images::from([(positions[0].0, avatar.clone())]);
         let at = |zoom| {
             let viewport = Viewport::new(Vec2::new(120., 0.), Vec2::splat(800.), zoom).unwrap();
-            prepare_scene(&snap, &viewport, None, 1., None, &avatars)
+            prepare_scene(&snap, &viewport, None, 1., None, &avatars, true)
         };
         assert!(at(0.2).nodes.iter().all(|n| n.icon.is_none()));
         let normal = at(1.);
@@ -421,7 +513,7 @@ mod tests {
         for zoom in [1., 2.] {
             let size = Vec2::splat(1440.);
             let viewport = Viewport::new(Vec2::splat(300.), size, zoom)?;
-            let scene = prepare_scene(&snap, &viewport, None, 1., None, &Default::default());
+            let scene = prepare_scene(&snap, &viewport, None, 1., None, &Default::default(), true);
             assert_eq!(scene.labels.len(), positions.len());
             let mut placed = scene.label_obstacles();
             for (i, label) in scene.labels.iter().enumerate() {
@@ -480,7 +572,7 @@ mod tests {
         let size = Vec2::new(750., 710.);
         for zoom in [1., 1.5] {
             let viewport = Viewport::new(Vec2::ZERO, size, zoom)?;
-            let scene = prepare_scene(&snap, &viewport, None, 1., None, &Default::default());
+            let scene = prepare_scene(&snap, &viewport, None, 1., None, &Default::default(), true);
             assert_eq!(scene.edges.len(), 12);
             assert_eq!(scene.labels.len(), cast.len());
             let mut placed = scene.label_obstacles();
@@ -528,7 +620,7 @@ mod tests {
         let snap = build_snapshot(&graph)?;
         let size = Vec2::splat(300.);
         let viewport = Viewport::new(Vec2::ZERO, size, 1.)?;
-        let scene = prepare_scene(&snap, &viewport, None, 1., None, &Default::default());
+        let scene = prepare_scene(&snap, &viewport, None, 1., None, &Default::default(), true);
         let rect = scene
             .place_label(0, Vec2::new(240., 18.), size, &scene.label_obstacles())
             .unwrap();
@@ -556,7 +648,15 @@ mod tests {
         }
         let snapshot = build_snapshot(&graph).unwrap();
         let viewport = Viewport::new(Vec2::ZERO, Vec2::splat(200.0), 2.0).unwrap();
-        let scene = prepare_scene(&snapshot, &viewport, None, 1.0, None, &Default::default());
+        let scene = prepare_scene(
+            &snapshot,
+            &viewport,
+            None,
+            1.0,
+            None,
+            &Default::default(),
+            true,
+        );
         // The circle crosses the right clip boundary. Both endpoints of
         // the second edge are outside, even though it crosses the viewport.
         assert_eq!(scene.nodes.len(), 1);
@@ -581,18 +681,29 @@ mod tests {
         assert_eq!(scene.labels[0].content, "Éowyn");
         assert_eq!(scene.labels[0].size, 15.0);
 
-        let hit = snapshot.node_at_point_aabb(
-            viewport.screen_to_world(Vec2::new(195.0, 100.0)),
-            NODE_RADIUS * 1.5,
-        );
+        let hit = IconSizes {
+            snapshot: &snapshot,
+            viewport: &viewport,
+            lens: None,
+            by_connections: true,
+        }
+        .hit(Vec2::new(195., 100.));
         assert_eq!(hit, Some(snapshot.id_to_idx[&near]));
-        let selected = prepare_scene(&snapshot, &viewport, hit, 1.0, None, &Default::default());
+        let selected = prepare_scene(
+            &snapshot,
+            &viewport,
+            hit,
+            1.0,
+            None,
+            &Default::default(),
+            true,
+        );
         assert!(selected.nodes[0].selected);
         assert_eq!(selected.nodes[0].marker, node.marker);
 
         let zoomed_out = |zoom| {
             let vp = Viewport::new(Vec2::ZERO, Vec2::splat(200.0), zoom).unwrap();
-            prepare_scene(&snapshot, &vp, None, 1.0, None, &Default::default())
+            prepare_scene(&snapshot, &vp, None, 1.0, None, &Default::default(), true)
         };
         let normal = zoomed_out(1.0);
         assert_eq!(normal.edges.len(), 2);
@@ -600,7 +711,11 @@ mod tests {
         let dots = zoomed_out(0.2);
         assert!(dots.use_dots);
         assert_eq!(dots.nodes.len(), 3);
-        assert!(dots.nodes.iter().all(|node| node.radius == 3.0));
+        assert_eq!(
+            dots.nodes.iter().filter(|node| node.radius == 3.).count(),
+            2
+        );
+        assert!(dots.nodes.iter().any(|node| node.radius > 3.));
         assert!(dots.edges.is_empty() && dots.labels.is_empty());
     }
 }
