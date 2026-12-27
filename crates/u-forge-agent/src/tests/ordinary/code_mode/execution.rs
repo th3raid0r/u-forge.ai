@@ -24,6 +24,27 @@ fn script(name: &str, code: &str) -> ScriptMacro {
 
 #[tokio::test]
 #[ignore = "make test-rig-code-mode builds the trusted sibling"]
+async fn saved_worker_debug_and_non_json_results() {
+    let (graph, _dir, ..) = graph_with_edge_contract();
+    let host = host(&graph);
+    for (code, expected) in [
+        (
+            "console.debug('stats'); return (await graph.read({op:'stats'})).nodes;",
+            graph.get_stats().unwrap().node_count.to_string(),
+        ),
+        ("return undefined;", String::new()),
+        ("return Symbol('missing');", "Symbol(missing)".into()),
+    ] {
+        let result = host
+            .run(code.into(), Some(Default::default()))
+            .await
+            .unwrap();
+        assert_eq!(result["value"], expected, "{result}");
+    }
+}
+
+#[tokio::test]
+#[ignore = "make test-rig-code-mode builds the trusted sibling"]
 async fn both_compact_id_macros_return_the_same_uuid_on_the_worker() {
     let (graph, _dir, ..) = graph_with_edge_contract();
     let host = host(&graph);

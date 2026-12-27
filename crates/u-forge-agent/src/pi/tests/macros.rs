@@ -286,6 +286,39 @@ async fn sequential_large_reads_release_native_results() -> Result<()> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "make test-pi-code-mode builds the native plugin"]
+async fn saved_debug_keeps_the_native_console_local() -> Result<()> {
+    let (_dir, graph) = world()?;
+    let agent = Arc::new(embedded(graph)?);
+    let mut script = agent.macros[0].clone();
+    script.code = "console.debug('stats'); return await graph.read({op:'stats'});".into();
+    assert_eq!(
+        value(&agent, &script).await?,
+        json!({"nodes":1,"relationships":0})
+    );
+    script.code = "return console !== globalThis.console && console.debug === console.log;".into();
+    assert_eq!(value(&agent, &script).await?, true);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
+async fn saved_non_json_values_keep_the_worker_text_contract() -> Result<()> {
+    let (_dir, graph) = world()?;
+    let agent = Arc::new(embedded(graph)?);
+    let mut script = agent.macros[0].clone();
+    for (source, expected) in [
+        ("return undefined;", ""),
+        ("return Symbol('missing');", "Symbol(missing)"),
+    ] {
+        script.code = source.into();
+        let reply = saved(&agent, &script).await?;
+        assert_eq!(reply["value"], expected, "{reply}");
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
 async fn native_starts_are_per_tree_not_model_turns() -> Result<()> {
     let (_dir, graph) = world()?;
     let plugin = native()?;
