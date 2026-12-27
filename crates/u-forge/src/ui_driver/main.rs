@@ -30,8 +30,8 @@ fn main() -> Result<()> {
             "missing isolated driver home"
         );
         let scenario = env::args().nth(2);
-        if scenario.as_deref() == Some("--wayland") {
-            return wayland();
+        if matches!(scenario.as_deref(), Some("--wayland" | "--wayland-graph")) {
+            return wayland(scenario);
         }
         return drive(scenario.as_deref());
     }
@@ -66,9 +66,9 @@ fn main() -> Result<()> {
         }
         Some("--smoke") => smoke::run(child, &artifacts)?,
         #[cfg(not(target_os = "linux"))]
-        Some("--wayland") => anyhow::bail!("Wayland capture requires Linux"),
+        Some("--wayland" | "--wayland-graph") => anyhow::bail!("Wayland capture requires Linux"),
         #[cfg(target_os = "linux")]
-        Some("--wayland") => {
+        Some(mode @ ("--wayland" | "--wayland-graph")) => {
             use std::os::unix::fs::FileTypeExt;
             ensure!(
                 cfg!(debug_assertions),
@@ -88,10 +88,14 @@ fn main() -> Result<()> {
                 socket.display()
             );
             child
-                .arg("--wayland")
+                .arg(mode)
                 .env("WAYLAND_DISPLAY", socket)
                 .env("GPUI_KIT_DRIVER", "stdin");
-            smoke::wayland(child, &artifacts)?;
+            if mode == "--wayland-graph" {
+                ensure!(child.status()?.success(), "native graph driver failed");
+            } else {
+                smoke::wayland(child, &artifacts)?;
+            }
         }
         Some("--streaming-chat") => {
             child.arg("--streaming-chat");
@@ -124,8 +128,16 @@ fn open_workspace(
     options: WindowOptions,
     scenario: Option<&str>,
 ) -> Result<Opening> {
-    let config = Arc::new(AppConfig::load_user(&packaged_defaults_dir()?)?);
+    let mut config = AppConfig::load_user(&packaged_defaults_dir()?)?;
+    if scenario == Some("--wayland-graph") {
+        config.ui.font_size = 22.;
+    }
+    let config = Arc::new(config);
     let mut prepared = prepare_app(&config, &StartupTimeline::default())?;
+    if scenario == Some("--wayland-graph") {
+        viewpoint::connections(&prepared.graph)?;
+        prepared.snapshot = u_forge_graph_view::build_snapshot(&prepared.graph)?;
+    }
     if matches!(scenario, Some("--viewpoint" | "--avatar")) {
         let [mara, ..] = viewpoint::seed(&prepared.graph)?;
         if scenario == Some("--avatar") {
@@ -167,10 +179,11 @@ fn open_workspace(
     }))
 }
 
-fn wayland() -> Result<()> {
-    gpui::application().with_assets(Assets).run(|cx| {
+fn wayland(scenario: Option<String>) -> Result<()> {
+    gpui::application().with_assets(Assets).run(move |cx| {
         let options = u_forge::window_chrome::main_window_options(cx);
-        let opening = open_workspace(cx, options, None).expect("preparing Wayland workspace");
+        let opening =
+            open_workspace(cx, options, scenario.as_deref()).expect("preparing Wayland workspace");
         cx.spawn(async move |_| {
             opening.await.expect("opening Wayland workspace");
         })

@@ -279,6 +279,8 @@ impl PreparedScene {
             Vec2::new(-shift, gap.y),
             Vec2::new(half.x, gap.y),
             Vec2::new(-half.x, gap.y),
+            // Leave room for a fan of arrowheads immediately below the icon.
+            Vec2::Y * (gap.y + half.y * 2.),
             -Vec2::Y * gap.y,
             Vec2::X * gap.x,
             -Vec2::X * gap.x,
@@ -327,6 +329,15 @@ mod tests {
         let temp = TempDir::new()?;
         let graph = KnowledgeGraph::new(temp.path())?;
         let [a, b, c, isolated] = super::super::viewpoint_fixture::connections(&graph)?;
+        // Make B a larger hub than A without changing A's five relationships.
+        for index in 0..5 {
+            let peer = ObjectBuilder::custom("actor".into(), format!("Peer {index}"))
+                .add_to_graph(&graph)?;
+            graph.save_layout(&[(peer, 500., 100. * index as f32)])?;
+            let edge = u_forge_core::Edge::new(peer, b, EdgeType::new("stance_toward"))
+                .with_metadata("stance".into(), "trust".into());
+            graph.apply_mutation(u_forge_core::GraphMutation::UpsertEdge(edge))?;
+        }
         let snap = build_snapshot(&graph)?;
         let view = Viewpoint::read(&graph, b)?;
         for zoom in [0.2, 0.5, 1., 2.] {
@@ -338,9 +349,9 @@ mod tests {
                     lens,
                     by_connections: true,
                 };
-                let [hub, three, one, zero] =
+                let [five, hub, one, zero] =
                     [a, b, c, isolated].map(|id| sizes.radius(snap.id_to_idx[&id]));
-                assert!(hub > three && three > one && one > zero && zero > 0.);
+                assert!(hub > five && five > one && one > zero && zero > 0.);
                 let center = viewport.size() * 0.5;
                 let scene =
                     prepare_scene(&snap, &viewport, None, 1., lens, &Default::default(), true);
@@ -351,11 +362,11 @@ mod tests {
                         .find(|n| n.center == center)
                         .unwrap()
                         .radius,
-                    hub
+                    five
                 );
-                let corner = center + Vec2::splat(hub * 0.95);
+                let corner = center + Vec2::splat(five * 0.95);
                 assert_eq!(sizes.hit(corner), Some(snap.id_to_idx[&a]));
-                assert_eq!(sizes.hit(center + Vec2::X * (hub + 0.1)), None);
+                assert_eq!(sizes.hit(center + Vec2::X * (five + 0.1)), None);
                 let uniform = IconSizes {
                     by_connections: false,
                     ..sizes

@@ -72,14 +72,17 @@ impl Link {
             emphasis: self.emphasis,
         };
         if self.source == self.target {
-            let reach = end + 22. + lane * 18.;
+            // Return on the left, clear of the incoming lane from a
+            // right-hand neighbor. Give sibling loops separate tips.
+            let turn = Vec2::from_angle(std::f32::consts::TAU * lane / siblings as f32);
+            let reach = end + 22.;
             if self.item {
-                arrow.from += Vec2::new(-0.8, -0.6) * start;
+                arrow.from += turn.rotate(Vec2::new(0.8, -0.6)) * start;
             }
-            arrow.to += Vec2::new(0.8, -0.6) * end;
+            arrow.to += turn.rotate(Vec2::new(-0.8, -0.6)) * end;
             arrow.controls = Some([
-                source + Vec2::new(-reach, -1.6 * reach),
-                source + Vec2::new(reach, -1.6 * reach),
+                source + turn.rotate(Vec2::new(reach, -1.6 * reach)),
+                source + turn.rotate(Vec2::new(-reach, -1.6 * reach)),
             ]);
             return arrow;
         }

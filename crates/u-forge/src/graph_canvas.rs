@@ -28,7 +28,7 @@ use scene::{IconSizes, prepare_scene};
 /// Edges per batched PathBuilder.
 const EDGE_BATCH_SIZE: usize = 500;
 const RING_SCALE: f32 = 1.45;
-const ANCHOR_RADIUS: f32 = 3.5;
+const ANCHOR_RADIUS: f32 = 4.;
 
 pub(crate) struct GraphCanvas {
     focus: FocusHandle,
@@ -342,8 +342,11 @@ fn paint_anchors(
         let center = origin + point(px(edge.from.x), px(edge.from.y));
         let marker = Bounds::centered_at(center, size(diameter, diameter));
         let (_, color) = edge_style(edge.emphasis, colors);
-        window.paint_quad(fill(marker, color).corner_radii(diameter));
-        window.paint_quad(fill(marker.dilate(px(-1.5)), colors.app_surface).corner_radii(diameter));
+        window.paint_quad(fill(marker, color).corner_radii(diameter * 0.5));
+        window.paint_quad(
+            fill(marker.dilate(px(-1.5)), colors.app_surface)
+                .corner_radii(diameter * 0.5 - px(1.5)),
+        );
     }
 }
 
@@ -567,7 +570,7 @@ impl Render for GraphCanvas {
                                     let badge = c + point(r * 0.55, r * 0.55);
                                     icon_bounds = Bounds::centered_at(badge, size(r, r));
                                     window.paint_quad(
-                                        fill(icon_bounds.dilate(r * 0.1), rgb(0x1e1e2e))
+                                        fill(icon_bounds.dilate(r * 0.1), colors.app_surface)
                                             .corner_radii(r),
                                     );
                                 }
@@ -588,6 +591,22 @@ impl Render for GraphCanvas {
                         // ── Node labels ──────────────────────────────────────────────
                         let text_system = window.text_system().clone();
                         let sys_font: Font = font(".SystemUIFont");
+                        let shape = |text: String, font_size| {
+                            let run = TextRun {
+                                len: text.len(),
+                                font: sys_font.clone(),
+                                color: Hsla::from(colors.text),
+                                background_color: None,
+                                underline: None,
+                                strikethrough: None,
+                            };
+                            text_system.shape_line(
+                                SharedString::from(text),
+                                font_size,
+                                &[run],
+                                None,
+                            )
+                        };
                         // Reserve exactly the legend painted on top of the graph.
                         let canvas_size =
                             Vec2::new(bounds.size.width.into(), bounds.size.height.into());
@@ -596,20 +615,35 @@ impl Render for GraphCanvas {
                         } else {
                             bounds
                         };
-                        let entry_h = 20.0_f32;
+                        let label_size = crate::UiTheme::get(cx)
+                            .typography
+                            .label
+                            .to_pixels(window.rem_size());
+                        let mut entry_h = 20_f32;
                         let pad = 8.0_f32;
                         let legend = (!legend_types.is_empty() && panels_fit(pane.size, window))
                             .then(|| {
-                                let half =
-                                    Vec2::new(80., legend_types.len() as f32 * entry_h * 0.5 + pad);
-                                scene::LabelBox {
-                                    center: canvas_size - half - Vec2::splat(pad),
-                                    half,
-                                }
+                                let lines = legend_types
+                                    .into_iter()
+                                    .map(|(name, marker, icon)| {
+                                        let line = shape(name, label_size);
+                                        entry_h =
+                                            entry_h.max(f32::from(line.ascent + line.descent));
+                                        (line, marker, icon)
+                                    })
+                                    .collect::<Vec<_>>();
+                                let half = Vec2::new(80., lines.len() as f32 * entry_h * 0.5 + pad);
+                                (
+                                    lines,
+                                    scene::LabelBox {
+                                        center: canvas_size - half - Vec2::splat(pad),
+                                        half,
+                                    },
+                                )
                             });
                         let mut placed = commands.label_obstacles();
-                        if let Some(rect) = legend {
-                            placed.insert(rect);
+                        if let Some((_, rect)) = &legend {
+                            placed.insert(*rect);
                         }
                         if let Some(panel) = panel_bounds.get() {
                             let origin = panel.origin - bounds.origin;
@@ -624,22 +658,8 @@ impl Render for GraphCanvas {
                             if label.content.is_empty() {
                                 continue;
                             }
-                            let font_size = px(label.size);
-                            let run = TextRun {
-                                len: label.content.len(),
-                                font: sys_font.clone(),
-                                color: Hsla::from(colors.text),
-                                background_color: None,
-                                underline: None,
-                                strikethrough: None,
-                            };
-                            let shaped = text_system.shape_line(
-                                SharedString::from(label.content.clone()),
-                                font_size,
-                                &[run],
-                                None,
-                            );
-                            let line_height = font_size * 1.2;
+                            let shaped = shape(label.content.clone(), px(label.size));
+                            let line_height = shaped.ascent + shaped.descent;
                             let text_size = Vec2::new(shaped.width.into(), line_height.into());
                             let Some(rect) =
                                 commands.place_label(index, text_size, canvas_size, &placed)
@@ -669,7 +689,7 @@ impl Render for GraphCanvas {
                         }
 
                         // ── Color legend (bottom-right of canvas pane) ───────────────
-                        if let Some(rect) = legend {
+                        if let Some((lines, rect)) = legend {
                             let swatch = 18.;
                             let origin = rect.center - rect.half + Vec2::new(ox, oy);
                             let (lx, ly) = (origin.x, origin.y);
@@ -681,10 +701,9 @@ impl Render for GraphCanvas {
                                 rgba(0x1e1e2ed8),
                             ));
 
-                            let label_size = window.rem_size() * 0.875;
-                            let line_h = label_size * 1.3;
+                            let line_h = px(entry_h);
 
-                            for (i, (type_name, marker, icon)) in legend_types.iter().enumerate() {
+                            for (i, (shaped, marker, icon)) in lines.iter().enumerate() {
                                 let row_y = ly + pad + i as f32 * entry_h;
                                 let center_y = row_y + entry_h / 2.0;
 
@@ -698,20 +717,6 @@ impl Render for GraphCanvas {
                                     icon.as_deref(),
                                 );
 
-                                let run = TextRun {
-                                    len: type_name.len(),
-                                    font: sys_font.clone(),
-                                    color: Hsla::from(rgba(0xcdd6f4ff)),
-                                    background_color: None,
-                                    underline: None,
-                                    strikethrough: None,
-                                };
-                                let shaped = text_system.shape_line(
-                                    SharedString::from(type_name.clone()),
-                                    label_size,
-                                    &[run],
-                                    None,
-                                );
                                 let text_x = lx + pad + swatch + 6.0;
                                 let text_y = center_y - f32::from(line_h) / 2.0;
                                 let _ = shaped.paint(

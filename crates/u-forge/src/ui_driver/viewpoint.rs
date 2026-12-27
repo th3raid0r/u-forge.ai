@@ -47,7 +47,6 @@ fn actors(graph: &KnowledgeGraph) -> Result<[ObjectId; 3]> {
 }
 
 /// Five directed keys at Mara but only two external neighbors (#532).
-#[cfg(test)]
 pub fn connections(graph: &KnowledgeGraph) -> Result<[ObjectId; 4]> {
     let [a, b, c] = actors(graph)?;
     let isolated = add(graph, 4, "actor", "Alba", json!({}))?;
