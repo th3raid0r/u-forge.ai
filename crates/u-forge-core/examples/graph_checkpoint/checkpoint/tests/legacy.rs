@@ -120,6 +120,12 @@ async fn restore_development_world(version: i64) -> Result<()> {
     assert!(fs::metadata(world.join("knowledge.db-wal"))?.len() > 0);
     run(Action::Backup, &world, &checkpoint, || Ok(()))?;
     let sealed = fs::read(checkpoint.join(IMAGE))?;
+    let manifest: Value = serde_json::from_reader(File::open(checkpoint.join(MANIFEST))?)?;
+    let mut tables = AUTHORITATIVE.to_vec();
+    if version >= 3 {
+        tables.push("mutation_receipts");
+    }
+    assert_eq!(manifest["graph"]["authoritative"], json!(tables));
     let widths = run(Action::Restore, &checkpoint, &restored, || Ok(()))?;
     assert_eq!(fs::read(checkpoint.join(IMAGE))?, sealed);
     assert_eq!(
