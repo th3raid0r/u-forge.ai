@@ -1002,11 +1002,13 @@ fn import_schema_prefills_user_rules_but_keeps_custom_paths(cx: &mut TestAppCont
     let defaults = u_forge_core::UserPaths::discover().unwrap().defaults_dir;
     let current = defaults.join("schemas/u-forge-default/v2");
     let custom = fixture._dir.path().join("example_data/eel-gate/ontology");
+    let future = defaults.join("schemas/u-forge-default/v3");
     for (saved, expected) in [
         (defaults.join("example_data/eel-gate/ontology"), &current),
         (defaults.join("example_data/asterion/ontology"), &current),
         (defaults.join("schemas/u-forge-default/v1"), &current),
         (current.clone(), &current),
+        (future.clone(), &future),
         (custom.clone(), &custom),
     ] {
         view.update_in(cx, |app, window, cx| {

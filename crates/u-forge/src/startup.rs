@@ -273,6 +273,13 @@ pub(crate) fn import_paths(schema: &Path, data: &Path) -> u_forge_core::DataConf
         return paths;
     };
     let current = u_forge_core::DataConfig::schema_in(&user.defaults_dir);
+    // The default lineage ships consecutive releases starting at v1. Never
+    // redirect a newer version (or a similarly named custom directory).
+    let version = |path: &Path| -> Option<u32> {
+        let name = path.file_name()?.to_str()?;
+        let n = name.strip_prefix('v')?.parse::<u32>().ok()?;
+        (n > 0 && name == format!("v{n}")).then_some(n)
+    };
     for root in [Path::new("./defaults"), &user.defaults_dir] {
         for demo in ["example_data/eel-gate", "example_data/asterion"] {
             if schema == root.join(demo).join("ontology") {
@@ -283,11 +290,8 @@ pub(crate) fn import_paths(schema: &Path, data: &Path) -> u_forge_core::DataConf
             }
         }
         if schema.parent() == u_forge_core::DataConfig::schema_in(root).parent()
-            && schema
-                .file_name()
-                .and_then(|s| s.to_str())
-                .and_then(|s| s.strip_prefix('v'))
-                .is_some_and(|v| v.parse::<u32>().is_ok())
+            && let (Some(saved), Some(latest)) = (version(schema), version(&current))
+            && saved <= latest
         {
             paths.schema_dir = current.clone();
         }
