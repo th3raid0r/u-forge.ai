@@ -187,9 +187,19 @@ impl AgentTool for Binding {
                     .map_err(|_| AgentError::Tool("read refused".into())),
                 Operation::Snapshot(snapshot) => Ok(snapshot.clone()),
                 Operation::Write(writes) => {
+                    // Saved helpers wrap every value. Direct native calls
+                    // through globalThis.tools still pass plain objects.
+                    let input = match args {
+                        Value::Object(mut fields)
+                            if fields.len() == 1 && fields.contains_key("input") =>
+                        {
+                            fields.remove("input").unwrap()
+                        }
+                        raw => raw,
+                    };
                     let text = writes
                         .clone()
-                        .dispatch(self.schema.name.clone(), args)
+                        .dispatch(self.schema.name.clone(), input)
                         .await?;
                     // Test rendezvous after SQLite publication, before even the
                     // nested Pi result (and therefore the next JS statement).
@@ -269,8 +279,8 @@ pub(crate) async fn run(
         validation::UPSERT_EDGE_NAME,
         "edit",
     ] {
-        // Pass the original object to Forge, not Pi's schema coercion. Forge
-        // validates it and records even preflight refusals in the write log.
+        // Only the transport envelope is typed here. Forge validates the
+        // original value and records even preflight refusals in the write log.
         bindings.push(Arc::new(Binding {
             schema: Tool {
                 name: name.into(),

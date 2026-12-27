@@ -205,6 +205,71 @@ async fn uncaught_fail_fast_keeps_requested_creates() -> Result<()> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "make test-pi-code-mode builds the native plugin"]
+async fn malformed_writes_are_numbered_before_the_first_valid_create() -> Result<()> {
+    for argument in ["null", "[]"] {
+        let (_dir, graph) = authoring()?;
+        let agent = Arc::new(embedded(graph.clone())?);
+        let body = script(&format!(
+            r#"
+            try {{ await graph.upsert_node({argument}); }} catch {{}}
+            return await graph.upsert_node({{name:"Mara",object_type:"actor"}});
+        "#
+        ));
+        let binding = graph.begin_mutation_run(None, true)?;
+        for replay in [false, true] {
+            let (reply, attempts) = reported(&agent, &body, binding.clone()).await?;
+            assert_eq!(reply["refused"], json!([1]), "{reply}");
+            assert_eq!(attempts.len(), 2);
+            assert_eq!(attempts[0].script_call, Some(1));
+            let WriteStatus::Refused(reason) = attempts[0].status else {
+                panic!("{attempts:?}")
+            };
+            assert_eq!(
+                reply["write_refusals"],
+                json!({"1":{"operation":"upsert_node","reason":reason}})
+            );
+            let receipt = saved_receipt(&attempts[1], 2, WriteOperation::UpsertNode, replay);
+            assert_eq!(reply["committed"], json!([receipt]));
+            assert_eq!(
+                serde_json::from_str::<Value>(reply["value"].as_str().context("missing return")?)?,
+                receipt
+            );
+            assert_eq!(graph.find_by_name_only("Mara")?.len(), 1);
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
+async fn only_the_initial_snapshot_is_excluded_from_script_numbers() -> Result<()> {
+    let (_dir, graph) = authoring()?;
+    let agent = Arc::new(embedded(graph.clone())?);
+    let script = script(
+        r#"
+        await globalThis.tools.saved_script({});
+        try { await graph.upsert_node({name:"Bad", object_type:"unknown"}); } catch {}
+        return 42;
+    "#,
+    );
+    let (reply, attempts) =
+        reported(&agent, &script, graph.begin_mutation_run(None, true)?).await?;
+    assert_eq!(reply["value"], "42");
+    assert_eq!(attempts.len(), 1);
+    assert_eq!(attempts[0].script_call, Some(2));
+    assert_eq!(reply["refused"], json!([2]), "{reply}");
+    let WriteStatus::Refused(reason) = attempts[0].status else {
+        panic!("{attempts:?}")
+    };
+    assert_eq!(
+        reply["write_refusals"],
+        json!({"2":{"operation":"upsert_node","reason":reason}})
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
 async fn native_writes_bind_slots_and_return_graph_identities() -> Result<()> {
     let (_dir, graph) = authoring()?;
     let agent = Arc::new(embedded(graph.clone())?);

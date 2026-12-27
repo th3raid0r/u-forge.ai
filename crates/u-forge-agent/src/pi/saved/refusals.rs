@@ -1,7 +1,7 @@
 //! Count finalized graph calls in native start order, even for Promise.all.
 //! Neither guest return values nor the plugin's completion order are evidence.
 use std::{
-    collections::BTreeMap,
+    collections::BTreeSet,
     sync::{Arc, Mutex},
 };
 
@@ -14,17 +14,17 @@ use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
 #[derive(Clone, Default)]
-pub(super) struct Calls(Arc<Mutex<BTreeMap<usize, bool>>>);
+pub(super) struct Calls(Arc<Mutex<Starts>>);
+
+#[derive(Default)]
+struct Starts {
+    bootstrap: bool,
+    refused: BTreeSet<u64>,
+}
 
 impl Calls {
     pub(super) fn refused(&self) -> Vec<u64> {
-        self.0
-            .lock()
-            .unwrap()
-            .values()
-            .enumerate()
-            .filter_map(|(i, failed)| failed.then_some(i as u64 + 1))
-            .collect()
+        self.0.lock().unwrap().refused.iter().copied().collect()
     }
 }
 
@@ -38,17 +38,16 @@ impl AgentEmitter for Calls {
     }
 }
 
-// This invocation's public observation ID is the native start ordinal,
-// independent of the private Pi request ID. Only the bootstrap precedes
-// user calls, so the second native start is script call one.
+// Both Forge reports and native refusals use this invocation-local number,
+// never a guest argument or Pi's private request ID.
 pub(super) fn script_call() -> Option<u64> {
     let observation = rpi_agent::tool_program_observation::current_observation()?;
-    observation.id().parse::<u64>().ok()?.checked_sub(1)
+    observation.id().parse().ok()
 }
 
 struct Call {
     id: String,
-    child: ToolProgramChild,
+    number: u64,
     calls: Calls,
 }
 
@@ -59,9 +58,15 @@ impl ToolProgramObserver for Calls {
         _: &'a Value,
         _: CancellationToken,
     ) -> BoxFuture<'a, Result<Arc<dyn ToolProgramObservation>, String>> {
+        let mut starts = self.0.lock().unwrap();
+        // Only the first snapshot is internal. The guest may call it again.
+        if child.ordinal == 1 && child.name == "saved_script" {
+            starts.bootstrap = true;
+        }
+        let number = child.ordinal as u64 - u64::from(starts.bootstrap);
         let call: Arc<dyn ToolProgramObservation> = Arc::new(Call {
-            id: child.ordinal.to_string(),
-            child,
+            id: number.to_string(),
+            number,
             calls: self.clone(),
         });
         Box::pin(async move { Ok(call) })
@@ -79,12 +84,8 @@ impl ToolProgramObservation for Call {
         is_error: bool,
         _: bool,
     ) -> BoxFuture<'a, Result<(), String>> {
-        if self.child.name != "saved_script" {
-            self.calls
-                .0
-                .lock()
-                .unwrap()
-                .insert(self.child.ordinal, is_error);
+        if is_error && self.number != 0 {
+            self.calls.0.lock().unwrap().refused.insert(self.number);
         }
         Box::pin(async { Ok(()) })
     }

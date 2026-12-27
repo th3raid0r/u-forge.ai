@@ -17,7 +17,10 @@ for (const name of ["read", "viewpoint", "upsert_node", "upsert_edge", "edit"]) 
     raw[name] = async (args = {}) => {
         // Capture the call now, before the caller can reuse its argument object.
         const input = JSON.parse(JSON.stringify(args));
-        const next = pending.then(() => text(tools[name](input)));
+        // Pi requires an object. Let Forge see and account for every write
+        // argument, including null and arrays, before deciding validity.
+        const request = name === "read" || name === "viewpoint" ? input : {input};
+        const next = pending.then(() => text(tools[name](request)));
         pending = next.catch(() => {});
         return next;
     };
