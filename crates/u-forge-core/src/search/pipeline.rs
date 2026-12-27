@@ -10,13 +10,14 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::fmt::Write as _;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use tracing::{debug, info, warn};
+use uuid::Uuid;
 
 use super::{
-    ConnectedNode, HybridSearchConfig, MatchedChunk, NodeSearchResult, SearchCaller,
-    SearchResponse, SearchSources, SearchStageOutcome, SearchStageOutcomes, SearchStageStatus,
-    fts5_sanitize,
+    ConnectedNode, GraphHit, GraphSearchEvidence, GraphSearchMode, HybridSearchConfig,
+    MatchedChunk, NodeSearchResult, SearchCaller, SearchCoverage, SearchResponse, SearchSources,
+    SearchStageOutcome, SearchStageOutcomes, SearchWindow, WindowEnd, fts5_sanitize,
 };
 use crate::error::{
     EmbeddingDimensionMismatch, EmbeddingLaneChanged, EmbeddingSpaceMismatch,
@@ -124,6 +125,7 @@ struct RankedChunkEvidence {
     chunk_id: ChunkId,
     object_id: ObjectId,
     content: String,
+    fts_score: Option<f64>,
     distance: Option<f32>,
 }
 
@@ -132,7 +134,15 @@ struct RetrievalStageResult {
     lane: RetrievalLane,
     evidence: Vec<RankedChunkEvidence>,
     outcome: SearchStageOutcome,
-    admission_denied: bool,
+    window: Option<SearchWindow>,
+    blocked_by: Option<RetrievalBlock>,
+}
+
+/// A query can be unavailable even though its embedding lane is compatible.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RetrievalBlock {
+    LaneUnavailable,
+    AdmissionDenied,
 }
 
 fn admission_denied(error: &InferenceError) -> bool {
@@ -152,16 +162,29 @@ impl RetrievalStageResult {
             lane,
             evidence: Vec::new(),
             outcome,
-            admission_denied: false,
+            window: None,
+            blocked_by: None,
         }
     }
 
-    fn applied(lane: RetrievalLane, evidence: Vec<RankedChunkEvidence>) -> Self {
+    fn applied(lane: RetrievalLane, mut evidence: Vec<RankedChunkEvidence>, limit: usize) -> Self {
+        let mut window = SearchWindow::take(&mut evidence, limit);
+        if lane != RetrievalLane::Fts && window.count == limit {
+            window.end = WindowEnd::AtLimit;
+        }
         Self {
             lane,
             evidence,
+            window: Some(window),
             outcome: SearchStageOutcome::applied(),
-            admission_denied: false,
+            blocked_by: None,
+        }
+    }
+
+    fn unavailable_lane(lane: RetrievalLane, outcome: SearchStageOutcome) -> Self {
+        Self {
+            blocked_by: Some(RetrievalBlock::LaneUnavailable),
+            ..Self::empty(lane, outcome)
         }
     }
 
@@ -172,7 +195,7 @@ impl RetrievalStageResult {
                 "semantic inference is busy or unavailable; retained other search results",
             ),
         );
-        result.admission_denied = true;
+        result.blocked_by = Some(RetrievalBlock::AdmissionDenied);
         result
     }
 
@@ -292,54 +315,130 @@ fn retrieve_fts(request: &SearchRequest<'_>) -> RetrievalStageResult {
         );
     }
 
-    let Some(fts_query) = fts5_sanitize(request.query) else {
-        debug!("FTS5 stage skipped — query contained no FTS5-safe tokens");
-        return RetrievalStageResult::empty(
-            lane,
-            SearchStageOutcome::skipped(
-                "FTS5 skipped because the query contained no searchable terms",
-            ),
-        );
-    };
-
     if request.queue.is_some() {
         debug!(
-            query_bytes = fts_query.len(),
+            query_bytes = request.query.len(),
             limit = request.config.fts_limit,
             "Running FTS5 search"
         );
     }
-    match request
-        .graph
-        .search_chunks_fts(&fts_query, request.config.fts_limit)
-    {
-        Ok(results) => RetrievalStageResult::applied(
+    fts_stage(request.graph, request.query, request.config.fts_limit).unwrap_or_else(|error| {
+        warn!(%error, "FTS5 search failed; retaining other search paths");
+        RetrievalStageResult::empty(
             lane,
-            results
-                .into_iter()
-                .enumerate()
-                .map(
-                    |(rank, (chunk_id, object_id, content))| RankedChunkEvidence {
-                        lane,
-                        rank,
-                        chunk_id,
-                        object_id,
-                        content,
-                        distance: None,
-                    },
-                )
-                .collect(),
-        ),
-        Err(error) => {
-            warn!(%error, "FTS5 search failed; retaining other search paths");
-            RetrievalStageResult::empty(
-                lane,
-                SearchStageOutcome::failed(
-                    "FTS5 retrieval failed; other available results were retained",
-                ),
+            SearchStageOutcome::failed(
+                "FTS5 retrieval failed; other available results were retained",
+            ),
+        )
+    })
+}
+
+fn fts_stage(graph: &KnowledgeGraph, query: &str, limit: usize) -> Result<RetrievalStageResult> {
+    let lane = RetrievalLane::Fts;
+    let Some(fts_query) = fts5_sanitize(query) else {
+        return Ok(RetrievalStageResult::empty(
+            lane,
+            SearchStageOutcome::skipped(
+                "FTS5 skipped because the query contained no searchable terms",
+            ),
+        ));
+    };
+    // One extra row in SQLite's stable order distinguishes an exact fit
+    // from a truncated prefix. It is removed before grouping or fusion.
+    let rows = graph.search_chunks_fts_scored(&fts_query, limit.saturating_add(1))?;
+    Ok(RetrievalStageResult::applied(
+        lane,
+        rows.into_iter()
+            .enumerate()
+            .map(
+                |(rank, (chunk_id, object_id, content, score))| RankedChunkEvidence {
+                    lane,
+                    rank,
+                    chunk_id,
+                    object_id,
+                    content,
+                    fts_score: Some(score),
+                    distance: None,
+                },
             )
+            .collect(),
+        limit,
+    ))
+}
+
+/// The keyword tool ranks by first matching chunk, not total RRF per node.
+/// Keep every match within its original four-chunks-per-requested-node pool.
+pub fn search_fts_evidence(
+    graph: &KnowledgeGraph,
+    query: &str,
+    limit: usize,
+) -> Result<GraphSearchEvidence> {
+    let chunk_limit = limit.saturating_mul(4);
+    let fts = fts_stage(graph, query, chunk_limit).unwrap_or_else(|error| {
+        warn!(%error, "FTS5 search failed");
+        RetrievalStageResult::empty(
+            RetrievalLane::Fts,
+            SearchStageOutcome::failed("FTS search failed"),
+        )
+    });
+    assemble_fts(graph, query, limit, fts)
+}
+
+fn assemble_fts(
+    graph: &KnowledgeGraph,
+    query: &str,
+    limit: usize,
+    fts: RetrievalStageResult,
+) -> Result<GraphSearchEvidence> {
+    let query_id = Uuid::new_v4();
+    let mut groups = Vec::<(ObjectId, Vec<MatchedChunk>)>::new();
+    let mut positions = HashMap::new();
+    for row in fts.evidence {
+        let index = *positions.entry(row.object_id).or_insert_with(|| {
+            groups.push((row.object_id, Vec::new()));
+            groups.len() - 1
+        });
+        groups[index].1.push(MatchedChunk {
+            id: row.chunk_id,
+            token_count: crate::text::count_tokens(&row.content).max(1),
+            content: row.content,
+            score: None,
+            fts_rank: Some(row.rank),
+            fts_score: row.fts_score,
+            semantic_rank: None,
+            semantic_distance: None,
+            hq_semantic_rank: None,
+            hq_semantic_distance: None,
+        });
+    }
+    let nodes = SearchWindow::take(&mut groups, limit);
+    let mut hits = Vec::with_capacity(nodes.count);
+    for (id, chunks) in groups {
+        if let Some(node) = graph.get_object(id).context("Node hydration failed")? {
+            hits.push(GraphHit::new(query_id, hits.len() + 1, node, chunks));
         }
     }
+    let disabled = SearchStageOutcome::skipped("disabled by keyword-only search");
+    Ok(GraphSearchEvidence {
+        query_id,
+        query: query.to_string(),
+        requested: GraphSearchMode::Fts,
+        generation_slot_fallback: false,
+        outcomes: SearchStageOutcomes {
+            fts: fts.outcome,
+            standard_semantic: disabled.clone(),
+            high_quality_semantic: disabled.clone(),
+            reranking: disabled,
+        },
+        coverage: SearchCoverage {
+            fts: fts.window,
+            standard_semantic: None,
+            high_quality_semantic: None,
+            nodes,
+            missing_nodes: nodes.count - hits.len(),
+        },
+        hits,
+    })
 }
 
 async fn retrieve_semantic(
@@ -366,7 +465,7 @@ async fn retrieve_semantic(
             Err(error) => semantic_lane.incompatible_outcome(&error),
             Ok(_) => fallback,
         };
-        RetrievalStageResult::empty(lane, outcome)
+        RetrievalStageResult::unavailable_lane(lane, outcome)
     };
     let Some(queue) = semantic_lane.queue(request) else {
         return Ok(missing(semantic_lane.missing_lane_outcome()));
@@ -380,7 +479,7 @@ async fn retrieve_semantic(
     }
 
     let Some(space) = queue.embedding_space() else {
-        return Ok(RetrievalStageResult::empty(
+        return Ok(RetrievalStageResult::unavailable_lane(
             lane,
             semantic_lane.unknown_identity_outcome(),
         ));
@@ -419,7 +518,7 @@ async fn retrieve_semantic_with(
         Ok(access) => access,
         Err(error) => {
             warn!(%error, lane = semantic_lane.display_name(), "Semantic lane disabled for this search");
-            return Ok(RetrievalStageResult::empty(
+            return Ok(RetrievalStageResult::unavailable_lane(
                 lane,
                 semantic_lane.incompatible_outcome(&error),
             ));
@@ -445,6 +544,15 @@ async fn retrieve_semantic_with(
                 SearchStageOutcome::unavailable(
                     "standard semantic search requires a compatible resident embedding alongside chat; retained keyword results",
                 ),
+            ));
+        }
+        Err(InferenceError::CapabilityUnavailable { .. }) => {
+            return Ok(RetrievalStageResult::empty(
+                lane,
+                SearchStageOutcome::unavailable(format!(
+                    "{} query embedding unavailable; other available results were retained",
+                    semantic_lane.display_name()
+                )),
             ));
         }
         Err(error) if admission_denied(&error) => {
@@ -485,16 +593,20 @@ async fn retrieve_semantic_with(
                 lane = semantic_lane.display_name(),
                 "Semantic ANN search failed; retaining other search paths"
             );
-            let outcome = if error.is::<EmbeddingDimensionMismatch>()
-                || error.is::<EmbeddingLaneChanged>()
-                || error.is::<EmbeddingSpaceMismatch>()
-                || error.is::<UnidentifiedEmbeddingSpace>()
-            {
-                semantic_lane.incompatible_outcome(&error)
-            } else {
-                semantic_lane.retrieval_failed_outcome()
-            };
-            return Ok(RetrievalStageResult::empty(lane, outcome));
+            return Ok(
+                if error.is::<EmbeddingDimensionMismatch>()
+                    || error.is::<EmbeddingLaneChanged>()
+                    || error.is::<EmbeddingSpaceMismatch>()
+                    || error.is::<UnidentifiedEmbeddingSpace>()
+                {
+                    RetrievalStageResult::unavailable_lane(
+                        lane,
+                        semantic_lane.incompatible_outcome(&error),
+                    )
+                } else {
+                    RetrievalStageResult::empty(lane, semantic_lane.retrieval_failed_outcome())
+                },
+            );
         }
     };
 
@@ -510,10 +622,12 @@ async fn retrieve_semantic_with(
                     chunk_id,
                     object_id,
                     content,
+                    fts_score: None,
                     distance: Some(distance),
                 },
             )
             .collect(),
+        request.config.semantic_limit,
     ))
 }
 
@@ -523,6 +637,9 @@ struct ChunkMerge {
     chunk_id: ChunkId,
     content: String,
     rrf_score: f32,
+    fts_score: Option<f64>,
+    semantic_rank: Option<usize>,
+    hq_semantic_rank: Option<usize>,
     fts_rank: Option<usize>,
     semantic_distance: Option<f32>,
     hq_semantic_distance: Option<f32>,
@@ -535,6 +652,9 @@ impl ChunkMerge {
             chunk_id: evidence.chunk_id,
             content: evidence.content.clone(),
             rrf_score: 0.0,
+            fts_score: None,
+            semantic_rank: None,
+            hq_semantic_rank: None,
             fts_rank: None,
             semantic_distance: None,
             hq_semantic_distance: None,
@@ -542,14 +662,20 @@ impl ChunkMerge {
     }
 
     fn merge(&mut self, evidence: &RankedChunkEvidence, contribution: f32) {
-        if self.content.is_empty() {
-            self.content.clone_from(&evidence.content);
-        }
         self.rrf_score += contribution;
         match evidence.lane {
-            RetrievalLane::Fts => self.fts_rank = Some(evidence.rank),
-            RetrievalLane::StandardSemantic => self.semantic_distance = evidence.distance,
-            RetrievalLane::HighQualitySemantic => self.hq_semantic_distance = evidence.distance,
+            RetrievalLane::Fts => {
+                self.fts_rank = Some(evidence.rank);
+                self.fts_score = evidence.fts_score;
+            }
+            RetrievalLane::StandardSemantic => {
+                self.semantic_rank = Some(evidence.rank);
+                self.semantic_distance = evidence.distance;
+            }
+            RetrievalLane::HighQualitySemantic => {
+                self.hq_semantic_rank = Some(evidence.rank);
+                self.hq_semantic_distance = evidence.distance;
+            }
         }
     }
 }
@@ -559,20 +685,28 @@ fn fuse_ranked_evidence(
     stages: [&RetrievalStageResult; 3],
     config: NormalizedSearchConfig,
 ) -> Vec<ChunkMerge> {
-    let mut chunks: HashMap<ChunkId, ChunkMerge> = HashMap::new();
+    // Reads can straddle an edit that preserves the chunk UUID. Fuse only
+    // the same owner and exact text; equal-score revisions keep lane order.
+    let mut positions = HashMap::new();
+    let mut fused = Vec::new();
 
     for stage in stages {
         let weight = stage.lane.contribution_weight(config);
         for evidence in &stage.evidence {
             let contribution = weight / (RRF_K + evidence.rank as f32);
-            chunks
-                .entry(evidence.chunk_id)
-                .or_insert_with(|| ChunkMerge::from_evidence(evidence))
-                .merge(evidence, contribution);
+            let key = (
+                evidence.chunk_id,
+                evidence.object_id,
+                evidence.content.as_str(),
+            );
+            let index = *positions.entry(key).or_insert_with(|| {
+                fused.push(ChunkMerge::from_evidence(evidence));
+                fused.len() - 1
+            });
+            fused[index].merge(evidence, contribution);
         }
     }
 
-    let mut fused: Vec<_> = chunks.into_values().collect();
     fused.sort_by(|left, right| {
         descending_score(left.rrf_score, right.rrf_score)
             .then_with(|| left.chunk_id.0.cmp(&right.chunk_id.0))
@@ -591,10 +725,7 @@ struct NodeAccumulator {
     matched_chunks: Vec<MatchedChunk>,
 }
 
-fn aggregate_nodes(
-    fused_chunks: Vec<ChunkMerge>,
-    limit: usize,
-) -> Vec<(ObjectId, NodeAccumulator)> {
+fn aggregate_nodes(fused_chunks: Vec<ChunkMerge>) -> Vec<(ObjectId, NodeAccumulator)> {
     let mut nodes: HashMap<ObjectId, NodeAccumulator> = HashMap::new();
 
     for chunk in fused_chunks {
@@ -605,8 +736,11 @@ fn aggregate_nodes(
             id: chunk.chunk_id,
             token_count: crate::text::count_tokens(&chunk.content).max(1),
             content: chunk.content,
-            score: chunk.rrf_score,
+            score: Some(chunk.rrf_score),
             fts_rank: chunk.fts_rank,
+            fts_score: chunk.fts_score,
+            semantic_rank: chunk.semantic_rank,
+            hq_semantic_rank: chunk.hq_semantic_rank,
             semantic_distance: chunk.semantic_distance,
             hq_semantic_distance: chunk.hq_semantic_distance,
         });
@@ -638,8 +772,6 @@ fn aggregate_nodes(
         descending_score(left.1.total_score, right.1.total_score)
             .then_with(|| left.0.0.cmp(&right.0.0))
     });
-    ranked.truncate(limit);
-    log_aggregated_nodes(&ranked, limit);
     ranked
 }
 
@@ -936,19 +1068,17 @@ pub(super) async fn execute(request: SearchRequest<'_>) -> Result<SearchResponse
     let standard = retrieve_semantic(&request, SemanticLane::Standard).await?;
     // A conflicting reservation (including an awaiting agent's own chat)
     // must not incur a fresh queue deadline for every remaining stage.
-    let high_quality = if standard.admission_denied && request.hq_queue.is_some() {
-        RetrievalStageResult::deferred(RetrievalLane::HighQualitySemantic)
-    } else if standard.outcome.status == SearchStageStatus::Unavailable
-        && request.hq_queue.is_some()
-    {
-        RetrievalStageResult::empty(
+    let high_quality = match (request.hq_queue, standard.blocked_by) {
+        (Some(_), Some(RetrievalBlock::AdmissionDenied)) => {
+            RetrievalStageResult::deferred(RetrievalLane::HighQualitySemantic)
+        }
+        (Some(_), Some(RetrievalBlock::LaneUnavailable)) => RetrievalStageResult::empty(
             RetrievalLane::HighQualitySemantic,
             SearchStageOutcome::unavailable(
                 "HQ semantic search requires a compatible standard embedding lane",
             ),
-        )
-    } else {
-        retrieve_semantic(&request, SemanticLane::HighQuality).await?
+        ),
+        _ => retrieve_semantic(&request, SemanticLane::HighQuality).await?,
     };
     assemble(request, fts, standard, high_quality).await
 }
@@ -1007,7 +1137,9 @@ async fn assemble(
     if request.queue.is_some() {
         log_fused_chunks(&fused);
     }
-    let ranked_nodes = aggregate_nodes(fused, request.config.limit);
+    let mut ranked_nodes = aggregate_nodes(fused);
+    let nodes = SearchWindow::take(&mut ranked_nodes, request.config.limit);
+    log_aggregated_nodes(&ranked_nodes, request.config.limit);
 
     request.check_cancelled()?;
     let hydrated = hydrate_nodes(request.graph, ranked_nodes)?;
@@ -1016,7 +1148,8 @@ async fn assemble(
     let reranked = rerank_nodes(
         &request,
         hydrated,
-        standard.admission_denied || high_quality.admission_denied,
+        standard.blocked_by == Some(RetrievalBlock::AdmissionDenied)
+            || high_quality.blocked_by == Some(RetrievalBlock::AdmissionDenied),
     )
     .await?;
     request.check_cancelled()?;
@@ -1027,6 +1160,13 @@ async fn assemble(
     );
     Ok(SearchResponse {
         query: request.query.to_string(),
+        coverage: SearchCoverage {
+            fts: fts.window,
+            standard_semantic: standard.window,
+            high_quality_semantic: high_quality.window,
+            nodes,
+            missing_nodes: nodes.count - reranked.results.len(),
+        },
         results: reranked.results,
         outcomes: SearchStageOutcomes {
             fts: fts.outcome,
@@ -1056,8 +1196,64 @@ mod tests {
             chunk_id,
             object_id,
             content: format!("content-{chunk_id}"),
+            fts_score: (lane == RetrievalLane::Fts).then_some(-1.5),
             distance,
         }
+    }
+
+    #[tokio::test]
+    async fn fusion_keeps_each_lane_with_the_chunk_text_it_retrieved() -> Result<()> {
+        use crate::{ChunkType, TextChunk, queue::InferenceQueueBuilder};
+
+        let temp = TempDir::new()?;
+        let graph = KnowledgeGraph::new(temp.path())?;
+        let node = ObjectBuilder::location("Harbor".into()).add_to_graph(&graph)?;
+        let mut chunk = TextChunk::new(node, "Oldtown".into(), ChunkType::UserNote);
+        let space = EmbeddingSpace::fixture("standard", 768);
+        let vector = vec![1.0; 768];
+        graph.storage.upsert_chunk(chunk.clone())?;
+        graph.upsert_chunk_embedding(&space, chunk.id, &vector)?;
+
+        let queue = InferenceQueueBuilder::new().build();
+        let request = SearchRequest::new(
+            &graph,
+            &queue,
+            None,
+            "Oldtown",
+            &HybridSearchConfig::default(),
+            CancellationToken::new(),
+            SearchCaller::Unbound,
+        );
+        let fts = retrieve_fts(&request);
+        // Run the edit inside the embedding future: after FTS, before ANN.
+        let standard = retrieve_semantic_with(&request, SemanticLane::Standard, &space, async {
+            chunk.content = "Newtown".into();
+            graph.storage.upsert_chunk(chunk.clone()).unwrap();
+            graph
+                .upsert_chunk_embedding(&space, chunk.id, &vector)
+                .unwrap();
+            Ok(vector)
+        })
+        .await?;
+        let hq = retrieve_semantic(&request, SemanticLane::HighQuality).await?;
+        let response = assemble(request, fts, standard, hq).await?;
+        let hit = &response.results[0];
+        assert_eq!(hit.matched_chunks.len(), 2);
+        let matched = |text| {
+            hit.matched_chunks
+                .iter()
+                .find(|c| c.content == text)
+                .unwrap()
+        };
+        let old = matched("Oldtown");
+        let new = matched("Newtown");
+        assert_eq!((old.id, new.id), (chunk.id, chunk.id));
+        assert_eq!((old.fts_rank, old.semantic_rank), (Some(0), None));
+        assert!(old.fts_score.is_some() && old.semantic_distance.is_none());
+        assert_eq!((new.fts_rank, new.semantic_rank), (None, Some(0)));
+        assert!(new.fts_score.is_none() && new.semantic_distance.is_some());
+        assert_eq!(hit.score, 1.0 / RRF_K);
+        Ok(())
     }
 
     #[test]
@@ -1072,26 +1268,29 @@ mod tests {
                 evidence(RetrievalLane::Fts, 0, shared_chunk, shared_node, None),
                 evidence(RetrievalLane::Fts, 1, other_chunk, other_node, None),
             ],
+            20,
         );
         let standard = RetrievalStageResult::applied(
             RetrievalLane::StandardSemantic,
             vec![evidence(
                 RetrievalLane::StandardSemantic,
-                0,
+                1,
                 shared_chunk,
                 shared_node,
                 Some(0.2),
             )],
+            20,
         );
         let high_quality = RetrievalStageResult::applied(
             RetrievalLane::HighQualitySemantic,
             vec![evidence(
                 RetrievalLane::HighQualitySemantic,
-                0,
+                2,
                 shared_chunk,
                 shared_node,
                 Some(0.1),
             )],
+            20,
         );
         let config = NormalizedSearchConfig {
             alpha: 0.5,
@@ -1108,15 +1307,19 @@ mod tests {
             .iter()
             .find(|chunk| chunk.chunk_id == shared_chunk)
             .unwrap();
-        let expected = (0.5 + 0.5 + 1.5) / RRF_K;
+        let expected = 0.5 / RRF_K + 0.5 / (RRF_K + 1.0) + 1.5 / (RRF_K + 2.0);
         assert!((shared.rrf_score - expected).abs() < f32::EPSILON);
         assert_eq!(shared.fts_rank, Some(0));
         assert_eq!(shared.semantic_distance, Some(0.2));
         assert_eq!(shared.hq_semantic_distance, Some(0.1));
 
-        let nodes = aggregate_nodes(fused, 3);
+        let nodes = aggregate_nodes(fused);
         assert_eq!(nodes[0].0, shared_node);
         assert_eq!(nodes[0].1.matched_chunks.len(), 1);
+        let matched = &nodes[0].1.matched_chunks[0];
+        assert_eq!(matched.fts_score, Some(-1.5));
+        assert_eq!(matched.semantic_rank, Some(1));
+        assert_eq!(matched.hq_semantic_rank, Some(2));
     }
 
     #[test]
@@ -1134,6 +1337,7 @@ mod tests {
                 high_object,
                 None,
             )],
+            20,
         );
         let standard = RetrievalStageResult::applied(
             RetrievalLane::StandardSemantic,
@@ -1144,9 +1348,10 @@ mod tests {
                 low_object,
                 Some(0.1),
             )],
+            20,
         );
         let high_quality =
-            RetrievalStageResult::applied(RetrievalLane::HighQualitySemantic, Vec::new());
+            RetrievalStageResult::applied(RetrievalLane::HighQualitySemantic, Vec::new(), 20);
         let config = NormalizedSearchConfig {
             alpha: 0.5,
             fts_limit: 20,
@@ -1161,7 +1366,7 @@ mod tests {
             fused.iter().map(|chunk| chunk.chunk_id).collect::<Vec<_>>(),
             vec![low_chunk, high_chunk]
         );
-        let nodes = aggregate_nodes(fused, 3);
+        let nodes = aggregate_nodes(fused);
         assert_eq!(
             nodes
                 .iter()
@@ -1221,6 +1426,28 @@ mod tests {
                 .collect::<Vec<_>>(),
             expected
         );
+    }
+
+    #[test]
+    fn keyword_final_rank_excludes_vanished_winners_but_keeps_lane_rank() -> Result<()> {
+        let temp = TempDir::new()?;
+        let graph = KnowledgeGraph::new(temp.path())?;
+        for name in ["North", "South"] {
+            let id = ObjectBuilder::location(name.into()).add_to_graph(&graph)?;
+            graph.add_text_chunk(id, "Harbor".into(), crate::ChunkType::UserNote)?;
+        }
+        let fts = fts_stage(&graph, "Harbor", 8)?;
+        let survivor = fts.evidence[1].object_id;
+        graph.delete_object(fts.evidence[0].object_id)?;
+        let result = assemble_fts(&graph, "Harbor", 2, fts)?;
+        assert_eq!(result.coverage.nodes.count, 2);
+        assert_eq!(result.coverage.missing_nodes, 1);
+        assert_eq!(result.hits.len(), 1);
+        let hit = &result.hits[0];
+        assert_eq!(hit.id, survivor);
+        assert_eq!(hit.matched_chunks[0].fts_rank, Some(1));
+        assert_eq!(hit.rank, 1);
+        Ok(())
     }
 
     #[test]
