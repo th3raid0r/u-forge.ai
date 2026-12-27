@@ -58,6 +58,62 @@ fn words_distinguish_missing_empty_limited_failed_and_cancelled() -> anyhow::Res
 }
 
 #[test]
+fn retry_and_retirement_invalidate_vectors_but_not_historical_evidence() -> anyhow::Result<()> {
+    let profile = tempfile::tempdir()?;
+    let mut library = Library::open_in(profile.path())?;
+    let convert = CancelToken::new();
+    let salt = library.stage("Salt", b"Salt")?;
+    let seed = |library: &Library| -> anyhow::Result<()> {
+        library.0.execute(
+            "INSERT INTO semantic_editions VALUES (?1, 'fixture')",
+            params![salt.revision],
+        )?;
+        library.0.execute(
+            "INSERT INTO passage_vectors SELECT id, x'0000803f' FROM searchable",
+            [],
+        )?;
+        Ok(())
+    };
+    let indexed = |library: &Library| {
+        library.0.query_row(
+            "SELECT (SELECT count(*) FROM semantic_editions), count(*) FROM passage_vectors",
+            [],
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+        )
+    };
+    library.publish(&partial(&salt, 1), &convert)?;
+    seed(&library)?;
+    assert!(indexed(&library)?.1 > 0);
+    let original = extraction(&salt);
+    library.publish(&original, &convert)?;
+    assert_eq!(indexed(&library)?, (0, 0));
+    seed(&library)?;
+    let iron = library.stage_replacement(salt.document_id, "Iron", b"Iron")?;
+    library.publish(&partial(&iron, 1), &convert)?;
+    library.publish(&original, &convert)?;
+    let expected = (1, original.passages.len() as i64);
+    assert_eq!(indexed(&library)?, expected);
+
+    let mut replacement = extraction(&iron);
+    replacement.passages[1].source = salt.clone();
+    assert!(matches!(
+        library.publish(&replacement, &convert),
+        Err(LibraryError::SourceMismatch)
+    ));
+    assert_eq!(indexed(&library)?, expected);
+    library.publish(&extraction(&iron), &convert)?;
+    drop(library);
+    let library = Library::open_in(profile.path())?;
+    assert_eq!(indexed(&library)?, (0, 0));
+    let citation = &original.passages[1];
+    assert_eq!(library.resolve(citation)?.as_ref(), Some(citation));
+    let words = library.words("73", None, 5, &CancellationToken::new())?;
+    assert_eq!(words.hits.len(), 1);
+    assert_eq!(words.hits[0].passage.source, iron);
+    Ok(())
+}
+
+#[test]
 fn only_the_current_edition_contributes_to_words() -> anyhow::Result<()> {
     let profile = tempfile::tempdir()?;
     let mut library = Library::open_in(profile.path())?;

@@ -92,6 +92,7 @@ impl Library {
             M::up(include_str!("passages.sql")),
             M::up(include_str!("words.sql")),
             M::up(include_str!("snapshots.sql")),
+            M::up(include_str!("semantic.sql")),
         ])
         .to_latest(&mut db)?;
         Ok(Self(db))
