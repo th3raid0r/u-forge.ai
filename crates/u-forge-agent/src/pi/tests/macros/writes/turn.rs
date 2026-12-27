@@ -29,11 +29,13 @@ impl Provider {
         let agent = GraphAgent::new(&url, graph, queue, None, "system")?;
         let mut warm: Value = serde_json::from_str(WARM)?;
         warm["all_models_loaded"][0]["recipe_options"]["ctx_size"] = json!(65_536);
+        let mut code = native()?.schema().clone();
+        code.description = transport::GRAPH_CODE.into();
         Ok(Self {
             listener,
             embeddings,
             agent: Arc::new(agent),
-            schema: json!([{"type":"function","function":native()?.schema()}]),
+            schema: json!([{"type":"function","function":code}]),
             warm: warm.to_string(),
         })
     }
@@ -334,6 +336,56 @@ async fn provider_stop_after_keyed_publication_preserves_the_report() -> Result<
             .find(|edge| edge.from_anchor.is_some())
             .context("keyed edge")?;
         assert_eq!(receipts[4]["edges"], json!([EdgeKey::from(keyed)]));
+        Ok(())
+    })
+    .await?
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
+async fn advertised_discovery_and_read_work_after_a_commit() -> Result<()> {
+    timeout(Duration::from_secs(15), async {
+        let (_dir, graph) = authoring()?;
+        let host = Provider::new(graph.clone()).await?;
+        let (run, report) = host.start(graph.begin_mutation_run(None, true)?);
+        let mut reserve = 65_536;
+        let (socket, request) = host.request(0, &mut reserve).await;
+        let description = request["tools"][0]["function"]["description"]
+            .as_str()
+            .unwrap();
+        assert!(!description.contains("tools.call") && !description.contains("tools.list"));
+        for example in [
+            "help()",
+            "help('graph.read')",
+            "await graph.read({op:'stats'})",
+        ] {
+            assert!(description.contains(example), "{description}");
+        }
+        let code = r#"
+            await graph.upsert_node({name:'Mara',object_type:'actor'});
+            return {catalog:help(), doc:help('graph.read'), stats:await graph.read({op:'stats'})};
+        "#;
+        send(socket, 0, Some(code)).await;
+        let result = continuation(&host.respond(1, None, &mut reserve).await, 0, code)?;
+        finish(run, std::slice::from_ref(&result), true).await?;
+        let returned: Value =
+            serde_json::from_str(result["value"].as_str().context("discovery failed")?)?;
+        assert!(returned["catalog"]["graph.read"].is_string());
+        assert!(
+            returned["doc"]["signature"]
+                .as_str()
+                .unwrap()
+                .starts_with("graph.read(")
+        );
+        assert_eq!(returned["stats"], json!({"nodes":1,"relationships":0}));
+        let attempts = report.resolve();
+        assert_eq!(attempts.len(), 1);
+        let receipt = saved_receipt(&attempts[0], 1, WriteOperation::UpsertNode, false);
+        assert_eq!(
+            receipt["node_id"],
+            json!(graph.find_by_name_only("Mara")?[0].id)
+        );
+        assert_eq!(result["committed"], json!([receipt]));
         Ok(())
     })
     .await?

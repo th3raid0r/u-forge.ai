@@ -113,8 +113,20 @@ pub(super) async fn drive(
     sink: ChatEventSink,
     tool: Arc<dyn AgentTool>,
 ) -> Result<String> {
-    drive_with(snapshot, route, sink, |turn| turn.context.tools.push(tool)).await
+    drive_with(snapshot, route, sink, None, |turn| {
+        turn.context.tools.push(tool)
+    })
+    .await
 }
+
+#[cfg(target_arch = "x86_64")]
+pub(super) const GRAPH_CODE: &str = concat!(
+    "Run an async Forge JavaScript body. Discover functions with `return help();` ",
+    "or `return help('graph.read');`. Use await graph.read({op:'stats'}) for structured results; ",
+    "the corresponding tools.read returns JSON text. Call world macros with await macro(name, params). ",
+    "Await writes in order; errors do not roll back commits. Return compact JSON. No RegExp. ",
+    "Loading the Forge bindings uses one of the 128 native calls."
+);
 
 #[cfg(target_arch = "x86_64")]
 impl GraphAgent {
@@ -151,14 +163,20 @@ impl GraphAgent {
                 .agent_chat(self.connection.clone(), &snapshot.model)
                 .await
                 .map_err(|e| ChatRunError::Runtime(format!("{e:#}")))?;
-            let result = drive_with(snapshot, Route::Ordinary(chat, None), sink, |turn| {
-                turn.context.system_prompt = format!(
-                    "{}\nCall codemode with action execute and a JavaScript body in code.\n{}",
-                    budget.base_preamble(),
-                    include_str!("../code_mode.md")
-                );
-                saved::install(turn, &self, &tools);
-            })
+            let result = drive_with(
+                snapshot,
+                Route::Ordinary(chat, None),
+                sink,
+                Some(GRAPH_CODE),
+                |turn| {
+                    turn.context.system_prompt = format!(
+                        "{}\nCall codemode with action execute and a JavaScript body in code.\n{}",
+                        budget.base_preamble(),
+                        include_str!("../code_mode.md")
+                    );
+                    saved::install(turn, &self, &tools);
+                },
+            )
             .await;
             self.finish_indexing(&tools).await;
             result
@@ -173,6 +191,7 @@ async fn drive_with(
     snapshot: Snapshot,
     mut route: Route,
     sink: ChatEventSink,
+    code_description: Option<&str>,
     configure: impl FnOnce(&mut Turn),
 ) -> Result<String> {
     let model = Model::new(
@@ -210,7 +229,17 @@ async fn drive_with(
         &snapshot.prompt,
     );
     let dispatch = async {
-        while let Some((context, mut producer, publish)) = rx.recv().await {
+        while let Some((mut context, mut producer, publish)) = rx.recv().await {
+            // Describe the environment installed for this turn before fit counts
+            // and serializes the same declarations. Bare Pi keeps its native API.
+            if let Some(description) = code_description
+                && let Some(code) = context
+                    .tools
+                    .iter_mut()
+                    .find(|tool| tool.name == "codemode")
+            {
+                code.description = description.into();
+            }
             for message in context
                 .messages
                 .iter()
