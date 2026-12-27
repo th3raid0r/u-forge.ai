@@ -1,0 +1,2 @@
+# PDF xref records have fixed byte offsets and trailing spaces.
+*.pdf binary
