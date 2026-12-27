@@ -100,6 +100,82 @@ fn only_the_current_edition_contributes_to_words() -> anyhow::Result<()> {
     Ok(())
 }
 
+#[test]
+fn user_library_survives_world_reset_without_changing_graph_or_vectors() -> anyhow::Result<()> {
+    use u_forge_core::{
+        ChunkType, EMBEDDING_DIMENSIONS, EmbeddingSpace, HIGH_QUALITY_EMBEDDING_DIMENSIONS,
+        KnowledgeGraph, ObjectBuilder,
+    };
+
+    let profile = tempfile::tempdir()?;
+    let root = profile.path();
+    let mut paths = UserPaths {
+        data_dir: root.join("data"),
+        config_dir: root.join("config"),
+        config_file: root.join("config/u-forge.toml"),
+        defaults_dir: root.join("data/defaults"),
+        cache_dir: root.join("cache"),
+        db_dir: root.join("data/db/first"),
+    };
+    let first = KnowledgeGraph::new(&paths.db_dir)?;
+    let node = ObjectBuilder::custom("port".into(), "Dawn".into()).add_to_graph(&first)?;
+    let chunk = first.add_text_chunk(node, "Quayside".into(), ChunkType::UserNote)?[0];
+    let fixture = |dimensions| EmbeddingSpace {
+        model: "fixture".into(),
+        checkpoint_revision: "1".into(),
+        preprocessing: "literal".into(),
+        output_transform: "unit".into(),
+        implementation: "fixture".into(),
+        dimensions,
+    };
+    let standard = fixture(EMBEDDING_DIMENSIONS);
+    let hq = fixture(HIGH_QUALITY_EMBEDDING_DIMENSIONS);
+    let a = vec![0.25; standard.dimensions];
+    let b = vec![0.5; hq.dimensions];
+    first.upsert_chunk_embedding(&standard, chunk, &a)?;
+    first.upsert_chunk_embedding_hq(&hq, chunk, &b)?;
+    let snapshot = |graph: &KnowledgeGraph| -> anyhow::Result<_> {
+        let stats = graph.get_stats()?;
+        Ok((
+            stats.node_count,
+            stats.edge_count,
+            stats.chunk_count,
+            stats.embedded_count,
+            stats.embedded_hq_count,
+            graph.search_chunks_semantic(&standard, &a, 1)?,
+            graph.search_chunks_semantic_hq(&hq, &b, 1)?,
+        ))
+    };
+    let before = snapshot(&first)?;
+    assert_eq!((before.4, before.5[0].0, before.6[0].0), (1, chunk, chunk));
+    let mut library = Library::open(&paths)?;
+    let source = library.stage("Salt", b"Salt")?;
+    library.publish(&extraction(&source), &CancelToken::new())?;
+    let find = |library: &Library| -> anyhow::Result<_> {
+        let result = library.words("floodgate", None, 1, &CancellationToken::new())?;
+        assert_eq!(result.hits.len(), 1);
+        Ok(result.hits.into_iter().next().unwrap().passage)
+    };
+    let citation = find(&library)?;
+    drop(library);
+    assert_eq!(snapshot(&first)?, before);
+    assert!(first.search_chunks_fts("floodgate", 1)?.is_empty());
+
+    paths.db_dir = root.join("data/db/second");
+    let second = KnowledgeGraph::new(&paths.db_dir)?;
+    ObjectBuilder::custom("port".into(), "Dusk".into()).add_to_graph(&second)?;
+    assert_eq!(find(&Library::open(&paths)?)?, citation);
+    second.clear_all()?;
+    drop(second);
+    assert_eq!(
+        KnowledgeGraph::new(&paths.db_dir)?.get_stats()?.node_count,
+        0
+    );
+    assert_eq!(find(&Library::open(&paths)?)?, citation);
+    assert_eq!(snapshot(&first)?, before);
+    Ok(())
+}
+
 fn extraction(source: &Source) -> Import {
     crate::project(
         source.clone(),
