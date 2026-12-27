@@ -670,6 +670,149 @@ fn reveal_row(
 }
 
 #[gpui::test]
+fn transcript_scrollbar_reaches_unseen_history(cx: &mut TestAppContext) {
+    let (_dir, panel, cx) = offline_panel(cx);
+    let list = panel.update(cx, |panel, cx| {
+        for i in 0..300 {
+            panel.push_text_message(ChatMessageRole::User, format!("Message {i}"), cx);
+        }
+        panel.reset_transcript(cx);
+        cx.notify();
+        panel.transcript.clone()
+    });
+    cx.run_until_parked();
+    cx.simulate_resize(size(px(900.), px(700.)));
+    cx.run_until_parked();
+    assert!(list.read_with(cx, |state, _| state.is_following_tail()));
+    let last = row_bounds(cx, 299).unwrap();
+    let thumb = gpui::point(
+        last.right() + gpui::component::scroll::Scrollbar::width() / 2.,
+        last.bottom() - px(6.),
+    );
+    let top = gpui::point(thumb.x, px(0.));
+    let left = MouseButton::Left;
+    let mods = gpui::Modifiers::none();
+    cx.simulate_mouse_move(thumb, None, mods);
+    cx.run_until_parked();
+    cx.simulate_mouse_down(thumb, left, mods);
+    cx.simulate_mouse_move(top, Some(left), mods);
+    cx.simulate_mouse_up(top, left, mods);
+    cx.run_until_parked();
+    assert_eq!(list.read_with(cx, |s, _| s.logical_scroll_top().item_ix), 0);
+    assert!(row_bounds(cx, 0).is_some());
+    cx.simulate_resize(size(px(600.), px(700.)));
+    cx.run_until_parked();
+    assert_eq!(list.read_with(cx, |s, _| s.logical_scroll_top().item_ix), 0);
+}
+
+#[gpui::test]
+fn thinking_controls_follow_the_viewport_and_double_click_folds_in_place(cx: &mut TestAppContext) {
+    let (_dir, panel, cx) = offline_panel(cx);
+    let (thinking, list) = panel.update(cx, |panel, cx| {
+        let row = panel.push_text_message(
+            ChatMessageRole::Thinking,
+            "one\ntwo\nthree\nfour\nfive".into(),
+            cx,
+        );
+        for i in 0..30 {
+            panel.push_text_message(ChatMessageRole::User, format!("Message {i}"), cx);
+        }
+        cx.notify();
+        (row, panel.transcript.clone())
+    });
+    cx.run_until_parked();
+    reveal_row(&list, 0, px(0.), cx);
+    let controls = |cx: &mut VisualTestContext| {
+        cx.update(|window, _| {
+            gpui::base::test_support::snapshots(window)
+                .into_iter()
+                .filter(|el| el.label() == Some("Collapse thinking"))
+                .map(|el| el.bounds())
+                .collect::<Vec<_>>()
+        })
+    };
+    // Apply the body height measured on prepaint, then the edge controls.
+    let settle = |cx: &mut VisualTestContext| {
+        for _ in 0..2 {
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+        }
+    };
+    crate::ui::click_control(cx, "Thinking");
+    settle(cx);
+    let short = row_bounds(cx, 0).unwrap();
+    let buttons = controls(cx);
+    assert_eq!(buttons.len(), 1);
+    assert!(buttons[0].top() > short.center().y);
+    thinking.update(cx, |row, cx| {
+        row.append_text(&"\nmore reasoning".repeat(100), cx)
+    });
+    cx.run_until_parked();
+    settle(cx);
+    let buttons = controls(cx);
+    assert_eq!(buttons.len(), 2);
+    let row = row_bounds(cx, 0).unwrap();
+    assert!(buttons.iter().any(|b| b.bottom() < row.center().y));
+    assert!(buttons.iter().any(|b| b.top() > row.center().y));
+
+    // Same message, but now the whole block fits and only needs a footer.
+    cx.simulate_resize(size(px(760.), row.size.height + px(300.)));
+    settle(cx);
+    assert_eq!(controls(cx).len(), 1);
+    cx.simulate_resize(size(px(760.), px(800.)));
+    settle(cx);
+    assert_eq!(controls(cx).len(), 2);
+    let row = row_bounds(cx, 0).unwrap();
+    reveal_row(&list, 0, row.size.height / 2., cx);
+    let position = gpui::point(row.center().x, row.top() + px(100.));
+    cx.simulate_click(position, Default::default());
+    cx.run_until_parked();
+    assert_eq!(controls(cx).len(), 2);
+    assert_eq!(
+        row_bounds(cx, 0).unwrap().size,
+        row.size,
+        "focus must not rewrap the block"
+    );
+    let second_click = |cx: &mut VisualTestContext, position| {
+        cx.simulate_event(MouseDownEvent {
+            position,
+            modifiers: gpui::Modifiers::none(),
+            button: MouseButton::Left,
+            click_count: 2,
+            first_mouse: false,
+        });
+        cx.simulate_event(gpui::MouseUpEvent {
+            position,
+            modifiers: gpui::Modifiers::none(),
+            button: MouseButton::Left,
+            click_count: 2,
+        });
+        cx.run_until_parked();
+    };
+    second_click(cx, position);
+    assert!(controls(cx).is_empty());
+    let folded = row_bounds(cx, 0).unwrap();
+    assert!(folded.bottom() > row.top() && folded.size.height < px(100.));
+
+    // A double-click on the folded header should expand only once.
+    cx.simulate_click(folded.center(), Default::default());
+    cx.run_until_parked();
+    second_click(cx, folded.center());
+    settle(cx);
+    assert_eq!(controls(cx).len(), 2);
+
+    reveal_row(&list, 0, row.size.height - px(150.), cx);
+    let bottom = controls(cx)
+        .into_iter()
+        .find(|b| b.top() > row.top())
+        .unwrap();
+    cx.simulate_click(bottom.center(), Default::default());
+    cx.run_until_parked();
+    assert!(controls(cx).is_empty());
+    assert!(row_bounds(cx, 0).unwrap().bottom() > row.top());
+}
+
+#[gpui::test]
 fn pending_replacement_preserves_reader_and_bottom(cx: &mut TestAppContext) {
     let (_dir, panel, cx) = offline_panel(cx);
     let list = panel.update(cx, |panel, cx| {

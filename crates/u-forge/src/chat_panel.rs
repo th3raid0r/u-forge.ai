@@ -491,7 +491,11 @@ impl ChatPanel {
             tokio_rt,
             _submit_sub: submit_sub,
             transcript: cx.new(|cx| {
-                MessageScrollerState::new(msg_count, cx).with_alignment(ListAlignment::Bottom)
+                // Give unseen history a share of the scrollbar without laying
+                // out every message. Real heights replace this estimate on reveal.
+                MessageScrollerState::new(msg_count, cx)
+                    .with_alignment(ListAlignment::Bottom)
+                    .with_uniform_item_height(px(80.))
             }),
             selection_row: None,
             history_list_state: ListState::new(session_list.len(), ListAlignment::Top, px(200.0)),
