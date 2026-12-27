@@ -1770,7 +1770,15 @@ impl AppConfig {
         let mut desired = serialized.parse::<DocumentMut>()?;
         if self.inactive_backend.is_some()
             || settings.inactive_backend.is_some()
-            || !settings.chat.sampling.is_empty()
+            // An unrelated application save must not turn a flat baseline
+            // into a pair behind the caller's back. Its untouched legacy
+            // keys survive the non-sync merge below.
+            || self.chat.sampling != settings.chat.sampling
+            || (!self.chat.sampling.legacy.is_empty()
+                && (self.chat.mode() != settings.chat.mode()
+                    || self.chat.gpu.model != settings.chat.gpu.model
+                    || self.chat.npu.model != settings.chat.npu.model
+                    || self.chat.cpu.model != settings.chat.cpu.model))
             || !LogicalModels::capture(settings).is_empty()
             || settings.selections != BackendSelections::default()
             || settings.workload != WorkloadPlan::default()

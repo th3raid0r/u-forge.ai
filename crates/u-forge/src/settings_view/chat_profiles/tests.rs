@@ -1944,6 +1944,181 @@ fn assistant_application_save_keeps_queued_prompt_and_failed_or_discarded_draft_
 }
 
 #[gpui::test]
+fn sampling_shares_one_model_across_power_modes_and_discards_only_the_draft(
+    cx: &mut TestAppContext,
+) {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("u-forge.toml");
+    std::fs::write(&path, "[lemonade]\nhardware_profile_initialized=true\n").unwrap();
+    let server = cpu_gpu_server();
+    let (app, settings, cx) = open_existing(cx, &server, &path);
+    let turns = server.hold_turns();
+    let (panel, rt) = app.read_with(cx, |a, _| (a.chat_panel.clone(), a.state.tokio_rt.clone()));
+    let send = |cx: &mut VisualTestContext, backend: &str| {
+        let completion = panel.update(cx, |p, cx| p.send_cpu_test_message("Hello", cx));
+        let turn = turns
+            .recv_timeout(std::time::Duration::from_secs(4))
+            .unwrap();
+        assert_eq!(turn.request["model"], "Chat-GGUF");
+        assert_eq!(turn.request["temperature"], 0.);
+        assert_eq!(server.loaded_options()["llamacpp_backend"], backend);
+        turn.reply.send(done("Chat-GGUF")).unwrap();
+        rt.block_on(completion).unwrap();
+        cx.run_until_parked();
+    };
+    assert!(cx.debug_bounds("settings-sampling-model").is_none());
+    press(cx, "settings-expert");
+    press(cx, "settings-sampling-temp-minus");
+    click(cx, "settings-save");
+    send(cx, "cuda");
+    press(cx, "policy-saver");
+    click(cx, "settings-save");
+    send(cx, "cpu");
+    let saved = AppConfig::load(&path).unwrap().backend_profiles();
+    assert_eq!(saved.active, PowerSaver);
+    assert_eq!(saved.sampling.get(&chat_id(), false), sample(0., None));
+    press(cx, "settings-sampling-defaults");
+    assert!(settings.read_with(cx, |s, _| s.is_dirty()));
+    cx.update(|window, cx| app.update(cx, |app, cx| app.request_close_settings(window, cx)));
+    cx.run_until_parked();
+    click_control(cx, "Discard");
+    cx.run_until_parked();
+    assert_eq!(AppConfig::load(&path).unwrap().backend_profiles(), saved);
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.world_setup = None;
+            app.open_backend_settings(window, cx);
+        })
+    });
+    cx.run_until_parked();
+    app.read_with(cx, |app, cx| {
+        let reopened = app.settings_view.as_ref().unwrap().read(cx);
+        assert!(!reopened.is_dirty());
+        assert_eq!(reopened.draft.backend_profiles(), saved);
+    });
+    send(cx, "cpu");
+}
+
+#[gpui::test]
+fn sampling_follows_auto_thinking_and_same_gpu_model_switches(cx: &mut TestAppContext) {
+    use crate::panel_contracts::PanelId;
+    use serde_json::json;
+    for rig in [false, true] {
+        for policy in ["request", "reload"] {
+            let temp = tempfile::tempdir().unwrap();
+            let path = temp.path().join("u-forge.toml");
+            std::fs::write(&path, format!("[lemonade]\nhardware_profile_initialized=true\n[chat]\nreasoning_control='{policy}'\n")).unwrap();
+            let a = sampling_id("registration:A");
+            let b = sampling_id("registration:B");
+            let app = AppConfig::load(&path).unwrap();
+            let mut pair = app.backend_profiles();
+            pair.picker_mut(Performance).lineup = vec![a.clone(), b.clone()];
+            pair.sampling.set(a.clone(), false, sample(0., None));
+            pair.sampling.set(b.clone(), true, sample(1., None));
+            pair.sampling.set(
+                b.clone(),
+                false,
+                SamplingOverrides {
+                    top_p: Some(0.75),
+                    ..Default::default()
+                },
+            );
+            app.persist_backend_profiles(&pair).unwrap();
+
+            let server = cpu_gpu_server();
+            let mut labels = vec!["chat"];
+            if rig {
+                labels.push("tool-calling");
+            }
+            let mut reasoning = labels.clone();
+            reasoning.push("reasoning");
+            server.respond("/v1/models", Some(json!({"data":[
+                {"id":"A","recipe":"llamacpp","labels":reasoning,"checkpoint":"model-A","downloaded":true},
+                {"id":"B","recipe":"llamacpp","labels":labels,"checkpoint":"model-B","downloaded":true}
+            ]})));
+            let turns = server.hold_turns();
+            let (app, settings, cx) = open_existing(cx, &server, &path);
+            let (panel, rt) =
+                app.read_with(cx, |a, _| (a.chat_panel.clone(), a.state.tokio_rt.clone()));
+            let send = |cx: &mut VisualTestContext,
+                        id: &str,
+                        thinking,
+                        temp: Option<f64>,
+                        top_p: Option<f64>| {
+                assert_eq!(
+                    settings.read_with(cx, |s, _| s.chooser.active_sampling.clone()),
+                    Some((sampling_id(&format!("registration:{id}")), thinking))
+                );
+                let task = panel.update(cx, |p, cx| p.send_cpu_test_message("Hello", cx));
+                let turn = turns
+                    .recv_timeout(std::time::Duration::from_secs(4))
+                    .unwrap();
+                let body = &turn.request;
+                assert_eq!(body["model"], id);
+                assert_eq!(body["tools"].is_array(), rig);
+                if id == "A" && policy == "request" {
+                    assert_eq!(body["enable_thinking"], thinking);
+                }
+                assert_eq!(
+                    body.get("temperature"),
+                    temp.map(serde_json::Value::from).as_ref()
+                );
+                assert_eq!(
+                    body.get("top_p"),
+                    top_p.map(serde_json::Value::from).as_ref()
+                );
+                for key in [
+                    "frequency_penalty",
+                    "presence_penalty",
+                    "repetition_penalty",
+                    "top_k",
+                    "min_p",
+                    "seed",
+                ] {
+                    assert!(body.get(key).is_none(), "{key}");
+                }
+                let load = server.loaded_options();
+                assert_eq!(load["llamacpp_backend"], "cuda");
+                if id == "A" && policy == "reload" {
+                    assert!(
+                        load["llamacpp_args"]
+                            .as_str()
+                            .unwrap()
+                            .contains(&format!("\"enable_thinking\":{thinking}")),
+                        "{load}"
+                    );
+                }
+                turn.reply.send(done(id)).unwrap();
+                rt.block_on(task).unwrap();
+                cx.run_until_parked();
+            };
+            send(cx, "A", true, None, None);
+            app.update(cx, |app, cx| {
+                app.dock_state.activate_panel(PanelId::Assistant);
+                app.dock_state.toggle_zoom(PanelId::Assistant);
+                app.sync_dock_presentational_state(cx);
+                cx.notify();
+            });
+            cx.run_until_parked();
+            click_control(cx, "Use thinking");
+            cx.run_until_parked();
+            send(cx, "A", false, Some(0.), None);
+            click_control(cx, "Use thinking");
+            cx.run_until_parked();
+            send(cx, "A", true, None, None);
+            cx.update(|window, cx| app.update(cx, |app, cx| app.open_backend_settings(window, cx)));
+            cx.run_until_parked();
+            pin_model(cx, "backend-Chat-registration:B");
+            click(cx, "settings-save");
+            send(cx, "B", false, None, Some(0.75));
+            press(cx, "base-Chat-auto");
+            click(cx, "settings-save");
+            send(cx, "A", true, None, None);
+        }
+    }
+}
+
+#[gpui::test]
 fn sampling_save_before_discovery_keeps_the_saved_hardware_choices(cx: &mut TestAppContext) {
     use u_forge_core::lemonade::LemonadeOwnership;
 
@@ -2150,81 +2325,94 @@ fn sampling_save_keeps_queued_settings_and_does_not_publish_a_rejected_draft(
     cx: &mut TestAppContext,
 ) {
     use std::time::Duration;
+    for rig in [false, true] {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("u-forge.toml");
+        std::fs::write(&path, "[lemonade]\nhardware_profile_initialized=true\n[chat]\npreferred_device='gpu'\n[chat.gpu]\nmodel='Chat-GGUF'\nmax_tokens=512\n").unwrap();
+        seed_sampling(&path, None);
+        let server = cpu_gpu_server();
+        if !rig {
+            server.respond("/v1/models", Some(serde_json::json!({"data":[
+            {"id":"Chat-GGUF","recipe":"llamacpp","labels":["chat"],"checkpoint":"same-gguf","downloaded":true}
+        ]})));
+        }
+        let turns = server.hold_turns();
+        let (app, settings, cx) = open_existing(cx, &server, &path);
+        let (panel, rt) =
+            app.read_with(cx, |a, _| (a.chat_panel.clone(), a.state.tokio_rt.clone()));
+        let save = |cx: &mut VisualTestContext, temperature, max_tokens| {
+            settings.update(cx, |s, cx| {
+                s.draft
+                    .chat
+                    .sampling
+                    .set(chat_id(), false, sample(temperature, None));
+                s.draft.chat.gpu.max_tokens = Some(max_tokens);
+                s.mark_dirty(cx);
+                cx.emit(SettingsSaveRequested);
+            });
+        };
+        let join_request =
+            |completion: u_forge_core::lemonade::ChatRunCompletion, temperature, max_tokens| {
+                let turn = turns.recv_timeout(Duration::from_secs(3)).unwrap();
+                assert_eq!(turn.request["model"], "Chat-GGUF");
+                assert_eq!(turn.request["tools"].is_array(), rig);
+                assert_eq!(turn.request["temperature"], temperature);
+                let limit = if rig {
+                    "max_tokens"
+                } else {
+                    "max_completion_tokens"
+                };
+                assert_eq!(turn.request[limit], max_tokens);
+                turn.reply.send(done("Chat-GGUF")).unwrap();
+                rt.block_on(completion).unwrap();
+            };
+        panel.update(cx, |p, cx| {
+            p.begin_capability_initialization();
+            p.queue_startup_turn(cx);
+        });
+        save(cx, 0.5, 768);
+        settings.read_with(cx, |s, _| assert!(!s.is_dirty(), "{:?}", s.status));
+        let queued = panel.update(cx, |p, cx| {
+            p.finish_capability_initialization(cx);
+            p.test_completion().expect("released queued turn")
+        });
+        join_request(queued, 0.25, 512);
+        cx.run_until_parked();
 
-    let temp = tempfile::tempdir().unwrap();
-    let path = temp.path().join("u-forge.toml");
-    std::fs::write(&path, "[lemonade]\nhardware_profile_initialized=true\n[chat]\npreferred_device='gpu'\n[chat.gpu]\nmodel='Chat-GGUF'\nmax_tokens=512\n").unwrap();
-    seed_sampling(&path, None);
-    let server = cpu_gpu_server();
-    let turns = server.hold_turns();
-    let (app, settings, cx) = open_existing(cx, &server, &path);
-    let (panel, rt) = app.read_with(cx, |a, _| (a.chat_panel.clone(), a.state.tokio_rt.clone()));
-    let save = |cx: &mut VisualTestContext, temperature, max_tokens| {
-        settings.update(cx, |s, cx| {
-            s.draft
+        // A competing write to the same backend makes the next Save fail under
+        // the file lock. The draft survives and neither change enters this session.
+        let saved = AppConfig::load(&path).unwrap();
+        let mut pair = saved.backend_profiles();
+        pair.sampling.set(chat_id(), false, sample(0.125, None));
+        saved.persist_backend_profiles(&pair).unwrap();
+        save(cx, 1.0, 1024);
+        settings.read_with(cx, |s, _| {
+            assert!(s.is_dirty());
+            assert_eq!(
+                s.draft.chat.sampling.get(&chat_id(), false).temperature,
+                Some(1.0)
+            );
+            assert!(
+                s.status
+                    .as_deref()
+                    .unwrap()
+                    .starts_with("Could not save settings:")
+            );
+            assert!(!s.chooser.live_pending);
+        });
+        assert_eq!(
+            AppConfig::load(&path)
+                .unwrap()
                 .chat
                 .sampling
-                .set(chat_id(), false, sample(temperature, None));
-            s.draft.chat.gpu.max_tokens = Some(max_tokens);
-            s.mark_dirty(cx);
-            cx.emit(SettingsSaveRequested);
-        });
-    };
-    let join_request =
-        |completion: u_forge_core::lemonade::ChatRunCompletion, temperature, max_tokens| {
-            let turn = turns.recv_timeout(Duration::from_secs(3)).unwrap();
-            assert_eq!(turn.request["model"], "Chat-GGUF");
-            assert_eq!(turn.request["temperature"], temperature);
-            assert_eq!(turn.request["max_tokens"], max_tokens);
-            turn.reply.send(done("Chat-GGUF")).unwrap();
-            rt.block_on(completion).unwrap();
-        };
-    panel.update(cx, |p, cx| {
-        p.begin_capability_initialization();
-        p.queue_startup_turn(cx);
-    });
-    save(cx, 0.5, 768);
-    settings.read_with(cx, |s, _| assert!(!s.is_dirty(), "{:?}", s.status));
-    let queued = panel.update(cx, |p, cx| {
-        p.finish_capability_initialization(cx);
-        p.test_completion().expect("released queued turn")
-    });
-    join_request(queued, 0.25, 512);
-    cx.run_until_parked();
-
-    // A competing write to the same backend makes the next Save fail under
-    // the file lock. The draft survives and neither change enters this session.
-    let saved = AppConfig::load(&path).unwrap();
-    let mut pair = saved.backend_profiles();
-    pair.sampling.set(chat_id(), false, sample(0.125, None));
-    saved.persist_backend_profiles(&pair).unwrap();
-    save(cx, 1.0, 1024);
-    settings.read_with(cx, |s, _| {
-        assert!(s.is_dirty());
-        assert_eq!(
-            s.draft.chat.sampling.get(&chat_id(), false).temperature,
-            Some(1.0)
+                .get(&chat_id(), false)
+                .temperature,
+            Some(0.125)
         );
-        assert!(
-            s.status
-                .as_deref()
-                .unwrap()
-                .starts_with("Could not save settings:")
-        );
-        assert!(!s.chooser.live_pending);
-    });
-    assert_eq!(
-        AppConfig::load(&path)
-            .unwrap()
-            .chat
-            .sampling
-            .get(&chat_id(), false)
-            .temperature,
-        Some(0.125)
-    );
-    let next = panel.update(cx, |p, cx| p.send_cpu_test_message("Hello again", cx));
-    join_request(next, 0.5, 768);
-    cx.run_until_parked();
+        let next = panel.update(cx, |p, cx| p.send_cpu_test_message("Hello again", cx));
+        join_request(next, 0.5, 768);
+        cx.run_until_parked();
+    }
 }
 
 #[gpui::test]
