@@ -18,23 +18,20 @@ struct Provider {
     agent: Arc<GraphAgent>,
     schema: Value,
     warm: String,
+    embeddings: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl Provider {
     async fn new(graph: Arc<KnowledgeGraph>) -> Result<Self> {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let url = format!("http://{}/v1", listener.local_addr()?);
-        let agent = GraphAgent::new(
-            &url,
-            graph,
-            Arc::new(InferenceQueueBuilder::new().build()),
-            None,
-            "system",
-        )?;
+        let (queue, embeddings) = crate::tests::counting_embedding_queue();
+        let agent = GraphAgent::new(&url, graph, queue, None, "system")?;
         let mut warm: Value = serde_json::from_str(WARM)?;
         warm["all_models_loaded"][0]["recipe_options"]["ctx_size"] = json!(65_536);
         Ok(Self {
             listener,
+            embeddings,
             agent: Arc::new(agent),
             schema: json!([{"type":"function","function":native()?.schema()}]),
             warm: warm.to_string(),
@@ -68,8 +65,14 @@ impl Provider {
     }
 
     async fn respond(&self, index: usize, code: Option<&str>, previous: &mut u64) -> Value {
+        let (socket, request) = self.request(index, previous).await;
+        send(socket, index, code).await;
+        request
+    }
+
+    async fn request(&self, index: usize, previous: &mut u64) -> (tokio::net::TcpStream, Value) {
         health(&self.listener, &self.warm).await;
-        let (mut socket, request) = receive(&self.listener, "/v1/chat/completions").await;
+        let (socket, request) = receive(&self.listener, "/v1/chat/completions").await;
         assert_snapshot(&request, &self.schema);
         let reserve = request["max_tokens"].as_u64().unwrap();
         assert!(
@@ -85,20 +88,23 @@ impl Provider {
         } else {
             assert!(request.get("tool_choice").is_none());
         }
-        let (body, finish) = if let Some(code) = code {
-            let mut tool = call(0, "codemode", json!({"action":"execute","code":code}));
-            tool["id"] = json!(format!("script-{index}"));
-            (
-                json!({"role":"assistant","tool_calls":[tool]}),
-                "tool_calls",
-            )
-        } else {
-            (json!({"role":"assistant","content":"Recorded."}), "stop")
-        };
-        let data = delta(body, Value::Null) + &delta(json!({}), json!(finish)) + "data: [DONE]\n\n";
-        reply(&mut socket, "text/event-stream", &data, 0).await;
-        request
+        (socket, request)
     }
+}
+
+async fn send(mut socket: tokio::net::TcpStream, index: usize, code: Option<&str>) {
+    let (body, finish) = if let Some(code) = code {
+        let mut tool = call(0, "codemode", json!({"action":"execute","code":code}));
+        tool["id"] = json!(format!("script-{index}"));
+        (
+            json!({"role":"assistant","tool_calls":[tool]}),
+            "tool_calls",
+        )
+    } else {
+        (json!({"role":"assistant","content":"Recorded."}), "stop")
+    };
+    let data = delta(body, Value::Null) + &delta(json!({}), json!(finish)) + "data: [DONE]\n\n";
+    reply(&mut socket, "text/event-stream", &data, 0).await;
 }
 
 fn continuation(body: &Value, index: usize, code: &str) -> Result<Value> {
@@ -119,7 +125,10 @@ async fn finish(mut run: ChatRunHandle, results: &[Value], success: bool) -> Res
     let mut delivered = vec![];
     while let Some(event) = run.events.recv().await {
         match event {
-            ChatEvent::TextDelta(s) => text.push_str(&s),
+            ChatEvent::TextDelta(s) => {
+                ensure!(success, "answer before successful Code execution: {s}");
+                text.push_str(&s);
+            }
             ChatEvent::ToolResult {
                 internal_id,
                 content,
@@ -158,6 +167,174 @@ async fn provider_issued_keyed_edit_refits_and_answers_from_host_receipts() -> R
         let result = continuation(&body, 0, AUTHOR)?;
         finish(run, std::slice::from_ref(&result), true).await?;
         check_author(&graph, &result, &report.resolve())
+    })
+    .await?
+}
+
+const PARTIAL: &str = r#"
+    await graph.upsert_node({name:"Mara",object_type:"actor"});
+    await graph.upsert_node({name:"Missing type"});
+"#;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
+async fn provider_cannot_authorize_writes_or_answer_after_a_failed_script() -> Result<()> {
+    timeout(Duration::from_secs(15), async {
+        let (_dir, graph) = authoring()?;
+        let host = Provider::new(graph.clone()).await?;
+        let (run, report) = host.start(graph.begin_mutation_run(None, false)?);
+        let mut reserve = 65_536;
+        host.respond(0, Some(PARTIAL), &mut reserve).await;
+        let result = continuation(&host.respond(1, None, &mut reserve).await, 0, PARTIAL)?;
+        finish(run, std::slice::from_ref(&result), false).await?;
+        let attempts = report.resolve();
+        assert_eq!(attempts.len(), 1);
+        assert_eq!(attempts[0].script_call, Some(1));
+        let WriteStatus::Refused(reason) = attempts[0].status else {
+            panic!("{attempts:?}")
+        };
+        assert_eq!(result["write_refusals"]["1"]["reason"], reason);
+        assert_eq!(result["committed"], json!([]));
+        assert_eq!(result["refused"], json!([1]));
+        assert!(graph.get_all_objects()?.is_empty());
+        Ok(())
+    })
+    .await?
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
+async fn provider_retries_partial_turn_and_recovers_with_a_second_script() -> Result<()> {
+    use u_forge_core::GraphChange;
+    timeout(Duration::from_secs(20), async {
+        let (_dir, graph) = authoring()?;
+        let host = Provider::new(graph.clone()).await?;
+        let binding = graph.begin_mutation_run(None, true)?;
+        let (run, report) = host.start(binding.clone());
+        let mut reserve = 65_536;
+        host.respond(0, Some(PARTIAL), &mut reserve).await;
+        let partial = continuation(&host.respond(1, None, &mut reserve).await, 0, PARTIAL)?;
+        finish(run, std::slice::from_ref(&partial), false).await?;
+        let attempts = report.resolve();
+        assert_eq!(attempts.len(), 2);
+        let mut mara = saved_receipt(&attempts[0], 1, WriteOperation::UpsertNode, false);
+        assert_eq!(partial["committed"], json!([mara]));
+        assert_eq!(partial["refused"], json!([2]));
+        assert_eq!(partial["retry"], false);
+        assert!(partial["error"].as_str().unwrap().contains("invalid node"));
+        assert_eq!(graph.get_all_objects()?.len(), 1);
+        assert_eq!(
+            mara["node_id"],
+            json!(graph.find_by_name_only("Mara")?[0].id)
+        );
+
+        let initial_embeddings = host.embeddings.load(Ordering::SeqCst);
+        mara["replayed"] = json!(true);
+        let mut events = graph.subscribe_changes();
+        let revision = graph.canvas_revision();
+        let mut expected = None;
+        for replay in [false, true] {
+            let (run, report) = host.start(binding.clone());
+            let mut reserve = 65_536;
+            host.respond(0, Some(PARTIAL), &mut reserve).await;
+            let (socket, body) = host.request(1, &mut reserve).await;
+            let failed = continuation(&body, 0, PARTIAL)?;
+            // Read the identity off this continuation, not the fixture or SQLite.
+            let repair = format!(
+                r#"
+            const saved = await graph.node({});
+            if(saved.name !== "Mara") throw Error("wrong node");
+            return await graph.upsert_node({{name:"Siv",object_type:"actor"}});
+        "#,
+                failed["committed"][0]["node_id"]
+            );
+
+            send(socket, 1, Some(&repair)).await;
+            let answer = host.respond(2, None, &mut reserve).await;
+            assert_eq!(continuation(&answer, 0, PARTIAL)?, failed);
+            let fixed = continuation(&answer, 1, &repair)?;
+            finish(run, &[failed.clone(), fixed.clone()], true).await?;
+            let attempts = report.resolve();
+            assert_eq!(attempts.len(), 3);
+            assert_eq!(
+                saved_receipt(&attempts[0], 1, WriteOperation::UpsertNode, true),
+                mara
+            );
+            assert_eq!(failed["committed"], json!([mara]));
+            assert_eq!(failed["refused"], json!([2]));
+            let WriteStatus::Refused(reason) = attempts[1].status else {
+                panic!("{attempts:?}")
+            };
+            assert_eq!(failed["write_refusals"]["2"]["reason"], reason);
+            let mut siv = saved_receipt(&attempts[2], 2, WriteOperation::UpsertNode, replay);
+            assert_eq!(fixed["committed"], json!([siv]));
+            assert_eq!(fixed["refused"], json!([]));
+            assert!(fixed.get("write_refusals").is_none());
+            assert_eq!(
+                serde_json::from_str::<Value>(fixed["value"].as_str().unwrap())?,
+                siv
+            );
+            assert_eq!(graph.get_all_objects()?.len(), 2);
+            let id = graph.find_by_name_only("Siv")?[0].id;
+            assert_eq!(siv["node_id"], json!(id));
+            if let Some((prior, count)) = &expected {
+                assert_eq!(&siv, prior);
+                assert_eq!(host.embeddings.load(Ordering::SeqCst), *count);
+            } else {
+                assert_eq!(
+                    events.try_recv()?,
+                    GraphChange::ObjectUpserted { id, created: true }
+                );
+                siv["replayed"] = json!(true);
+                let count = host.embeddings.load(Ordering::SeqCst);
+                assert!(count > initial_embeddings);
+                expected = Some((siv, count));
+            }
+            assert!(matches!(
+                events.try_recv(),
+                Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+            ));
+            assert_eq!(graph.canvas_revision(), revision + 1);
+        }
+
+        // The last successful execution cannot satisfy a new retry.
+        let (run, report) = host.start(binding);
+        let mut reserve = 65_536;
+        host.respond(0, None, &mut reserve).await;
+        finish(run, &[], false).await?;
+        assert!(!report.has_attempts());
+        Ok(())
+    })
+    .await?
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
+async fn provider_stop_after_keyed_publication_preserves_the_report() -> Result<()> {
+    let (_dir, graph) = authoring()?;
+    let mut host = Provider::new(graph.clone()).await?;
+    let ms = host.schema[0]["function"]["parameters"]["properties"]["timeoutMs"]["default"]
+        .as_u64()
+        .context("missing native deadline")?;
+    let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+    Arc::get_mut(&mut host.agent).unwrap().pause_write = Some((8, tx));
+    timeout(Duration::from_millis(ms) / 2, async {
+        let (run, report) = host.start(graph.begin_mutation_run(None, true)?);
+        let mut reserve = 65_536;
+        host.respond(0, Some(AUTHOR), &mut reserve).await;
+        let child = rx.recv().await.context("no publication")?;
+        assert!(!child.is_cancelled());
+        run.cancellation.cancel();
+        child.cancelled().await;
+        live::interrupted(run).await?;
+        let receipts = author_receipts(&report.resolve(), false);
+        let edges = graph.get_all_edges()?;
+        let keyed = edges
+            .iter()
+            .find(|edge| edge.from_anchor.is_some())
+            .context("keyed edge")?;
+        assert_eq!(receipts[4]["edges"], json!([EdgeKey::from(keyed)]));
+        Ok(())
     })
     .await?
 }
