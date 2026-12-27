@@ -115,6 +115,7 @@ help:
 	@printf '%s\n' '  make test-desktop-cpu-chat       Run private cached desktop CPU routing proof (see BUILD.md)'
 	@printf '%s\n' '  make test-desktop-cpu-embedding  Run the combined private cached desktop CPU proof'
 	@printf '%s\n' '  make test-native-cpu-turn-seam  Test staged CPU chat and tool/search framing offline'
+	@printf '%s\n' '  make test-pi-code-mode        Test embedded Pi and native Code Mode offline'
 	@printf '%s\n' '  make test-rig-code-mode       Test isolated Assistant scripts and real graph writes offline'
 	@printf '%s\n' '  make test-native-rig-search    Test the staged Rig/GraphAgent and its owned transport offline'
 	@printf '%s\n' '  make test-owned-rig-search     Run the private cached CPU Rig proof (see BUILD.md)'
@@ -306,6 +307,11 @@ test-desktop-cpu-embedding: test-isolated-retirement
 test-native-cpu-turn-seam:
 	$(call run_tests,native CPU chat and awaited tool search,$(CI_OFFLINE_ENV) $(CARGO) test --offline --locked -p u-forge-core --lib lemonade::chat::direct_admission::tests -- --test-threads=$(TEST_THREADS))
 	$(call run_tests,owned admission,$(CI_OFFLINE_ENV) $(CARGO) test --offline --locked -p u-forge-core --lib -- queue::admission lemonade::serving_admission::transport --test-threads=$(TEST_THREADS))
+
+PI_PLUGIN = $(CARGO) test --locked -p u-forge-agent --lib --no-run --message-format=json-render-diagnostics | jq -ser 'first(.[] | select(.target.name == "rpi_codemode") | .filenames[] | select(endswith(".so")))'
+.PHONY: test-pi-code-mode
+test-pi-code-mode:
+	$(call run_tests,embedded Pi Code Mode,set -o pipefail; plugin="$$($(PI_PLUGIN))" && $(CI_OFFLINE_ENV) UFORGE_TEST_PI_PLUGIN="$$plugin" $(CARGO) test --locked -p u-forge-agent --lib pi::tests:: -- --include-ignored --test-threads=1)
 
 .PHONY: test-native-rig-search test-owned-rig-search test-rig-code-mode
 test-rig-code-mode:
