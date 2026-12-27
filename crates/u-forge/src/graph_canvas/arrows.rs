@@ -1,7 +1,8 @@
 //! Route in canvas pixels, after resolving the active set of directed links.
 use super::scene::IconSizes;
 use glam::Vec2;
-use std::f32::consts::SQRT_2;
+use std::collections::HashMap;
+use std::f32::consts::{FRAC_PI_2, SQRT_2, TAU};
 use u_forge_core::graph::viewpoint::Availability;
 
 #[derive(Debug, Clone)]
@@ -59,6 +60,29 @@ impl Link {
         (self.source.min(self.target), self.source.max(self.target))
     }
 
+    fn route_loop(self, sizes: &IconSizes, turn: Vec2) -> Arrow {
+        let center = sizes
+            .viewport
+            .world_to_screen(sizes.snapshot.nodes[self.source].position);
+        let radius = sizes.radius(self.source);
+        let end = radius * super::RING_SCALE + 2.;
+        let reach = end + 22.;
+        Arrow {
+            from: if self.item {
+                center + turn.rotate(Vec2::new(0.8, -0.6)) * radius * SQRT_2
+            } else {
+                center
+            },
+            to: center + turn.rotate(Vec2::new(-0.8, -0.6)) * end,
+            controls: Some([
+                center + turn.rotate(Vec2::new(reach, -1.6 * reach)),
+                center + turn.rotate(Vec2::new(-reach, -1.6 * reach)),
+            ]),
+            item: self.item,
+            emphasis: self.emphasis,
+        }
+    }
+
     fn route(self, sizes: &IconSizes, lane: usize, siblings: usize, multiple: bool) -> Arrow {
         let center = |i: usize| {
             sizes
@@ -79,22 +103,6 @@ impl Link {
             item: self.item,
             emphasis: self.emphasis,
         };
-        if self.source == self.target {
-            // Return on the left, clear of the incoming lane from a
-            // right-hand neighbor. Give sibling loops separate tips.
-            let turn = Vec2::from_angle(std::f32::consts::TAU * lane / siblings as f32);
-            let reach = end + 22.;
-            if self.item {
-                arrow.from += turn.rotate(Vec2::new(0.8, -0.6)) * start;
-            }
-            arrow.to += turn.rotate(Vec2::new(-0.8, -0.6)) * end;
-            arrow.controls = Some([
-                source + turn.rotate(Vec2::new(reach, -1.6 * reach)),
-                source + turn.rotate(Vec2::new(-reach, -1.6 * reach)),
-            ]);
-            return arrow;
-        }
-
         let delta = target - source;
         let axis = delta.normalize_or_zero();
         if !multiple {
@@ -128,6 +136,25 @@ impl Link {
         arrow.controls = Some([arrow.from + along + rise, arrow.to - along + rise]);
         arrow
     }
+}
+
+/// Rotate the upward loop into the widest gap between incident lanes.
+fn loop_turn(angles: &mut [f32]) -> Vec2 {
+    if angles.is_empty() {
+        return Vec2::X;
+    }
+    angles.sort_unstable_by(f32::total_cmp);
+    let mut previous = angles[angles.len() - 1] - TAU;
+    let mut widest = 0.;
+    let mut middle = 0.;
+    for &angle in angles.iter() {
+        if angle - previous > widest {
+            widest = angle - previous;
+            middle = (previous + angle) * 0.5;
+        }
+        previous = angle;
+    }
+    Vec2::from_angle(middle + FRAC_PI_2)
 }
 
 pub(super) fn route(sizes: &IconSizes, visible: &[bool]) -> Vec<Arrow> {
@@ -172,13 +199,47 @@ pub(super) fn route(sizes: &IconSizes, visible: &[bool]) -> Vec<Arrow> {
     }
     // Keep the item path nearest its marker. Identical cues are interchangeable,
     // so the result is independent of Viewpoint's hash iteration order.
-    links.sort_unstable_by_key(|l| (l.pair(), l.source, !l.item, l.emphasis));
+    links.sort_unstable_by_key(|l| {
+        (
+            l.source == l.target,
+            l.pair(),
+            l.source,
+            !l.item,
+            l.emphasis,
+        )
+    });
+    let (lanes, loops) = links.split_at(links.partition_point(|l| l.source != l.target));
+    // Only collect angles for icons that need a loop. Use actual incoming
+    // tips and departure tangents, not just the line between icon centers.
+    let mut occupied = HashMap::new();
+    for link in loops {
+        occupied.entry(link.source).or_insert_with(Vec::new);
+    }
     let mut arrows = Vec::with_capacity(links.len());
-    for pair in links.chunk_by(|a, b| a.pair() == b.pair()) {
+    for pair in lanes.chunk_by(|a, b| a.pair() == b.pair()) {
         for direction in pair.chunk_by(|a, b| a.source == b.source) {
             for (lane, link) in direction.iter().enumerate() {
-                arrows.push(link.route(sizes, lane, direction.len(), pair.len() > 1));
+                let arrow = link.route(sizes, lane, direction.len(), pair.len() > 1);
+                if !occupied.is_empty() {
+                    if let Some(angles) = occupied.get_mut(&link.source) {
+                        angles.push(arrow.sample(0.).1.to_angle());
+                    }
+                    if let Some(angles) = occupied.get_mut(&link.target) {
+                        let center = sizes
+                            .viewport
+                            .world_to_screen(snap.nodes[link.target].position);
+                        angles.push((arrow.to - center).to_angle());
+                    }
+                }
+                arrows.push(arrow);
             }
+        }
+    }
+    for siblings in loops.chunk_by(|a, b| a.source == b.source) {
+        let turn = loop_turn(occupied.get_mut(&siblings[0].source).unwrap());
+        for (lane, link) in siblings.iter().enumerate() {
+            let offset = Vec2::from_angle(TAU * lane as f32 / siblings.len() as f32);
+            arrows.push(link.route_loop(sizes, turn.rotate(offset)));
         }
     }
     if sizes.lens.is_some() {
@@ -246,11 +307,47 @@ mod tests {
                         .iter()
                         .find(|e| e.from == source && e.controls.is_some())
                         .unwrap();
-                    assert!(looped.sample(0.5).0.y < source.y - sizes.radius(i) * 2.);
+                    assert!(looped.sample(0.5).0.distance(source) > sizes.radius(i) * 2.);
                     assert!(looped.sample(1.).1.dot(source - looped.to) > 0.);
                 }
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn loop_tip_stays_apart_from_incoming_lane_during_drag() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let graph = KnowledgeGraph::new(temp.path())?;
+        let [a, b, ..] = super::super::viewpoint_fixture::connections(&graph)?;
+        let mut snap = build_snapshot(&graph)?;
+        let viewport = Viewport::new(Vec2::ZERO, Vec2::splat(600.), 1.)?;
+        let source = viewport.world_to_screen(snap.nodes[snap.id_to_idx[&a]].position);
+        let mut distances = Vec::new();
+        for x in [-71., -72.] {
+            let position = Vec2::new(x, -165.);
+            snap.move_node(snap.id_to_idx[&b], position);
+            let sizes = IconSizes {
+                snapshot: &snap,
+                viewport: &viewport,
+                lens: None,
+                by_connections: true,
+            };
+            let arrows = route(&sizes, &[true; 4]);
+            let looped = arrows
+                .iter()
+                .find(|e| e.from == source && e.controls.is_some())
+                .unwrap();
+            let back = arrows
+                .iter()
+                .find(|e| e.from == viewport.world_to_screen(position))
+                .unwrap();
+            distances.push(looped.to.distance(back.to));
+        }
+        assert!(
+            distances.iter().all(|&d| d > 16.),
+            "tip distances: {distances:?}"
+        );
         Ok(())
     }
 
