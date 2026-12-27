@@ -52,6 +52,11 @@ reserved, even if an import later supplies the same UUID. Checkpoints preserve
 this history. Handoffs create facts in the destination world, not a copy of
 the source's citation namespace.
 
+Pass the originating world UUID to `KnowledgeGraph::citation_handle` and
+`resolve_citation_handle`. Resolution is exact and returns a UUID, not a
+permission to read it. A missing or retired handle or a different world
+returns no match. Don't substitute the active world for unknown provenance.
+
 ## Editing facts
 
 Use [GraphEdit](crates/u-forge-core/src/graph/edit.rs), not raw storage, for

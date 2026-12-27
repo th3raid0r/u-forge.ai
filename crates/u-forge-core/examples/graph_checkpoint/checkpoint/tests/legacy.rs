@@ -162,6 +162,23 @@ async fn restore_development_world(version: i64) -> Result<()> {
     // Maintenance is deliberately *not* part of open. It must be safe later.
     copy.execute_batch("VACUUM")?;
     let graph = widths.open(&restored)?;
+    let world = graph.world_id()?;
+    if version >= 3 {
+        let original: String = old.query_row(
+            "SELECT value FROM schema_metadata WHERE key='world_id'",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(world.simple().to_string(), original);
+    }
+    assert_eq!(
+        graph.resolve_citation_handle(world, "location:summergate")?,
+        Some(a)
+    );
+    assert_eq!(
+        graph.resolve_citation_handle(world, "location:shore")?,
+        Some(b)
+    );
     assert_eq!(graph.load_layout()?[&a], (3.0, -2.0));
     let edge = graph.get_all_edges()?.pop().unwrap();
     assert_eq!((edge.from, edge.to, edge.weight), (a, b, 0.5));

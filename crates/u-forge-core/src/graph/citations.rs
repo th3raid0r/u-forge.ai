@@ -1,7 +1,48 @@
 //! A handle addresses a node in one world. It is not part of the node's
 //! editable metadata, revision digest or portable handoff.
 
-use rusqlite::{Transaction, params};
+use anyhow::Result;
+use rusqlite::{OptionalExtension, Transaction, params};
+use uuid::Uuid;
+
+use crate::{KnowledgeGraph, ObjectId};
+
+impl KnowledgeGraph {
+    /// The spelling assigned to an existing node in the originating world.
+    /// Use only for records already available to the caller; a handle does
+    /// not confer visibility or permission to read a node.
+    pub fn citation_handle(&self, origin: Uuid, id: ObjectId) -> Result<Option<String>> {
+        self.citation_lookup(
+            origin,
+            "SELECT handle FROM citation_handles WHERE node_id=?1",
+            &id.to_string(),
+        )
+    }
+
+    /// Resolve an exact, case-sensitive spelling. A different world, a retired
+    /// handle and an unknown spelling all leave the citation unresolved.
+    pub fn resolve_citation_handle(&self, origin: Uuid, handle: &str) -> Result<Option<ObjectId>> {
+        let id = self.citation_lookup(
+            origin,
+            "SELECT node_id FROM citation_handles WHERE handle=?1 AND node_id IS NOT NULL",
+            handle,
+        )?;
+        Ok(id.as_deref().map(ObjectId::parse_str).transpose()?)
+    }
+
+    fn citation_lookup(&self, origin: Uuid, sql: &str, key: &str) -> Result<Option<String>> {
+        let mut conn = self.storage.conn.lock();
+        let tx = conn.transaction()?;
+        // Check the session's world and its mapping in one snapshot.
+        let value = if super::world(&tx)? == origin {
+            tx.query_row(sql, [key], |row| row.get(0)).optional()?
+        } else {
+            None
+        };
+        tx.commit()?;
+        Ok(value)
+    }
+}
 
 fn slug(value: &str, fallback: &str) -> String {
     let mut slug = String::new();
