@@ -5,6 +5,13 @@
     const receipt = "One object per call → {operation_id,node_id,edges,replayed}. Refusals throw.";
     const search = "GM plain text results or no-match text, not JSON. query: string, limit: optional count.";
     const docs = {
+        inventory: {
+            task: "GM read: discover the world, list all nodes without a query, including isolates",
+            args: "cursor?",
+            returns: "{items:[{id,name,object_type}],next_cursor,revision}. UUID order, 32 per page. Start without a cursor, pass next_cursor unchanged until null. Restart on error or revision change. Not viewpoint evidence.",
+            example: `const page = await graph.inventory();
+return {sample: page.items.slice(0, 3), more: page.items.length > 3 || page.next_cursor !== null};`
+        },
         resolve: {
             task: "GM read: resolve exact name before a lookup or relationship join",
             args: "name, offset = 0",
@@ -67,7 +74,7 @@ return matches;`
         read: {
             task: "GM read: active world schema definitions or raw graph records",
             args: "args",
-            returns: `{op:'stats'} → {nodes,relationships}. {op:'object_schema',name,schema?} (type and optional schema_name) or {op:'edge_schema',name} → definition or null. {op:'exact',name,offset?} → resolve result without top-level id. {op:'node',id} → node or null. {op:'edges',id,offset?} → related page without direction/other or null. id: UUID. ${page}`,
+            returns: `{op:'stats'} → {nodes,relationships}. {op:'inventory',cursor?} → graph.inventory page (next_cursor, not an offset). {op:'object_schema',name,schema?} (type and optional schema_name) or {op:'edge_schema',name} → definition or null. {op:'exact',name,offset?} → resolve result without top-level id. {op:'node',id} → node or null. {op:'edges',id,offset?} → related page without direction/other or null. id: UUID. ${page}`,
             example: `return await graph.read({op:'edge_schema', name:'targets'});`
         },
         viewpoint: {

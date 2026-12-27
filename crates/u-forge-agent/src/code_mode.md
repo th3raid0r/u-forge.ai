@@ -2,6 +2,8 @@
 
 Write one async function body. Await sequentially. Discover operations with `return help();`, search with `return help('relationship');` or get a runnable example with `return help('graph.related');`. Help is not world evidence. For personal knowledge use only graph.viewpoint as evidence.
 
+Discover the GM world without seeds via graph.inventory(). Follow next_cursor with graph.inventory(cursor) until null. Search hits and walks are samples. Restart on invalidation.
+
 Resolve and fetch facts in ONE script. Never type placeholder IDs:
 `const a = await graph.resolve('Mara'); if (!a.id) return a; const n = await graph.node(a); return {sourceIds:{Mara:a.id},role:n.properties.role};`
 Use node.name, not properties.name. Page ambiguous candidates via graph.resolve(name, offset); ask if ambiguous. When IDs are requested return sourceIds mapping names to UUIDs. The app appends them; give only facts and item keys in prose.
