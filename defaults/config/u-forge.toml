@@ -18,9 +18,9 @@ window_controls_left = false
 db_path = "./data/db"
 
 [data]
-# Initial paths for world and schema import.
-import_file = "./defaults/example_data/asterion/manifest.json"
-schema_dir = "./defaults/example_data/asterion/ontology"
+# Start with rules only. Demo World has its own manifest and schema.
+import_file = ""
+schema_dir = "./defaults/schemas/u-forge-default/v2"
 
 [chat]
 # Assistant and search settings shared by both backend profiles.

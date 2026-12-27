@@ -1,10 +1,26 @@
 # The default world schema
 
-[Asterion Station](world-handoff.md#try-asterion-station) ships with
-[one editable schema](../defaults/example_data/asterion/ontology/schema.json).
-For an existing desktop world, use **File → Import Schema**, choose the
-`ontology` folder, preview the changes and apply. Version 2 adds relationship
-choices; it doesn't rewrite facts or require you to load version 1 first.
+**Empty World** uses the [standalone rules](../defaults/schemas/u-forge-default/v2/schema.json)
+without sample data. **Demo World** uses [Asterion Station](world-handoff.md#try-asterion-station)'s
+own copy and facts.
+
+## Update an existing desktop world
+
+1. Launch the new build. It copies the rules to
+   `~/.local/share/u-forge/defaults/schemas/u-forge-default/v2/schema.json`
+   (under `$XDG_DATA_HOME` if set). Cargo and packaged builds use the same location.
+2. Choose **File → Import Schema**. Keep the prefilled `v2` directory or
+   select it if you previously chose a custom schema.
+3. Choose **Preview**, review the changes, then **Apply definitions**.
+   Version 2 adds relationship choices without importing demo facts or
+   requiring a separate v1 import.
+
+Each release gets its own directory. Startup restores a missing release
+directory but leaves edits and deleted files inside existing directories
+alone. To get a clean copy, move the entire `v2` directory aside and restart.
+Starting the app does not change the definitions saved in your world.
+
+## Update a managed workspace
 
 For an existing **managed v1 workspace**, use the separate
 [release directory](../defaults/ontology/) with the

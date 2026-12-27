@@ -993,20 +993,20 @@ fn hidden_world_keeps_drag_selection_and_focused_draft_until_deletion(cx: &mut T
 }
 
 #[gpui::test]
-fn import_schema_prefills_current_starter_but_keeps_custom_paths(cx: &mut TestAppContext) {
+fn import_schema_prefills_user_rules_but_keeps_custom_paths(cx: &mut TestAppContext) {
     let fixture = Fixture::new();
     let view = fixture.start(build_snapshot(&fixture.graph).unwrap(), cx);
     let (_, cx) = cx.add_window_view(|window, cx| gpui::base::Root::new(view.clone(), window, cx));
     cx.run_until_parked();
     crate::ui::click_control(cx, "Close");
     let defaults = u_forge_core::UserPaths::discover().unwrap().defaults_dir;
-    let current = crate::startup::packaged_defaults_dir()
-        .unwrap()
-        .join("example_data/asterion/ontology");
+    let current = defaults.join("schemas/u-forge-default/v2");
     let custom = fixture._dir.path().join("example_data/eel-gate/ontology");
     for (saved, expected) in [
         (defaults.join("example_data/eel-gate/ontology"), &current),
         (defaults.join("example_data/asterion/ontology"), &current),
+        (defaults.join("schemas/u-forge-default/v1"), &current),
+        (current.clone(), &current),
         (custom.clone(), &custom),
     ] {
         view.update_in(cx, |app, window, cx| {
@@ -1025,12 +1025,17 @@ fn import_schema_prefills_current_starter_but_keeps_custom_paths(cx: &mut TestAp
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
     }
-    let schema = WorldSetupModal::load_schema(&current).unwrap();
-    let view = u_forge_core::schema::EffectiveOntology::try_from(schema).unwrap();
-    assert!(
-        view.edge("within")
-            .unwrap()
-            .allows_endpoints("rule", "rule")
+    let legacy = defaults.join("example_data/eel-gate");
+    let paths =
+        crate::startup::import_paths(&legacy.join("ontology"), &legacy.join("manifest.json"));
+    assert!(paths.import_file.as_os_str().is_empty());
+    let data = fixture
+        ._dir
+        .path()
+        .join("example_data/eel-gate/manifest.json");
+    assert_eq!(
+        crate::startup::import_paths(&custom, &data).import_file,
+        data
     );
 }
 

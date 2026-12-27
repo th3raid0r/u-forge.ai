@@ -8,10 +8,8 @@ use u_forge_core::{
 };
 
 pub fn starter_schema() -> Result<u_forge_core::SchemaDefinition> {
-    SchemaIngestion::load_import_directory(Path::new(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../defaults/example_data/asterion/ontology"
-    )))
+    let defaults = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../defaults");
+    SchemaIngestion::load_import_directory(&u_forge_core::DataConfig::schema_in(&defaults))
 }
 
 pub fn seed(graph: &KnowledgeGraph) -> Result<[ObjectId; 5]> {

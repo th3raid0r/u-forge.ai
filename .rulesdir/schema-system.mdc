@@ -57,7 +57,7 @@ persisted schema, core permits open data, **not** undeclared anchors.
 ## Exact narrative relationships
 
 Declare `edgeRules` on the **source** type. Compare `event` and `actor`
-in the [starter schema](../defaults/example_data/asterion/ontology/schema.json).
+in the [default schema](../defaults/schemas/u-forge-default/v2/schema.json).
 Each `endpoints` entry is one legal combination of `targetType` and optional
 `sourceCollection` and `targetCollection`. Omission means the node itself.
 Both endpoints must resolve in the selected rule's namespace.

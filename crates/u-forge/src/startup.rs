@@ -262,22 +262,37 @@ pub fn packaged_defaults_dir() -> Result<PathBuf> {
     packaged_defaults_dir_for(&executable)
 }
 
-/// Seeded examples can outlive their release. Resolve only the app's own
-/// defaults at picker time, without saving a temporary AppImage mount path.
-pub(crate) fn schema_import_path(saved: &Path) -> PathBuf {
-    let user = u_forge_core::UserPaths::discover().ok();
-    let roots = [
-        Some(Path::new("./defaults")),
-        user.as_ref().map(|p| p.defaults_dir.as_path()),
-    ];
-    if roots.into_iter().flatten().any(|root| {
-        saved == root.join("example_data/eel-gate/ontology")
-            || saved == root.join("example_data/asterion/ontology")
-    }) && let Ok(packaged) = packaged_defaults_dir()
-    {
-        return packaged.join("example_data/asterion/ontology");
+/// Redirect only paths shipped as defaults, not a similarly named custom
+/// directory. Keep the saved paths intact until the user chooses an import.
+pub(crate) fn import_paths(schema: &Path, data: &Path) -> u_forge_core::DataConfig {
+    let mut paths = u_forge_core::DataConfig {
+        schema_dir: schema.to_owned(),
+        import_file: data.to_owned(),
+    };
+    let Ok(user) = u_forge_core::UserPaths::discover() else {
+        return paths;
+    };
+    let current = u_forge_core::DataConfig::schema_in(&user.defaults_dir);
+    for root in [Path::new("./defaults"), &user.defaults_dir] {
+        for demo in ["example_data/eel-gate", "example_data/asterion"] {
+            if schema == root.join(demo).join("ontology") {
+                paths.schema_dir = current.clone();
+            }
+            if data == root.join(demo).join("manifest.json") {
+                paths.import_file.clear();
+            }
+        }
+        if schema.parent() == u_forge_core::DataConfig::schema_in(root).parent()
+            && schema
+                .file_name()
+                .and_then(|s| s.to_str())
+                .and_then(|s| s.strip_prefix('v'))
+                .is_some_and(|v| v.parse::<u32>().is_ok())
+        {
+            paths.schema_dir = current.clone();
+        }
     }
-    saved.to_owned()
+    paths
 }
 
 fn packaged_defaults_dir_for(executable: &Path) -> Result<PathBuf> {

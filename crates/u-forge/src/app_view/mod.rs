@@ -1956,12 +1956,15 @@ impl AppView {
         if self.state.schema_loaded || self.world_setup.is_some() {
             return;
         }
-        let schema_dir = self.state.schema_dir.to_string_lossy().into_owned();
-        let data_file = self.state.data_file.to_string_lossy().into_owned();
+        let paths = crate::startup::import_paths(&self.state.schema_dir, &self.state.data_file);
         // Initial import commits authored data and FTS even with no inference queue.
         let owner = cx.weak_entity();
         let modal = cx.new(|cx| {
-            let mut form = WorldSetupModal::new(&schema_dir, &data_file, cx);
+            let mut form = WorldSetupModal::new(
+                &paths.schema_dir.to_string_lossy(),
+                &paths.import_file.to_string_lossy(),
+                cx,
+            );
             if self.first_run {
                 form.first_launch(owner, cx);
             }
@@ -2181,7 +2184,8 @@ impl AppView {
         window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) {
-        let initial = self.state.data_file.to_string_lossy().into_owned();
+        let paths = crate::startup::import_paths(&self.state.schema_dir, &self.state.data_file);
+        let initial = paths.import_file.to_string_lossy();
         self.open_path_picker(
             PathPickerKind::DataFile,
             PickerMode::File,
@@ -2197,7 +2201,8 @@ impl AppView {
         window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) {
-        let initial = crate::startup::schema_import_path(&self.state.schema_dir);
+        let initial =
+            crate::startup::import_paths(&self.state.schema_dir, &self.state.data_file).schema_dir;
         self.open_path_picker(
             PathPickerKind::SchemaDir,
             PickerMode::Directory,

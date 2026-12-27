@@ -46,6 +46,10 @@ sample data, or **Import Schema/World** for your own schema and optional
 data file. **Create a location** saves a randomly named place and opens it
 in Details. If your schema requires more fields, complete the draft and save.
 
+For an existing world, choose **File → Import Schema** to
+[preview and apply the latest default rules](docs/u-forge-default.md#update-an-existing-desktop-world)
+without importing sample data.
+
 The app prepares local AI in the background. You can queue more chat models
 or turn on **HQ embedding** for a second indexing pass. You can also start
 editing and searching by keyword without waiting for downloads.

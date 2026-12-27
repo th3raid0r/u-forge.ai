@@ -40,11 +40,11 @@ reconnect with `--workspace PATH`. The project launcher handles reopening.
 ## Using a selected ruleset
 
 Use CLI `init` for **user-selected** rules. For example, from the checkout
-root, install the editable starter without its facts:
+root, install the standalone default rules:
 
 ```bash
 world=$(mktemp -d)/world
-source_json='{"source":"snapshot","file":"defaults/example_data/asterion/ontology/schema.json"}'
+source_json='{"source":"snapshot","file":"defaults/schemas/u-forge-default/v2/schema.json"}'
 author() { cargo run --locked --quiet -p u-forge-author --bin u-forge-author -- --workspace "$world" "$@"; }
 author init "$source_json"
 author status
