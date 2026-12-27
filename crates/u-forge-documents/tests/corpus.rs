@@ -120,15 +120,25 @@ fn packaged_import() {
     assert_eq!((partial.pages_done, partial.pages_selected), (0, 2));
     assert!(partial.passages.is_empty());
 
+    // The staged runner sets one Docling worker. A page can render ahead,
+    // but cancellation must stop processing before the second callback.
+    let completed = Arc::new(Mutex::new(Vec::new()));
+    let sink = completed.clone();
     let stop = token.clone();
     let result = importer.import(
         id,
         SALT,
         &token,
         None,
-        Some(Arc::new(move |_| stop.cancel())),
+        Some(Arc::new(move |pg| {
+            sink.lock()
+                .unwrap()
+                .push((pg.pages_done, pg.pages_selected));
+            stop.cancel();
+        })),
     );
     assert!(matches!(result, Err(ImportError::Cancelled)));
+    assert_eq!(*completed.lock().unwrap(), [(1, 2)]);
     let retry = importer
         .import(id, SALT, &CancelToken::new(), None, None)
         .unwrap();

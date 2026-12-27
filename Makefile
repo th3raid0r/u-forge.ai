@@ -221,9 +221,14 @@ test-document-pdfs:
 			jq -ser 'first(.[] | select(.target.name == "corpus" and .executable) | .executable)')"; \
 		stage="$$(mktemp -d)"; trap 'rm -rf "$$stage"' EXIT; \
 		mkdir -p "$$stage/bin/.models" "$$stage/work"; cp "$$bin" "$$stage/bin/corpus"; \
-		(cd "$$stage/work" && env -i ../bin/corpus --ignored --exact missing_layout); \
+		run_case() ( \
+			cd "$$stage/work"; \
+			env -i DOCLING_RS_PDF_WORKERS=1 ../bin/corpus --ignored --exact "$$1" --nocapture | tee result; \
+			grep -Fxq "test $$1 ... ok" result || { echo "Expected staged test $$1 to pass" >&2; exit 1; }; \
+		); \
+		run_case missing_layout; \
 		cp "$$DOCLING_LAYOUT_ONNX" "$$stage/bin/.models/layout_heron_int8.onnx"; \
-		(cd "$$stage/work" && env -i ../bin/corpus --ignored --exact packaged_import --nocapture)
+		run_case packaged_import
 
 .PHONY: test-model-policy
 test-model-policy:
