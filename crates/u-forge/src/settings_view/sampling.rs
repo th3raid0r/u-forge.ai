@@ -351,18 +351,26 @@ impl SettingsView {
     }
 
     pub(super) fn sampling_section(&self, cx: &mut Context<Self>) -> gpui::Div {
-        // Exact favorites still route to one file. Only the sampling editor
-        // projects those choices onto the catalog identity used by dispatch.
+        // A read-only refresh can group a registration without reactivating
+        // the session. Its dispatch key remains editable until the panel changes.
+        let active = &self.chooser.active_sampling;
         let rows = self
             .chooser
             .catalog
             .as_ref()
             .map(|c| c.logical_models(Capability::TextGeneration))
             .unwrap_or_default();
-        let canonical = |id: &LogicalModelId| {
+        let catalog_id = |id: &LogicalModelId| {
             rows.iter()
                 .find(|row| row.represents(id))
                 .map_or_else(|| id.clone(), |row| row.id.clone())
+        };
+        let edit_id = |id: &LogicalModelId| {
+            if active.as_ref().is_some_and(|(current, _)| current == id) {
+                id.clone()
+            } else {
+                catalog_id(id)
+            }
         };
         let sampling = &self.draft.chat.sampling;
         let picker = self.draft.chat_picker();
@@ -370,22 +378,17 @@ impl SettingsView {
         let aliases = saved
             .iter()
             .filter_map(|&id| {
-                let shared = canonical(id);
+                let shared = edit_id(id);
                 (shared != *id).then(|| (id.clone(), shared))
             })
             .collect();
-        let active = self
-            .chooser
-            .active_sampling
-            .as_ref()
-            .map(|(id, on)| (canonical(id), *on));
         let models = saved
             .into_iter()
             .chain(sampling.legacy.iter().filter_map(|e| e.model.as_ref()))
             .chain(picker.chat.iter())
             .chain(&picker.lineup)
             .chain(active.as_ref().map(|(id, _)| id))
-            .map(canonical)
+            .map(edit_id)
             .chain(rows.iter().map(|row| row.id.clone()))
             .collect::<std::collections::BTreeSet<_>>();
         let mut section = div()
@@ -402,6 +405,18 @@ impl SettingsView {
                 ))
                 .whitespace_normal(),
             );
+        if let Some((id, _)) = active {
+            let shared = catalog_id(id);
+            if shared != *id {
+                section = section.child(
+                    Label::new(format!(
+                        "The refreshed catalog groups this model under {}. Reconnect to use that profile.",
+                        shared.as_str()
+                    ))
+                    .whitespace_normal(),
+                );
+            }
+        }
         let target = self
             .chooser
             .edit_sampling
@@ -415,7 +430,7 @@ impl SettingsView {
                     .or_else(|| models.first().cloned())
                     .map(|id| (id, false))
             })
-            .map(|(id, on)| (canonical(&id), on));
+            .map(|(id, on)| (edit_id(&id), on));
         let Some(target) = target else {
             return self.legacy_sampling(
                 section.child(Label::new("Refresh the catalog to choose a model.")),
