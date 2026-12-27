@@ -95,6 +95,9 @@ help:
 	@printf '%s\n' '  make test-canvas  Test graph view and desktop canvas offline'
 	@printf '%s\n' '  make test-ci    Test in parallel without provisioning or Lemonade tests'
 	@printf '%s\n' '  make test-js-worker lint-js-worker  Verify isolated JavaScript offline'
+	@printf '%s\n' '  make test-documents  Check PDF passage extraction and lint without models'
+	@printf '%s\n' '  make test-document-pdfs  Exercise staged Docling lookup with DOCLING_LAYOUT_ONNX'
+	@printf '%s\n' '  make inspect-pdf DOCUMENT_ID=uuid PDF=path  Print cited passages as JSON Lines'
 	@printf '%s\n' '  make test-model-policy  Run offline catalog, routing and recorded chat fixtures'
 	@printf '%s\n' '  make test-backend-settings  Run offline GPUI, startup and provisioning fixtures'
 	@printf '%s\n' '  make check-lemonade-routes       Check the owned runtime pin (see BUILD.md)'
@@ -199,6 +202,33 @@ test-js-worker:
 
 lint-js-worker:
 	$(call run_silent,native JS worker lint,$(CI_OFFLINE_ENV) $(CARGO) clippy --offline --locked -p u-forge-js-worker --all-targets --no-deps -- -D warnings)
+
+.PHONY: test-documents
+test-documents:
+	$(call run_tests,document passages,$(CI_OFFLINE_ENV) $(CARGO) test --locked -p u-forge-documents)
+	$(call run_silent,document lint,$(CI_OFFLINE_ENV) $(CARGO) clippy --locked -p u-forge-documents --all-targets --no-deps -- -D warnings)
+
+.PHONY: inspect-pdf test-document-pdfs
+inspect-pdf: override export PDF := $(value PDF)
+inspect-pdf: override export DOCUMENT_ID := $(value DOCUMENT_ID)
+inspect-pdf:
+	@$(CI_OFFLINE_ENV) $(CARGO) run --locked --quiet -p u-forge-documents --example inspect_pdf -- \
+		"$${DOCUMENT_ID:?set DOCUMENT_ID to a library UUID}" "$${PDF:?set PDF to a PDF path}"
+
+test-document-pdfs:
+	@set -euo pipefail; : "$${DOCLING_LAYOUT_ONNX:?set DOCLING_LAYOUT_ONNX to layout_heron_int8.onnx}"; \
+		bin="$$($(CI_OFFLINE_ENV) $(CARGO) test --locked --quiet -p u-forge-documents --test corpus --no-run --message-format=json-render-diagnostics | \
+			jq -ser 'first(.[] | select(.target.name == "corpus" and .executable) | .executable)')"; \
+		stage="$$(mktemp -d)"; trap 'rm -rf "$$stage"' EXIT; \
+		mkdir -p "$$stage/bin/.models" "$$stage/work"; cp "$$bin" "$$stage/bin/corpus"; \
+		run_case() ( \
+			cd "$$stage/work"; \
+			env -i DOCLING_RS_PDF_WORKERS=1 ../bin/corpus --ignored --exact "$$1" --nocapture | tee result; \
+			grep -Fxq "test $$1 ... ok" result || { echo "Expected staged test $$1 to pass" >&2; exit 1; }; \
+		); \
+		run_case missing_layout; \
+		cp "$$DOCLING_LAYOUT_ONNX" "$$stage/bin/.models/layout_heron_int8.onnx"; \
+		run_case packaged_import
 
 .PHONY: test-model-policy
 test-model-policy:
