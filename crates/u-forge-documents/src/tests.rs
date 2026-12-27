@@ -115,6 +115,58 @@ fn cites_the_full_paragraph_when_inline_spans_share_a_reference() {
 }
 
 #[test]
+fn cites_list_markers_and_distinguishes_identical_checkbox_labels() {
+    use docling_pdf::{PdfPage, TextCell, assemble, layout::Region};
+
+    let mut cells = Vec::new();
+    let mut regions = Vec::new();
+    for (label, text, t) in [
+        ("list_item", "73. Open the floodgate", 20.),
+        ("list_item", "(74) Wait *only* until dusk.", 50.),
+        ("checkbox_selected", "Wounded", 80.),
+        ("checkbox_unselected", "Wounded", 110.),
+    ] {
+        let (l, r, b) = (40., 240., t + 12.);
+        cells.push(TextCell {
+            text: text.into(),
+            l,
+            t,
+            r,
+            b,
+        });
+        regions.push(Region {
+            label,
+            score: 1.,
+            l,
+            t,
+            r,
+            b,
+        });
+    }
+    let page = PdfPage::from_cells(600., 1000., 1., cells);
+    let (mut nodes, _) = assemble::assemble_page(&page, regions, &[], &[], None);
+    assemble::stamp_page_no(&mut nodes, 1);
+    let mut doc = DoclingDocument::new("Consequences");
+    doc.nodes_mut().extend(nodes);
+    let import = project_pages(doc, Completion::Complete);
+    assert!(import.is_complete(), "{import:#?}");
+    let texts: Vec<_> = import.passages.iter().map(|p| p.text.as_str()).collect();
+    assert_eq!(
+        texts,
+        [
+            "73. Open the floodgate",
+            "(74) Wait *only* until dusk.",
+            "- [x] Wounded",
+            "- [ ] Wounded",
+        ]
+    );
+    for (index, passage) in import.passages.iter().enumerate() {
+        assert_eq!(passage.item_ref, format!("#/texts/{index}"));
+        assert_eq!(passage.regions[0].page_no, 1);
+    }
+}
+
+#[test]
 fn timed_out_documents_keep_only_completed_evidence_and_never_report_complete() {
     for done in [0, 1] {
         let mut doc = DoclingDocument::new("Interrupted");

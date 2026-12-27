@@ -148,14 +148,24 @@ pub(super) fn extract(
                     }
                 }
             } else {
-                // Inline runs can share one reference. The chunk keeps only
-                // the first fragment; the cited item has the full text.
-                let text = match item.kind {
-                    ChunkItemKind::Text => value["text"].as_str().unwrap_or(&item.text),
-                    _ => &item.text,
+                // The export keeps full inline prose but separates the list
+                // marker from its body. Docling renders checkbox state in the
+                // chunk, not in the exported option text.
+                let label = value["label"].as_str();
+                let text = if item.kind != ChunkItemKind::Text
+                    || matches!(label, Some("checkbox_selected" | "checkbox_unselected"))
+                {
+                    item.text.to_string()
+                } else if label == Some("list_item")
+                    && let Some(marker) = value["marker"].as_str().filter(|s| !s.is_empty())
+                    && let Some(body) = value["text"].as_str()
+                {
+                    format!("{marker} {body}")
+                } else {
+                    value["text"].as_str().unwrap_or(&item.text).to_owned()
                 };
                 if !text.trim().is_empty() {
-                    passages.push(passage(text.to_owned(), None));
+                    passages.push(passage(text, None));
                 }
             }
         }
