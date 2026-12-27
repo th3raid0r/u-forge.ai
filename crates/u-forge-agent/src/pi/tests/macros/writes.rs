@@ -60,9 +60,155 @@ const AUTHOR: &str = r#"
     const link = await graph.edit({op:"link",edge:{
         from:{id:a.node_id,anchor:secret.anchor},to:{id:b.node_id,anchor:null},
         edge_type:"shared_with"},metadata:{message:"The tunnel is not private."}});
+    if (params.finish) await graph.upsert_node({name:"After",object_type:"place"});
     const page = await graph.viewpoint({viewpoint_id:b.node_id,subject_id:a.node_id});
     return {before, receipts:[a,b,place,plain,link], page};
 "#;
+
+fn author_receipts(attempts: &[WriteAttempt], replay: bool) -> Vec<Value> {
+    assert_eq!(attempts.len(), 5);
+    use WriteOperation::{Link, UpsertEdge, UpsertNode};
+    [
+        (2, UpsertNode),
+        (3, UpsertNode),
+        (4, UpsertNode),
+        (5, UpsertEdge),
+        (8, Link),
+    ]
+    .into_iter()
+    .zip(attempts)
+    .map(|((call, op), attempt)| saved_receipt(attempt, call, op, replay))
+    .collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
+async fn stop_after_keyed_publication_then_reopen_and_retry_the_same_turn() -> Result<()> {
+    use tokio::time::{Duration, Instant, timeout_at};
+    use u_forge_core::GraphChange;
+    let (dir, graph) = authoring()?;
+    let binding = serde_json::to_vec(&graph.begin_mutation_run(None, true)?)?;
+    let mut body = script(AUTHOR);
+    body.params.insert("finish".into(), json!(true));
+    let original = serde_json::to_vec(&body)?;
+    let mut agent = embedded(graph.clone())?;
+    let plugin = agent.macro_plugin.as_ref().unwrap();
+    let ms = plugin.schema().parameters.as_value()["properties"]["timeoutMs"]["default"]
+        .as_u64()
+        .context("missing plugin timeout")?;
+    let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+    agent.pause_write = Some((8, tx));
+    let deadline = Instant::now() + Duration::from_millis(ms) / 2;
+    let (mut run, report) = Arc::new(agent).start_macro_reported(
+        ChatRunContext {
+            profile: None,
+            cancellation: Default::default(),
+        },
+        serde_json::from_slice(&binding)?,
+        body,
+    );
+    let child = timeout_at(deadline, rx.recv())
+        .await?
+        .context("link not published")?;
+    assert!(matches!(
+        run.events.try_recv(),
+        Ok(ChatEvent::ToolCallStart { .. })
+    ));
+    assert!(matches!(
+        run.events.try_recv(),
+        Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+    ));
+    assert!(!child.is_cancelled());
+    assert_eq!(graph.get_all_objects()?.len(), 3);
+    let edges = graph.get_all_edges()?;
+    assert_eq!(edges.len(), 2);
+    let link = edges
+        .iter()
+        .find(|e| e.edge_type.as_str() == "shared_with")
+        .unwrap();
+    assert_eq!(
+        link.from_anchor.as_deref(),
+        Some(&EdgeAnchor::new("secrets", "tunnel"))
+    );
+    assert_eq!(link.metadata["message"], "The tunnel is not private.");
+    assert!(graph.find_by_name_only("After")?.is_empty());
+    run.cancellation.cancel();
+    timeout_at(deadline, child.cancelled())
+        .await
+        .context("Stop did not reach Pi")?;
+    timeout_at(deadline, live::interrupted(run)).await??;
+    assert!(Instant::now() < deadline, "late Stop acknowledgement");
+    let mut receipts = author_receipts(&report.resolve(), false);
+    assert_eq!(receipts[4]["edges"], json!([EdgeKey::from(link)]));
+    for receipt in &mut receipts {
+        receipt["replayed"] = json!(true);
+    }
+    drop(graph);
+
+    let graph = Arc::new(KnowledgeGraph::new(dir.path())?);
+    let (queue, embeddings) = crate::tests::counting_embedding_queue();
+    let agent = Arc::new(embedded_with_queue(graph.clone(), queue)?);
+    let mut events = graph.subscribe_changes();
+    let revision = graph.canvas_revision();
+    let mut after = None;
+    let mut indexed = 0;
+    for replay_tail in [false, true] {
+        let (reply, attempts) = reported(
+            &agent,
+            &serde_json::from_slice(&original)?,
+            serde_json::from_slice(&binding)?,
+        )
+        .await?;
+        assert_eq!(reply["refused"], json!([]), "{reply}");
+        assert_eq!(attempts.len(), 6, "{reply}");
+        assert_eq!(author_receipts(&attempts[..5], true), receipts);
+        let tail = saved_receipt(&attempts[5], 9, WriteOperation::UpsertNode, replay_tail);
+        let mut expected = receipts.clone();
+        expected.push(tail.clone());
+        assert_eq!(reply["committed"], json!(expected));
+        let returned: Value =
+            serde_json::from_str(reply["value"].as_str().context("missing JS return")?)?;
+        assert_eq!(returned["receipts"], json!(receipts));
+        let added = graph.find_by_name_only("After")?;
+        assert_eq!(added.len(), 1);
+        assert_eq!(tail["node_id"], json!(added[0].id));
+        if let Some(previous) = &after {
+            assert_eq!(previous, &tail["operation_id"]);
+            assert_eq!(
+                embeddings.load(Ordering::SeqCst),
+                indexed,
+                "replay re-embedded a saved item"
+            );
+        } else {
+            assert_eq!(
+                events.try_recv()?,
+                GraphChange::ObjectUpserted {
+                    id: added[0].id,
+                    created: true
+                }
+            );
+            after = Some(tail["operation_id"].clone());
+            indexed = embeddings.load(Ordering::SeqCst);
+            assert!(indexed > 0, "missing write did not exercise indexing");
+        }
+        assert!(matches!(
+            events.try_recv(),
+            Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+        ));
+        assert_eq!(graph.canvas_revision(), revision + 1);
+        assert_eq!(graph.get_all_objects()?.len(), 4);
+        let current = graph.get_all_edges()?;
+        assert_eq!(current.len(), 2);
+        for edge in &edges {
+            let saved = current
+                .iter()
+                .find(|e| EdgeKey::from(*e) == EdgeKey::from(edge))
+                .unwrap();
+            assert_eq!(saved.revision_digest()?, edge.revision_digest()?);
+        }
+    }
+    Ok(())
+}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "make test-pi-code-mode builds the native plugin"]
@@ -73,18 +219,7 @@ async fn native_writes_bind_slots_and_return_graph_identities() -> Result<()> {
     let (reply, attempts) = reported(&agent, &script(AUTHOR), binding).await?;
     assert_eq!(reply["refused"], json!([]), "{reply}");
     assert_eq!(attempts.len(), 5, "{reply}");
-    use WriteOperation::{Link, UpsertEdge, UpsertNode};
-    let expected = [
-        (2, UpsertNode),
-        (3, UpsertNode),
-        (4, UpsertNode),
-        (5, UpsertEdge),
-        (8, Link),
-    ]
-    .into_iter()
-    .zip(&attempts)
-    .map(|((call, op), attempt)| saved_receipt(attempt, call, op, false))
-    .collect::<Vec<_>>();
+    let expected = author_receipts(&attempts, false);
     assert_eq!(reply["committed"], json!(expected));
     let returned: Value = serde_json::from_str(reply["value"].as_str().context("no JS return")?)?;
     assert_eq!(returned["receipts"], reply["committed"]);

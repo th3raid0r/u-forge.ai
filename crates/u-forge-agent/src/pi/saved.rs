@@ -187,10 +187,22 @@ impl AgentTool for Binding {
                     .map_err(|_| AgentError::Tool("read refused".into())),
                 Operation::Snapshot(snapshot) => Ok(snapshot.clone()),
                 Operation::Write(writes) => {
-                    writes
+                    let text = writes
                         .clone()
                         .dispatch(self.schema.name.clone(), args)
-                        .await
+                        .await?;
+                    // Test rendezvous after SQLite publication, before even the
+                    // nested Pi result (and therefore the next JS statement).
+                    if let Some((call, tx)) = &writes.agent.pause_write
+                        && refusals::script_call() == Some(*call)
+                    {
+                        tx.send(signal.clone())
+                            .await
+                            .map_err(|_| AgentError::Abort)?;
+                        signal.cancelled().await;
+                        return Err(AgentError::Abort);
+                    }
+                    Ok(text)
                 }
             }
         };

@@ -10,13 +10,14 @@ use u_forge_core::{
 };
 
 fn embedded(graph: Arc<KnowledgeGraph>) -> Result<GraphAgent> {
-    let mut agent = GraphAgent::new(
-        "http://127.0.0.1:1/v1",
-        graph,
-        Arc::new(InferenceQueueBuilder::new().build()),
-        None,
-        "",
-    )?;
+    embedded_with_queue(graph, Arc::new(InferenceQueueBuilder::new().build()))
+}
+
+fn embedded_with_queue(
+    graph: Arc<KnowledgeGraph>,
+    queue: Arc<u_forge_core::queue::InferenceQueue>,
+) -> Result<GraphAgent> {
+    let mut agent = GraphAgent::new("http://127.0.0.1:1/v1", graph, queue, None, "")?;
     agent.worker = None;
     agent.macro_plugin = Some(native()?);
     Ok(agent)

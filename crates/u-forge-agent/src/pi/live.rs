@@ -190,7 +190,7 @@ async fn embedded_read_via_provider_factory() -> Result<()> {
     .await?
 }
 
-async fn interrupted(mut run: ChatRunHandle) -> Result<()> {
+pub(super) async fn interrupted(mut run: ChatRunHandle) -> Result<()> {
     let outcome = run.completion.await;
     ensure!(
         matches!(

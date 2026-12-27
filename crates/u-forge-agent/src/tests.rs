@@ -341,7 +341,7 @@ impl EmbeddingProvider for CountingEmbeddingProvider {
     }
 }
 
-fn counting_embedding_queue() -> (Arc<InferenceQueue>, Arc<AtomicUsize>) {
+pub(crate) fn counting_embedding_queue() -> (Arc<InferenceQueue>, Arc<AtomicUsize>) {
     embedding_queue(EmbeddingBehavior::Success)
 }
 
