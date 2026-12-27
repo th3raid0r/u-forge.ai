@@ -25,7 +25,7 @@ fn page(doc: &mut DoclingDocument, page_no: usize) {
     });
 }
 
-fn harbor(repeat: bool) -> DoclingDocument {
+pub(super) fn harbor(repeat: bool) -> DoclingDocument {
     let mut doc = DoclingDocument::new("Harbor");
     for p in 1..=2 {
         page(&mut doc, p);
