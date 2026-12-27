@@ -627,9 +627,6 @@ impl ChunkMerge {
     }
 
     fn merge(&mut self, evidence: &RankedChunkEvidence, contribution: f32) {
-        if self.content.is_empty() {
-            self.content.clone_from(&evidence.content);
-        }
         self.rrf_score += contribution;
         match evidence.lane {
             RetrievalLane::Fts => {
@@ -653,20 +650,28 @@ fn fuse_ranked_evidence(
     stages: [&RetrievalStageResult; 3],
     config: NormalizedSearchConfig,
 ) -> Vec<ChunkMerge> {
-    let mut chunks: HashMap<ChunkId, ChunkMerge> = HashMap::new();
+    // Reads can straddle an edit that preserves the chunk UUID. Fuse only
+    // the same owner and exact text; equal-score revisions keep lane order.
+    let mut positions = HashMap::new();
+    let mut fused = Vec::new();
 
     for stage in stages {
         let weight = stage.lane.contribution_weight(config);
         for evidence in &stage.evidence {
             let contribution = weight / (RRF_K + evidence.rank as f32);
-            chunks
-                .entry(evidence.chunk_id)
-                .or_insert_with(|| ChunkMerge::from_evidence(evidence))
-                .merge(evidence, contribution);
+            let key = (
+                evidence.chunk_id,
+                evidence.object_id,
+                evidence.content.as_str(),
+            );
+            let index = *positions.entry(key).or_insert_with(|| {
+                fused.push(ChunkMerge::from_evidence(evidence));
+                fused.len() - 1
+            });
+            fused[index].merge(evidence, contribution);
         }
     }
 
-    let mut fused: Vec<_> = chunks.into_values().collect();
     fused.sort_by(|left, right| {
         descending_score(left.rrf_score, right.rrf_score)
             .then_with(|| left.chunk_id.0.cmp(&right.chunk_id.0))
@@ -1160,6 +1165,61 @@ mod tests {
             fts_score: (lane == RetrievalLane::Fts).then_some(-1.5),
             distance,
         }
+    }
+
+    #[tokio::test]
+    async fn fusion_keeps_each_lane_with_the_chunk_text_it_retrieved() -> Result<()> {
+        use crate::{ChunkType, TextChunk, queue::InferenceQueueBuilder};
+
+        let temp = TempDir::new()?;
+        let graph = KnowledgeGraph::new(temp.path())?;
+        let node = ObjectBuilder::location("Harbor".into()).add_to_graph(&graph)?;
+        let mut chunk = TextChunk::new(node, "Oldtown".into(), ChunkType::UserNote);
+        let space = EmbeddingSpace::fixture("standard", 768);
+        let vector = vec![1.0; 768];
+        graph.storage.upsert_chunk(chunk.clone())?;
+        graph.upsert_chunk_embedding(&space, chunk.id, &vector)?;
+
+        let queue = InferenceQueueBuilder::new().build();
+        let request = SearchRequest::new(
+            &graph,
+            &queue,
+            None,
+            "Oldtown",
+            &HybridSearchConfig::default(),
+            CancellationToken::new(),
+            SearchCaller::Unbound,
+        );
+        let fts = retrieve_fts(&request);
+        // Run the edit inside the embedding future: after FTS, before ANN.
+        let standard = retrieve_semantic_with(&request, SemanticLane::Standard, &space, async {
+            chunk.content = "Newtown".into();
+            graph.storage.upsert_chunk(chunk.clone()).unwrap();
+            graph
+                .upsert_chunk_embedding(&space, chunk.id, &vector)
+                .unwrap();
+            Ok(vector)
+        })
+        .await?;
+        let hq = retrieve_semantic(&request, SemanticLane::HighQuality).await?;
+        let response = assemble(request, fts, standard, hq).await?;
+        let hit = &response.results[0];
+        assert_eq!(hit.matched_chunks.len(), 2);
+        let matched = |text| {
+            hit.matched_chunks
+                .iter()
+                .find(|c| c.content == text)
+                .unwrap()
+        };
+        let old = matched("Oldtown");
+        let new = matched("Newtown");
+        assert_eq!((old.id, new.id), (chunk.id, chunk.id));
+        assert_eq!((old.fts_rank, old.semantic_rank), (Some(0), None));
+        assert!(old.fts_score.is_some() && old.semantic_distance.is_none());
+        assert_eq!((new.fts_rank, new.semantic_rank), (None, Some(0)));
+        assert!(new.fts_score.is_none() && new.semantic_distance.is_some());
+        assert_eq!(hit.score, 1.0 / RRF_K);
+        Ok(())
     }
 
     #[test]
