@@ -1,5 +1,5 @@
 use super::*;
-use crate::{WriteAttempt, WriteOperation, WriteStatus};
+use crate::{WriteAttempt, WriteOperation, WriteStatus, tests::saved_writes::saved_receipt};
 use u_forge_core::{EdgeAnchor, EdgeKey, ObjectId};
 
 fn authoring() -> Result<(tempfile::TempDir, Arc<KnowledgeGraph>)> {
@@ -21,27 +21,6 @@ fn script(code: &str) -> ScriptMacro {
         code: code.into(),
         params: Default::default(),
     }
-}
-
-fn saved_receipt(
-    attempt: &WriteAttempt,
-    call: u64,
-    operation: WriteOperation,
-    replay: bool,
-) -> Value {
-    assert_eq!(attempt.script_call, Some(call));
-    assert_eq!(attempt.operation, operation);
-    let WriteStatus::Saved {
-        operation_id,
-        node,
-        edges,
-        replayed,
-    } = &attempt.status
-    else {
-        panic!("not committed: {attempt:?}")
-    };
-    assert_eq!(*replayed, Some(replay));
-    json!({"operation_id":operation_id,"node_id":node,"edges":edges,"replayed":replay})
 }
 
 const AUTHOR: &str = r#"
@@ -208,6 +187,20 @@ async fn stop_after_keyed_publication_then_reopen_and_retry_the_same_turn() -> R
         }
     }
     Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
+async fn caught_fail_fast_keeps_requested_creates() -> Result<()> {
+    let (_dir, graph) = authoring()?;
+    crate::tests::saved_writes::fail_fast(Arc::new(embedded(graph)?), true).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
+async fn uncaught_fail_fast_keeps_requested_creates() -> Result<()> {
+    let (_dir, graph) = authoring()?;
+    crate::tests::saved_writes::fail_fast(Arc::new(embedded(graph)?), false).await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

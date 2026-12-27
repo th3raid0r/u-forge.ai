@@ -24,6 +24,17 @@ fn script(name: &str, code: &str) -> ScriptMacro {
 
 #[tokio::test]
 #[ignore = "make test-rig-code-mode builds the trusted sibling"]
+async fn saved_worker_retains_writes_after_fail_fast() -> anyhow::Result<()> {
+    for caught in [true, false] {
+        let (graph, _dir) = authoring::world();
+        crate::tests::saved_writes::fail_fast(script_agent("http://127.0.0.1:1/v1", graph), caught)
+            .await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "make test-rig-code-mode builds the trusted sibling"]
 async fn saved_worker_debug_and_non_json_results() {
     let (graph, _dir, ..) = graph_with_edge_contract();
     let host = host(&graph);

@@ -1,7 +1,7 @@
 mod writes;
 
 use super::*;
-use crate::{GraphAgent, ScriptMacro};
+use crate::{GraphAgent, ScriptMacro, tests::saved_writes::reported};
 use u_forge_core::{
     KnowledgeGraph, SchemaIngestion,
     ingest::pipeline,
@@ -29,46 +29,6 @@ async fn saved(agent: &Arc<GraphAgent>, script: &ScriptMacro) -> Result<Value> {
     assert!(attempts.is_empty());
     assert_eq!(reply["committed"], json!([]));
     Ok(reply)
-}
-
-async fn reported(
-    agent: &Arc<GraphAgent>,
-    script: &ScriptMacro,
-    binding: u_forge_core::MutationRun,
-) -> Result<(Value, Vec<crate::WriteAttempt>)> {
-    let (mut run, report) = agent.clone().start_macro_reported(
-        ChatRunContext {
-            profile: None,
-            cancellation: Default::default(),
-        },
-        binding,
-        script.clone(),
-    );
-    let Some(ChatEvent::ToolCallStart {
-        internal_id,
-        name,
-        args_display,
-    }) = run.events.recv().await
-    else {
-        anyhow::bail!("missing macro start");
-    };
-    assert_eq!(name, "run_js");
-    assert_eq!(internal_id, script.name);
-    assert_eq!(
-        serde_json::from_str::<Value>(&args_display)?,
-        json!({"code":script.code,"params":script.params})
-    );
-    let Some(ChatEvent::ToolResult {
-        internal_id,
-        content,
-    }) = run.events.recv().await
-    else {
-        anyhow::bail!("missing macro result: {:?}", run.completion.await);
-    };
-    assert_eq!(internal_id, script.name);
-    assert_eq!(run.completion.await.unwrap(), None);
-    assert!(run.events.recv().await.is_none());
-    Ok((serde_json::from_str(&content)?, report.resolve()))
 }
 
 async fn value(agent: &Arc<GraphAgent>, script: &ScriptMacro) -> Result<Value> {

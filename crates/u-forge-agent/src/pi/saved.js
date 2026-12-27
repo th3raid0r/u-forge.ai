@@ -24,6 +24,12 @@ for (const name of ["read", "viewpoint", "upsert_node", "upsert_edge", "edit"]) 
 }
 const fitsSource = code => unescape(encodeURIComponent(code)).length <= 65536;
 const savedConsole = Object.freeze({...console, debug: console.log});
-const value = await run(bindings.code, raw, savedConsole, makeHelp, bindings, fitsSource);
-if (value === undefined) return {value: ""};
-return {value: typeof value === "string" ? value : JSON.stringify(value) ?? String(value)};
+try {
+    const value = await run(bindings.code, raw, savedConsole, makeHelp, bindings, fitsSource);
+    if (value === undefined) return {value: ""};
+    return {value: typeof value === "string" ? value : JSON.stringify(value) ?? String(value)};
+} finally {
+    // Promise.all can reject before later requested calls start. The queue
+    // tail handles refusals, so draining it cannot replace the script outcome.
+    await pending;
+}
