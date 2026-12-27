@@ -993,6 +993,48 @@ fn hidden_world_keeps_drag_selection_and_focused_draft_until_deletion(cx: &mut T
 }
 
 #[gpui::test]
+fn import_schema_prefills_current_starter_but_keeps_custom_paths(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let view = fixture.start(build_snapshot(&fixture.graph).unwrap(), cx);
+    let (_, cx) = cx.add_window_view(|window, cx| gpui::base::Root::new(view.clone(), window, cx));
+    cx.run_until_parked();
+    crate::ui::click_control(cx, "Close");
+    let defaults = u_forge_core::UserPaths::discover().unwrap().defaults_dir;
+    let current = crate::startup::packaged_defaults_dir()
+        .unwrap()
+        .join("example_data/asterion/ontology");
+    let custom = fixture._dir.path().join("example_data/eel-gate/ontology");
+    for (saved, expected) in [
+        (defaults.join("example_data/eel-gate/ontology"), &current),
+        (defaults.join("example_data/asterion/ontology"), &current),
+        (custom.clone(), &custom),
+    ] {
+        view.update_in(cx, |app, window, cx| {
+            app.state.schema_dir = saved.clone();
+            app.do_import_schema_picker(window, cx);
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |app, cx| {
+            let picker = app.path_picker.as_ref().unwrap().1.read(cx);
+            assert_eq!(
+                picker.path_field.read(cx).value(cx),
+                expected.to_str().unwrap()
+            );
+            assert_eq!(app.state.schema_dir, saved);
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+    }
+    let schema = WorldSetupModal::load_schema(&current).unwrap();
+    let view = u_forge_core::schema::EffectiveOntology::try_from(schema).unwrap();
+    assert!(
+        view.edge("within")
+            .unwrap()
+            .allows_endpoints("rule", "rule")
+    );
+}
+
+#[gpui::test]
 fn schema_review_requires_consent_and_blocks_used_type_removal(cx: &mut TestAppContext) {
     let fixture = Fixture::new();
     let graph = &fixture.graph;

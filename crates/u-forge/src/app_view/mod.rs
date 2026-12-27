@@ -2197,12 +2197,12 @@ impl AppView {
         window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) {
-        let initial = self.state.schema_dir.to_string_lossy().into_owned();
+        let initial = crate::startup::schema_import_path(&self.state.schema_dir);
         self.open_path_picker(
             PathPickerKind::SchemaDir,
             PickerMode::Directory,
             "Import Schema",
-            &initial,
+            &initial.to_string_lossy(),
             window,
             cx,
         );

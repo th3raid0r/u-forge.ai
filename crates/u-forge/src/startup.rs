@@ -262,6 +262,24 @@ pub fn packaged_defaults_dir() -> Result<PathBuf> {
     packaged_defaults_dir_for(&executable)
 }
 
+/// Seeded examples can outlive their release. Resolve only the app's own
+/// defaults at picker time, without saving a temporary AppImage mount path.
+pub(crate) fn schema_import_path(saved: &Path) -> PathBuf {
+    let user = u_forge_core::UserPaths::discover().ok();
+    let roots = [
+        Some(Path::new("./defaults")),
+        user.as_ref().map(|p| p.defaults_dir.as_path()),
+    ];
+    if roots.into_iter().flatten().any(|root| {
+        saved == root.join("example_data/eel-gate/ontology")
+            || saved == root.join("example_data/asterion/ontology")
+    }) && let Ok(packaged) = packaged_defaults_dir()
+    {
+        return packaged.join("example_data/asterion/ontology");
+    }
+    saved.to_owned()
+}
+
 fn packaged_defaults_dir_for(executable: &Path) -> Result<PathBuf> {
     let executable_dir = executable
         .parent()

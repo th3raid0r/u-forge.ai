@@ -23,7 +23,9 @@ files. Require explicit migrations for later revisions.
 
 - `[storage].db_path` contains `knowledge.db`. Obsolete dimension keys don't
   select vector widths. See [index repair](../docs/embedding-attestation.md#explicit-index-repair).
-- `[data].schema_dir` and `import_file` prefill setup and import. Choose the
+- `[data].schema_dir` and `import_file` prefill setup and import. **File → Import
+  Schema** resolves the seeded Eel Gate and Asterion schema paths to the
+  running build's bundled ontology. Custom paths stay as configured. Choose the
   directory directly containing declarations or a package. `UFORGE_SCHEMA_DIR`
   affects `SchemaIngestion::load_default_schemas()` only; its fallback is
   `./defaults/example_data/asterion/ontology`.
