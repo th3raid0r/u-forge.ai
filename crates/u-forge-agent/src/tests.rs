@@ -1,6 +1,23 @@
 #[path = "../../u-forge-core/tests/support/location_world.rs"]
 mod location_world;
 mod mutations;
+
+/// The same saved source and explicit alternative on the RC and Pi paths.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub(crate) fn uuid_macros() -> [crate::ScriptMacro; 2] {
+    [
+        ("compactId", "return params.id.replace(/-/g, '');"),
+        ("compactIdPlain", "return params.id.replaceAll('-', '');"),
+    ]
+    .map(|(name, code)| crate::ScriptMacro {
+        name: name.into(),
+        description: "Remove UUID separators".into(),
+        params: serde_json::from_value(json!({"id":"7606784d-7172-44e0-996e-bebdb640227b"}))
+            .unwrap(),
+        code: code.into(),
+    })
+}
+
 pub(crate) mod ordinary;
 #[path = "../../u-forge-core/tests/support/pairs.rs"]
 mod pairs;

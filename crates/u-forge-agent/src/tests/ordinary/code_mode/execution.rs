@@ -24,6 +24,17 @@ fn script(name: &str, code: &str) -> ScriptMacro {
 
 #[tokio::test]
 #[ignore = "make test-rig-code-mode builds the trusted sibling"]
+async fn both_compact_id_macros_return_the_same_uuid_on_the_worker() {
+    let (graph, _dir, ..) = graph_with_edge_contract();
+    let host = host(&graph);
+    for script in crate::tests::uuid_macros() {
+        let result = host.run(script.code, Some(script.params)).await.unwrap();
+        assert_eq!(result["value"], "7606784d717244e0996ebebdb640227b");
+    }
+}
+
+#[tokio::test]
+#[ignore = "make test-rig-code-mode builds the trusted sibling"]
 async fn utf8_source_limit_applies_to_each_body() {
     let (graph, _dir, ..) = graph_with_edge_contract();
     let mut host = host(&graph);

@@ -142,6 +142,76 @@ async fn asterion_saved_brief_nested_helpers_and_projected_speech() -> Result<()
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "make test-pi-code-mode builds the native plugin"]
+async fn original_and_migrated_sources_stay_readable_and_separate() -> Result<()> {
+    let (_dir, graph) = world()?;
+    let mut agent = embedded(graph)?;
+    let [original, migrated] = crate::tests::uuid_macros();
+    // Use the desktop editor's 64 KiB multibyte layout, with a real call
+    // at the bottom so both direct and nested runs must consume the tail.
+    let mut large = ScriptMacro::examples().remove(0);
+    large.name = "large".into();
+    let body = "return await graph.read({op:'stats'});";
+    large.code = format!("// {}\n", "é".repeat(62)).repeat(511) + &format!("{body:>128}");
+    assert_eq!(large.code.len(), 64 * 1024);
+    let library = [original.clone(), migrated.clone(), large.clone()];
+    let bytes = serde_json::to_vec(&library)?;
+    agent.set_macros(serde_json::from_slice::<Vec<ScriptMacro>>(&bytes)?.into());
+    let agent = Arc::new(agent);
+    let failure = saved(&agent, &agent.macros[0]).await?;
+    assert!(
+        failure["error"]
+            .as_str()
+            .is_some_and(|s| s.contains("RegExp are not supported")),
+        "{failure}"
+    );
+    assert!(failure.get("value").is_none());
+    let alternative = saved(&agent, &agent.macros[1]).await?;
+    assert_eq!(alternative["value"], "7606784d717244e0996ebebdb640227b");
+    let stats = value(&agent, &agent.macros[2]).await?;
+    assert_eq!(stats, json!({"nodes":1,"relationships":0}));
+    let mut inspect = migrated.clone();
+    inspect.code = r#"
+        return {old:help("macro.compactId").code, source:help("macro.large").code,
+            stats:await macro("large")};
+    "#
+    .into();
+    let report = value(&agent, &inspect).await?;
+    assert_eq!(report["old"], original.code);
+    assert_eq!(report["source"].as_str(), Some(large.code.as_str()));
+    assert_eq!(report["stats"], stats);
+    assert_eq!(serde_json::to_vec(&*agent.macros)?, bytes);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
+async fn saved_library_fetch_uses_one_start_shared_by_nested_macros() -> Result<()> {
+    let (_dir, graph) = world()?;
+    let agent = Arc::new(embedded(graph)?);
+    let mut script = agent.macros[0].clone();
+    script.code = r#"
+        let nodes = 0;
+        for (let i = 0; i < params.n; i++) nodes += (await macro("worldReport")).nodes;
+        return nodes;
+    "#
+    .into();
+    script.params.insert("n".into(), json!(127));
+    assert_eq!(value(&agent, &script).await?, 127);
+    script.params.insert("n".into(), json!(128));
+    let failure = saved(&agent, &script).await?;
+    assert!(
+        failure["error"]
+            .as_str()
+            .is_some_and(|s| s.contains("tool call budget exceeded")),
+        "{failure}"
+    );
+    script.params.insert("n".into(), json!(1));
+    assert_eq!(value(&agent, &script).await?, 1);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
 async fn native_starts_are_per_tree_not_model_turns() -> Result<()> {
     let (_dir, graph) = world()?;
     let plugin = native()?;
