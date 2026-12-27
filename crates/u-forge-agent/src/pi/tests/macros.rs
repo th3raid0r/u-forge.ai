@@ -253,6 +253,39 @@ async fn refused_read_numbers_survive_catch_and_failure() -> Result<()> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "make test-pi-code-mode builds the native plugin"]
+async fn sequential_large_reads_release_native_results() -> Result<()> {
+    let (_dir, graph) = world()?;
+    let bytes = 1_153_434;
+    let id = u_forge_core::ObjectBuilder::location("Archive".into())
+        .with_property("description".into(), "x".repeat(bytes))
+        .add_to_graph(&graph)?;
+    let agent = Arc::new(embedded(graph)?);
+    let mut script = agent.macros[0].clone();
+    script.params.insert("id".into(), json!(id));
+    script.code = r#"
+        const lengths = [];
+        for (let i = 0; i < 17; i++) {
+            const node = await graph.node(params.id);
+            lengths.push(node.properties.description.length);
+        }
+        const stats = await graph.read({op:"stats"});
+        return {lengths, stats};
+    "#
+    .into();
+    // Repeat with the library snapshot itself above Pi's inline threshold.
+    for size in [0, bytes] {
+        script
+            .params
+            .insert("padding".into(), json!("x".repeat(size)));
+        let report = value(&agent, &script).await?;
+        assert_eq!(report["lengths"], json!(vec![bytes; 17]));
+        assert_eq!(report["stats"], json!({"nodes":2,"relationships":0}));
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
 async fn native_starts_are_per_tree_not_model_turns() -> Result<()> {
     let (_dir, graph) = world()?;
     let plugin = native()?;
