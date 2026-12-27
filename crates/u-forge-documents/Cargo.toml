@@ -1,0 +1,18 @@
+[package]
+name = "u-forge-documents"
+version = "0.2.0-rc.1"
+edition = "2024"
+publish = false
+
+[dependencies]
+docling-core = { version = "2.127.1", default-features = false }
+docling-pdf = "2.127.1"
+hex = "0.4.3"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+sha2 = "0.11.3"
+thiserror = "2.0.24"
+uuid = { version = "1.30.0", features = ["serde"] }
+
+[dev-dependencies]
+anyhow = "1.0.105"
