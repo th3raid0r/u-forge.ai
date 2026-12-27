@@ -140,8 +140,13 @@ pub struct MatchedChunk {
     /// Chunk-level RRF score after merging all contributing search paths.
     pub score: f32,
 
-    /// FTS5 rank position if this chunk matched the keyword path.
+    /// Zero-based position in each lane before fusion.
     pub fts_rank: Option<usize>,
+    pub semantic_rank: Option<usize>,
+    pub hq_semantic_rank: Option<usize>,
+
+    /// SQLite's native FTS5 rank (lower is better), not the RRF contribution.
+    pub fts_score: Option<f64>,
 
     /// Standard semantic distance if this chunk matched the semantic path.
     pub semantic_distance: Option<f32>,
@@ -1050,6 +1055,7 @@ mod tests {
         );
         let focus = add("Archive", "Vault Vault Vault");
 
+        let scored = graph.search_chunks_fts_scored("Vault", 2).unwrap();
         for fts_limit in [1, 2] {
             let config = HybridSearchConfig {
                 alpha: 0.5,
@@ -1074,6 +1080,9 @@ mod tests {
                 let evidence = &result.matched_chunks[0];
                 assert_eq!(evidence.id, chunk);
                 assert_eq!(evidence.fts_rank, Some(rank));
+                assert_eq!(evidence.fts_score, Some(scored[rank].3));
+                assert_eq!(evidence.semantic_rank, None);
+                assert_eq!(evidence.hq_semantic_rank, None);
                 let score = 0.5 / (60.0 + rank as f32);
                 assert!((evidence.score - score).abs() < f32::EPSILON);
                 assert!((result.score - score).abs() < f32::EPSILON);
@@ -1202,7 +1211,11 @@ mod tests {
             result.sources.semantic_distance.is_some()
                 && result.sources.hq_semantic_distance.is_some()
                 && result.matched_chunks.iter().all(|chunk| {
-                    chunk.semantic_distance.is_some() && chunk.hq_semantic_distance.is_some()
+                    chunk.semantic_distance.is_some()
+                        && chunk.hq_semantic_distance.is_some()
+                        && chunk.semantic_rank.is_some()
+                        && chunk.hq_semantic_rank.is_some()
+                        && chunk.fts_score.is_none()
                 })
         }));
     }

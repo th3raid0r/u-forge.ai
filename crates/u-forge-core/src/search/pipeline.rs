@@ -124,6 +124,7 @@ struct RankedChunkEvidence {
     chunk_id: ChunkId,
     object_id: ObjectId,
     content: String,
+    fts_score: Option<f64>,
     distance: Option<f32>,
 }
 
@@ -311,7 +312,7 @@ fn retrieve_fts(request: &SearchRequest<'_>) -> RetrievalStageResult {
     }
     match request
         .graph
-        .search_chunks_fts(&fts_query, request.config.fts_limit)
+        .search_chunks_fts_scored(&fts_query, request.config.fts_limit)
     {
         Ok(results) => RetrievalStageResult::applied(
             lane,
@@ -319,12 +320,13 @@ fn retrieve_fts(request: &SearchRequest<'_>) -> RetrievalStageResult {
                 .into_iter()
                 .enumerate()
                 .map(
-                    |(rank, (chunk_id, object_id, content))| RankedChunkEvidence {
+                    |(rank, (chunk_id, object_id, content, score))| RankedChunkEvidence {
                         lane,
                         rank,
                         chunk_id,
                         object_id,
                         content,
+                        fts_score: Some(score),
                         distance: None,
                     },
                 )
@@ -510,6 +512,7 @@ async fn retrieve_semantic_with(
                     chunk_id,
                     object_id,
                     content,
+                    fts_score: None,
                     distance: Some(distance),
                 },
             )
@@ -523,6 +526,9 @@ struct ChunkMerge {
     chunk_id: ChunkId,
     content: String,
     rrf_score: f32,
+    fts_score: Option<f64>,
+    semantic_rank: Option<usize>,
+    hq_semantic_rank: Option<usize>,
     fts_rank: Option<usize>,
     semantic_distance: Option<f32>,
     hq_semantic_distance: Option<f32>,
@@ -535,6 +541,9 @@ impl ChunkMerge {
             chunk_id: evidence.chunk_id,
             content: evidence.content.clone(),
             rrf_score: 0.0,
+            fts_score: None,
+            semantic_rank: None,
+            hq_semantic_rank: None,
             fts_rank: None,
             semantic_distance: None,
             hq_semantic_distance: None,
@@ -547,9 +556,18 @@ impl ChunkMerge {
         }
         self.rrf_score += contribution;
         match evidence.lane {
-            RetrievalLane::Fts => self.fts_rank = Some(evidence.rank),
-            RetrievalLane::StandardSemantic => self.semantic_distance = evidence.distance,
-            RetrievalLane::HighQualitySemantic => self.hq_semantic_distance = evidence.distance,
+            RetrievalLane::Fts => {
+                self.fts_rank = Some(evidence.rank);
+                self.fts_score = evidence.fts_score;
+            }
+            RetrievalLane::StandardSemantic => {
+                self.semantic_rank = Some(evidence.rank);
+                self.semantic_distance = evidence.distance;
+            }
+            RetrievalLane::HighQualitySemantic => {
+                self.hq_semantic_rank = Some(evidence.rank);
+                self.hq_semantic_distance = evidence.distance;
+            }
         }
     }
 }
@@ -607,6 +625,9 @@ fn aggregate_nodes(
             content: chunk.content,
             score: chunk.rrf_score,
             fts_rank: chunk.fts_rank,
+            fts_score: chunk.fts_score,
+            semantic_rank: chunk.semantic_rank,
+            hq_semantic_rank: chunk.hq_semantic_rank,
             semantic_distance: chunk.semantic_distance,
             hq_semantic_distance: chunk.hq_semantic_distance,
         });
@@ -1056,6 +1077,7 @@ mod tests {
             chunk_id,
             object_id,
             content: format!("content-{chunk_id}"),
+            fts_score: (lane == RetrievalLane::Fts).then_some(-1.5),
             distance,
         }
     }
@@ -1077,7 +1099,7 @@ mod tests {
             RetrievalLane::StandardSemantic,
             vec![evidence(
                 RetrievalLane::StandardSemantic,
-                0,
+                1,
                 shared_chunk,
                 shared_node,
                 Some(0.2),
@@ -1087,7 +1109,7 @@ mod tests {
             RetrievalLane::HighQualitySemantic,
             vec![evidence(
                 RetrievalLane::HighQualitySemantic,
-                0,
+                2,
                 shared_chunk,
                 shared_node,
                 Some(0.1),
@@ -1108,7 +1130,7 @@ mod tests {
             .iter()
             .find(|chunk| chunk.chunk_id == shared_chunk)
             .unwrap();
-        let expected = (0.5 + 0.5 + 1.5) / RRF_K;
+        let expected = 0.5 / RRF_K + 0.5 / (RRF_K + 1.0) + 1.5 / (RRF_K + 2.0);
         assert!((shared.rrf_score - expected).abs() < f32::EPSILON);
         assert_eq!(shared.fts_rank, Some(0));
         assert_eq!(shared.semantic_distance, Some(0.2));
@@ -1117,6 +1139,10 @@ mod tests {
         let nodes = aggregate_nodes(fused, 3);
         assert_eq!(nodes[0].0, shared_node);
         assert_eq!(nodes[0].1.matched_chunks.len(), 1);
+        let matched = &nodes[0].1.matched_chunks[0];
+        assert_eq!(matched.fts_score, Some(-1.5));
+        assert_eq!(matched.semantic_rank, Some(1));
+        assert_eq!(matched.hq_semantic_rank, Some(2));
     }
 
     #[test]
