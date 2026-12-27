@@ -68,6 +68,100 @@ fn two_model_server() -> FakeLemonade {
 }
 
 #[gpui::test]
+fn sampling_exact_alias_edits_canonical_profile_and_reopens_on_exact_flm(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("u-forge.toml");
+    std::fs::write(
+        &path,
+        "[lemonade]\nhardware_profile_initialized=true\n[chat.npu]\ntemperature=0.0\n",
+    )
+    .unwrap();
+    let config = AppConfig::load(&path).unwrap();
+    let mut pair = config.backend_profiles();
+    let alias = sampling_id("registration:gemma4-it-e4b-FLM");
+    let base = sampling_id("gemma-4-E4B-it");
+    let unrelated = sampling_id("registration:Desktop-GGUF");
+    let picker = pair.picker_mut(Performance);
+    picker.chat = Some(alias.clone());
+    picker.lineup = vec![
+        alias.clone(),
+        sampling_id("registration:Gemma-4-E4B-it-GGUF"),
+        unrelated.clone(),
+    ];
+    picker
+        .backends
+        .insert(alias.clone(), u_forge_core::config::ChatBackend::Flm);
+    let exact = picker.clone();
+    pair.sampling.set(alias.clone(), false, sample(0.75, None));
+    pair.sampling.set(base.clone(), false, sample(0.25, None));
+    pair.sampling
+        .set(unrelated.clone(), false, sample(0.5, None));
+    config.persist_backend_profiles(&pair).unwrap();
+    let server = dual_server();
+    server.respond("/v1/models",Some(json!({"data":[
+        {"id":NPU,"recipe":"flm","labels":["chat"],"checkpoint":"gemma4-it:e4b","downloaded":true},
+        {"id":"Gemma-4-E4B-it-GGUF","recipe":"llamacpp","labels":["chat"],"checkpoint":"unsloth/gemma-4-E4B-it-GGUF:Q4_K_M","downloaded":true},
+        {"id":GPU,"recipe":"llamacpp","labels":["chat"],"checkpoint":GPU,"downloaded":true}
+    ]})));
+    {
+        let (_app, settings, cx) = open_existing(cx, &server, &path);
+        settings.update(cx, |s, cx| {
+            assert_eq!(s.chooser.active_sampling, Some((base.clone(), false)));
+            // With no active model, the initial target comes from the exact picker.
+            s.chooser.active_sampling = None;
+            cx.notify();
+        });
+        press(cx, "settings-expert");
+        press(cx, "settings-sampling-defaults");
+        settings.read_with(cx, |s, _| {
+            assert_eq!(
+                s.draft.chat.sampling.get(&base, false),
+                SamplingOverrides::default()
+            );
+            assert_eq!(s.draft.chat.sampling.get(&alias, false), sample(0.75, None));
+        });
+        press(cx, "sampling-alias-copy-0");
+        settings.read_with(cx, |s, _| {
+            assert_eq!(s.draft.chat.sampling.get(&base, false), sample(0.75, None))
+        });
+        press(cx, "settings-sampling-defaults");
+        // A selection made before discovery also resolves against the new rows.
+        settings.update(cx, |s, cx| {
+            s.chooser.edit_sampling = Some((alias.clone(), false));
+            cx.notify();
+        });
+        press(cx, "settings-sampling-model");
+        cx.update(|window, _| {
+            let rows = gpui::base::test_support::snapshots(window);
+            let menu = rows
+                .iter()
+                .filter(|r| r.role() == Some(gpui::Role::MenuItem))
+                .filter_map(|r| r.label())
+                .collect::<Vec<_>>();
+            assert_eq!(menu.len(), 2);
+            assert!(menu.contains(&base.as_str()) && menu.contains(&unrelated.as_str()));
+        });
+        click_control(cx, base.as_str());
+        press(cx, "sampling-copy-0");
+        click(cx, "settings-save");
+        pair.sampling.set(base.clone(), false, sample(0., None));
+        assert_eq!(AppConfig::load(&path).unwrap().backend_profiles(), pair);
+    }
+    let (app, settings, cx) = open_existing(cx, &server, &path);
+    assert_eq!(settings.read_with(cx, |s, _| s.draft.chat_picker()), exact);
+    assert_eq!(
+        settings.read_with(cx, |s, _| s.chooser.active_sampling.clone()),
+        Some((base, false))
+    );
+    dispatch(&app, cx, &server, NPU, pair.clone());
+    press(cx, "settings-expert");
+    press(cx, "sampling-alias-remove-0");
+    click(cx, "settings-save");
+    pair.sampling.set(alias, false, Default::default());
+    assert_eq!(AppConfig::load(&path).unwrap().backend_profiles(), pair);
+}
+
+#[gpui::test]
 fn saver_auto_forgets_superseded_chat_choices(cx: &mut TestAppContext) {
     for (cpu_slot, save_pin) in [("", false), ("model = 'A'", false), ("", true)] {
         let root = tempfile::tempdir().unwrap();

@@ -2,7 +2,7 @@
 use super::*;
 use gpui::component::menu::PopupMenuItem;
 use u_forge_core::{
-    config::{LegacySampling, SamplingOverrides},
+    config::{LegacySampling, SamplingOverrides, SamplingProfiles},
     lemonade::{Capability, catalog::LogicalModelId},
 };
 
@@ -112,7 +112,12 @@ fn legacy_summary(entry: &LegacySampling) -> String {
     if let Some(id) = &entry.registration {
         fields.push(format!("pin: {id}"));
     }
-    let v = entry.values;
+    fields.push(override_summary(entry.values));
+    fields.join(" · ")
+}
+
+fn override_summary(v: SamplingOverrides) -> String {
+    let mut fields = Vec::new();
     for (name, value) in [
         ("temperature", v.temperature),
         ("top-p", v.top_p),
@@ -134,33 +139,97 @@ fn legacy_summary(entry: &LegacySampling) -> String {
     fields.join(" · ")
 }
 
-impl SettingsView {
-    fn sampling_models(&self) -> Vec<LogicalModelId> {
-        let mut models = std::collections::BTreeSet::new();
-        if let Some(catalog) = &self.chooser.catalog {
-            models.extend(
-                catalog
-                    .logical_models(Capability::TextGeneration)
-                    .into_iter()
-                    .map(|m| m.id),
-            );
+#[derive(Clone)]
+enum Previous {
+    Device(usize, LegacySampling),
+    Registration(Combination, SamplingOverrides),
+}
+
+impl Previous {
+    fn current(&self, profiles: &SamplingProfiles) -> bool {
+        match self {
+            Self::Device(i, entry) => profiles.legacy.get(*i) == Some(entry),
+            Self::Registration((id, on), values) => profiles.get(id, *on) == *values,
         }
-        let sampling = &self.draft.chat.sampling;
-        models.extend(sampling.models().cloned());
-        models.extend(sampling.legacy.iter().filter_map(|e| e.model.clone()));
-        models.extend(
-            self.chooser
-                .active_sampling
-                .as_ref()
-                .map(|(id, _)| id.clone()),
-        );
-        let picker = self.draft.chat_picker();
-        models.extend(picker.chat);
-        models.extend(picker.lineup);
-        models.into_iter().collect()
     }
 
-    fn sampling_picker(&self, target: &Combination, cx: &mut Context<Self>) -> gpui::Div {
+    fn actions(
+        self,
+        i: usize,
+        target: Option<Combination>,
+        profiles: &SamplingProfiles,
+        cx: &mut Context<SettingsView>,
+    ) -> gpui::Div {
+        let (prefix, values, copy, occupied) = match &self {
+            Self::Device(_, entry) => (
+                "sampling",
+                entry.values,
+                "Copy to selected profile",
+                "Selected profile has overrides",
+            ),
+            Self::Registration(_, values) => (
+                "sampling-alias",
+                *values,
+                "Copy to shared profile",
+                "Shared profile has overrides",
+            ),
+        };
+        let mut actions = div().flex().flex_wrap().gap_2();
+        if let Some((model, thinking)) = target {
+            let empty = profiles.get(&model, thinking) == SamplingOverrides::default();
+            let key = format!("{prefix}-copy-{i}");
+            let source = self.clone();
+            actions = actions.child(
+                div().debug_selector(|| key.clone()).child(
+                    Button::new(key)
+                        .small()
+                        .label(if empty { copy } else { occupied })
+                        .disabled(!empty)
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            let profiles = &mut view.draft.chat.sampling;
+                            if source.current(profiles)
+                                && profiles.get(&model, thinking) == SamplingOverrides::default()
+                            {
+                                profiles.set(model.clone(), thinking, values);
+                                view.chooser.edit_sampling = Some((model.clone(), thinking));
+                                view.mark_dirty(cx);
+                            }
+                        })),
+                ),
+            );
+        }
+        let key = format!("{prefix}-remove-{i}");
+        actions.child(
+            div().debug_selector(|| key.clone()).child(
+                Button::new(key)
+                    .small()
+                    .label("Remove old entry")
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        let profiles = &mut view.draft.chat.sampling;
+                        if self.current(profiles) {
+                            match &self {
+                                Self::Device(i, _) => {
+                                    profiles.legacy.remove(*i);
+                                }
+                                Self::Registration((id, on), _) => {
+                                    profiles.set(id.clone(), *on, SamplingOverrides::default())
+                                }
+                            }
+                            view.mark_dirty(cx);
+                        }
+                    })),
+            ),
+        )
+    }
+}
+
+impl SettingsView {
+    fn sampling_picker(
+        &self,
+        models: Vec<LogicalModelId>,
+        target: &Combination,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
         let (model, thinking) = target.clone();
         let selected = model.clone();
         let picker = Button::new("settings-sampling-model")
@@ -168,9 +237,9 @@ impl SettingsView {
             .label("Choose model ▾")
             .on_click(
                 cx.listener(move |view, event: &gpui::ClickEvent, window, cx| {
-                    let items = view
-                        .sampling_models()
-                        .into_iter()
+                    let items = models
+                        .iter()
+                        .cloned()
                         .map(|id| {
                             PopupMenuItem::new(id.as_str().to_owned())
                                 .checked(id == selected)
@@ -217,6 +286,45 @@ impl SettingsView {
         buttons
     }
 
+    // Older overrides written before grouping are not dispatched. Keep them
+    // recoverable without making the exact routing key an editable profile.
+    fn registration_overrides(
+        &self,
+        mut section: gpui::Div,
+        aliases: Vec<(LogicalModelId, LogicalModelId)>,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let profiles = &self.draft.chat.sampling;
+        let mut i = 0;
+        for (alias, canonical) in aliases {
+            for thinking in [false, true] {
+                let values = profiles.get(&alias, thinking);
+                if values == SamplingOverrides::default() {
+                    continue;
+                }
+                if i == 0 {
+                    section = section.child(Label::new("Previous registration overrides").font_semibold())
+                        .child(Label::new("Not sent with this catalog. Copy to an empty shared profile or keep the current values, then remove the old entry when finished.").whitespace_normal());
+                }
+                let target = (canonical.clone(), thinking);
+                let source = Previous::Registration((alias.clone(), thinking), values);
+                section = section
+                    .child(
+                        Label::new(format!(
+                            "{} → {} · {}",
+                            alias.as_str(),
+                            describe(&target),
+                            override_summary(values)
+                        ))
+                        .whitespace_normal(),
+                    )
+                    .child(source.actions(i, Some(target), profiles, cx));
+                i += 1;
+            }
+        }
+        section
+    }
+
     fn legacy_sampling(
         &self,
         mut section: gpui::Div,
@@ -230,60 +338,52 @@ impl SettingsView {
         section = section.child(Label::new("Previous device overrides").font_semibold())
             .child(Label::new("Not sent: old slots did not record a thinking state. Copy to an empty profile above, then remove the old entry when finished.").whitespace_normal());
         for (i, entry) in profiles.legacy.iter().enumerate() {
-            let mut actions = div().flex().flex_wrap().gap_2();
-            if let Some((model, thinking)) = target.cloned() {
-                let empty = profiles.get(&model, thinking) == SamplingOverrides::default();
-                let key = format!("sampling-copy-{i}");
-                let entry = entry.clone();
-                actions = actions.child(
-                    div().debug_selector(|| key.clone()).child(
-                        Button::new(key)
-                            .small()
-                            .label(if empty {
-                                "Copy to selected profile"
-                            } else {
-                                "Selected profile has overrides"
-                            })
-                            .disabled(!empty)
-                            .on_click(cx.listener(move |view, _, _, cx| {
-                                let profiles = &mut view.draft.chat.sampling;
-                                if profiles.legacy.get(i) == Some(&entry)
-                                    && profiles.get(&model, thinking)
-                                        == SamplingOverrides::default()
-                                {
-                                    profiles.set(model.clone(), thinking, entry.values);
-                                    view.chooser.edit_sampling = Some((model.clone(), thinking));
-                                    view.mark_dirty(cx);
-                                }
-                            })),
-                    ),
-                );
-            }
-            section = section.child(Label::new(legacy_summary(entry)).whitespace_normal());
-            let entry = entry.clone();
-            let key = format!("sampling-remove-{i}");
-            section = section.child(
-                actions.child(
-                    div().debug_selector(|| key.clone()).child(
-                        Button::new(key)
-                            .small()
-                            .label("Remove old entry")
-                            .on_click(cx.listener(move |view, _, _, cx| {
-                                let legacy = &mut view.draft.chat.sampling.legacy;
-                                if legacy.get(i) == Some(&entry) {
-                                    legacy.remove(i);
-                                    view.mark_dirty(cx);
-                                }
-                            })),
-                    ),
-                ),
-            );
+            let source = Previous::Device(i, entry.clone());
+            section = section
+                .child(Label::new(legacy_summary(entry)).whitespace_normal())
+                .child(source.actions(i, target.cloned(), profiles, cx));
         }
         section
     }
 
     pub(super) fn sampling_section(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let active = &self.chooser.active_sampling;
+        // Exact favorites still route to one file. Only the sampling editor
+        // projects those choices onto the catalog identity used by dispatch.
+        let rows = self
+            .chooser
+            .catalog
+            .as_ref()
+            .map(|c| c.logical_models(Capability::TextGeneration))
+            .unwrap_or_default();
+        let canonical = |id: &LogicalModelId| {
+            rows.iter()
+                .find(|row| row.represents(id))
+                .map_or_else(|| id.clone(), |row| row.id.clone())
+        };
+        let sampling = &self.draft.chat.sampling;
+        let picker = self.draft.chat_picker();
+        let saved = sampling.models().collect::<std::collections::BTreeSet<_>>();
+        let aliases = saved
+            .iter()
+            .filter_map(|&id| {
+                let shared = canonical(id);
+                (shared != *id).then(|| (id.clone(), shared))
+            })
+            .collect();
+        let active = self
+            .chooser
+            .active_sampling
+            .as_ref()
+            .map(|(id, on)| (canonical(id), *on));
+        let models = saved
+            .into_iter()
+            .chain(sampling.legacy.iter().filter_map(|e| e.model.as_ref()))
+            .chain(picker.chat.iter())
+            .chain(&picker.lineup)
+            .chain(active.as_ref().map(|(id, _)| id))
+            .map(canonical)
+            .chain(rows.iter().map(|row| row.id.clone()))
+            .collect::<std::collections::BTreeSet<_>>();
         let mut section = div()
             .flex_none()
             .max_w(gpui::rems(34.))
@@ -308,9 +408,10 @@ impl SettingsView {
                     .chat
                     .logical_model
                     .clone()
-                    .or_else(|| self.sampling_models().into_iter().next())
+                    .or_else(|| models.first().cloned())
                     .map(|id| (id, false))
-            });
+            })
+            .map(|(id, on)| (canonical(&id), on));
         let Some(target) = target else {
             return self.legacy_sampling(
                 section.child(Label::new("Refresh the catalog to choose a model.")),
@@ -341,7 +442,7 @@ impl SettingsView {
                     .font_semibold()
                     .whitespace_normal(),
             )
-            .child(self.sampling_picker(&target, cx))
+            .child(self.sampling_picker(models.into_iter().collect(), &target, cx))
             .child(
                 div()
                     .debug_selector(|| "settings-sampling-defaults".into())
@@ -412,6 +513,7 @@ impl SettingsView {
                 |s, v| s.seed = v,
                 |v| (v.saturating_sub(1), v.saturating_add(1)),
             ));
+        let section = self.registration_overrides(section, aliases, cx);
         self.legacy_sampling(section, Some(&target), cx)
     }
 }
