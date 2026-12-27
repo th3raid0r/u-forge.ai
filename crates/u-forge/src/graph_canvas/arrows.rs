@@ -55,12 +55,35 @@ struct Link {
     emphasis: Availability,
 }
 
-/// Furthest painted point along the outward unit axis. Project the
-/// rounded portrait (inner square plus corner radius) and its type badge.
-fn portrait_extent(radius: f32, axis: Vec2) -> f32 {
-    let portrait = (1. - AVATAR_CORNER) * axis.abs().element_sum() + AVATAR_CORNER;
-    let badge = BADGE_OFFSET * axis.element_sum() + 0.5 + BADGE_PADDING;
-    radius * portrait.max(badge)
+/// Last intersection of the outward unit ray with the portrait or badge.
+/// Expand both outlines by `padding` to clear a circular source marker.
+fn portrait_exit(radius: f32, axis: Vec2, padding: f32) -> f32 {
+    let circle_exit = |ray: Vec2, center: Vec2, r: f32| {
+        let across = ray.perp_dot(center);
+        let chord = (r + padding).powi(2) - across * across;
+        if chord < 0. {
+            0.
+        } else {
+            ray.dot(center) + chord.sqrt()
+        }
+    };
+    // Fold the rounded square into one quadrant. If the ray misses the
+    // flat part of the side, it leaves through the circular corner.
+    let ray = axis.abs();
+    let corner = radius * AVATAR_CORNER;
+    let inner = radius - corner;
+    let side = (radius + padding) / ray.max_element();
+    let portrait = if side * ray.min_element() <= inner {
+        side
+    } else {
+        circle_exit(ray, Vec2::splat(inner), corner)
+    };
+    let badge = circle_exit(
+        axis,
+        Vec2::splat(radius * BADGE_OFFSET),
+        radius * (0.5 + BADGE_PADDING),
+    );
+    portrait.max(badge)
 }
 
 impl Link {
@@ -127,12 +150,12 @@ impl Link {
             // their inscribed circles. The badge is not centered.
             let source_avatar = has_avatar(self.source);
             let source_extent = if source_avatar {
-                portrait_extent(source_radius, axis)
+                portrait_exit(source_radius, axis, 0.)
             } else {
                 source_radius
             };
             let target_extent = if has_avatar(self.target) {
-                portrait_extent(target_radius, -axis)
+                portrait_exit(target_radius, -axis, 0.)
             } else {
                 target_radius
             };
@@ -146,7 +169,8 @@ impl Link {
                 if source_avatar {
                     // Leave the hollow marker outside the portrait when
                     // possible, reserving most of a short gap for the head.
-                    marker = marker.max(source_extent + super::ANCHOR_RADIUS.min(gap * 0.25));
+                    let padding = super::ANCHOR_RADIUS.min(gap * 0.25);
+                    marker = marker.max(portrait_exit(source_radius, axis, padding));
                 }
                 arrow.from += axis * marker.min(distance - clip);
             }

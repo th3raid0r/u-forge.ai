@@ -448,7 +448,13 @@ mod tests {
         )]));
         let viewport = Viewport::new(Vec2::ZERO, Vec2::splat(800.), 8.)?;
         let source = viewport.world_to_screen(Vec2::ZERO);
-        for offset in [Vec2::splat(22.), Vec2::splat(-22.)] {
+        // Keep 16 px between the icon boxes along one coordinate while
+        // sweeping from shallow to steep in each direction.
+        let offsets = (-22..=22).flat_map(|i| {
+            let p = Vec2::new(22., i as f32);
+            [p, -p, Vec2::new(p.y, p.x), -Vec2::new(p.y, p.x)]
+        });
+        for offset in offsets {
             snap.move_node(snap.id_to_idx[&link.to], offset);
             let target = viewport.world_to_screen(offset);
             let axis = offset.normalize();
@@ -469,13 +475,28 @@ mod tests {
                     let corner = (v.abs() - Vec2::splat(48.)).max(Vec2::ZERO).length() - 32.;
                     corner.min(v.distance(Vec2::splat(44.)) - 48.)
                 };
+                // Near the axes the full 16 px gap is usable; further
+                // around the badge can leave as little as 4.4 px.
+                let min_width = if offset.abs().min_element() <= 2. {
+                    4.
+                } else {
+                    1.
+                };
                 let [a, b] = arrow.head();
+                assert!(
+                    arrow.marker_radius() * 2. >= min_width,
+                    "{offset:?}: {arrow:?}"
+                );
+                assert!(a.distance(b) >= min_width, "{offset:?}: {arrow:?}");
                 for p in [arrow.to, a, b] {
                     assert!(clearance(p, target) > 0., "head under portrait: {arrow:?}");
                     assert!((p - arrow.from).dot(axis) > arrow.marker_radius());
                 }
                 if both {
-                    assert!(clearance(arrow.from, source) >= arrow.marker_radius() - 0.001);
+                    assert!(
+                        clearance(arrow.from, source) >= arrow.marker_radius() - 0.001,
+                        "{offset:?}: {arrow:?}"
+                    );
                 }
             }
         }
