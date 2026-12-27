@@ -11,9 +11,12 @@
 //! reranker scores those nodes using metadata, edge evidence and matched text.
 //! Keep fused scores if reranking is unavailable or returns invalid results.
 
+mod evidence;
 mod pipeline;
+pub use evidence::{GraphHit, GraphSearchEvidence, GraphSearchMode};
 #[cfg(target_os = "linux")]
 pub(crate) use pipeline::execute_native_awaited;
+pub use pipeline::search_fts_evidence;
 mod sanitize;
 
 pub use sanitize::fts5_sanitize;
@@ -126,7 +129,7 @@ impl NodeSearchResult {
 }
 
 /// A chunk that contributed retrieval evidence for a [`NodeSearchResult`].
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct MatchedChunk {
     /// Chunk identifier.
     pub id: crate::types::ChunkId,
@@ -137,8 +140,8 @@ pub struct MatchedChunk {
     /// Conservative token estimate for the matched chunk content.
     pub token_count: usize,
 
-    /// Chunk-level RRF score after merging all contributing search paths.
-    pub score: f32,
+    /// Chunk-level RRF score; absent for first-match keyword grouping.
+    pub score: Option<f32>,
 
     /// Zero-based position in each lane before fusion.
     pub fts_rank: Option<usize>,
@@ -191,7 +194,8 @@ pub struct SearchSources {
 }
 
 /// Result of attempting one search stage.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum SearchStageStatus {
     Applied,
     IntentionallySkipped,
@@ -200,7 +204,7 @@ pub enum SearchStageStatus {
 }
 
 /// Structured, safe-to-display outcome for one retrieval or ranking stage.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct SearchStageOutcome {
     pub status: SearchStageStatus,
     pub diagnostic: Option<String>,
@@ -237,7 +241,7 @@ impl SearchStageOutcome {
 }
 
 /// Outcomes for every independently degradable hybrid-search stage.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct SearchStageOutcomes {
     pub fts: SearchStageOutcome,
     pub standard_semantic: SearchStageOutcome,
@@ -246,7 +250,8 @@ pub struct SearchStageOutcomes {
 }
 
 /// Whether a candidate window is known to have excluded additional matches.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum WindowEnd {
     Exhausted,
     Truncated,
@@ -255,7 +260,7 @@ pub enum WindowEnd {
     AtLimit,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub struct SearchWindow {
     pub count: usize,
     pub limit: usize,
@@ -281,7 +286,7 @@ impl SearchWindow {
 /// Applied lanes report their chunk windows even for zero matches. A missing
 /// window means no usable response; see the corresponding stage outcome.
 /// Node selection is over these candidates, not over the entire graph.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct SearchCoverage {
     pub fts: Option<SearchWindow>,
     pub standard_semantic: Option<SearchWindow>,
@@ -1142,7 +1147,7 @@ mod tests {
                 assert_eq!(evidence.semantic_rank, None);
                 assert_eq!(evidence.hq_semantic_rank, None);
                 let score = 0.5 / (60.0 + rank as f32);
-                assert!((evidence.score - score).abs() < f32::EPSILON);
+                assert!((evidence.score.unwrap() - score).abs() < f32::EPSILON);
                 assert!((result.score - score).abs() < f32::EPSILON);
             }
         }
@@ -1523,7 +1528,7 @@ mod tests {
             .unwrap();
 
         let queue = make_keyword_rerank_queue("vault protocol");
-        let results = search_hybrid(
+        let response = search_hybrid_response(
             &graph,
             &queue,
             None,
@@ -1539,10 +1544,115 @@ mod tests {
         .await
         .unwrap();
 
+        let results = &response.results;
         assert_eq!(results.len(), 2);
         assert_eq!(results[0].node.id, vault_keeper);
         assert_eq!(results[0].sources.rerank_score, Some(1.0));
         assert_eq!(results[1].sources.rerank_score, Some(0.1));
+        let evidence = response.into_evidence(
+            GraphSearchMode::Hybrid {
+                alpha: 0.0,
+                rerank: true,
+            },
+            false,
+        );
+        assert_eq!(
+            evidence.outcomes.reranking.status,
+            SearchStageStatus::Applied
+        );
+        let winner = &evidence.hits[0];
+        assert_eq!((winner.rank, winner.id), (1, vault_keeper));
+        assert_eq!(winner.rerank_score, Some(1.0));
+        assert_eq!(winner.rrf_score, Some(1.0 / 61.0));
+    }
+
+    #[tokio::test]
+    async fn overlapping_graph_evidence_keeps_query_and_projected_chunk_identity() -> Result<()> {
+        let tmp = TempDir::new()?;
+        let graph = KnowledgeGraph::new(tmp.path())?;
+        let mut records = HashMap::new();
+        for description in ["Iron gate", "Salt pier"] {
+            let id = ObjectBuilder::location("Echo [North]".into())
+                .with_description(description.into())
+                .add_to_graph(&graph)?;
+            records.insert(id, description);
+        }
+        graph.refresh_search(&CancellationToken::new())?;
+        for &id in records.keys() {
+            for chunk in graph.get_text_chunks(id)? {
+                graph.upsert_chunk_embedding(
+                    &EmbeddingSpace::fixture("mock-embed", 768),
+                    chunk.id,
+                    &mock_embedding(&chunk.content, 768),
+                )?;
+            }
+        }
+
+        let queue = make_embed_queue();
+        let ranked = async |query: &str, alpha| {
+            search_hybrid_response(
+                &graph,
+                &queue,
+                None,
+                query,
+                &HybridSearchConfig {
+                    alpha,
+                    rerank: false,
+                    ..Default::default()
+                },
+            )
+            .await
+        };
+        let fts = search_fts_evidence(&graph, "Echo [North]", 2)?;
+        let semantic = ranked("northern refuge", 1.0)
+            .await?
+            .into_evidence(GraphSearchMode::Semantic, false);
+        let hybrid = ranked("Echo?", 0.5).await?.into_evidence(
+            GraphSearchMode::Hybrid {
+                alpha: 0.5,
+                rerank: false,
+            },
+            false,
+        );
+        assert_eq!(fts.query, "Echo [North]");
+        assert_eq!(semantic.query, "northern refuge");
+        assert_eq!(hybrid.query, "Echo?");
+        let mut merged = HashMap::new();
+        for response in [&fts, &semantic, &hybrid] {
+            assert_eq!(response.hits.len(), 2);
+            let serialized = serde_json::to_value(response)?;
+            assert_eq!(serialized["scope"], "graph");
+            for (index, hit) in response.hits.iter().enumerate() {
+                assert_eq!(hit.query_id, response.query_id);
+                assert_eq!(hit.rank, index + 1);
+                assert_eq!(hit.name, "Echo [North]");
+                assert_eq!(hit.object_type, "location");
+                assert_eq!(serialized["hits"][index]["id"], hit.id.to_string());
+                assert_eq!(graph.get_object(hit.id)?.unwrap().name, hit.name);
+                let chunk = &hit.matched_chunks[0];
+                assert_eq!(graph.get_text_chunks(hit.id)?[0].id, chunk.id);
+                assert!(
+                    chunk
+                        .content
+                        .contains(&format!("/properties/description: {}", records[&hit.id]))
+                );
+                assert_eq!(
+                    chunk.fts_score.is_some(),
+                    response.requested != GraphSearchMode::Semantic
+                );
+                assert_eq!(
+                    chunk.semantic_distance.is_some(),
+                    response.requested != GraphSearchMode::Fts
+                );
+                merged
+                    .entry(hit.id)
+                    .or_insert_with(std::collections::HashSet::new)
+                    .insert(hit.query_id);
+            }
+        }
+        assert_eq!(merged.len(), 2);
+        assert!(merged.values().all(|queries| queries.len() == 3));
+        Ok(())
     }
 
     #[tokio::test]

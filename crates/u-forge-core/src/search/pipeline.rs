@@ -10,13 +10,15 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::fmt::Write as _;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use tracing::{debug, info, warn};
+use uuid::Uuid;
 
 use super::{
-    ConnectedNode, HybridSearchConfig, MatchedChunk, NodeSearchResult, SearchCaller,
-    SearchCoverage, SearchResponse, SearchSources, SearchStageOutcome, SearchStageOutcomes,
-    SearchStageStatus, SearchWindow, WindowEnd, fts5_sanitize,
+    ConnectedNode, GraphHit, GraphSearchEvidence, GraphSearchMode, HybridSearchConfig,
+    MatchedChunk, NodeSearchResult, SearchCaller, SearchCoverage, SearchResponse, SearchSources,
+    SearchStageOutcome, SearchStageOutcomes, SearchStageStatus, SearchWindow, WindowEnd,
+    fts5_sanitize,
 };
 use crate::error::{
     EmbeddingDimensionMismatch, EmbeddingLaneChanged, EmbeddingSpaceMismatch,
@@ -300,58 +302,115 @@ fn retrieve_fts(request: &SearchRequest<'_>) -> RetrievalStageResult {
         );
     }
 
-    let Some(fts_query) = fts5_sanitize(request.query) else {
-        debug!("FTS5 stage skipped — query contained no FTS5-safe tokens");
-        return RetrievalStageResult::empty(
-            lane,
-            SearchStageOutcome::skipped(
-                "FTS5 skipped because the query contained no searchable terms",
-            ),
-        );
-    };
-
     if request.queue.is_some() {
         debug!(
-            query_bytes = fts_query.len(),
+            query_bytes = request.query.len(),
             limit = request.config.fts_limit,
             "Running FTS5 search"
         );
     }
-    // One extra row distinguishes an exact fit from a truncated prefix.
-    // Only the configured prefix contributes to fusion.
-    match request
-        .graph
-        .search_chunks_fts_scored(&fts_query, request.config.fts_limit.saturating_add(1))
-    {
-        Ok(results) => RetrievalStageResult::applied(
+    fts_stage(request.graph, request.query, request.config.fts_limit).unwrap_or_else(|error| {
+        warn!(%error, "FTS5 search failed; retaining other search paths");
+        RetrievalStageResult::empty(
             lane,
-            results
-                .into_iter()
-                .enumerate()
-                .map(
-                    |(rank, (chunk_id, object_id, content, score))| RankedChunkEvidence {
-                        lane,
-                        rank,
-                        chunk_id,
-                        object_id,
-                        content,
-                        fts_score: Some(score),
-                        distance: None,
-                    },
-                )
-                .collect(),
-            request.config.fts_limit,
-        ),
-        Err(error) => {
-            warn!(%error, "FTS5 search failed; retaining other search paths");
-            RetrievalStageResult::empty(
-                lane,
-                SearchStageOutcome::failed(
-                    "FTS5 retrieval failed; other available results were retained",
-                ),
+            SearchStageOutcome::failed(
+                "FTS5 retrieval failed; other available results were retained",
+            ),
+        )
+    })
+}
+
+fn fts_stage(graph: &KnowledgeGraph, query: &str, limit: usize) -> Result<RetrievalStageResult> {
+    let lane = RetrievalLane::Fts;
+    let Some(fts_query) = fts5_sanitize(query) else {
+        return Ok(RetrievalStageResult::empty(
+            lane,
+            SearchStageOutcome::skipped(
+                "FTS5 skipped because the query contained no searchable terms",
+            ),
+        ));
+    };
+    // One extra row in SQLite's stable order distinguishes an exact fit
+    // from a truncated prefix. It is removed before grouping or fusion.
+    let rows = graph.search_chunks_fts_scored(&fts_query, limit.saturating_add(1))?;
+    Ok(RetrievalStageResult::applied(
+        lane,
+        rows.into_iter()
+            .enumerate()
+            .map(
+                |(rank, (chunk_id, object_id, content, score))| RankedChunkEvidence {
+                    lane,
+                    rank,
+                    chunk_id,
+                    object_id,
+                    content,
+                    fts_score: Some(score),
+                    distance: None,
+                },
             )
+            .collect(),
+        limit,
+    ))
+}
+
+/// The keyword tool ranks by first matching chunk, not total RRF per node.
+/// Keep every match within its original four-chunks-per-requested-node pool.
+pub fn search_fts_evidence(
+    graph: &KnowledgeGraph,
+    query: &str,
+    limit: usize,
+) -> Result<GraphSearchEvidence> {
+    let query_id = Uuid::new_v4();
+    let chunk_limit = limit.saturating_mul(4);
+    let mut groups = Vec::<(ObjectId, Vec<MatchedChunk>)>::new();
+    let mut positions = HashMap::new();
+    let fts = fts_stage(graph, query, chunk_limit).context("FTS search failed")?;
+    for row in fts.evidence {
+        let index = *positions.entry(row.object_id).or_insert_with(|| {
+            groups.push((row.object_id, Vec::new()));
+            groups.len() - 1
+        });
+        groups[index].1.push(MatchedChunk {
+            id: row.chunk_id,
+            token_count: crate::text::count_tokens(&row.content).max(1),
+            content: row.content,
+            score: None,
+            fts_rank: Some(row.rank),
+            fts_score: row.fts_score,
+            semantic_rank: None,
+            semantic_distance: None,
+            hq_semantic_rank: None,
+            hq_semantic_distance: None,
+        });
+    }
+    let nodes = SearchWindow::take(&mut groups, limit);
+    let mut hits = Vec::with_capacity(nodes.count);
+    for (index, (id, chunks)) in groups.into_iter().enumerate() {
+        if let Some(node) = graph.get_object(id).context("Node hydration failed")? {
+            hits.push(GraphHit::new(query_id, index + 1, node, chunks));
         }
     }
+    let disabled = SearchStageOutcome::skipped("disabled by keyword-only search");
+    Ok(GraphSearchEvidence {
+        query_id,
+        query: query.to_string(),
+        requested: GraphSearchMode::Fts,
+        generation_slot_fallback: false,
+        outcomes: SearchStageOutcomes {
+            fts: fts.outcome,
+            standard_semantic: disabled.clone(),
+            high_quality_semantic: disabled.clone(),
+            reranking: disabled,
+        },
+        coverage: SearchCoverage {
+            fts: fts.window,
+            standard_semantic: None,
+            high_quality_semantic: None,
+            nodes,
+            missing_nodes: nodes.count - hits.len(),
+        },
+        hits,
+    })
 }
 
 async fn retrieve_semantic(
@@ -631,7 +690,7 @@ fn aggregate_nodes(fused_chunks: Vec<ChunkMerge>) -> Vec<(ObjectId, NodeAccumula
             id: chunk.chunk_id,
             token_count: crate::text::count_tokens(&chunk.content).max(1),
             content: chunk.content,
-            score: chunk.rrf_score,
+            score: Some(chunk.rrf_score),
             fts_rank: chunk.fts_rank,
             fts_score: chunk.fts_score,
             semantic_rank: chunk.semantic_rank,
