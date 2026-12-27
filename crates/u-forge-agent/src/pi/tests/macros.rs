@@ -212,12 +212,53 @@ async fn saved_library_fetch_uses_one_start_shared_by_nested_macros() -> Result<
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "make test-pi-code-mode builds the native plugin"]
+async fn refused_read_numbers_survive_catch_and_failure() -> Result<()> {
+    let (_dir, graph) = world()?;
+    let agent = Arc::new(embedded(graph)?);
+    let mut script = agent.macros[0].clone();
+    script.code = r#"try { await graph.node("invalid"); } catch {} return 42;"#.into();
+    let caught = saved(&agent, &script).await?;
+    assert_eq!(caught["value"], "42");
+    assert_eq!(caught["refused"], json!([1]), "{caught}");
+
+    script.code = r#"
+        await macro("worldReport");
+        try { await graph.viewpoint({viewpoint_id:"invalid"}); } catch {}
+        await graph.read({op:"stats"});
+        await graph.node("invalid");
+    "#
+    .into();
+    let failure = saved(&agent, &script).await?;
+    assert!(
+        failure["error"].is_string() && failure.get("value").is_none(),
+        "{failure}"
+    );
+    assert_eq!(failure["refused"], json!([2, 4]), "{failure}");
+
+    script.code = r#"
+        await Promise.allSettled([
+            graph.node("invalid"), graph.read({op:"stats"}), graph.node("invalid")
+        ]);
+        return 42;
+    "#
+    .into();
+    assert_eq!(saved(&agent, &script).await?["refused"], json!([1, 3]));
+
+    script.code = "return {refused:[7]};".into();
+    let clean = saved(&agent, &script).await?;
+    assert_eq!(clean["refused"], json!([]), "{clean}");
+    assert_eq!(clean["value"], r#"{"refused":[7]}"#);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
 async fn native_starts_are_per_tree_not_model_turns() -> Result<()> {
     let (_dir, graph) = world()?;
     let plugin = native()?;
     let read = Arc::new(saved::Binding::read(graph.clone(), graph.ontology()));
     for n in [41, 128, 129, 1, 1000, 1] {
-        let result = saved::execute(
+        let (result, refused) = saved::execute(
             plugin.clone(),
             vec![read.clone()],
             format!(
@@ -228,6 +269,7 @@ async fn native_starts_are_per_tree_not_model_turns() -> Result<()> {
             ),
         )
         .await?;
+        assert!(refused.is_empty());
         let details = result.details.context("missing plugin summary")?;
         let calls = details["calls"]
             .as_array()

@@ -1,5 +1,7 @@
 //! Pi's direct-tool API excludes Code Mode. Resume a local tool call instead:
 //! the native plugin gets a real ToolProgram, but no provider is opened.
+mod refusals;
+
 use super::*;
 use crate::{
     GraphAgent, ScriptMacro, ToolError,
@@ -10,10 +12,7 @@ use crate::{
         validation,
     },
 };
-use rpi_agent::{
-    AgentContext, AgentLoopConfig, events::BroadcastEmitter, run_agent_loop_from_assistant,
-    stream_fn,
-};
+use rpi_agent::{AgentContext, AgentLoopConfig, run_agent_loop_from_assistant, stream_fn};
 use rpi_agent::{AgentError, AgentToolResult, LiveToolExposure, ToolResultPartial};
 use rpi_ai::Tool;
 use rpi_ai::{
@@ -28,7 +27,7 @@ pub(super) async fn execute(
     plugin: Arc<dyn AgentTool>,
     mut tools: Vec<Arc<dyn AgentTool>>,
     code: String,
-) -> Result<ToolResultMessage> {
+) -> Result<(ToolResultMessage, Vec<usize>)> {
     let model = Model::new("local", "local", Api::Other("local".into()), "forge", "");
     let mut call = AssistantMessage::empty(model.api.clone(), &model.provider, &model.id, 0);
     call.stop_reason = StopReason::ToolUse;
@@ -70,10 +69,11 @@ pub(super) async fn execute(
         session_id: None,
         signal: Default::default(),
     };
+    let calls = Arc::new(refusals::Calls::default());
     let mut messages = run_agent_loop_from_assistant(
         context,
         config,
-        Arc::new(BroadcastEmitter::new(1).0),
+        calls.clone(),
         stream_fn(|_, _, _| panic!("saved scripts must not request an answer")),
     )
     .await?;
@@ -84,7 +84,7 @@ pub(super) async fn execute(
         messages.is_empty() && result.tool_name == "codemode",
         "unexpected script transcript"
     );
-    Ok(*result)
+    Ok((*result, calls.refused()))
 }
 
 pub(super) struct Binding {
@@ -197,7 +197,7 @@ pub(crate) async fn run(
         include_str!("../../../u-forge-js-worker/src/help.js"),
         include_str!("saved.js")
     );
-    let result = execute(
+    let (result, refused) = execute(
         plugin,
         vec![Arc::new(snapshot), Arc::new(read), Arc::new(viewpoint)],
         code,
@@ -210,10 +210,10 @@ pub(crate) async fn run(
             .as_str()
             .map(String::from)
             .unwrap_or_else(|| Content::text_only(&result.content, ""));
-        return Ok(json!({"error":error,"retry":false}));
+        return Ok(json!({"error":error,"retry":false,"refused":refused}));
     }
     details["result"]["value"]
         .as_str()
-        .map(|value| json!({"value":value}))
+        .map(|value| json!({"value":value,"refused":refused}))
         .ok_or_else(|| ToolError::Diagnostic("Missing saved script result".into()))
 }
