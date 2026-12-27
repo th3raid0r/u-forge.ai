@@ -57,6 +57,9 @@ pub struct EdgeView {
 pub struct GraphSnapshot {
     pub nodes: Vec<NodeView>,
     pub edges: Vec<EdgeView>,
+    /// Incident relationships by node index, including item links. Independent
+    /// of layout springs, viewport culling and level of detail.
+    pub connections: Vec<usize>,
     /// Item relationships are display-only, not owner-to-owner layout springs.
     pub item_links: Vec<u_forge_core::EdgeKey>,
     pub spatial_index: RTree<NodeEntry>,
@@ -168,18 +171,24 @@ impl GraphSnapshot {
     }
 
     /// Return the index of the closest node whose AABB (centered on the node,
-    /// half-extent `half_size` in each axis) contains `world_pos`.
+    /// half-extent `half_size(index)` in each axis) contains `world_pos`.
     ///
     /// Keep the whole icon box clickable, including gaps in the silhouette.
-    pub fn node_at_point_aabb(&self, world_pos: Vec2, half_size: f32) -> Option<usize> {
+    pub fn node_at_point_aabb(
+        &self,
+        world_pos: Vec2,
+        max_half_size: f32,
+        half_size: impl Fn(usize) -> f32,
+    ) -> Option<usize> {
         self.nodes_in_viewport(
-            world_pos - Vec2::splat(half_size),
-            world_pos + Vec2::splat(half_size),
+            world_pos - Vec2::splat(max_half_size),
+            world_pos + Vec2::splat(max_half_size),
         )
         .into_iter()
         .filter_map(|idx| {
             let delta = (self.nodes[idx].position - world_pos).abs();
-            if delta.x <= half_size && delta.y <= half_size {
+            let extent = half_size(idx);
+            if delta.x <= extent && delta.y <= extent {
                 // Use L∞ distance so the closest node in AABB sense is preferred.
                 let dist = delta.x.max(delta.y);
                 Some((idx, dist))
@@ -189,16 +198,6 @@ impl GraphSnapshot {
         })
         .min_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
         .map(|(idx, _)| idx)
-    }
-
-    /// Return indices of edges where at least one endpoint is visible.
-    pub fn edges_in_viewport(&self, visible_nodes: &[bool]) -> Vec<usize> {
-        self.edges
-            .iter()
-            .enumerate()
-            .filter(|(_, e)| visible_nodes[e.source_idx] || visible_nodes[e.target_idx])
-            .map(|(i, _)| i)
-            .collect()
     }
 }
 
@@ -228,31 +227,13 @@ pub fn build_snapshot(graph: &KnowledgeGraph) -> Result<GraphSnapshot> {
     let total_start = std::time::Instant::now();
     let read_start = std::time::Instant::now();
     let ontology = graph.ontology();
+    // GM display needs both kinds of link even without narrative rules.
+    // Leave classification to Viewpoint so invalid worlds remain repairable.
     let u_forge_core::CanvasRows {
         objects,
         edges: raw_edges,
         positions: saved_positions,
-    } = {
-        // Use one transaction for both kinds of line in narrative worlds.
-        // Do not require classification for legacy or invalid worlds: the
-        // GM must still be able to open them and repair their definitions.
-        let narrative = ontology.edge_names().any(|name| {
-            ontology
-                .edge(name)
-                .is_some_and(|edge| edge.definition.rule.is_some())
-        });
-        if narrative {
-            graph
-                .viewpoint_canvas(None)
-                .map(|(rows, _)| rows)
-                .or_else(|error| {
-                    tracing::warn!(%error, "Showing ordinary canvas without item links");
-                    graph.canvas_rows()
-                })?
-        } else {
-            graph.canvas_rows()?
-        }
-    };
+    } = graph.display_rows()?;
     let read_duration_us = read_start.elapsed().as_micros() as u64;
 
     // Build ObjectId → usize index map
@@ -287,12 +268,17 @@ pub fn build_snapshot(graph: &KnowledgeGraph) -> Result<GraphSnapshot> {
         .collect();
 
     // Convert edges — skip any referencing unknown nodes
+    let mut connections = vec![0; nodes.len()];
     let mut item_links = Vec::new();
     let edges: Vec<EdgeView> = raw_edges
         .into_iter()
         .filter_map(|e| {
             let src = *id_to_idx.get(&e.from)?;
             let tgt = *id_to_idx.get(&e.to)?;
+            connections[src] += 1;
+            if tgt != src {
+                connections[tgt] += 1;
+            }
             if e.is_anchored() {
                 item_links.push(u_forge_core::EdgeKey::from(&e));
                 return None;
@@ -351,6 +337,7 @@ pub fn build_snapshot(graph: &KnowledgeGraph) -> Result<GraphSnapshot> {
         nodes,
         edges,
         item_links,
+        connections,
         spatial_index,
         legend_types,
         markers,
@@ -565,7 +552,7 @@ mod tests {
         assert_eq!(snap.spatial_index.size(), 2);
         assert_eq!(snap.node_at_position(Vec2::ZERO, 0.0), Some(0));
         let corner = moved + Vec2::splat(2.0);
-        assert_eq!(snap.node_at_point_aabb(corner, 2.0), Some(1));
+        assert_eq!(snap.node_at_point_aabb(corner, 2.0, |_| 2.), Some(1));
         assert_eq!(snap.node_at_position(corner, 2.0), None);
         Ok(())
     }

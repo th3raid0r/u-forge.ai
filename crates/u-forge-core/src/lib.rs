@@ -631,9 +631,17 @@ impl KnowledgeGraph {
         self.canvas_revision.load(Ordering::Acquire)
     }
 
-    /// Release the read transaction before running layout or building indexes.
+    /// Owner-to-owner relationships only. Item links aren't layout springs.
     pub fn canvas_rows(&self) -> Result<CanvasRows> {
-        self.storage.canvas_rows()
+        let mut rows = self.display_rows()?;
+        rows.edges.retain(|edge| !edge.is_anchored());
+        Ok(rows)
+    }
+
+    /// Unclassified GM snapshot, including item links with their selectors.
+    /// Release the transaction before running layout or building indexes.
+    pub fn display_rows(&self) -> Result<CanvasRows> {
+        self.storage.display_rows()
     }
 
     /// Load all previously saved canvas positions as an `ObjectId → (x, y)` map.
