@@ -3,6 +3,7 @@
 mod icons;
 mod store;
 pub use icons::ResolvedIcon;
+pub(crate) use icons::WORLD_SCHEMA;
 pub(crate) use store::decode_release;
 pub use store::load_chain;
 
@@ -32,6 +33,8 @@ pub struct Identity {
 pub enum Origin {
     Legacy,
     Initial,
+    /// Self-contained world rules. History before this version is not required.
+    Snapshot,
     Upgrade {
         predecessor: Identity,
         rules: Vec<Rule>,
@@ -106,6 +109,13 @@ impl Release {
             && installed.metadata == self.definition.metadata
             && installed.edge_types == self.definition.edge_types
             && objects == self.definition.object_types
+    }
+
+    /// Flatten a managed release for an editable world, without migration history.
+    pub(crate) fn snapshot(&self) -> Result<Self> {
+        let mut source = self.source.clone();
+        source.origin = Origin::Snapshot;
+        source.validate(None)
     }
 
     pub fn successor(&self) -> Result<Candidate> {
@@ -226,6 +236,9 @@ impl Candidate {
         match (&self.origin, previous) {
             (Origin::Initial | Origin::Legacy, None) => {
                 ensure!(self.version == 1, "Root release must be version 1")
+            }
+            (Origin::Snapshot, None) => {
+                ensure!(self.version > 0, "Expected a positive schema version")
             }
             (Origin::Upgrade { predecessor, rules }, Some(old)) => {
                 ensure!(

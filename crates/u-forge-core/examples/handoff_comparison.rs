@@ -10,9 +10,7 @@ use std::process::Command;
 use std::time::Instant;
 use u_forge_core::{Edge, ObjectId, ObjectMetadata};
 
-const RELEASE: &str = include_str!(
-    "../../../defaults/example_data/asterion/ontology/u-forge-default.v1.ontology.json"
-);
+const RELEASE: &str = include_str!("../../../defaults/ontology/u-forge-default.v1.ontology.json");
 const PACKAGE: &str = "ontology/u-forge-default.v1.ontology.json";
 
 #[derive(Default)]

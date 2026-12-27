@@ -1296,7 +1296,12 @@ fn graph_refresh_resolves_icons_after_rebinding_and_restore(cx: &mut TestAppCont
         });
     };
     check(cx, true, true);
-    let release = u_forge_core::schema::package::load_chain(&dir, "u-forge-default", 1).unwrap();
+    let release = u_forge_core::schema::package::load_chain(
+        &dir.join("../../../ontology"),
+        "u-forge-default",
+        1,
+    )
+    .unwrap();
     let previous = activate(release[0].definition().clone());
     check(cx, false, false);
     let restore = graph.preview_previous_schemas(&previous).unwrap();

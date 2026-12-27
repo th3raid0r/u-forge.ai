@@ -1,14 +1,14 @@
 # Hand a world to another GM
 
-Use **world handoff** for a playable copy of a committed campaign using
-u-forge-default-v1. It preserves distinct identities even when items share a
+Use **world handoff** for a playable copy of a committed campaign.
+It preserves distinct identities even when items share a
 display name. It includes private facts. **Do not send this to players as a redacted view.**
 Use [checkpoints](graph-checkpoint.md) for recovery and [ontology packages](ontology-packages.md)
 for rules without facts. Desktop **Import Data** is a different reader.
 
 ## Export and import in the desktop
 
-1. In a world using the bundled u-forge-default-v1 rules, choose **File → Export World…**.
+1. Choose **File → Export World…**.
    Pick an existing folder. The desktop creates a new `world_…` directory there
    containing `manifest.json`, both fact streams, and the ontology with its icons.
    Keep the directory together and export beside it, not into it. Only saved
@@ -20,24 +20,26 @@ for rules without facts. Desktop **Import Data** is a different reader.
    `manifest.json`, then choose **Import World → Open world**. The rules and
    facts load together, without a separate schema selection. This is not a merge.
 
-Desktop and MCP use the same handoff format and require u-forge-default-v1.
-Use the matching earlier build to import a pre-rename handoff or export a
-world still using that package. For the older desktop build, use a separate
-profile and a copy of the world. Existing world databases and previously
-seeded defaults are not rewritten. If an upgraded profile still prefills
-old paths in manual setup, choose **Demo World** or select the current
-Asterion manifest with **Import World Handoff…**. For custom rules, use
-[a graph checkpoint](graph-checkpoint.md). **Export Data** remains the separate
-JSONL exchange; it cannot export anchored links or relationship metadata.
-Choose a handoff you trust: the desktop checks file hashes against the selected
-manifest, but those hashes do not identify the sender.
+## Edit a copy
+
+Open a copy of an export in a text editor. Change an NPC's role in
+`nodes.jsonl`, or add an optional field to the Actor definition in
+[`ontology/schema.json`](../defaults/example_data/asterion/ontology/schema.json).
+Save and import the copy. No checksums, counts, version bump or earlier
+schema are needed. Keep one JSON object per line in the fact files.
+The manifest lists the files, not their contents.
+
+To change only the rules of an existing world, use **File → Import Schema**
+and choose the `ontology` directory or enter the path to `schema.json`.
+Review and apply the changes. Editing a file doesn't change an open world.
+If a change would invalidate a saved fact, the preview identifies the conflict.
 
 ## Try Asterion Station
 
 **Demo World** opens [Asterion Station](../defaults/example_data/asterion/), a
 15-item campaign with 36 relationships. The station's air is running out,
 and Bren Kada has heard only part of what Rhea Olos knows. **Demo World**
-verifies the pinned handoff and saves the rules, icons, and facts together.
+saves the rules, icons, and facts together.
 Choose **Empty World** to start with just the rules. Existing worlds do not change.
 
 To try the handoff workflow, select `manifest.json` from the complete
@@ -58,14 +60,7 @@ absolute directory:
 --create-workspace /home/gm/worlds/first --import-world /path/to/defaults/example_data/asterion
 ```
 
-Call **`import_world`** with:
-
-```json
-{"sha256":"59d972c55d09123043f104142c8b2183cd4735058dd3aede1d4e2252d9db8d81"}
-```
-
-This pins [manifest.json](../defaults/example_data/asterion/manifest.json),
-**not** the ontology alone. Check the returned counts, package and new revision.
+Call **`import_world`** with `{}`. Check the returned counts, package and new revision.
 Call `find` with `{"name":"Union Office Listening Device"}`. Follow `owned_by`
 to Meridian Extraction Holdings and `carried_by` to Nix Copperwake. Then
 check the `shared_with` edge from Rhea Olos to Bren Kada: her warning did
@@ -77,17 +72,15 @@ to build search data; ID lookups and graph traversal work immediately.
 
 ## Send a campaign
 
-Start the server with **a workspace with the exact u-forge-default-v1 package** and an unused
+Start the server with the workspace and an unused
 output path outside it:
 
 ```text
 --workspace /home/gm/worlds/first --export-world /home/gm/outgoing/session-1
 ```
 
-Call **`export_world`** with `{}`. Send the directory and communicate the
-returned `sha256` over a trusted channel. It equals the lowercase hex from
-`sha256sum manifest.json` in that directory. Anyone who can change the files
-can also recompute their hashes. Verify the sender separately.
+Call **`export_world`** with `{}`. Send the entire directory. If you want
+to verify a transfer, checksum the archive you send, not the manifest.
 
 Neither tool is enabled by default. No tool argument selects a file, changes
 permissions or allows overwriting. Import replaces the blank creation tools,
@@ -95,43 +88,26 @@ not an existing world. Check `status` if the import reply was lost. For a lost
 export reply inspect the published directory and manifest; choose a different
 new destination for a new export. Never retry by deleting an existing path.
 
-## Format: u-forge.world 1 and 2
+## Format: u-forge.world 3
 
-The [four example files](../defaults/example_data/asterion/) keep records
-individually inspectable and diffable without coupling readers to SQLite.
-`make compare-handoff` compares containers, not the reader's peak memory.
-The ontology stays at version 1. The writer emits format
-**1** for worlds without local visibility choices. If any node has
-a choice, it emits format **2** with `property-visibility` appended to
-`requires`. Only nodes with choices carry `visibility_overrides`, a nonempty
-map from declared top-level property names to `public` or `private`, beside
-`properties`. The reader checks this exact pairing of records, version and
-features. Older readers reject the world rather than losing the choices.
-These are closed profiles: reject unknown versions, features, extra or missing
-fields and files. A changed contract needs a new version, not silent defaults.
+The [manifest](../defaults/example_data/asterion/manifest.json) lists
+`ontology/schema.json`, `nodes.jsonl` and `edges.jsonl`. Its format version
+is independent of the schema version. The schema contains definitions and
+icons at the time of export. The reader also accepts original sealed format
+1 and 2 exports with their original checks. Re-export to edit them.
 
-Both exporters require the exact [initial release](../defaults/example_data/asterion/ontology/)
-and matching definitions in the sole `imported_schemas` namespace. MCP verifies
-its installed package marker; the desktop matches the definition snapshot
-including its icons. Preserve node UUIDs, names, explicit or null
-bindings, typed properties, timestamps, and every [directed key](../ARCHITECTURE.md#editing-facts),
-including retired selectors, string metadata and finite f32 weights (reject
-negative zero). No coercion, inferred history or name matching.
+The desktop exports saved snapshots and the original default v1 rules.
+MCP exports the active release as a snapshot. Neither includes migration
+history. Preserve UUIDs, bindings, timestamps, local visibility choices,
+[directed keys](../ARCHITECTURE.md#editing-facts), selectors and metadata.
 
 MCP import creates a new workspace identity, revision and empty retry ledger.
 In the desktop, the fresh profile supplies the destination identity. Neither
 reader imports physical rows, layout, derived indexes, chats, attachments,
 credentials or configuration. Authored text and citations remain intact.
 
-Sort nodes by UUID bytes. Sort edges lexicographically by the five key
-components above; absent selector first, then collection and key. Strings
-compare by UTF-8 bytes. Use the Rust [wire codec](../crates/u-forge-core/src/graph/handoff/wire.rs):
-compact UTF-8 JSON via `serde_json::to_value`, recursively sorted object
-keys, unmodified arrays, one LF per record, UTC chrono timestamps (`Z`).
-An empty stream has zero bytes. The manifest is one such record with counts,
-fixed required features, namespace, package identity and byte lengths and
-SHA-256 of **each complete file** other than itself. The ontology keeps its
-own canonical pretty encoding. No volatile envelope fields or source token.
+Exports sort nodes by UUID and edges by directed key. Readers accept
+reordered records and normal JSON whitespace.
 
 ## Validation and publication
 
@@ -144,12 +120,8 @@ own canonical pretty encoding. No volatile envelope fields or source token.
   and 100,000 rows. serde_json's recursion limit applies. The current reader
   buffers bounded streams and typed facts; benchmark streaming figures are
   not its peak memory.
-- MCP import and **Demo World** verify an independently supplied manifest hash.
-  All handoff readers check the pinned package bytes, decode and re-encode
-  strictly, and reconstruct the entire manifest. Reject noncanonical
-  bytes, duplicate keys or identities, missing LF, bad digests or counts.
-  Validate bindings, facts, metadata and both endpoints against installed
-  rules before accepting the staged world.
+- Validate bindings, facts, metadata and both endpoints against the
+  included rules before accepting the staged world.
 - Desktop import checks for a blank graph and an empty write-retry ledger under
   the writer reservation, then commits definitions and facts together. Clearing
   a campaign does not discard its receipts; use a fresh profile for a handoff.

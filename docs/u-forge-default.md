@@ -1,9 +1,37 @@
-# The u-forge-default-v1 ontology
+# The default world schema
 
-Start with [Asterion Station](world-handoff.md#try-asterion-station). The
-[shipped package](../defaults/example_data/asterion/ontology/u-forge-default.v1.ontology.json)
-includes the definitions and type icons. The package ID is `u-forge-default`
-and its version is `1`. This is an initial release, not a migration.
+[Asterion Station](world-handoff.md#try-asterion-station) ships with
+[one editable schema](../defaults/example_data/asterion/ontology/schema.json).
+For an existing desktop world, use **File → Import Schema**, choose the
+`ontology` folder, preview the changes and apply. Version 2 adds relationship
+choices; it doesn't rewrite facts or require you to load version 1 first.
+
+For an existing **managed v1 workspace**, use the separate
+[release directory](../defaults/ontology/) with the
+[v2 successor](../defaults/ontology/u-forge-default.v2.ontology.json).
+Start a [schema session](scratch-authoring.md#schema-sessions) against a
+copy of that directory. Pass version `2` and the successor file's top-level
+`sha256` as `exported_sha256` to `start_draft`. Preview the single step and
+approve it in that workspace. The demo and new world exports don't use this
+directory or need a checksum.
+
+## Assemble a rule
+
+For a Positronic Robot, keep the published rules and your changes separate:
+
+1. Create a **True AI** Rule. Link each Rule for a mechanic, such as
+   **Autonomy**, to **True AI** with `within`. Repeat for finer details.
+2. Create a **Positronic Robot** Homebrew with operation `introduce`.
+   For each exception, make an `override` Homebrew. Link it to the exact
+   original mechanic with `modifies_rule` and to **Positronic Robot** with
+   `within`.
+3. Give a PC or NPC one `can_use` link to **Positronic Robot**. Follow
+   **contains** to inspect its exceptions. This doesn't apply them automatically
+   or change their scope.
+
+Each child has at most one immediate parent. Assets can also be `within`
+other Assets. Actors can relate to other Actors via `stance_toward`; all
+seven other types support `within` their own kind.
 
 ## Tell one person
 

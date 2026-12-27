@@ -26,6 +26,9 @@ use u_forge_core::{
 #[derive(Debug, Deserialize)]
 #[serde(tag = "source", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Initialize {
+    Snapshot {
+        file: PathBuf,
+    },
     Legacy {
         directory: PathBuf,
         ontology: String,
@@ -107,6 +110,7 @@ impl Workspace {
     /// the scratch marker last: a partial setup cannot be reopened as a world.
     pub fn initialize(root: &Path, source: Initialize) -> Result<Self> {
         let releases = match source {
+            Initialize::Snapshot { file } => vec![Release::read_snapshot(&fs::read(file)?)?],
             Initialize::Legacy {
                 directory,
                 ontology,

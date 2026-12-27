@@ -42,11 +42,24 @@ impl SchemaIngestion {
         Self::load_import_directory(&dir)
     }
 
-    /// Desktop import is a definition snapshot, not package installation.
-    /// Only an unambiguous, standalone initial release can stand in for
-    /// the loose files. Never guess a target in a history or skip siblings.
+    /// Desktop imports snapshot the selected rules, not their migration history.
     pub fn load_import_directory(directory: &Path) -> Result<SchemaDefinition> {
+        if directory.is_file() {
+            return super::package::Release::read_snapshot(&fs::read(directory)?)?
+                .canvas_definition();
+        }
         let files = Self::list_schema_files(directory)?;
+        if let [file] = files.as_slice()
+            && file.ends_with("schema.json")
+        {
+            let bytes = fs::read(file)?;
+            if serde_json::from_slice::<Value>(&bytes)?
+                .get("origin")
+                .is_some()
+            {
+                return super::package::Release::read_snapshot(&bytes)?.canvas_definition();
+            }
+        }
         if let [file] = files.as_slice()
             && let Some(id) = file
                 .file_name()

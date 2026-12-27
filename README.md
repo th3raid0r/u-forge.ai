@@ -107,7 +107,7 @@ open Details. Links in Markdown are inactive; remote images aren’t fetched.
 - [Desktop JSONL](.rulesdir/json-data-formats.mdc): import and export simple
   records. Import matches names; this is **not a backup**.
 - [World handoff](docs/world-handoff.md): give another GM a complete campaign
-  using u-forge-default-v1, including secrets.
+  including its editable schema and secrets.
 - [Ontology releases](docs/ontology-packages.md): share rules without facts.
 - [Offline checkpoint](docs/graph-checkpoint.md): recover a committed graph
   or rehearse an upgrade. Back up chat and portraits separately.

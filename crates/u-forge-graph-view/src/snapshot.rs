@@ -508,8 +508,7 @@ mod tests {
     fn retraced_details_stroke_and_starter_silhouettes_fill() -> Result<()> {
         let outline = NodeIcon::new(vec![[0, 0], [20, 0], [10, 10], [20, 0], [20, 20]]);
         assert!(!outline.filled);
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../defaults/example_data/asterion/ontology");
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../defaults/ontology");
         let release = u_forge_core::schema::package::load_chain(&dir, "u-forge-default", 1)?;
         let schema = u_forge_core::SchemaIngestion::load_import_directory(&dir)?;
         for (label, object) in schema.object_types {

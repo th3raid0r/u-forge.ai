@@ -162,7 +162,7 @@ fn lock<T>(state: &Mutex<T>) -> Result<std::sync::MutexGuard<'_, T>, Issue> {
 
 #[tool_router(router = export_router)]
 impl Author {
-    /// Export all GM facts, including secrets, to the host's new directory. Share the returned manifest SHA-256 separately.
+    /// Export all GM facts, including secrets, to the host's new directory. Includes the current editable schema.
     #[tool]
     async fn export_world(
         &self,
@@ -180,7 +180,7 @@ impl Author {
 
 #[tool_router(router = import_router)]
 impl Author {
-    /// Import the host-selected GM handoff into a new workspace. Requires the sender's manifest SHA-256. Never merges.
+    /// Import the host-selected GM handoff into a new workspace. No digest required. Never merges.
     #[tool]
     async fn import_world(
         &self,

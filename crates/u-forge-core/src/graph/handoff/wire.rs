@@ -1,4 +1,4 @@
-//! Closed v1/v2 directories. Filenames are constants, never input from a manifest.
+//! Editable world snapshots and the legacy sealed v1/v2 reader.
 use super::{CancellationToken, Identity, Release, Snapshot, Summary};
 use anyhow::{Context, Result, ensure};
 use serde::{Serialize, de::DeserializeOwned};
@@ -6,6 +6,7 @@ use sha2::{Digest, Sha256};
 use std::{fs, io::Read, path::Path};
 
 pub(super) const PACKAGE_FILE: &str = "u-forge-default.v1.ontology.json";
+const SCHEMA: &str = "schema.json";
 const MANIFEST: &str = "manifest.json";
 const NODES: &str = "nodes.jsonl";
 const EDGES: &str = "edges.jsonl";
@@ -20,14 +21,6 @@ fn pin() -> Identity {
         version: 1,
         sha256: "7570be829f2e27a38340c64b9aeac27f4e33b99be881418a9306b3c01a64f510".into(),
     }
-}
-
-pub(super) fn check_package(identity: &Identity) -> Result<()> {
-    ensure!(
-        *identity == pin(),
-        "Expected the u-forge-default-v1 ontology package"
-    );
-    Ok(())
 }
 
 fn sha(bytes: &[u8]) -> String {
@@ -59,6 +52,7 @@ fn encode(rows: &[impl Serialize], cancel: &CancellationToken) -> Result<Vec<u8>
 }
 
 fn decode<T: DeserializeOwned + Serialize>(
+    sealed: bool,
     bytes: &[u8],
     cancel: &CancellationToken,
 ) -> Result<Vec<T>> {
@@ -73,7 +67,7 @@ fn decode<T: DeserializeOwned + Serialize>(
         // Also rejects omitted fields, duplicates, unknowns, invalid numbers
         // and a final record with no terminating LF.
         ensure!(
-            line(&row)? == record,
+            !sealed || line(&row)? == record,
             "Noncanonical handoff record {}",
             rows.len() + 1
         );
@@ -82,13 +76,13 @@ fn decode<T: DeserializeOwned + Serialize>(
     Ok(rows)
 }
 
-struct Files {
+struct LegacyFiles {
     package: Vec<u8>,
     nodes: Vec<u8>,
     edges: Vec<u8>,
 }
 
-impl Files {
+impl LegacyFiles {
     // One definition for writer and reader. No optional/unknown features,
     // untrusted paths, counts used as allocation hints, or volatile fields.
     fn manifest(&self, graph: &Snapshot) -> Result<(Vec<u8>, Summary)> {
@@ -129,13 +123,14 @@ impl Files {
     }
 }
 
-pub(super) fn write(
+#[cfg(test)]
+pub(super) fn write_legacy(
     dir: &Path,
     release: &Release,
     graph: &Snapshot,
     cancel: &CancellationToken,
 ) -> Result<Summary> {
-    let files = Files {
+    let files = LegacyFiles {
         package: release.render()?,
         nodes: encode(&graph.nodes, cancel)?,
         edges: encode(&graph.edges, cancel)?,
@@ -155,7 +150,7 @@ pub(super) fn is_handoff_directory(dir: &Path) -> bool {
     [MANIFEST, NODES, EDGES]
         .iter()
         .all(|name| dir.join(name).is_file())
-        && [PACKAGE_FILE, "sine-nomine.v1.ontology.json"]
+        && [SCHEMA, PACKAGE_FILE, "sine-nomine.v1.ontology.json"]
             .iter()
             .any(|name| dir.join(ONTOLOGY).join(name).is_file())
 }
@@ -193,19 +188,45 @@ fn read_file(dir: &Path, name: &str, limit: usize) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-pub(super) fn read(
+fn inventory() -> serde_json::Value {
+    serde_json::json!({
+        "format":"u-forge.world", "version":3,
+        "files":["ontology/schema.json", NODES, EDGES]
+    })
+}
+
+fn summary(manifest: &[u8], release: &Release, graph: &Snapshot) -> Summary {
+    Summary {
+        sha256: sha(manifest),
+        package: release.identity().clone(),
+        node_count: graph.nodes.len(),
+        edge_count: graph.edges.len(),
+    }
+}
+
+pub(super) fn write(
     dir: &Path,
-    expected: &str,
+    release: &Release,
+    graph: &Snapshot,
     cancel: &CancellationToken,
-) -> Result<(Summary, Snapshot, Vec<u8>)> {
-    read_selected(dir, Some(expected), cancel)
+) -> Result<Summary> {
+    let snapshot = release.snapshot()?;
+    let schema = snapshot.render_snapshot()?;
+    ensure!(schema.len() <= MAX_RECORD, "Schema exceeds handoff limit");
+    let manifest = line(&inventory())?;
+    fs::create_dir(dir.join(ONTOLOGY))?;
+    fs::write(dir.join(ONTOLOGY).join(SCHEMA), schema)?;
+    fs::write(dir.join(NODES), encode(&graph.nodes, cancel)?)?;
+    fs::write(dir.join(EDGES), encode(&graph.edges, cancel)?)?;
+    fs::write(dir.join(MANIFEST), &manifest)?;
+    Ok(summary(&manifest, &snapshot, graph))
 }
 
 pub(super) fn read_selected(
     dir: &Path,
     expected: Option<&str>,
     cancel: &CancellationToken,
-) -> Result<(Summary, Snapshot, Vec<u8>)> {
+) -> Result<(Summary, Snapshot, Release)> {
     cancel.check_cancelled()?;
     directory(dir, &[MANIFEST, ONTOLOGY, NODES, EDGES])?;
     let manifest = read_file(dir, MANIFEST, 4096)?;
@@ -213,26 +234,42 @@ pub(super) fn read_selected(
         ensure!(sha(&manifest) == expected, "Manifest digest mismatch");
     }
     let ontology = dir.join(ONTOLOGY);
-    directory(&ontology, &[PACKAGE_FILE])?;
-    let package = read_file(&ontology, PACKAGE_FILE, MAX_RECORD)?;
-    // Never compile untrusted definitions, even with a self-consistent manifest.
+    let header: serde_json::Value = serde_json::from_slice(&manifest)?;
+    let editable = header == inventory();
+    ensure!(
+        editable || matches!(header["version"].as_u64(), Some(1 | 2)),
+        "Unsupported world manifest: expected format 3 and its file list, or legacy format 1 or 2"
+    );
+    let name = if editable { SCHEMA } else { PACKAGE_FILE };
+    directory(&ontology, &[name])?;
+    let package = read_file(&ontology, name, MAX_RECORD)?;
+    let nodes = read_file(dir, NODES, MAX_STREAM)?;
+    let edges = read_file(dir, EDGES, MAX_STREAM)?;
+    let mut graph = Snapshot {
+        nodes: decode(!editable, &nodes, cancel).context(NODES)?,
+        edges: decode(!editable, &edges, cancel).context(EDGES)?,
+    };
+    if editable {
+        let release = Release::read_snapshot(&package)?;
+        graph.sort();
+        return Ok((summary(&manifest, &release, &graph), graph, release));
+    }
+
+    // Old sealed handoffs retain their original integrity checks.
     ensure!(
         sha(&package) == "cb606ebaf9bb21d94a187be56b173f2e6277b4d298a729e1b0b6b0e8e0f96989",
         "Wrong ontology artifact"
     );
-    let files = Files {
+    let files = LegacyFiles {
         package,
-        nodes: read_file(dir, NODES, MAX_STREAM)?,
-        edges: read_file(dir, EDGES, MAX_STREAM)?,
-    };
-    let graph = Snapshot {
-        nodes: decode(&files.nodes, cancel).context(NODES)?,
-        edges: decode(&files.edges, cancel).context(EDGES)?,
+        nodes,
+        edges,
     };
     let (canonical, summary) = files.manifest(&graph)?;
     ensure!(
         manifest == canonical,
         "Unsupported manifest or mismatched files"
     );
-    Ok((summary, graph, files.package))
+    let release = super::decode_release(&files.package, &summary.package.ontology, 1, None)?;
+    Ok((summary, graph, release))
 }

@@ -4,14 +4,14 @@ description: World definitions, validation, directed relationships and viewpoint
 
 # World schemas
 
-A world chooses its vocabulary. [u-forge-default-v1](../docs/u-forge-default.md)
+A world chooses its vocabulary. [u-forge-default](../docs/u-forge-default.md)
 supplies the starter's actors, places and rules. Core enforces declarations,
 not the truth of a claim or the outcome of a game.
 
 ## Schema file contract
 
-For **File → Import Schema**, select a directory of loose definitions (one
-object type per JSON file) or a single [initial package](../docs/ontology-packages.md#type-icons)
+For **File → Import Schema**, select an editable `schema.json` or its folder,
+a directory of loose definitions (one type per JSON file), or a single [initial package](../docs/ontology-packages.md#type-icons)
 in its own directory. Every JSON file counts. A malformed definition rejects
 the import. Review the [activation preview](../ARCHITECTURE.md#changing-the-rules)
 before applying.
@@ -57,7 +57,7 @@ persisted schema, core permits open data, **not** undeclared anchors.
 ## Exact narrative relationships
 
 Declare `edgeRules` on the **source** type. Compare `event` and `actor`
-in the [starter package](../defaults/example_data/asterion/ontology/u-forge-default.v1.ontology.json).
+in the [starter schema](../defaults/example_data/asterion/ontology/schema.json).
 Each `endpoints` entry is one legal combination of `targetType` and optional
 `sourceCollection` and `targetCollection`. Omission means the node itself.
 Both endpoints must resolve in the selected rule's namespace.

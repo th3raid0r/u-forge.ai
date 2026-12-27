@@ -31,9 +31,18 @@ impl crate::schema::ObjectTypeSchema {
     }
 }
 
+pub(crate) const WORLD_SCHEMA: &str = "world_schema";
+
 impl Release {
     pub(crate) fn canvas_definition(&self) -> Result<crate::schema::SchemaDefinition> {
         let mut schema = self.definition().clone();
+        // The compiled form loses source declarations. Keep the selected rules
+        // in the world so a later file edit cannot change what we export.
+        if matches!(self.source().origin, super::Origin::Snapshot) {
+            schema
+                .metadata
+                .insert(WORLD_SCHEMA.into(), serde_json::to_string(self.source())?);
+        }
         for (label, object) in &mut schema.object_types {
             let icon = self.resolve_icon(label);
             if icon.key.is_some() {

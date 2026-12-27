@@ -502,7 +502,7 @@ impl KnowledgeGraph {
         })
     }
 
-    /// Desktop first run already has a graph handle. Publish the exact example
+    /// Desktop first run already has a graph handle. Publish the selected example
     /// and the chosen rules together, behind the normal bootstrap recheck.
     pub(crate) fn activate_bundled_world(
         &self,
@@ -531,7 +531,7 @@ impl KnowledgeGraph {
         manifest: &std::path::Path,
         token: &CancellationToken,
     ) -> Result<(PreviousSchemas, super::handoff::Summary)> {
-        let (summary, seed, rules) = super::handoff::read_manifest(manifest, None, token)?;
+        let (summary, seed, rules) = super::handoff::read_manifest(manifest, token)?;
         let preview = self.preview_imported_schemas(rules)?;
         ensure!(
             preview.is_bootstrap(),

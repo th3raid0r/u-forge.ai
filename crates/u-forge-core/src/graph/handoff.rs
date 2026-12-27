@@ -1,5 +1,5 @@
 //! Logical GM snapshots always restore to a fresh world. Desktop setup can
-//! also seed the pinned example while activating rules in a pristine graph.
+//! also seed the editable example while activating rules in a pristine graph.
 #[cfg(test)]
 mod tests;
 mod wire;
@@ -8,7 +8,7 @@ use super::{KnowledgeGraphStorage as Storage, edit::check_ontology, migration};
 use crate::{
     Edge, KnowledgeGraph, ObjectMetadata, StorageConfig,
     queue::CancellationToken,
-    schema::package::{Identity, Release, decode_release, load_chain},
+    schema::package::{Identity, Release, decode_release},
 };
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
@@ -19,7 +19,8 @@ pub const MARKER: &str = "scratch-world-id";
 
 #[derive(Debug, Serialize)]
 pub struct Summary {
-    /// Digest of the complete manifest, to convey out of band.
+    /// Legacy manifest checksum, not a digest of the editable world.
+    #[serde(skip)]
     pub sha256: String,
     pub package: Identity,
     pub node_count: usize,
@@ -68,7 +69,7 @@ impl Snapshot {
         cancel.check_cancelled()?;
         let ontology = graph.ontology();
         let mut schemas = ontology.definitions();
-        verify(schemas.next().context("Missing u-forge-default-v1 rules")?)?;
+        verify(schemas.next().context("Missing world rules")?)?;
         ensure!(
             schemas.next().is_none(),
             "Additional namespaces are not portable"
@@ -189,9 +190,6 @@ impl Snapshot {
     }
 }
 
-/// The bundled demo remains independently pinned.
-const ASTERION_SHA256: &str = "59d972c55d09123043f104142c8b2183cd4735058dd3aede1d4e2252d9db8d81";
-
 pub fn is_world_manifest(path: &Path) -> bool {
     path.file_name().is_some_and(|name| name == "manifest.json")
 }
@@ -201,7 +199,7 @@ pub(super) fn starter(
     selected: &crate::SchemaDefinition,
     cancel: &CancellationToken,
 ) -> Result<(Summary, Snapshot)> {
-    let (summary, snapshot, expected) = read_manifest(manifest, Some(ASTERION_SHA256), cancel)?;
+    let (summary, snapshot, expected) = read_manifest(manifest, cancel)?;
     check_desktop_rules(selected, expected)?;
     Ok((summary, snapshot))
 }
@@ -215,16 +213,13 @@ fn check_desktop_rules(
     expected.updated_at = installed.updated_at;
     ensure!(
         &expected == installed,
-        "World handoff requires the bundled u-forge-default-v1 rules and icons"
+        "World handoff requires a matching saved schema and icons"
     );
     Ok(())
 }
 
-/// Read an explicitly chosen local handoff, or independently pin one for Demo World.
-/// The codec checks the bundled ontology bytes and all manifest entries in either case.
 pub(super) fn read_manifest(
     manifest: &Path,
-    expected: Option<&str>,
     cancel: &CancellationToken,
 ) -> Result<(Summary, Snapshot, crate::SchemaDefinition)> {
     ensure!(
@@ -233,14 +228,7 @@ pub(super) fn read_manifest(
     );
     let root = std::path::absolute(manifest)?;
     let dir = root.parent().context("Expected a handoff directory")?;
-    let (summary, snapshot, package) = wire::read_selected(dir, expected, cancel)?;
-    let release = decode_release(
-        &package,
-        &summary.package.ontology,
-        summary.package.version,
-        None,
-    )?;
-    wire::check_package(release.identity())?;
+    let (summary, snapshot, release) = wire::read_selected(dir, None, cancel)?;
     Ok((summary, snapshot, release.canvas_definition()?))
 }
 
@@ -249,7 +237,6 @@ impl KnowledgeGraph {
     /// migration package marker. Match that exact definition before exporting.
     pub fn export_desktop_world(
         &self,
-        release: &Release,
         destination: &Path,
         cancel: &CancellationToken,
     ) -> Result<Summary> {
@@ -261,12 +248,28 @@ impl KnowledgeGraph {
             !parent.ancestors().any(wire::is_handoff_directory),
             "Choose a folder outside the existing world handoff"
         );
-        wire::check_package(release.identity())?;
+        let schema = self
+            .ontology()
+            .schema("imported_schemas")
+            .context("Missing world rules")?;
+        let release = if let Some(source) =
+            schema.metadata.get(crate::schema::package::WORLD_SCHEMA)
+        {
+            Release::read_snapshot(source.as_bytes())?
+        } else {
+            // Pre-snapshot desktop worlds saved the compiled v1 rules without their source.
+            decode_release(
+                include_bytes!("../../../../defaults/ontology/u-forge-default.v1.ontology.json"),
+                "u-forge-default",
+                1,
+                None,
+            )?
+        };
         let snapshot = Snapshot::capture_matching(self, cancel, |schema| {
             check_desktop_rules(schema, release.canvas_definition()?)
         })?;
         publish(destination, cancel, |dir| {
-            wire::write(dir, release, &snapshot, cancel)
+            wire::write(dir, &release, &snapshot, cancel)
         })
     }
 
@@ -277,7 +280,6 @@ impl KnowledgeGraph {
         destination: &Path,
         cancel: &CancellationToken,
     ) -> Result<Summary> {
-        wire::check_package(release.identity())?;
         let snapshot = Snapshot::capture(self, release, cancel)?;
         publish(destination, cancel, |dir| {
             wire::write(dir, release, &snapshot, cancel)
@@ -294,11 +296,11 @@ pub struct ImportedWorld {
     pub revision_digest: [u8; 32],
 }
 
-/// Validate an independently pinned handoff and publish a new workspace.
+/// Validate the selected handoff and publish a new workspace.
 /// The returned ID belongs to the destination, never the source.
 pub fn import_world(
     source: &Path,
-    sha256: &str,
+    sha256: Option<&str>,
     storage: &StorageConfig,
     cancel: &CancellationToken,
 ) -> Result<ImportedWorld> {
@@ -328,16 +330,12 @@ pub fn import_world(
         !parent.starts_with(source.canonicalize()?),
         "Destination inside handoff"
     );
-    let (summary, snapshot, package) = wire::read(source, sha256, cancel)?;
+    let (summary, snapshot, release) = wire::read_selected(source, sha256, cancel)?;
     publish(&destination, cancel, |dir| {
         let packages = dir.join(PACKAGES);
         fs::create_dir(&packages)?;
-        fs::write(packages.join(wire::PACKAGE_FILE), package)?;
+        release.publish(&packages)?;
         let target = &summary.package;
-        let release = load_chain(&packages, &target.ontology, target.version)?
-            .pop()
-            .context("Missing package")?;
-        ensure!(release.identity() == target, "Mismatched ontology");
         let config = StorageConfig {
             db_path: dir.into(),
             ..storage.clone()

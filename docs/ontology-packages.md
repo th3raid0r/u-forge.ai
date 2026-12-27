@@ -1,7 +1,7 @@
 # Ontology releases
 
 Use a package to distribute **rules and artwork**, a [world handoff](world-handoff.md)
-for a campaign using u-forge-default-v1, and a [checkpoint](graph-checkpoint.md)
+for an editable campaign, and a [checkpoint](graph-checkpoint.md)
 for recovery. These have independent versions. A release number is neither the
 SQLite layout nor a concurrency guard for the active world.
 
@@ -47,9 +47,11 @@ diamond for an unbound type. On the desktop, types without artwork get geometric
 markers from the world palette. Shared headings use the same fallback rather
 than guessing artwork for ambiguous labels.
 
-Desktop import accepts a **standalone initial v1** package as the only JSON
-file in a directory. It copies definitions and bound artwork, **not** a package
-marker or history. Keep the source. Use a [scratch installation](scratch-authoring.md#using-a-selected-ruleset)
+Desktop import accepts an [editable snapshot](world-handoff.md#edit-a-copy)
+or a standalone initial v1 package as the only JSON file in its directory.
+A snapshot keeps the source for re-export. It does not execute migration
+rules. In a scratch workspace, importing a snapshot starts a new managed
+lineage at its stated version. Only subsequent upgrades need predecessors. Use a [scratch installation](scratch-authoring.md#using-a-selected-ruleset)
 for versioned authoring.
 
 ## Declared migrations
