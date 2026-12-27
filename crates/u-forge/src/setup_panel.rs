@@ -620,7 +620,7 @@ pub(crate) fn manual_setup_backend(
 
 pub(crate) struct SetupPanel {
     ownership: LemonadeOwnership,
-    managed: std::sync::Weak<u_forge_core::lemonade::EmbeddedLemonade>,
+    managed: Option<management::ManagedServer>,
     catalog: LemonadeServerCatalog,
     backend_groups: Vec<BackendGroup>,
     show_all_backends: bool,
@@ -663,7 +663,7 @@ impl SetupPanel {
         let component_rows = component_rows(catalog, config, roles, high_quality_embedding);
         let mut panel = Self {
             ownership,
-            managed: Default::default(),
+            managed: None,
             catalog: catalog.clone(),
             backend_groups: Vec::new(),
             show_all_backends: false,
