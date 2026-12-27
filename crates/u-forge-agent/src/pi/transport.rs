@@ -102,6 +102,7 @@ impl Snapshot {
 
 pub(super) enum Route {
     Ordinary(AgentChat),
+    Staged(Arc<super::staged::Staged>),
 }
 
 /// Poll the producer and Pi together under ChatRunContext. A Stop drops the
@@ -177,6 +178,18 @@ pub(super) async fn drive(
                 })
                 .await;
             let reason = match &route {
+                Route::Staged(stage) => {
+                    let (reason, usage) = stage.turn(body, &snapshot.prompt, &mut reply).await?;
+                    if let Some(usage) = usage {
+                        record_usage(&sink, &mut reply, usage).await?;
+                    }
+                    if reason == DoneReason::Stop {
+                        sink.send(ChatEvent::TextDelta(Content::text_only(&reply.content, "")))
+                            .await
+                            .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+                    }
+                    reason
+                }
                 Route::Ordinary(chat) => {
                     stream(chat, body, input, &mut producer, &mut reply, &sink, publish).await?
                 }
@@ -216,6 +229,19 @@ pub(super) async fn drive(
     Ok(text)
 }
 
+async fn record_usage(
+    sink: &ChatEventSink,
+    reply: &mut AssistantMessage,
+    usage: ChatUsage,
+) -> Result<()> {
+    reply.usage.input = usage.prompt_tokens.into();
+    reply.usage.output = usage.completion_tokens.into();
+    reply.usage.total_tokens = usage.total_tokens.into();
+    sink.send(ChatEvent::Usage(usage))
+        .await
+        .map_err(|e| anyhow::anyhow!("{e:?}"))
+}
+
 #[derive(Default)]
 struct Call {
     id: String,
@@ -251,12 +277,7 @@ async fn stream(
         let chunk: Value = serde_json::from_str(&data)?;
         if !chunk["usage"].is_null() {
             let usage: ChatUsage = serde_json::from_value(chunk["usage"].clone())?;
-            reply.usage.input = usage.prompt_tokens.into();
-            reply.usage.output = usage.completion_tokens.into();
-            reply.usage.total_tokens = usage.total_tokens.into();
-            sink.send(ChatEvent::Usage(usage))
-                .await
-                .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+            record_usage(sink, reply, usage).await?;
         }
         let choice = &chunk["choices"][0];
         let delta = &choice["delta"];

@@ -117,6 +117,7 @@ help:
 	@printf '%s\n' '  make test-native-cpu-turn-seam  Test staged CPU chat and tool/search framing offline'
 	@printf '%s\n' '  make test-pi-code-mode        Test embedded Pi and native Code Mode offline'
 	@printf '%s\n' '  make test-owned-pi            Run a native Pi read on the owned Lemonade fixture'
+	@printf '%s\n' '  make test-owned-pi-search     Run Pi through the private staged CPU search fixture'
 	@printf '%s\n' '  make test-rig-code-mode       Test isolated Assistant scripts and real graph writes offline'
 	@printf '%s\n' '  make test-native-rig-search    Test the staged Rig/GraphAgent and its owned transport offline'
 	@printf '%s\n' '  make test-owned-rig-search     Run the private cached CPU Rig proof (see BUILD.md)'
@@ -310,7 +311,10 @@ test-native-cpu-turn-seam:
 	$(call run_tests,owned admission,$(CI_OFFLINE_ENV) $(CARGO) test --offline --locked -p u-forge-core --lib -- queue::admission lemonade::serving_admission::transport --test-threads=$(TEST_THREADS))
 
 PI_PLUGIN = $(CARGO) test --locked -p u-forge-agent --lib --no-run --message-format=json-render-diagnostics | jq -ser 'first(.[] | select(.target.name == "rpi_codemode") | .filenames[] | select(endswith(".so")))'
-.PHONY: test-pi-code-mode test-owned-pi
+.PHONY: test-pi-code-mode test-owned-pi test-owned-pi-search
+test-owned-pi-search:
+	$(call run_tests,private owned Pi search,bash scripts/test-desktop-cpu-chat.sh $(CARGO) test --offline --locked -p u-forge-agent --lib pi::staged::private_cached_pi_search -- --exact --ignored --nocapture)
+
 test-owned-pi:
 	$(call run_silent,stage pinned runtime,env -u UFORGE_SKIP_EMBEDDED_LEMONADE -u UFORGE_LEMOND_PATH UFORGE_REQUIRE_EMBEDDED_LEMONADE=1 $(CARGO) build --locked -p u-forge --lib)
 	$(call run_tests,owned Pi read,set -o pipefail; plugin="$$($(PI_PLUGIN))" && env -u UFORGE_LEMOND_PATH UFORGE_TEST_PI_PLUGIN="$$plugin" $(CARGO) run -q --locked -p u-forge-core --example with_embedded_lemonade -- $(CARGO) test --locked -p u-forge-agent --lib pi::live::embedded_read_via_provider_factory -- --exact --ignored --nocapture)

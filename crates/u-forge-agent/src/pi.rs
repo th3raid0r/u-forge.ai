@@ -118,6 +118,7 @@ async fn prompt(
 
 mod live;
 mod read;
+mod staged;
 mod tests;
 mod transport;
 
