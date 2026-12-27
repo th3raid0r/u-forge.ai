@@ -418,11 +418,22 @@ fn shared_choices_participate_in_every_inference_writer_baseline() {
     let before_clear = current.persist_backend_profiles(&next).unwrap();
     let original = fs::read_to_string(&path).unwrap();
     assert!(current.persist_backend_profiles(&next).is_err());
-    next.performance.chat.cpu.seed = Some(u64::MAX);
+    next.sampling.set(
+        LogicalModelId("test".into()),
+        false,
+        SamplingOverrides {
+            seed: Some(u64::MAX),
+            ..Default::default()
+        },
+    );
     next.logical = LogicalModels::default();
     assert!(before_clear.persist_backend_profiles(&next).is_err());
     assert_eq!(fs::read_to_string(&path).unwrap(), original);
-    next.performance.chat.cpu.seed = None;
+    next.sampling.set(
+        LogicalModelId("test".into()),
+        false,
+        SamplingOverrides::default(),
+    );
     before_clear.persist_backend_profiles(&next).unwrap();
     let cleared = AppConfig::load_desktop_profile(&path).unwrap();
     assert_eq!(cleared.backend_profiles(), next);
@@ -606,7 +617,14 @@ fn explicit_save_before_discovery_prevents_reseeding_or_startup_writes() {
     assert!(!app.lemonade.hardware_profile_initialized);
     let mut pair = app.backend_profiles();
     pair.power_saver.embedding.standard.llamacpp_device = LlamaCppDevice::Disabled;
-    pair.performance.chat.gpu.temperature = Some(0.375);
+    pair.sampling.set(
+        LogicalModelId("test".into()),
+        false,
+        SamplingOverrides {
+            temperature: Some(0.375),
+            ..Default::default()
+        },
+    );
     let saved = app.persist_backend_profiles(&pair).unwrap();
     let text = fs::read_to_string(&path).unwrap();
     let mut reopened = AppConfig::load(&path).unwrap();
@@ -626,7 +644,7 @@ fn conflicting_unknown_or_unrepresentable_edits_never_replace_the_file() {
     let mut dropped = saved.clone();
     dropped.inactive_backend = None;
     assert!(saved.persist_settings(&dropped).is_err());
-    pair.power_saver.chat.gpu.seed = Some(u64::MAX);
+    pair.sampling.legacy[0].values.seed = Some(u64::MAX);
     assert!(saved.persist_backend_profiles(&pair).is_err());
     assert_eq!(fs::read_to_string(&path).unwrap(), text);
     for changed in [
@@ -672,7 +690,7 @@ fn clears_optional_settings_in_both_profiles_and_removes_inline_load_params() {
     }
     pair.performance.chat.select(None);
     pair.performance.chat.gpu.stop = None;
-    pair.performance.chat.gpu.seed = None;
+    pair.sampling.legacy.clear();
     pair.performance.models.load_params.remove("a");
     pair.performance
         .models
@@ -688,14 +706,14 @@ fn clears_optional_settings_in_both_profiles_and_removes_inline_load_params() {
 }
 
 #[test]
-fn inactive_sampling_conflicts_but_shared_edits_rebase_and_old_writers_stay_paired() {
+fn inactive_generation_conflicts_but_shared_edits_rebase_and_old_writers_stay_paired() {
     let (_dir, path, app) = load(SAVER);
     let pair = app.backend_profiles();
     fs::write(&path, SAVER.replace("Campaign prompt", "New prompt")).unwrap();
     let saved = app.persist_backend_profiles(&pair).unwrap();
     assert_eq!(saved.chat.system_prompt, "New prompt");
     let mut external = pair.clone();
-    external.performance.chat.cpu.temperature = Some(0.5);
+    external.performance.chat.cpu.max_tokens = Some(500);
     let latest = saved.persist_backend_profiles(&external).unwrap();
     let text = fs::read_to_string(&path).unwrap();
     assert!(saved.persist_backend_profiles(&pair).is_err());

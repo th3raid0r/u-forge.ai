@@ -504,6 +504,33 @@ both baselines and shared selections and atomically patch `[backend]` under
 the file lock. Reject mixed owners, incomplete pairs and unknown fields rather
 than guessing. Rebase each settings tab on the latest saved application data.
 
+**Backend Settings → Expert → Sampling** edits one local model and thinking
+state at a time. **Active** describes the installed Assistant; **Editing**
+does not switch it. Both power modes share `[backend.sampling.thinking]`
+and `[backend.sampling.non_thinking]`. Each map uses the chat catalog's
+[logical identity](crates/u-forge-core/src/lemonade/catalog/logical.rs),
+not the display name or wire ID. For example, recognized Qwen4-35B-A3B
+Gufo and GGUF files share one model. Unrecognized files use their own
+`registration:<id>` key. A missing field is omitted, not zero. **Use
+Lemonade defaults** removes just the edited combination; generation limits
+and stop sequences remain separate.
+
+Old device slots didn't record thinking or the model Auto ultimately used.
+Even a pin might have been dormant. Upgrade keeps every nonempty slot in
+`backend.sampling.legacy`, including its mode, device, pin and any picker
+choice, without applying it or merging conflicts. Review **Previous device
+overrides** in Expert. Copy an entry to an empty combination, adjust it,
+and remove old entries explicitly. Save commits the draft; Discard restores
+the saved profiles.
+
+A send captures request settings and the thinking preference **before**
+discovery or queueing. Once Auto resolves, combine that preference with
+the actual model's reasoning capability under both Request and Reload.
+Pass the same sparse values to direct chat or the Assistant, including tool
+continuations. An Assistant engine such as Pi should consume the resolved
+turn parameters, not look up settings again. A sampling-only save updates
+future sends without reactivating the model.
+
 Save before switching. Stop new sends and indexing, retire stale searches,
 wait for accepted work and serving claims to drain, then rediscover for the
 latest saved revision. Publish agent, picker and retrieval queues together;

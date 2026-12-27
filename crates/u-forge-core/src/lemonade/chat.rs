@@ -310,7 +310,7 @@ impl ChatRequest {
     }
 
     /// Apply all configured sampling controls as one coherent request profile.
-    pub fn with_sampling(mut self, sampling: &crate::config::ChatDeviceConfig) -> Self {
+    pub fn with_sampling(mut self, sampling: &crate::config::SamplingOverrides) -> Self {
         self.temperature = sampling.temperature;
         self.top_p = sampling.top_p;
         self.top_k = sampling.top_k;
@@ -319,7 +319,6 @@ impl ChatRequest {
         self.presence_penalty = sampling.presence_penalty;
         self.repetition_penalty = sampling.repetition_penalty;
         self.seed = sampling.seed;
-        self.stop.clone_from(&sampling.stop);
         self
     }
 
@@ -1167,7 +1166,7 @@ mod tests {
 
     #[tokio::test]
     async fn direct_chat_sends_only_explicit_sampling_overrides() {
-        let mut sampling = crate::ChatDeviceConfig::default();
+        let mut sampling = crate::config::SamplingOverrides::default();
         for temperature in [None, Some(0.25), Some(0.0), None] {
             let (provider, server) = mock_stream_provider(
                 vec![(std::time::Duration::ZERO,

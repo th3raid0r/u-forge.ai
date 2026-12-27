@@ -1,4 +1,8 @@
 //! Owned canvas-local geometry. Painting needs no snapshot borrow.
+use super::{
+    RING_SCALE,
+    arrows::{self, Arrow},
+};
 use glam::Vec2;
 use rstar::{AABB, RTree, RTreeObject};
 use std::sync::Arc;
@@ -19,15 +23,6 @@ pub(super) struct NodeCmd {
     pub(super) emphasis: Availability,
 }
 
-/// An edge primitive (straight line) in screen space.
-#[derive(Debug, Clone)]
-pub(super) struct LineCmd {
-    pub(super) from: Vec2,
-    pub(super) to: Vec2,
-    pub(super) item: bool,
-    pub(super) emphasis: Availability,
-}
-
 /// A text primitive (node label, etc.) in screen space.
 #[derive(Debug, Clone)]
 pub(super) struct TextCmd {
@@ -40,13 +35,56 @@ pub(super) struct TextCmd {
 pub(super) struct PreparedScene {
     pub(super) use_dots: bool,
     pub(super) nodes: Vec<NodeCmd>,
-    pub(super) edges: Vec<LineCmd>,
+    pub(super) edges: Vec<Arrow>,
     pub(super) labels: Vec<TextCmd>,
 }
 
-/// Node radius in world units. Exported so the GPUI renderer can compute hit-test distances.
-pub(super) const NODE_RADIUS: f32 = 10.0;
-const DOT_RADIUS: f32 = 3.0;
+/// Screen geometry shared by the spatial query, hit test, and drawing.
+/// Compute from the active scope, never from the set of visible strokes.
+pub(super) struct IconSizes<'a> {
+    pub snapshot: &'a GraphSnapshot,
+    pub viewport: &'a Viewport,
+    pub lens: Option<&'a Viewpoint>,
+    pub by_connections: bool,
+}
+
+impl IconSizes<'_> {
+    fn base(&self) -> f32 {
+        if self.viewport.lod_level() == LodLevel::Dot {
+            3.
+        } else {
+            10. * self.viewport.zoom()
+        }
+    }
+
+    pub(super) fn radius(&self, index: usize) -> f32 {
+        if !self.by_connections {
+            return self.base();
+        }
+        let degree = match self.lens {
+            Some(view) => view
+                .nodes
+                .get(&self.snapshot.nodes[index].id)
+                .map_or(0, |n| n.incident.len()),
+            None => self.snapshot.connections[index],
+        } as f32;
+        // One link keeps the original size. Isolates retain 80% and even
+        // very large hubs stay below 2.8 times the base radius.
+        self.base() * (0.8 + 2. * degree / (degree + 9.))
+    }
+
+    fn max_world_radius(&self) -> f32 {
+        self.base() * if self.by_connections { 2.8 } else { 1. } / self.viewport.zoom()
+    }
+
+    pub(super) fn hit(&self, screen: Vec2) -> Option<usize> {
+        self.snapshot.node_at_point_aabb(
+            self.viewport.screen_to_world(screen),
+            self.max_world_radius(),
+            |i| self.radius(i) / self.viewport.zoom(),
+        )
+    }
+}
 
 /// Prepare visible geometry from a graph snapshot and viewport.
 ///
@@ -60,81 +98,48 @@ pub(super) fn prepare_scene(
     font_scale: f32,
     lens: Option<&Viewpoint>,
     avatars: &crate::avatar::Images,
+    by_connections: bool,
 ) -> PreparedScene {
     let (world_min, world_max) = viewport.world_rect();
     let lod = viewport.lod_level();
 
-    // Determine which nodes are visible using the R-tree spatial index
-    let visible_indices = snapshot.nodes_in_viewport(
-        world_min - Vec2::splat(NODE_RADIUS),
-        world_max + Vec2::splat(NODE_RADIUS),
-    );
+    let sizes = IconSizes {
+        snapshot,
+        viewport,
+        lens,
+        by_connections,
+    };
+    let margin = Vec2::splat(sizes.max_world_radius());
+    let mut visible_indices = snapshot.nodes_in_viewport(world_min - margin, world_max + margin);
+    visible_indices.retain(|&i| {
+        let r = Vec2::splat(sizes.radius(i) / viewport.zoom());
+        let p = snapshot.nodes[i].position;
+        (p + r).cmpge(world_min).all() && (p - r).cmple(world_max).all()
+    });
 
-    // Build a visibility bitset for edge culling
-    let mut visible_set = vec![false; snapshot.nodes.len()];
-    for &idx in &visible_indices {
-        visible_set[idx] = true;
-    }
-
+    let avatar = |i: usize| {
+        if lod == LodLevel::Full {
+            avatars.get(&snapshot.nodes[i].id)
+        } else {
+            None
+        }
+    };
     let mut out = PreparedScene {
         use_dots: lod == LodLevel::Dot,
         ..Default::default()
     };
-
-    // Edges first (drawn behind nodes)
-    if lod != LodLevel::Dot {
-        let mut line = |source: usize, target: usize, emphasis, item| {
-            let from = viewport.world_to_screen(snapshot.nodes[source].position);
-            let to = viewport.world_to_screen(snapshot.nodes[target].position);
-            out.edges.push(LineCmd {
-                from,
-                to,
-                emphasis,
-                item,
-            });
-        };
-        if let Some(view) = lens {
-            // Draw the strongest coincident stroke last. Inspection retains
-            // every sibling; speech never promotes the underlying private row.
-            for (key, link) in &view.links {
-                if let (Some(&from), Some(&to)) = (
-                    snapshot.id_to_idx.get(&key.from),
-                    snapshot.id_to_idx.get(&key.to),
-                ) && (visible_set[from] || visible_set[to])
-                {
-                    line(from, to, link.cue.row.availability, key.is_anchored());
-                }
-            }
-            out.edges.sort_unstable_by_key(|e| e.emphasis);
-        } else {
-            for idx in snapshot.edges_in_viewport(&visible_set) {
-                let edge = &snapshot.edges[idx];
-                line(
-                    edge.source_idx,
-                    edge.target_idx,
-                    Availability::Background,
-                    false,
-                );
-            }
-            for key in &snapshot.item_links {
-                let from = snapshot.id_to_idx[&key.from];
-                let to = snapshot.id_to_idx[&key.to];
-                if visible_set[from] || visible_set[to] {
-                    line(from, to, Availability::Background, true);
-                }
-            }
+    if !out.use_dots {
+        let mut visible = vec![false; snapshot.nodes.len()];
+        for &idx in &visible_indices {
+            visible[idx] = true;
         }
+        out.edges = arrows::route(&sizes, &visible, |i| avatar(i).is_some());
     }
-
-    let screen_radius = if out.use_dots {
-        DOT_RADIUS
-    } else {
-        NODE_RADIUS * viewport.zoom()
-    };
 
     out.nodes.reserve(visible_indices.len());
     for &idx in &visible_indices {
         let node = &snapshot.nodes[idx];
+        let screen_radius = sizes.radius(idx);
         let screen_pos = viewport.world_to_screen(node.position);
         let is_selected = selected_idx == Some(idx);
         let emphasis = lens
@@ -147,11 +152,7 @@ pub(super) fn prepare_scene(
             } else {
                 node.icon.clone()
             },
-            avatar: if lod == LodLevel::Full {
-                avatars.get(&node.id).cloned()
-            } else {
-                None
-            },
+            avatar: avatar(idx).cloned(),
             center: screen_pos,
             radius: screen_radius,
             marker,
@@ -197,10 +198,23 @@ impl LabelBox {
             .all()
     }
 
-    fn crosses(self, edge: &LineCmd) -> bool {
+    fn crosses(self, edge: &Arrow) -> bool {
+        if edge.controls.is_none() {
+            return self.crosses_segment(edge.from, edge.to);
+        }
+        let mut from = edge.from;
+        (1..=12).any(|i| {
+            let to = edge.sample(i as f32 / 12.).0;
+            let crosses = self.crosses_segment(from, to);
+            from = to;
+            crosses
+        })
+    }
+
+    fn crosses_segment(self, from: Vec2, to: Vec2) -> bool {
         // Separating axes: the two box axes and the segment normal.
-        let delta = edge.to - edge.from;
-        let offset = self.center - (edge.from + edge.to) * 0.5;
+        let delta = to - from;
+        let offset = self.center - (from + to) * 0.5;
         let normal = delta.perp();
         offset.abs().cmple(self.half + delta.abs() * 0.5).all()
             && offset.dot(normal).abs() <= self.half.dot(normal.abs())
@@ -209,9 +223,9 @@ impl LabelBox {
 
 impl NodeCmd {
     fn clearance(&self) -> LabelBox {
-        let r = self.radius * if self.selected { 1.45 } else { 1. };
+        let r = self.radius * if self.selected { RING_SCALE } else { 1. };
         let top = if self.emphasis == Availability::Connected {
-            self.radius * 1.45 + 5.
+            self.radius * RING_SCALE + 5.
         } else {
             r
         };
@@ -227,7 +241,23 @@ impl PreparedScene {
         if self.labels.is_empty() {
             return RTree::new();
         }
-        RTree::bulk_load(self.nodes.iter().map(NodeCmd::clearance).collect())
+        let mut boxes: Vec<_> = self.nodes.iter().map(NodeCmd::clearance).collect();
+        for edge in &self.edges {
+            let [a, b] = edge.head();
+            let min = edge.to.min(a).min(b);
+            let max = edge.to.max(a).max(b);
+            boxes.push(LabelBox {
+                center: (min + max) * 0.5,
+                half: (max - min) * 0.5 + Vec2::ONE,
+            });
+            if edge.item {
+                boxes.push(LabelBox {
+                    center: edge.from,
+                    half: Vec2::splat(edge.marker_radius()),
+                });
+            }
+        }
+        RTree::bulk_load(boxes)
     }
 
     /// Prefer a caption below the icon. Slide it along that row to clear
@@ -252,6 +282,8 @@ impl PreparedScene {
             Vec2::new(-shift, gap.y),
             Vec2::new(half.x, gap.y),
             Vec2::new(-half.x, gap.y),
+            // Leave room for a fan of arrowheads immediately below the icon.
+            Vec2::Y * (gap.y + half.y * 2.),
             -Vec2::Y * gap.y,
             Vec2::X * gap.x,
             -Vec2::X * gap.x,
@@ -282,7 +314,7 @@ impl PreparedScene {
             candidates.min_by_key(|b| {
                 let below = b.center.y > node.center.y;
                 let crosses = self.edges.iter().any(|edge| b.crosses(edge));
-                (!below, crosses)
+                (crosses, !below)
             })
         }
     }
@@ -294,6 +326,182 @@ mod tests {
     use tempfile::TempDir;
     use u_forge_core::{EdgeType, KnowledgeGraph, ObjectBuilder};
     use u_forge_graph_view::build_snapshot;
+
+    #[test]
+    fn displayed_bounds_follow_degree_not_culling_or_zoom() -> anyhow::Result<()> {
+        let temp = TempDir::new()?;
+        let graph = KnowledgeGraph::new(temp.path())?;
+        let [a, b, c, isolated] = super::super::viewpoint_fixture::connections(&graph)?;
+        // Make B a larger hub than A without changing A's five relationships.
+        for index in 0..5 {
+            let peer = ObjectBuilder::custom("actor".into(), format!("Peer {index}"))
+                .add_to_graph(&graph)?;
+            graph.save_layout(&[(peer, 500., 100. * index as f32)])?;
+            let edge = u_forge_core::Edge::new(peer, b, EdgeType::new("stance_toward"))
+                .with_metadata("stance".into(), "trust".into());
+            graph.apply_mutation(u_forge_core::GraphMutation::UpsertEdge(edge))?;
+        }
+        let snap = build_snapshot(&graph)?;
+        let view = Viewpoint::read(&graph, b)?;
+        for zoom in [0.2, 0.5, 1., 2.] {
+            let viewport = Viewport::new(Vec2::ZERO, Vec2::splat(104.), zoom)?;
+            for lens in [None, Some(&view)] {
+                let sizes = IconSizes {
+                    snapshot: &snap,
+                    viewport: &viewport,
+                    lens,
+                    by_connections: true,
+                };
+                let [five, hub, one, zero] =
+                    [a, b, c, isolated].map(|id| sizes.radius(snap.id_to_idx[&id]));
+                assert!(hub > five && five > one && one > zero && zero > 0.);
+                let center = viewport.size() * 0.5;
+                let scene =
+                    prepare_scene(&snap, &viewport, None, 1., lens, &Default::default(), true);
+                assert_eq!(
+                    scene
+                        .nodes
+                        .iter()
+                        .find(|n| n.center == center)
+                        .unwrap()
+                        .radius,
+                    five
+                );
+                let corner = center + Vec2::splat(five * 0.95);
+                assert_eq!(sizes.hit(corner), Some(snap.id_to_idx[&a]));
+                assert_eq!(sizes.hit(center + Vec2::X * (five + 0.1)), None);
+                let uniform = IconSizes {
+                    by_connections: false,
+                    ..sizes
+                };
+                assert_eq!(uniform.hit(corner), None);
+                assert!(snap.id_to_idx.values().all(|&i| uniform.radius(i) == one));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn anchors_without_narrative_rules_are_displayed_not_springs() -> anyhow::Result<()> {
+        let temp = TempDir::new()?;
+        let graph = KnowledgeGraph::new(temp.path())?;
+        let edge = super::super::viewpoint_fixture::anchored_only(&graph)?;
+        let key = u_forge_core::EdgeKey::from(&edge);
+        assert!(graph.canvas_rows()?.edges.is_empty());
+        assert_eq!(
+            graph.begin_patch(edge.from)?.original().unwrap().edges()[&key],
+            edge
+        );
+        let view = Viewpoint::read(&graph, edge.to)?;
+        assert_eq!(view.links.len(), 1);
+        let snap = build_snapshot(&graph)?;
+        assert!(snap.edges.is_empty());
+        assert_eq!(snap.connections, [1, 1]);
+        assert_eq!(snap.item_links, [key]);
+        let viewport = Viewport::new(Vec2::ZERO, Vec2::splat(500.), 1.)?;
+        for lens in [None, Some(&view)] {
+            let scene = prepare_scene(&snap, &viewport, None, 1., lens, &Default::default(), true);
+            assert_eq!(scene.edges.len(), 1);
+            assert!(scene.edges[0].item && scene.edges[0].controls.is_none());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn count_incident_keys_like_details_and_viewpoint() -> anyhow::Result<()> {
+        let temp = TempDir::new()?;
+        let graph = KnowledgeGraph::new(temp.path())?;
+        let ids @ [a, b, ..] = super::super::viewpoint_fixture::connections(&graph)?;
+        let snap = build_snapshot(&graph)?;
+        let view = Viewpoint::read(&graph, b)?;
+        assert_eq!(snap.edges.len(), 3, "only ordinary layout springs");
+        assert_eq!(snap.item_links.len(), 2);
+        for (id, count) in ids.into_iter().zip([5, 3, 1, 0]) {
+            let draft = graph.begin_patch(id)?;
+            let details = draft.original().unwrap().edges();
+            assert_eq!(snap.connections[snap.id_to_idx[&id]], count);
+            assert_eq!(details.len(), count);
+            // The unrestricted incident page backing graph.related.
+            let page = graph.incident_edges(id, 0)?.unwrap();
+            assert_eq!(page.next_offset, None);
+            assert_eq!(page.items.len(), count);
+            assert_eq!(view.nodes[&id].incident.len(), count);
+            assert!(
+                view.nodes[&id]
+                    .incident
+                    .iter()
+                    .all(|k| details.contains_key(k))
+            );
+        }
+        assert!(snap.item_links.iter().all(|k| k.from == a && k.to == b));
+        Ok(())
+    }
+
+    #[test]
+    fn diagonal_arrow_clears_opaque_portraits_in_both_directions() -> anyhow::Result<()> {
+        let temp = TempDir::new()?;
+        let graph = KnowledgeGraph::new(temp.path())?;
+        let link = super::super::viewpoint_fixture::anchored_only(&graph)?;
+        let mut snap = build_snapshot(&graph)?;
+        let avatar = Arc::new(gpui::RenderImage::new([image::Frame::new(
+            image::RgbaImage::from_pixel(8, 8, image::Rgba([15, 88, 143, 255])),
+        )]));
+        let viewport = Viewport::new(Vec2::ZERO, Vec2::splat(800.), 8.)?;
+        let source = viewport.world_to_screen(Vec2::ZERO);
+        // Keep 16 px between the icon boxes along one coordinate while
+        // sweeping from shallow to steep in each direction.
+        let offsets = (-22..=22).flat_map(|i| {
+            let p = Vec2::new(22., i as f32);
+            [p, -p, Vec2::new(p.y, p.x), -Vec2::new(p.y, p.x)]
+        });
+        for offset in offsets {
+            snap.move_node(snap.id_to_idx[&link.to], offset);
+            let target = viewport.world_to_screen(offset);
+            let axis = offset.normalize();
+            for both in [false, true] {
+                let mut avatars = crate::avatar::Images::from([(link.to, avatar.clone())]);
+                if both {
+                    avatars.insert(link.from, avatar.clone());
+                }
+                let scene = prepare_scene(&snap, &viewport, None, 1., None, &avatars, false);
+                let [arrow] = scene.edges.as_slice() else {
+                    panic!("expected one link")
+                };
+                assert!(arrow.item && arrow.controls.is_none());
+                // At 8× the corner is a 32 px arc centered 48 px from
+                // the portrait center on both axes. The badge sits at (44,44).
+                let clearance = |p: Vec2, center: Vec2| {
+                    let v = p - center;
+                    let corner = (v.abs() - Vec2::splat(48.)).max(Vec2::ZERO).length() - 32.;
+                    corner.min(v.distance(Vec2::splat(44.)) - 48.)
+                };
+                // Near the axes the full 16 px gap is usable; further
+                // around the badge can leave as little as 4.4 px.
+                let min_width = if offset.abs().min_element() <= 2. {
+                    4.
+                } else {
+                    1.
+                };
+                let [a, b] = arrow.head();
+                assert!(
+                    arrow.marker_radius() * 2. >= min_width,
+                    "{offset:?}: {arrow:?}"
+                );
+                assert!(a.distance(b) >= min_width, "{offset:?}: {arrow:?}");
+                for p in [arrow.to, a, b] {
+                    assert!(clearance(p, target) > 0., "head under portrait: {arrow:?}");
+                    assert!((p - arrow.from).dot(axis) > arrow.marker_radius());
+                }
+                if both {
+                    assert!(
+                        clearance(arrow.from, source) >= arrow.marker_radius() - 0.001,
+                        "{offset:?}: {arrow:?}"
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn avatar_and_package_icons_share_geometry_and_leave_room_for_labels() -> anyhow::Result<()> {
@@ -337,7 +545,7 @@ mod tests {
         let avatars = crate::avatar::Images::from([(positions[0].0, avatar.clone())]);
         let at = |zoom| {
             let viewport = Viewport::new(Vec2::new(120., 0.), Vec2::splat(800.), zoom).unwrap();
-            prepare_scene(&snap, &viewport, None, 1., None, &avatars)
+            prepare_scene(&snap, &viewport, None, 1., None, &avatars, true)
         };
         assert!(at(0.2).nodes.iter().all(|n| n.icon.is_none()));
         let normal = at(1.);
@@ -391,7 +599,7 @@ mod tests {
         for zoom in [1., 2.] {
             let size = Vec2::splat(1440.);
             let viewport = Viewport::new(Vec2::splat(300.), size, zoom)?;
-            let scene = prepare_scene(&snap, &viewport, None, 1., None, &Default::default());
+            let scene = prepare_scene(&snap, &viewport, None, 1., None, &Default::default(), true);
             assert_eq!(scene.labels.len(), positions.len());
             let mut placed = scene.label_obstacles();
             for (i, label) in scene.labels.iter().enumerate() {
@@ -450,7 +658,7 @@ mod tests {
         let size = Vec2::new(750., 710.);
         for zoom in [1., 1.5] {
             let viewport = Viewport::new(Vec2::ZERO, size, zoom)?;
-            let scene = prepare_scene(&snap, &viewport, None, 1., None, &Default::default());
+            let scene = prepare_scene(&snap, &viewport, None, 1., None, &Default::default(), true);
             assert_eq!(scene.edges.len(), 12);
             assert_eq!(scene.labels.len(), cast.len());
             let mut placed = scene.label_obstacles();
@@ -498,7 +706,7 @@ mod tests {
         let snap = build_snapshot(&graph)?;
         let size = Vec2::splat(300.);
         let viewport = Viewport::new(Vec2::ZERO, size, 1.)?;
-        let scene = prepare_scene(&snap, &viewport, None, 1., None, &Default::default());
+        let scene = prepare_scene(&snap, &viewport, None, 1., None, &Default::default(), true);
         let rect = scene
             .place_label(0, Vec2::new(240., 18.), size, &scene.label_obstacles())
             .unwrap();
@@ -526,7 +734,15 @@ mod tests {
         }
         let snapshot = build_snapshot(&graph).unwrap();
         let viewport = Viewport::new(Vec2::ZERO, Vec2::splat(200.0), 2.0).unwrap();
-        let scene = prepare_scene(&snapshot, &viewport, None, 1.0, None, &Default::default());
+        let scene = prepare_scene(
+            &snapshot,
+            &viewport,
+            None,
+            1.0,
+            None,
+            &Default::default(),
+            true,
+        );
         // The circle crosses the right clip boundary. Both endpoints of
         // the second edge are outside, even though it crosses the viewport.
         assert_eq!(scene.nodes.len(), 1);
@@ -537,7 +753,8 @@ mod tests {
         assert_eq!(node.marker, snapshot.type_marker("character"));
         assert_eq!(scene.edges.len(), 1);
         assert_eq!(scene.edges[0].from, node.center);
-        assert_eq!(scene.edges[0].to, Vec2::new(260.0, 100.0));
+        assert_eq!(scene.edges[0].to.y, 100.);
+        assert!(scene.edges[0].to.x < 260. - 20.);
         assert_eq!(scene.labels.len(), 1);
         let label = scene
             .place_label(
@@ -551,18 +768,29 @@ mod tests {
         assert_eq!(scene.labels[0].content, "Éowyn");
         assert_eq!(scene.labels[0].size, 15.0);
 
-        let hit = snapshot.node_at_point_aabb(
-            viewport.screen_to_world(Vec2::new(195.0, 100.0)),
-            NODE_RADIUS * 1.5,
-        );
+        let hit = IconSizes {
+            snapshot: &snapshot,
+            viewport: &viewport,
+            lens: None,
+            by_connections: true,
+        }
+        .hit(Vec2::new(195., 100.));
         assert_eq!(hit, Some(snapshot.id_to_idx[&near]));
-        let selected = prepare_scene(&snapshot, &viewport, hit, 1.0, None, &Default::default());
+        let selected = prepare_scene(
+            &snapshot,
+            &viewport,
+            hit,
+            1.0,
+            None,
+            &Default::default(),
+            true,
+        );
         assert!(selected.nodes[0].selected);
         assert_eq!(selected.nodes[0].marker, node.marker);
 
         let zoomed_out = |zoom| {
             let vp = Viewport::new(Vec2::ZERO, Vec2::splat(200.0), zoom).unwrap();
-            prepare_scene(&snapshot, &vp, None, 1.0, None, &Default::default())
+            prepare_scene(&snapshot, &vp, None, 1.0, None, &Default::default(), true)
         };
         let normal = zoomed_out(1.0);
         assert_eq!(normal.edges.len(), 2);
@@ -570,7 +798,11 @@ mod tests {
         let dots = zoomed_out(0.2);
         assert!(dots.use_dots);
         assert_eq!(dots.nodes.len(), 3);
-        assert!(dots.nodes.iter().all(|node| node.radius == 3.0));
+        assert_eq!(
+            dots.nodes.iter().filter(|node| node.radius == 3.).count(),
+            2
+        );
+        assert!(dots.nodes.iter().any(|node| node.radius > 3.));
         assert!(dots.edges.is_empty() && dots.labels.is_empty());
     }
 }

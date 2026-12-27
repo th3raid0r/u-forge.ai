@@ -65,6 +65,12 @@ The miners are on strike, the station is running out of air, and someone is list
    and click **Why?** to see exactly what Rhea told him: “Someone is listening.”
    The disclosure doesn't tell him who owns the device or where it came from.
 
+On the canvas, **Size by links** counts incoming and outgoing relationships,
+including separate links to list items. A loop counts once. Turn it off for
+uniform icons without moving anything. Each arrow points to its destination;
+a small circle at the start marks a list-item link. Inspect or edit the
+relationship in **Details → Relationships**.
+
 **Viewpoint is a GM aid, not a player-safe screen.** Private notes remain
 inspectable, including [the source of a shared clue](docs/u-forge-default.md#tell-one-person).
 

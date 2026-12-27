@@ -46,6 +46,45 @@ control doesn't prove its text fits.
   scrolls back to the end and checks that the next paragraph stays in view.
   Test real drag selection, pasting to another app and wheel or touchpad separately.
 
+### Connections on Wayland
+
+After `make test-ui-wayland`, run the same isolated driver with a fixed
+[five-link world](../crates/u-forge/src/ui_driver/viewpoint.rs) and 22 px text:
+
+```sh
+target/debug/ui-driver --wayland-graph <<'EOF'
+wait 550
+screenshot scaled.png
+click id:graph-size-connections
+wait 250
+screenshot uniform.png
+click id:graph-size-connections
+wait 250
+click label:Mara
+wait 300
+click label:Relationships
+wait 250
+screenshot details.png
+resize 800 700
+wait 300
+screenshot narrow.png
+EOF
+```
+
+At the same zoom Mara (5) should be larger than the right Ivo (3), the
+left Ivo (1) and Alba (0). **Size by links** switches between those sizes
+and uniform icons without moving them. Two arrows leave the same circle
+toward the right Ivo; one returns on the opposite side. Look for one loop
+and one straight arrow toward the left Ivo. In **Relationships** scroll to
+see both disclosures and three stances. Unlink the incoming stance and save:
+both linked icons should shrink, with two separate outgoing arrows remaining.
+
+For a world with only an `anchoredEdges` declaration (no narrative rule),
+use `target/debug/ui-driver --wayland-anchors` instead. Mara's secret
+supports Ivo's rumor. Look for one straight arrow in GM mode and the same
+item link with an unavailable tick when Ivo is pinned. Check both selectors
+under **Mara → Relationships**.
+
 ### Viewpoint
 
 `make test-ui-viewpoint` uses the [shipped ontology](../defaults/schemas/u-forge-default/v2/)
