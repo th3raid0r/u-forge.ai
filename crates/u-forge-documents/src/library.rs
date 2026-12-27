@@ -114,6 +114,15 @@ impl Library {
         let tx = self
             .0
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        // Explicitly choosing the current bytes also supersedes a different
+        // pending import. Ordinary duplicate staging never changes that choice.
+        if let Some(id) = replace {
+            tx.execute(
+                "UPDATE editions SET state = 'historical'
+                 WHERE document_id = ?1 AND state = 'pending' AND revision != ?2",
+                params![id.to_string(), source.revision],
+            )?;
+        }
         let existing: Option<(String, bool)> = tx
             .query_row(
                 "SELECT document_id, state = 'historical' FROM editions WHERE revision = ?1",
@@ -129,6 +138,7 @@ impl Library {
             if historical || replace.is_some_and(|target| target != found.document_id) {
                 return Err(LibraryError::AlreadyStored(found));
             }
+            tx.commit()?;
             return Ok(found);
         }
         let state = if let Some(id) = replace {
@@ -138,11 +148,6 @@ impl Library {
             {
                 return Err(LibraryError::UnknownDocument(id));
             }
-            tx.execute(
-                "UPDATE editions SET state = 'historical'
-                 WHERE document_id = ?1 AND state = 'pending'",
-                params![id.to_string()],
-            )?;
             "pending"
         } else {
             "current"

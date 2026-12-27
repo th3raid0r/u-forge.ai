@@ -307,6 +307,43 @@ fn interrupted_first_import_keeps_coverage_and_retries_after_reopen() -> anyhow:
 }
 
 #[test]
+fn reselecting_current_supersedes_pending_but_ordinary_duplicates_do_not() -> anyhow::Result<()> {
+    let profile = tempfile::tempdir()?;
+    let mut library = Library::open_in(profile.path())?;
+    let token = CancelToken::new();
+    let search = CancellationToken::new();
+    let a = library.stage("Salt", b"Salt")?;
+    library.publish(&extraction(&a), &token)?;
+    let citation = library
+        .words("73", None, 1, &search)?
+        .hits
+        .remove(0)
+        .passage;
+    let b = library.stage_replacement(a.document_id, "Iron", b"Iron")?;
+    assert_eq!(library.stage("Salt again", b"Salt")?, a);
+    assert_eq!(library.editions()?[1].source, b);
+    assert_eq!(
+        library.stage_replacement(a.document_id, "Salt", b"Salt")?,
+        a
+    );
+    drop(library);
+
+    let mut library = Library::open_in(profile.path())?;
+    let late = library.publish(&extraction(&b), &token);
+    assert!(
+        matches!(late, Err(LibraryError::SourceMismatch)),
+        "{late:?}"
+    );
+    let result = library.words("73", None, 5, &search)?;
+    assert_eq!(result.editions.len(), 1);
+    assert_eq!(result.editions[0].source, a);
+    assert_eq!(result.hits.len(), 1);
+    assert_eq!(result.hits[0].passage, citation);
+    assert_eq!(library.resolve(&citation)?, Some(citation));
+    Ok(())
+}
+
+#[test]
 fn replacement_is_atomic_and_preserves_historical_citations() -> anyhow::Result<()> {
     let profile = tempfile::tempdir()?;
     let mut library = Library::open_in(profile.path())?;

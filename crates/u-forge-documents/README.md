@@ -24,8 +24,10 @@ blocking worker; conversion runs outside the database transaction.
 4. For a new revision use `stage_replacement(document_id, title, &bytes)`.
    Its pending coverage is visible, but Words keeps using the current edition
    until a complete replacement commits. A later replacement supersedes the
-   pending one; late publication cannot displace it. Bytes already stored as
-   history or under a different UUID return `AlreadyStored` with that source.
+   pending one; late publication cannot displace it. Explicitly choosing the
+   current bytes again also supersedes a pending replacement. An ordinary
+   duplicate `stage` does not. Bytes already stored as history or under a
+   different UUID return `AlreadyStored` with that source.
 
 ## Read a citation
 
