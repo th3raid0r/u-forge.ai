@@ -108,4 +108,17 @@ async fn prompt(
     Ok(state.messages)
 }
 
+mod read;
 mod tests;
+
+fn world() -> Result<(tempfile::TempDir, Arc<u_forge_core::KnowledgeGraph>)> {
+    use u_forge_core::{ChunkType, KnowledgeGraph, ObjectBuilder};
+    let dir = tempfile::tempdir()?;
+    let graph = Arc::new(KnowledgeGraph::new(dir.path())?);
+    let node = ObjectBuilder::location(LOCATION.into()).add_to_graph(&graph)?;
+    graph.add_text_chunk(node, "Coral reef".into(), ChunkType::UserNote)?;
+    Ok((dir, graph))
+}
+
+const LOCATION: &str = "Quartz Petrel Observatory";
+const SCRIPT: &str = "return await tools.search_fts({query:'coral'});";

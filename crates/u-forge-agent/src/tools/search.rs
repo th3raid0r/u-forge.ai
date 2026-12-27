@@ -118,7 +118,13 @@ impl Tool for FtsSearchTool {
         _context: &mut ToolContext,
         raw: Self::Args,
     ) -> Result<Self::Output, Self::Error> {
-        let args: FtsSearchArgs = validation::decode(Self::NAME, raw)?;
+        self.search(raw)
+    }
+}
+
+impl FtsSearchTool {
+    pub(crate) fn search(&self, raw: serde_json::Value) -> Result<String, ToolError> {
+        let args: FtsSearchArgs = validation::decode(validation::FTS_NAME, raw)?;
         let limit = args.limit.unwrap_or(5);
         let sanitized = fts5_sanitize(&args.query).ok_or_else(|| {
             ToolError::Input(

@@ -19,6 +19,53 @@ fn scripted(mut steps: Vec<FauxStep>) -> AgentBuilder {
         }))
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
+async fn nested_read_reaches_sqlite_and_hybrid_keeps_direct_search() -> Result<()> {
+    let (_dir, graph) = world()?;
+    for mode in [
+        AssistantMode::Code,
+        AssistantMode::Hybrid,
+        AssistantMode::Tool,
+    ] {
+        let search = Arc::new(read::Search::new(
+            graph.clone(),
+            mode,
+            u_forge_core::queue::CancellationToken::new(),
+        ));
+        let steps = if mode == AssistantMode::Code {
+            vec![
+                FauxStep::tool_call("codemode", json!({"action":"list"})),
+                FauxStep::tool_call("codemode", json!({"action":"execute","code":SCRIPT})),
+            ]
+        } else {
+            vec![FauxStep::tool_call("search_fts", json!({"query":"coral"}))]
+        };
+        let history = prompt(
+            scripted(steps),
+            mode,
+            vec![search],
+            || {
+                if mode == AssistantMode::Code {
+                    native()
+                } else {
+                    anyhow::bail!("unavailable")
+                }
+            },
+            "read",
+        )
+        .await?;
+        assert!(
+            history.iter().any(
+                |msg| matches!(msg,AgentMessage::ToolResult(r) if !r.is_error &&
+            rpi_ai::Content::text_only(&r.content, "").contains(LOCATION))
+            ),
+            "{history:?}"
+        );
+    }
+    Ok(())
+}
+
 fn native() -> Result<Arc<dyn AgentTool>> {
     plugin(Path::new(&std::env::var("UFORGE_TEST_PI_PLUGIN")?))
 }
