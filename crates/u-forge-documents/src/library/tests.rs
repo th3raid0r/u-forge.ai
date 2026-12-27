@@ -307,6 +307,43 @@ fn interrupted_first_import_keeps_coverage_and_retries_after_reopen() -> anyhow:
 }
 
 #[test]
+fn cancelling_while_waiting_for_a_writer_does_not_report_duplicate_success() -> anyhow::Result<()> {
+    let profile = tempfile::tempdir()?;
+    let mut library = Library::open_in(profile.path())?;
+    let source = library.stage("Salt", b"Salt")?;
+    let import = extraction(&source);
+    let saved = library.publish(&import, &CancelToken::new())?;
+    let citation = import.passages.last().unwrap();
+
+    // rusqlite's busy handler takes a function pointer. Release the other
+    // connection's lock only once BEGIN IMMEDIATE has actually contended.
+    thread_local! {
+        static BLOCKER: std::cell::Cell<Option<(Connection, CancelToken)>> = const { std::cell::Cell::new(None) };
+    }
+    let writer = Library::open_in(profile.path())?.0;
+    writer.execute_batch("BEGIN IMMEDIATE")?;
+    let stop = CancelToken::new();
+    BLOCKER.set(Some((writer, stop.clone())));
+    library.0.busy_handler(Some(|_| {
+        let Some((writer, token)) = BLOCKER.take() else {
+            return false;
+        };
+        token.cancel();
+        writer.execute_batch("ROLLBACK").is_ok()
+    }))?;
+    let result = library.publish(&import, &stop);
+    assert!(stop.is_cancelled());
+    assert!(matches!(result, Err(LibraryError::Cancelled)), "{result:?}");
+    assert_eq!(library.editions()?[0].coverage.as_ref(), Some(&saved));
+    assert_eq!(library.resolve(citation)?.as_ref(), Some(citation));
+    assert_eq!(library.publish(&import, &CancelToken::new())?, saved);
+    let words = library.words("73", None, 5, &CancellationToken::new())?;
+    assert_eq!(words.hits.len(), 1);
+    assert_eq!(&words.hits[0].passage, citation);
+    Ok(())
+}
+
+#[test]
 fn reselecting_current_supersedes_pending_but_ordinary_duplicates_do_not() -> anyhow::Result<()> {
     let profile = tempfile::tempdir()?;
     let mut library = Library::open_in(profile.path())?;

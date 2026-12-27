@@ -201,6 +201,7 @@ impl Library {
         let tx = self
             .0
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        check()?;
         let edition = editions(&tx, Some(source.document_id))?
             .into_iter()
             .find(|e| e.source == *source)
@@ -212,6 +213,7 @@ impl Library {
                     && (old.pages_done > coverage.pages_done
                         || old.passage_count > coverage.passage_count)))
         {
+            check()?;
             return Ok(old);
         }
         if !edition.current && coverage.is_complete() {
