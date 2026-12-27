@@ -181,7 +181,7 @@ fn store_is_append_only_and_fails_closed() -> Result<()> {
     for (key, value, diagnostic) in [
         ("format", json!(42), "Unsupported ontology package format"),
         ("definitions", json!({}), "no definitions"),
-        ("origin", json!("initial"), "predecessor"),
+        ("origin", json!("initial"), "Root release must be version 1"),
         ("assets", json!({"icons": {}, "polygons": {}}), "SHA-256"),
     ] {
         let mut corrupt: serde_json::Value = serde_json::from_slice(&next.render()?)?;
