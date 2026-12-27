@@ -14,9 +14,14 @@ const bindings = JSON.parse(await text(tools.saved_script({})));
 let pending = Promise.resolve();
 const raw = Object.create(null);
 for (const name of ["read", "viewpoint", "upsert_node", "upsert_edge", "edit"]) {
-    raw[name] = async (args = {}) => {
-        // Capture the call now, before the caller can reuse its argument object.
-        const input = JSON.parse(JSON.stringify(args));
+    raw[name] = (args = {}) => {
+        // Return the queued promise itself, but keep capture errors asynchronous.
+        let input;
+        try {
+            input = JSON.parse(JSON.stringify(args));
+        } catch (error) {
+            return Promise.reject(error);
+        }
         // Pi requires an object. Let Forge see and account for every write
         // argument, including null and arrays, before deciding validity.
         const request = name === "read" || name === "viewpoint" ? input : {input};
@@ -32,7 +37,14 @@ try {
     if (value === undefined) return {value: ""};
     return {value: typeof value === "string" ? value : JSON.stringify(value) ?? String(value)};
 } finally {
-    // Promise.all can reject before later requested calls start. The queue
-    // tail handles refusals, so draining it cannot replace the script outcome.
-    await pending;
+    // A sibling of a rejected Promise.all can enqueue more work as it settles.
+    // Drain each new tail without replacing the script's original outcome.
+    let tail;
+    do {
+        tail = pending;
+        await tail;
+        // program.js decodes raw text in an async graph helper. Let its
+        // caller receive that result before testing whether the tail changed.
+        await Promise.resolve();
+    } while (tail !== pending);
 }

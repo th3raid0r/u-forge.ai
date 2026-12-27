@@ -192,15 +192,21 @@ async fn stop_after_keyed_publication_then_reopen_and_retry_the_same_turn() -> R
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "make test-pi-code-mode builds the native plugin"]
 async fn caught_fail_fast_keeps_requested_creates() -> Result<()> {
-    let (_dir, graph) = authoring()?;
-    crate::tests::saved_writes::fail_fast(Arc::new(embedded(graph)?), true).await
+    crate::tests::saved_writes::fail_fast(true, || {
+        let (dir, graph) = authoring()?;
+        Ok((dir, Arc::new(embedded(graph)?)))
+    })
+    .await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "make test-pi-code-mode builds the native plugin"]
 async fn uncaught_fail_fast_keeps_requested_creates() -> Result<()> {
-    let (_dir, graph) = authoring()?;
-    crate::tests::saved_writes::fail_fast(Arc::new(embedded(graph)?), false).await
+    crate::tests::saved_writes::fail_fast(false, || {
+        let (dir, graph) = authoring()?;
+        Ok((dir, Arc::new(embedded(graph)?)))
+    })
+    .await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

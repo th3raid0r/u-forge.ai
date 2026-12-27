@@ -66,14 +66,43 @@ pub(crate) fn saved_receipt(
     json!({"operation_id":operation_id,"node_id":node,"edges":edges,"replayed":replay})
 }
 
-pub(crate) async fn fail_fast(agent: Arc<GraphAgent>, caught: bool) -> Result<()> {
-    let batch = r#"
+pub(crate) async fn fail_fast(
+    caught: bool,
+    fresh: impl Fn() -> Result<(tempfile::TempDir, Arc<GraphAgent>)>,
+) -> Result<()> {
+    let direct = r#"
         await Promise.all([
             graph.upsert_node({name:"Missing type"}),
             graph.upsert_node({name:"Mara", object_type:"actor"}),
             graph.upsert_node({name:"Siv", object_type:"actor"})
         ]);
     "#;
+    // Either read can queue both writes while Promise.all is already rejected.
+    let continuation = |siblings: &str| {
+        format!(
+            r#"
+            const stats = () => graph.read({{op:"stats"}});
+            const create = () => Promise.all(["Mara","Siv"].map(name =>
+                graph.upsert_node({{name,object_type:"actor"}})));
+            await Promise.all([graph.upsert_node({{name:"Bad"}}), {siblings}]);
+            "#
+        )
+    };
+    let first = continuation("stats().then(create), stats()");
+    let last = continuation("stats(), stats().then(create)");
+    for (batch, first_create) in [(direct, 2), (first.as_str(), 4), (last.as_str(), 4)] {
+        let (_dir, agent) = fresh()?;
+        check_batch(agent, caught, batch, first_create).await?;
+    }
+    Ok(())
+}
+
+async fn check_batch(
+    agent: Arc<GraphAgent>,
+    caught: bool,
+    batch: &str,
+    first_create: u64,
+) -> Result<()> {
     let code = if caught {
         format!("try {{ {batch} }} catch {{ return 'caught'; }}")
     } else {
@@ -104,8 +133,8 @@ pub(crate) async fn fail_fast(agent: Arc<GraphAgent>, caught: bool) -> Result<()
             assert_eq!(reply["retry"], false);
             assert!(reply.get("value").is_none());
         }
-        assert_eq!(reply["refused"], json!([1]), "{reply}");
-        assert_eq!(attempts.len(), 3, "{attempts:?}: {reply}");
+        assert_eq!(reply["refused"], json!([1]), "{batch}: {reply}");
+        assert_eq!(attempts.len(), 3, "{batch}: {attempts:?}: {reply}");
         assert_eq!(attempts[0].script_call, Some(1));
         let WriteStatus::Refused(reason) = attempts[0].status else {
             panic!("{attempts:?}")
@@ -118,7 +147,7 @@ pub(crate) async fn fail_fast(agent: Arc<GraphAgent>, caught: bool) -> Result<()
         for (i, name) in ["Mara", "Siv"].into_iter().enumerate() {
             let receipt = saved_receipt(
                 &attempts[i + 1],
-                i as u64 + 2,
+                first_create + i as u64,
                 WriteOperation::UpsertNode,
                 replay,
             );

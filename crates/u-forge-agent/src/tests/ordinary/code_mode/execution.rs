@@ -26,9 +26,11 @@ fn script(name: &str, code: &str) -> ScriptMacro {
 #[ignore = "make test-rig-code-mode builds the trusted sibling"]
 async fn saved_worker_retains_writes_after_fail_fast() -> anyhow::Result<()> {
     for caught in [true, false] {
-        let (graph, _dir) = authoring::world();
-        crate::tests::saved_writes::fail_fast(script_agent("http://127.0.0.1:1/v1", graph), caught)
-            .await?;
+        crate::tests::saved_writes::fail_fast(caught, || {
+            let (graph, dir) = authoring::world();
+            Ok((dir, script_agent("http://127.0.0.1:1/v1", graph)))
+        })
+        .await?;
     }
     Ok(())
 }
