@@ -1,0 +1,353 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [5 0 R 7 0 R] /Count 2 >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+4 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+5 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 1000] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents 6 0 R >>
+endobj
+6 0 obj
+<< /Length 6774 >>
+stream
+BT /F2 22 Tf 60 950 Td (Broken Harbor) Tj ET
+BT /F1 11 Tf 60 922 Td (Roll once when a ship reaches the harbor.) Tj ET
+0.85 g 60 884 480 16 re f 0 g
+0.5 w 60 884 480 16 re S 180 900 m 180 884 l S
+BT /F2 11 Tf 68 888 Td (Roll d100) Tj ET
+BT /F2 11 Tf 188 888 Td (Harbor consequence) Tj ET
+0.5 w 60 868 480 16 re S 180 884 m 180 868 l S
+BT /F1 11 Tf 68 872 Td (1) Tj ET
+BT /F1 11 Tf 188 872 Td (Wait until dawn) Tj ET
+0.5 w 60 852 480 16 re S 180 868 m 180 852 l S
+BT /F1 11 Tf 68 856 Td (2) Tj ET
+BT /F1 11 Tf 188 856 Td (Signal the watch) Tj ET
+0.5 w 60 836 480 16 re S 180 852 m 180 836 l S
+BT /F1 11 Tf 68 840 Td (3) Tj ET
+BT /F1 11 Tf 188 840 Td (Anchor offshore) Tj ET
+0.5 w 60 820 480 16 re S 180 836 m 180 820 l S
+BT /F1 11 Tf 68 824 Td (4) Tj ET
+BT /F1 11 Tf 188 824 Td (Lower the sails) Tj ET
+0.5 w 60 804 480 16 re S 180 820 m 180 804 l S
+BT /F1 11 Tf 68 808 Td (5) Tj ET
+BT /F1 11 Tf 188 808 Td (Pay the harbor toll) Tj ET
+0.5 w 60 788 480 16 re S 180 804 m 180 788 l S
+BT /F1 11 Tf 68 792 Td (6) Tj ET
+BT /F1 11 Tf 188 792 Td (Wait until dawn) Tj ET
+0.5 w 60 772 480 16 re S 180 788 m 180 772 l S
+BT /F1 11 Tf 68 776 Td (7) Tj ET
+BT /F1 11 Tf 188 776 Td (Signal the watch) Tj ET
+0.5 w 60 756 480 16 re S 180 772 m 180 756 l S
+BT /F1 11 Tf 68 760 Td (8) Tj ET
+BT /F1 11 Tf 188 760 Td (Anchor offshore) Tj ET
+0.5 w 60 740 480 16 re S 180 756 m 180 740 l S
+BT /F1 11 Tf 68 744 Td (9) Tj ET
+BT /F1 11 Tf 188 744 Td (Lower the sails) Tj ET
+0.5 w 60 724 480 16 re S 180 740 m 180 724 l S
+BT /F1 11 Tf 68 728 Td (10) Tj ET
+BT /F1 11 Tf 188 728 Td (Pay the harbor toll) Tj ET
+0.5 w 60 708 480 16 re S 180 724 m 180 708 l S
+BT /F1 11 Tf 68 712 Td (11) Tj ET
+BT /F1 11 Tf 188 712 Td (Wait until dawn) Tj ET
+0.5 w 60 692 480 16 re S 180 708 m 180 692 l S
+BT /F1 11 Tf 68 696 Td (12) Tj ET
+BT /F1 11 Tf 188 696 Td (Signal the watch) Tj ET
+0.5 w 60 676 480 16 re S 180 692 m 180 676 l S
+BT /F1 11 Tf 68 680 Td (13) Tj ET
+BT /F1 11 Tf 188 680 Td (Anchor offshore) Tj ET
+0.5 w 60 660 480 16 re S 180 676 m 180 660 l S
+BT /F1 11 Tf 68 664 Td (14) Tj ET
+BT /F1 11 Tf 188 664 Td (Lower the sails) Tj ET
+0.5 w 60 644 480 16 re S 180 660 m 180 644 l S
+BT /F1 11 Tf 68 648 Td (15) Tj ET
+BT /F1 11 Tf 188 648 Td (Pay the harbor toll) Tj ET
+0.5 w 60 628 480 16 re S 180 644 m 180 628 l S
+BT /F1 11 Tf 68 632 Td (16) Tj ET
+BT /F1 11 Tf 188 632 Td (Wait until dawn) Tj ET
+0.5 w 60 612 480 16 re S 180 628 m 180 612 l S
+BT /F1 11 Tf 68 616 Td (17) Tj ET
+BT /F1 11 Tf 188 616 Td (Signal the watch) Tj ET
+0.5 w 60 596 480 16 re S 180 612 m 180 596 l S
+BT /F1 11 Tf 68 600 Td (18) Tj ET
+BT /F1 11 Tf 188 600 Td (Anchor offshore) Tj ET
+0.5 w 60 580 480 16 re S 180 596 m 180 580 l S
+BT /F1 11 Tf 68 584 Td (19) Tj ET
+BT /F1 11 Tf 188 584 Td (Lower the sails) Tj ET
+0.5 w 60 564 480 16 re S 180 580 m 180 564 l S
+BT /F1 11 Tf 68 568 Td (20) Tj ET
+BT /F1 11 Tf 188 568 Td (Pay the harbor toll) Tj ET
+0.5 w 60 548 480 16 re S 180 564 m 180 548 l S
+BT /F1 11 Tf 68 552 Td (21) Tj ET
+BT /F1 11 Tf 188 552 Td (Wait until dawn) Tj ET
+0.5 w 60 532 480 16 re S 180 548 m 180 532 l S
+BT /F1 11 Tf 68 536 Td (22) Tj ET
+BT /F1 11 Tf 188 536 Td (Signal the watch) Tj ET
+0.5 w 60 516 480 16 re S 180 532 m 180 516 l S
+BT /F1 11 Tf 68 520 Td (23) Tj ET
+BT /F1 11 Tf 188 520 Td (Anchor offshore) Tj ET
+0.5 w 60 500 480 16 re S 180 516 m 180 500 l S
+BT /F1 11 Tf 68 504 Td (24) Tj ET
+BT /F1 11 Tf 188 504 Td (Lower the sails) Tj ET
+0.5 w 60 484 480 16 re S 180 500 m 180 484 l S
+BT /F1 11 Tf 68 488 Td (25) Tj ET
+BT /F1 11 Tf 188 488 Td (Pay the harbor toll) Tj ET
+0.5 w 60 468 480 16 re S 180 484 m 180 468 l S
+BT /F1 11 Tf 68 472 Td (26) Tj ET
+BT /F1 11 Tf 188 472 Td (Wait until dawn) Tj ET
+0.5 w 60 452 480 16 re S 180 468 m 180 452 l S
+BT /F1 11 Tf 68 456 Td (27) Tj ET
+BT /F1 11 Tf 188 456 Td (Signal the watch) Tj ET
+0.5 w 60 436 480 16 re S 180 452 m 180 436 l S
+BT /F1 11 Tf 68 440 Td (28) Tj ET
+BT /F1 11 Tf 188 440 Td (Anchor offshore) Tj ET
+0.5 w 60 420 480 16 re S 180 436 m 180 420 l S
+BT /F1 11 Tf 68 424 Td (29) Tj ET
+BT /F1 11 Tf 188 424 Td (Lower the sails) Tj ET
+0.5 w 60 404 480 16 re S 180 420 m 180 404 l S
+BT /F1 11 Tf 68 408 Td (30) Tj ET
+BT /F1 11 Tf 188 408 Td (Pay the harbor toll) Tj ET
+0.5 w 60 388 480 16 re S 180 404 m 180 388 l S
+BT /F1 11 Tf 68 392 Td (31) Tj ET
+BT /F1 11 Tf 188 392 Td (Wait until dawn) Tj ET
+0.5 w 60 372 480 16 re S 180 388 m 180 372 l S
+BT /F1 11 Tf 68 376 Td (32) Tj ET
+BT /F1 11 Tf 188 376 Td (Signal the watch) Tj ET
+0.5 w 60 356 480 16 re S 180 372 m 180 356 l S
+BT /F1 11 Tf 68 360 Td (33) Tj ET
+BT /F1 11 Tf 188 360 Td (Anchor offshore) Tj ET
+0.5 w 60 340 480 16 re S 180 356 m 180 340 l S
+BT /F1 11 Tf 68 344 Td (34) Tj ET
+BT /F1 11 Tf 188 344 Td (Lower the sails) Tj ET
+0.5 w 60 324 480 16 re S 180 340 m 180 324 l S
+BT /F1 11 Tf 68 328 Td (35) Tj ET
+BT /F1 11 Tf 188 328 Td (Pay the harbor toll) Tj ET
+0.5 w 60 308 480 16 re S 180 324 m 180 308 l S
+BT /F1 11 Tf 68 312 Td (36) Tj ET
+BT /F1 11 Tf 188 312 Td (Wait until dawn) Tj ET
+0.5 w 60 292 480 16 re S 180 308 m 180 292 l S
+BT /F1 11 Tf 68 296 Td (37) Tj ET
+BT /F1 11 Tf 188 296 Td (Signal the watch) Tj ET
+0.5 w 60 276 480 16 re S 180 292 m 180 276 l S
+BT /F1 11 Tf 68 280 Td (38) Tj ET
+BT /F1 11 Tf 188 280 Td (Anchor offshore) Tj ET
+0.5 w 60 260 480 16 re S 180 276 m 180 260 l S
+BT /F1 11 Tf 68 264 Td (39) Tj ET
+BT /F1 11 Tf 188 264 Td (Lower the sails) Tj ET
+0.5 w 60 244 480 16 re S 180 260 m 180 244 l S
+BT /F1 11 Tf 68 248 Td (40) Tj ET
+BT /F1 11 Tf 188 248 Td (Pay the harbor toll) Tj ET
+0.5 w 60 228 480 16 re S 180 244 m 180 228 l S
+BT /F1 11 Tf 68 232 Td (41) Tj ET
+BT /F1 11 Tf 188 232 Td (Wait until dawn) Tj ET
+0.5 w 60 212 480 16 re S 180 228 m 180 212 l S
+BT /F1 11 Tf 68 216 Td (42) Tj ET
+BT /F1 11 Tf 188 216 Td (Signal the watch) Tj ET
+0.5 w 60 196 480 16 re S 180 212 m 180 196 l S
+BT /F1 11 Tf 68 200 Td (43) Tj ET
+BT /F1 11 Tf 188 200 Td (Anchor offshore) Tj ET
+0.5 w 60 180 480 16 re S 180 196 m 180 180 l S
+BT /F1 11 Tf 68 184 Td (44) Tj ET
+BT /F1 11 Tf 188 184 Td (Lower the sails) Tj ET
+0.5 w 60 164 480 16 re S 180 180 m 180 164 l S
+BT /F1 11 Tf 68 168 Td (45) Tj ET
+BT /F1 11 Tf 188 168 Td (Pay the harbor toll) Tj ET
+0.5 w 60 148 480 16 re S 180 164 m 180 148 l S
+BT /F1 11 Tf 68 152 Td (46) Tj ET
+BT /F1 11 Tf 188 152 Td (Wait until dawn) Tj ET
+0.5 w 60 132 480 16 re S 180 148 m 180 132 l S
+BT /F1 11 Tf 68 136 Td (47) Tj ET
+BT /F1 11 Tf 188 136 Td (Signal the watch) Tj ET
+0.5 w 60 116 480 16 re S 180 132 m 180 116 l S
+BT /F1 11 Tf 68 120 Td (48) Tj ET
+BT /F1 11 Tf 188 120 Td (Anchor offshore) Tj ET
+0.5 w 60 100 480 16 re S 180 116 m 180 100 l S
+BT /F1 11 Tf 68 104 Td (49) Tj ET
+BT /F1 11 Tf 188 104 Td (Lower the sails) Tj ET
+0.5 w 60 84 480 16 re S 180 100 m 180 84 l S
+BT /F1 11 Tf 68 88 Td (50) Tj ET
+BT /F1 11 Tf 188 88 Td (Pay the harbor toll) Tj ET
+endstream
+endobj
+7 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 1000] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents 8 0 R >>
+endobj
+8 0 obj
+<< /Length 6622 >>
+stream
+BT /F2 22 Tf 60 950 Td (Broken Harbor) Tj ET
+BT /F1 11 Tf 60 922 Td (Roll once when a ship reaches the harbor.) Tj ET
+0.5 w 60 884 480 16 re S 180 900 m 180 884 l S
+BT /F1 11 Tf 68 888 Td (51) Tj ET
+BT /F1 11 Tf 188 888 Td (Wait until dawn) Tj ET
+0.5 w 60 868 480 16 re S 180 884 m 180 868 l S
+BT /F1 11 Tf 68 872 Td (52) Tj ET
+BT /F1 11 Tf 188 872 Td (Signal the watch) Tj ET
+0.5 w 60 852 480 16 re S 180 868 m 180 852 l S
+BT /F1 11 Tf 68 856 Td (53) Tj ET
+BT /F1 11 Tf 188 856 Td (Anchor offshore) Tj ET
+0.5 w 60 836 480 16 re S 180 852 m 180 836 l S
+BT /F1 11 Tf 68 840 Td (54) Tj ET
+BT /F1 11 Tf 188 840 Td (Lower the sails) Tj ET
+0.5 w 60 820 480 16 re S 180 836 m 180 820 l S
+BT /F1 11 Tf 68 824 Td (55) Tj ET
+BT /F1 11 Tf 188 824 Td (Pay the harbor toll) Tj ET
+0.5 w 60 804 480 16 re S 180 820 m 180 804 l S
+BT /F1 11 Tf 68 808 Td (56) Tj ET
+BT /F1 11 Tf 188 808 Td (Wait until dawn) Tj ET
+0.5 w 60 788 480 16 re S 180 804 m 180 788 l S
+BT /F1 11 Tf 68 792 Td (57) Tj ET
+BT /F1 11 Tf 188 792 Td (Signal the watch) Tj ET
+0.5 w 60 772 480 16 re S 180 788 m 180 772 l S
+BT /F1 11 Tf 68 776 Td (58) Tj ET
+BT /F1 11 Tf 188 776 Td (Anchor offshore) Tj ET
+0.5 w 60 756 480 16 re S 180 772 m 180 756 l S
+BT /F1 11 Tf 68 760 Td (59) Tj ET
+BT /F1 11 Tf 188 760 Td (Lower the sails) Tj ET
+0.5 w 60 740 480 16 re S 180 756 m 180 740 l S
+BT /F1 11 Tf 68 744 Td (60) Tj ET
+BT /F1 11 Tf 188 744 Td (Pay the harbor toll) Tj ET
+0.5 w 60 724 480 16 re S 180 740 m 180 724 l S
+BT /F1 11 Tf 68 728 Td (61) Tj ET
+BT /F1 11 Tf 188 728 Td (Wait until dawn) Tj ET
+0.5 w 60 708 480 16 re S 180 724 m 180 708 l S
+BT /F1 11 Tf 68 712 Td (62) Tj ET
+BT /F1 11 Tf 188 712 Td (Signal the watch) Tj ET
+0.5 w 60 692 480 16 re S 180 708 m 180 692 l S
+BT /F1 11 Tf 68 696 Td (63) Tj ET
+BT /F1 11 Tf 188 696 Td (Anchor offshore) Tj ET
+0.5 w 60 676 480 16 re S 180 692 m 180 676 l S
+BT /F1 11 Tf 68 680 Td (64) Tj ET
+BT /F1 11 Tf 188 680 Td (Lower the sails) Tj ET
+0.5 w 60 660 480 16 re S 180 676 m 180 660 l S
+BT /F1 11 Tf 68 664 Td (65) Tj ET
+BT /F1 11 Tf 188 664 Td (Pay the harbor toll) Tj ET
+0.5 w 60 644 480 16 re S 180 660 m 180 644 l S
+BT /F1 11 Tf 68 648 Td (66) Tj ET
+BT /F1 11 Tf 188 648 Td (Wait until dawn) Tj ET
+0.5 w 60 628 480 16 re S 180 644 m 180 628 l S
+BT /F1 11 Tf 68 632 Td (67) Tj ET
+BT /F1 11 Tf 188 632 Td (Signal the watch) Tj ET
+0.5 w 60 612 480 16 re S 180 628 m 180 612 l S
+BT /F1 11 Tf 68 616 Td (68) Tj ET
+BT /F1 11 Tf 188 616 Td (Anchor offshore) Tj ET
+0.5 w 60 596 480 16 re S 180 612 m 180 596 l S
+BT /F1 11 Tf 68 600 Td (69) Tj ET
+BT /F1 11 Tf 188 600 Td (Lower the sails) Tj ET
+0.5 w 60 580 480 16 re S 180 596 m 180 580 l S
+BT /F1 11 Tf 68 584 Td (70) Tj ET
+BT /F1 11 Tf 188 584 Td (Pay the harbor toll) Tj ET
+0.5 w 60 564 480 16 re S 180 580 m 180 564 l S
+BT /F1 11 Tf 68 568 Td (71) Tj ET
+BT /F1 11 Tf 188 568 Td (Wait until dawn) Tj ET
+0.5 w 60 548 480 16 re S 180 564 m 180 548 l S
+BT /F1 11 Tf 68 552 Td (72) Tj ET
+BT /F1 11 Tf 188 552 Td (Signal the watch) Tj ET
+0.5 w 60 532 480 16 re S 180 548 m 180 532 l S
+BT /F1 11 Tf 68 536 Td (73) Tj ET
+BT /F1 11 Tf 188 536 Td (Open the floodgate) Tj ET
+0.5 w 60 516 480 16 re S 180 532 m 180 516 l S
+BT /F1 11 Tf 68 520 Td (74) Tj ET
+BT /F1 11 Tf 188 520 Td (Lower the sails) Tj ET
+0.5 w 60 500 480 16 re S 180 516 m 180 500 l S
+BT /F1 11 Tf 68 504 Td (75) Tj ET
+BT /F1 11 Tf 188 504 Td (Pay the harbor toll) Tj ET
+0.5 w 60 484 480 16 re S 180 500 m 180 484 l S
+BT /F1 11 Tf 68 488 Td (76) Tj ET
+BT /F1 11 Tf 188 488 Td (Wait until dawn) Tj ET
+0.5 w 60 468 480 16 re S 180 484 m 180 468 l S
+BT /F1 11 Tf 68 472 Td (77) Tj ET
+BT /F1 11 Tf 188 472 Td (Signal the watch) Tj ET
+0.5 w 60 452 480 16 re S 180 468 m 180 452 l S
+BT /F1 11 Tf 68 456 Td (78) Tj ET
+BT /F1 11 Tf 188 456 Td (Anchor offshore) Tj ET
+0.5 w 60 436 480 16 re S 180 452 m 180 436 l S
+BT /F1 11 Tf 68 440 Td (79) Tj ET
+BT /F1 11 Tf 188 440 Td (Lower the sails) Tj ET
+0.5 w 60 420 480 16 re S 180 436 m 180 420 l S
+BT /F1 11 Tf 68 424 Td (80) Tj ET
+BT /F1 11 Tf 188 424 Td (Pay the harbor toll) Tj ET
+0.5 w 60 404 480 16 re S 180 420 m 180 404 l S
+BT /F1 11 Tf 68 408 Td (81) Tj ET
+BT /F1 11 Tf 188 408 Td (Wait until dawn) Tj ET
+0.5 w 60 388 480 16 re S 180 404 m 180 388 l S
+BT /F1 11 Tf 68 392 Td (82) Tj ET
+BT /F1 11 Tf 188 392 Td (Signal the watch) Tj ET
+0.5 w 60 372 480 16 re S 180 388 m 180 372 l S
+BT /F1 11 Tf 68 376 Td (83) Tj ET
+BT /F1 11 Tf 188 376 Td (Anchor offshore) Tj ET
+0.5 w 60 356 480 16 re S 180 372 m 180 356 l S
+BT /F1 11 Tf 68 360 Td (84) Tj ET
+BT /F1 11 Tf 188 360 Td (Lower the sails) Tj ET
+0.5 w 60 340 480 16 re S 180 356 m 180 340 l S
+BT /F1 11 Tf 68 344 Td (85) Tj ET
+BT /F1 11 Tf 188 344 Td (Pay the harbor toll) Tj ET
+0.5 w 60 324 480 16 re S 180 340 m 180 324 l S
+BT /F1 11 Tf 68 328 Td (86) Tj ET
+BT /F1 11 Tf 188 328 Td (Wait until dawn) Tj ET
+0.5 w 60 308 480 16 re S 180 324 m 180 308 l S
+BT /F1 11 Tf 68 312 Td (87) Tj ET
+BT /F1 11 Tf 188 312 Td (Signal the watch) Tj ET
+0.5 w 60 292 480 16 re S 180 308 m 180 292 l S
+BT /F1 11 Tf 68 296 Td (88) Tj ET
+BT /F1 11 Tf 188 296 Td (Anchor offshore) Tj ET
+0.5 w 60 276 480 16 re S 180 292 m 180 276 l S
+BT /F1 11 Tf 68 280 Td (89) Tj ET
+BT /F1 11 Tf 188 280 Td (Lower the sails) Tj ET
+0.5 w 60 260 480 16 re S 180 276 m 180 260 l S
+BT /F1 11 Tf 68 264 Td (90) Tj ET
+BT /F1 11 Tf 188 264 Td (Pay the harbor toll) Tj ET
+0.5 w 60 244 480 16 re S 180 260 m 180 244 l S
+BT /F1 11 Tf 68 248 Td (91) Tj ET
+BT /F1 11 Tf 188 248 Td (Wait until dawn) Tj ET
+0.5 w 60 228 480 16 re S 180 244 m 180 228 l S
+BT /F1 11 Tf 68 232 Td (92) Tj ET
+BT /F1 11 Tf 188 232 Td (Signal the watch) Tj ET
+0.5 w 60 212 480 16 re S 180 228 m 180 212 l S
+BT /F1 11 Tf 68 216 Td (93) Tj ET
+BT /F1 11 Tf 188 216 Td (Anchor offshore) Tj ET
+0.5 w 60 196 480 16 re S 180 212 m 180 196 l S
+BT /F1 11 Tf 68 200 Td (94) Tj ET
+BT /F1 11 Tf 188 200 Td (Lower the sails) Tj ET
+0.5 w 60 180 480 16 re S 180 196 m 180 180 l S
+BT /F1 11 Tf 68 184 Td (95) Tj ET
+BT /F1 11 Tf 188 184 Td (Pay the harbor toll) Tj ET
+0.5 w 60 164 480 16 re S 180 180 m 180 164 l S
+BT /F1 11 Tf 68 168 Td (96) Tj ET
+BT /F1 11 Tf 188 168 Td (Wait until dawn) Tj ET
+0.5 w 60 148 480 16 re S 180 164 m 180 148 l S
+BT /F1 11 Tf 68 152 Td (97) Tj ET
+BT /F1 11 Tf 188 152 Td (Signal the watch) Tj ET
+0.5 w 60 132 480 16 re S 180 148 m 180 132 l S
+BT /F1 11 Tf 68 136 Td (98) Tj ET
+BT /F1 11 Tf 188 136 Td (Anchor offshore) Tj ET
+0.5 w 60 116 480 16 re S 180 132 m 180 116 l S
+BT /F1 11 Tf 68 120 Td (99) Tj ET
+BT /F1 11 Tf 188 120 Td (Lower the sails) Tj ET
+0.5 w 60 100 480 16 re S 180 116 m 180 100 l S
+BT /F1 11 Tf 68 104 Td (100) Tj ET
+BT /F1 11 Tf 188 104 Td (Pay the harbor toll) Tj ET
+endstream
+endobj
+xref
+0 9
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000121 00000 n 
+0000000191 00000 n 
+0000000266 00000 n 
+0000000403 00000 n 
+0000007228 00000 n 
+0000007365 00000 n 
+trailer
+<< /Size 9 /Root 1 0 R >>
+startxref
+14038
+%%EOF
