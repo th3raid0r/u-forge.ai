@@ -185,7 +185,7 @@ async fn begin_with_params(
         + "data: [DONE]\n\n";
     reply(&mut socket, "text/event-stream", &response, 0).await;
     assert!(
-        matches!(run.events.recv().await, Some(ChatEvent::ToolCallStart { name,.. }) if name == "codemode")
+        matches!(run.events.recv().await, Some(ChatEvent::ToolCallStart { name,.. }) if name == "run_js")
     );
     (run, listener, report, first)
 }

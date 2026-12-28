@@ -380,7 +380,7 @@ test-owned-pi test-owned-pi-asterion:
 	$(call run_tests,owned Pi $(PI_CASE),set -o pipefail; plugin="$$($(PI_PLUGIN))" && env -u UFORGE_LEMOND_PATH UFORGE_TEST_PI_PLUGIN="$$plugin" $(CARGO) run -q --locked -p u-forge-core --example with_embedded_lemonade -- $(CARGO) test --locked -p u-forge-agent --lib pi::live::$(PI_CASE) -- --exact --ignored --nocapture)
 
 test-pi-code-mode:
-	$(call run_tests,embedded Pi Code Mode,set -o pipefail; plugin="$$($(PI_PLUGIN))" && $(CI_OFFLINE_ENV) UFORGE_TEST_PI_PLUGIN="$$plugin" $(CARGO) test --locked -p u-forge-agent --lib pi::tests:: -- --include-ignored --test-threads=1)
+	$(call run_tests,embedded Pi Code Mode,set -o pipefail; plugin="$$($(PI_PLUGIN))" && $(CI_OFFLINE_ENV) UFORGE_TEST_PI_PLUGIN="$$plugin" $(CARGO) test --locked -p u-forge-agent --lib -- pi::tests:: pi::transport::tests:: --include-ignored --test-threads=1)
 
 .PHONY: test-native-pi-search
 test-native-pi-search:
