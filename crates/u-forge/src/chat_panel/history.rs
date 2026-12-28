@@ -82,6 +82,7 @@ impl ChatPanel {
             return false;
         }
 
+        self.clear_reopen_notice();
         // Refresh the cached session list.
         self.session_list = store.list_sessions().unwrap_or_default();
         self.history_list_state.reset(self.session_list.len());

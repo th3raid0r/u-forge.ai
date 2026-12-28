@@ -825,7 +825,7 @@ impl Render for ChatPanel {
                                 .text_sm()
                                 .text_color(theme.colors.text_muted)
                                 .child(text.clone()),
-                            ComposerNotice::Error(err) => div()
+                            ComposerNotice::Error(err) | ComposerNotice::ReopenChat(err) => div()
                                 .id("connect-error")
                                 .text_base()
                                 .text_color(theme.colors.danger)

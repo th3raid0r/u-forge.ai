@@ -11,6 +11,11 @@ fn retry_while_pinning_is_locked_keeps_the_transcript(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn new_chat_clears_only_the_failed_pin_notice(cx: &mut TestAppContext) {
+    legacy_recovery(cx, Scenario::NewChat);
+}
+
+#[gpui::test]
 fn stale_save_after_winners_new_chat_cannot_erase_legacy_pins(cx: &mut TestAppContext) {
     legacy_recovery(cx, Scenario::ReplacedRows);
 }
@@ -19,6 +24,7 @@ fn stale_save_after_winners_new_chat_cannot_erase_legacy_pins(cx: &mut TestAppCo
 enum Scenario {
     Retry,
     Locked,
+    NewChat,
     ReplacedRows,
 }
 
@@ -76,14 +82,34 @@ fn legacy_recovery(cx: &mut TestAppContext, scenario: Scenario) {
         p.begin_capability_initialization();
         assert!(p.can_retry());
     });
-    if scenario == Scenario::Locked {
+    if matches!(scenario, Scenario::Locked | Scenario::NewChat) {
         panel.update(cx, |p, cx| {
             let before = p.messages.clone();
-            p.retry_message(before[1].entity_id(), cx);
+            p.retry_message(before[0].entity_id(), cx);
             assert_eq!(p.messages, before);
             assert!(p.queued_send.is_none() && !p.has_active_run());
             assert!(p.stream_cancellation.is_none());
             assert_eq!(store.load_messages(&session).unwrap(), messages);
+            assert!(matches!(
+                p.composer_notice,
+                Some(ComposerNotice::ReopenChat(_))
+            ));
+        });
+        drop(db);
+        panel.update(cx, |p, cx| {
+            if scenario == Scenario::NewChat {
+                p.new_session(cx);
+                assert!(p.current_session_id.is_none());
+            } else {
+                p.load_session(&session, cx);
+                assert_eq!(p.citation_target(p.messages[1].read(cx), pier), Some((world, "place:echo-north")));
+            }
+            assert!(p.composer_notice.is_none(), "retry notice outlived recovery");
+            p.set_connect_failed("Disconnected");
+            p.load_session(&session, cx);
+            assert!(matches!(&p.composer_notice, Some(ComposerNotice::Error(msg)) if msg == "Disconnected"));
+            p.new_session(cx);
+            assert!(matches!(&p.composer_notice, Some(ComposerNotice::Error(msg)) if msg == "Disconnected"));
         });
         return;
     }

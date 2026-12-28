@@ -108,6 +108,7 @@ struct QueuedSend {
 enum ComposerNotice {
     Profile(String),
     Error(String),
+    ReopenChat(String),
 }
 
 pub(crate) struct ChatPanel {
@@ -894,7 +895,14 @@ impl ChatPanel {
         self.composer_notice = Some(ComposerNotice::Error(msg.to_string()));
     }
 
-    fn reset_transcript(&self, cx: &mut App) {
+    fn clear_reopen_notice(&mut self) {
+        if matches!(self.composer_notice, Some(ComposerNotice::ReopenChat(_))) {
+            self.composer_notice = None;
+        }
+    }
+
+    fn reset_transcript(&mut self, cx: &mut App) {
+        self.clear_reopen_notice();
         self.transcript
             .update(cx, |state, cx| state.reset(self.messages.len(), cx));
     }
@@ -1056,7 +1064,7 @@ impl ChatPanel {
             && let Err(error) = Self::commit_legacy_pins(store, &self.messages, cx)
         {
             tracing::warn!(%error, "Could not retain legacy citations before retry");
-            self.composer_notice = Some(ComposerNotice::Error(
+            self.composer_notice = Some(ComposerNotice::ReopenChat(
                 "Could not confirm saved references. Reopen this chat before retrying.".into(),
             ));
             cx.notify();
