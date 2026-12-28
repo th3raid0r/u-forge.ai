@@ -22,6 +22,7 @@ pub(super) struct Search {
 }
 
 struct SearchJob {
+    id: uuid::Uuid,
     cancel: CancellationToken,
     task: Option<Task<()>>,
 }
@@ -162,6 +163,7 @@ impl LibraryDialog {
             .ok();
         });
         search.job = Some(SearchJob {
+            id: uuid::Uuid::new_v4(),
             cancel,
             task: Some(task),
         });
@@ -451,12 +453,17 @@ impl Search {
                         }
                     })),
             )
-            .when(self.job.is_some(), |d| {
+            .when_some(self.job.as_ref(), |d, job| {
+                // A release can target the last painted Stop after completion
+                // or resubmission, even when the query and mode are identical.
+                let displayed = job.id;
                 d.child(
-                    Button::new("library-stop")
+                    Button::new(format!("library-stop-{displayed}"))
                         .label("Stop")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if let Some(search) = &mut this.search {
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(search) = &mut this.search
+                                && search.job.as_ref().is_some_and(|job| job.id == displayed)
+                            {
                                 search.job = None;
                                 search.status = format!("{} search cancelled.", name(search.mode));
                                 cx.notify();

@@ -95,6 +95,88 @@ fn submitted_words(
 }
 
 #[gpui::test]
+fn displayed_stop_only_cancels_its_pending_query(cx: &mut TestAppContext) {
+    submitted_words(cx, 1, |dialog, _, cx| {
+        click_control(cx, "Search Meaning");
+        settle(dialog, cx);
+        let (snapshot, status, reader) = dialog.read_with(cx, |d, _| {
+            let s = d.search.as_ref().unwrap();
+            assert!(s.status.contains("Words fallback") && s.status.contains("Partial"));
+            let reader =
+                rusqlite::Connection::open(d.data_dir.join("documents/library.db")).unwrap();
+            reader.execute_batch("BEGIN EXCLUSIVE").unwrap();
+            (s.results.clone().unwrap(), s.status.clone(), reader)
+        });
+        for completed in [true, false] {
+            click_control(cx, "Search");
+            let position = cx.update(|window, _| {
+                gpui::base::test_support::snapshots(window)
+                    .into_iter()
+                    .find(|el| el.label() == Some("Stop"))
+                    .unwrap()
+                    .bounds()
+                    .center()
+            });
+            cx.simulate_mouse_down(position, MouseButton::Left, Default::default());
+            // The last painted Stop is released after a result or a new
+            // submission arrives, without an intervening repaint.
+            cx.update(|window, cx| {
+                dialog.update(cx, |d, cx| {
+                    if completed {
+                        let s = d.search.as_mut().unwrap();
+                        s.job = None;
+                        s.results = Some(snapshot.clone());
+                        s.status = status.clone();
+                        cx.notify();
+                    } else {
+                        d.refresh_search(cx);
+                    }
+                });
+                window.dispatch_event(
+                    MouseUpEvent {
+                        button: MouseButton::Left,
+                        position,
+                        modifiers: Default::default(),
+                        click_count: 1,
+                    }
+                    .to_platform_input(),
+                    cx,
+                );
+            });
+            cx.run_until_parked();
+            if completed {
+                dialog.read_with(cx, |d, cx| {
+                    let s = d.search.as_ref().unwrap();
+                    assert_eq!(s.status, status);
+                    assert_eq!(s.snapshot(cx).hits[0].passage.text, "73");
+                });
+            } else {
+                let pending = dialog.read_with(cx, |d, _| {
+                    d.search
+                        .as_ref()
+                        .unwrap()
+                        .job
+                        .as_ref()
+                        .unwrap()
+                        .cancel
+                        .clone()
+                });
+                assert!(!pending.is_cancelled());
+                click_control(cx, "Stop");
+                assert!(pending.is_cancelled());
+            }
+        }
+        reader.execute_batch("ROLLBACK").unwrap();
+        settle(dialog, cx);
+        dialog.read_with(cx, |d, _| {
+            let s = d.search.as_ref().unwrap();
+            assert!(s.results.is_none() && s.job.is_none());
+            assert_eq!(s.status, "Meaning search cancelled.");
+        });
+    });
+}
+
+#[gpui::test]
 fn displayed_show_cannot_open_a_replacement_before_repaint(cx: &mut TestAppContext) {
     check_obsolete_show(cx, 2, |library, salt| {
         library
