@@ -25,6 +25,7 @@ ui-driver = ["gpui/driver"]
 [dependencies]
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif"] }
 u-forge-core = { path = "../u-forge-core" }
+u-forge-documents = { path = "../u-forge-documents" }
 u-forge-agent = { path = "../u-forge-agent" }
 u-forge-graph-view = { path = "../u-forge-graph-view" }
 # GPUI derives and #[gpui::test] expand to absolute ::gpui paths.

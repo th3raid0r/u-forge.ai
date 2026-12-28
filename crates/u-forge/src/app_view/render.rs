@@ -19,7 +19,7 @@ use crate::actions::{
 use crate::{
     ClearData, ClearSchema, DetailsCloseTab, DetailsNextTab, DetailsPreviousTab, ExportData,
     ExportWorld, FitGraph, FocusNextRegion, FocusPreviousRegion, ImportData, ImportSchema,
-    OpenLemonadeSetup, OpenSettings, SaveActiveItem, SaveAllItems, ToggleDetailsPanel,
+    OpenLemonadeSetup, OpenLibrary, OpenSettings, SaveActiveItem, SaveAllItems, ToggleDetailsPanel,
     ToggleFocusedPanelZoom, TogglePerfOverlay, ToggleRightPanel, ToggleSearchPanel, ToggleSidebar,
 };
 
@@ -311,6 +311,7 @@ impl Render for AppView {
         // Base contains Tab, but workspace shortcuts (including F6) can
         // otherwise move focus out from under an open dialog.
         let app_root = if self.path_picker.is_some()
+            || self.pdf_library.is_some()
             || self.confirmation.is_some()
             || self.world_setup.is_some()
         {
@@ -341,6 +342,7 @@ impl Render for AppView {
                     this._world_setup_subs.clear();
                     this.open_backend_settings(window, cx);
                 }))
+                .on_action(cx.listener(|this, _: &OpenLibrary, _, cx| this.open_library(cx)))
                 .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
                     this.open_settings(window, cx);
                 }))
@@ -1073,6 +1075,9 @@ impl Render for AppView {
                 root.child(menu.layer(window))
             })
             // ── Path picker modal ─────────────────────────────────────────────
+            .when_some(self.pdf_library.as_ref(), |root, (dialog, _)| {
+                root.child(dialog.clone())
+            })
             .when(self.path_picker.is_some(), |root| {
                 root.child(self.path_picker.as_ref().unwrap().1.clone())
             })

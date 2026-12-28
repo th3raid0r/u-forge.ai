@@ -14,6 +14,7 @@ pub mod node_editor;
 pub mod node_panel;
 mod panel_contracts;
 pub mod path_picker;
+mod pdf_library;
 pub mod search_panel;
 pub mod selection_model;
 mod settings_view;

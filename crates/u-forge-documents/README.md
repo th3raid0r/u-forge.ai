@@ -7,6 +7,33 @@ search or resolve a citation. `Library::open_in` takes an explicit **profile
 data root** for tests or tools. Keep the library and `PdfImporter` on a
 blocking worker; conversion runs outside the database transaction.
 
+## Check a source on the desktop
+
+In a development build open **File → PDF Library**. Browse or paste a PDF
+path and click **Import PDF**. Conversion needs the [Docling layout
+model](#exercise-the-converter-and-library), not a Lemonade model. Put
+`layout_heron_int8.onnx` in `.models` next to the executable or set
+`DOCLING_LAYOUT_ONNX` before launching. Use **Retry** on the saved copy
+after a failed or cancelled conversion. Closing the dialog during import
+requests cancellation too. It may take a page to stop.
+
+Use **Words** on a book or **Words · All books**. Type `Roll d100 73` and
+press Enter. **Show p. 2** displays the matched revision's stored PDF page.
+Compare the evidence with the page: [Salt](../../benchmarks/documents/Salt.pdf)
+opens the floodgate, [Iron](../../benchmarks/documents/Iron.pdf) seals the
+vault. **Replace…** on Salt, choose [Broken](../../benchmarks/documents/Broken.pdf)
+and click **Replace PDF**. The old edition remains searchable until the new
+one completes. Now search for just `73`: the continuation has no repeated
+header. Grid rows are zero-based, not roll numbers.
+
+To exercise these controls with temporary data and the real layout asset
+from the repository root:
+
+```sh
+DOCLING_RS_PDF_WORKERS=1 DOCLING_LAYOUT_ONNX="$PWD/target/layout_heron_int8.onnx" \
+  make test-backend-settings TEST_FILTER='desktop_pdf_corpus --ignored' V=1
+```
+
 ## Import, retry and replace
 
 1. `let source = library.stage(title, &bytes)?;` saves a snapshot before
@@ -45,8 +72,9 @@ Keep the matched `Passage` as the citation. `library.resolve(&passage)` checks
 its entire evidence against the stored item and row, including retired
 editions. `Ok(None)` means unavailable (for example, another profile or a
 changed quote after partial retry); display the original citation, not a
-similar title or a different revision. Only `pdf(&passage.source)` reads the
-whole PDF for page inspection.
+similar title or a different revision. Use `source_page(&passage, page_no)`
+for a cited page. It verifies the stored snapshot and calls Docling's
+single-page renderer. Only inspection and conversion read the full PDF bytes.
 
 ## Retrieve evidence before answering
 

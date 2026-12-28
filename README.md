@@ -123,6 +123,10 @@ open Details. Links in Markdown are inactive; remote images aren’t fetched.
 
 ## Development
 
+Source builds include **File → PDF Library** for [importing PDFs and checking
+passages](crates/u-forge-documents/README.md#check-a-source-on-the-desktop)
+across worlds. Books stay outside campaign exports.
+
 The ambition is to ask *“When did we make that promise?”* and follow the
 answer to the night your players said it, the place on the map and the rule
 you used to settle it. A timeline, a map from `located_in` links, session
