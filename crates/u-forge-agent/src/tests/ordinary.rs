@@ -523,7 +523,7 @@ fn assert_graph_tools(request: &Value, with_script: bool) {
 fn assert_system_prompt(request: &Value, expected_prefix: &str) {
     let message = &request["messages"][0];
     assert_eq!(message["role"], "system");
-    let content = message["content"][0]["text"].as_str().unwrap();
+    let content = message["content"].as_str().unwrap();
     assert!(
         content.starts_with(expected_prefix),
         "expected preamble starting with {expected_prefix:?}, got {:?}",

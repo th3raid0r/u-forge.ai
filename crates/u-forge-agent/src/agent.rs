@@ -1,14 +1,18 @@
 use std::sync::Arc;
 
+#[cfg(test)]
+use crate::tools::{FtsSearchTool, ViewpointTool};
+#[cfg(test)]
 use rig::{AgentBuilder, providers::openai::OpenAIConfig};
 use u_forge_core::queue::InferenceQueue;
 use u_forge_core::{AssistantMode, EffectiveAgentBudget, KnowledgeGraph};
 
 use crate::budget::{self, TokenEstimate};
-use crate::stream::{AgentTools, http::AgentHttp};
+use crate::stream::AgentTools;
+#[cfg(test)]
+use crate::stream::http::AgentHttp;
 use crate::tools::{
-    FtsSearchTool, HybridSearchTool, SemanticSearchTool, UpsertEdgeTool, UpsertNodeTool,
-    ViewpointTool, validation,
+    HybridSearchTool, SemanticSearchTool, UpsertEdgeTool, UpsertNodeTool, validation,
 };
 
 /// A single prior conversation turn for context injection.
@@ -94,11 +98,8 @@ impl Default for AgentParams {
 
 /// A configured agent backed by the graph tools.
 ///
-/// Wraps a rig `CompletionsClient` pointed at Lemonade's OpenAI-compatible
-/// endpoint. Each cancellable streaming operation builds a fresh Rig agent and
-/// runs the multi-turn search and mutation tool loop.
-///
-/// `Clone` is cheap — the inner client and Arc handles are reference-counted.
+/// Each send builds a fresh embedded Pi loop. Forge owns the graph,
+/// conversation settings, admission and the selected Lemonade transport.
 #[derive(Clone)]
 pub struct GraphAgent {
     pub(crate) connection: Option<Arc<u_forge_core::lemonade::LemonadeConnection>>,
@@ -116,7 +117,7 @@ pub struct GraphAgent {
     base_prompt: String,
     tool_guidance: String,
     tool_definition_tokens: TokenEstimate,
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
     pub(crate) worker: Option<std::path::PathBuf>,
 }
 
@@ -195,7 +196,7 @@ Public does not mean learned. Distinguish personal facts and connections from at
             hq_queue,
             base_prompt,
             tool_guidance,
-            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+            #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
             worker: std::env::current_exe()
                 .ok()
                 .map(|exe| exe.with_file_name("u-forge-js-worker")),
@@ -283,7 +284,7 @@ Public does not mean learned. Distinguish personal facts and connections from at
         (nodes, edges)
     }
 
-    fn generation_tools(
+    pub(crate) fn generation_tools(
         &self,
         tools: &AgentTools,
     ) -> (
@@ -300,7 +301,7 @@ Public does not mean learned. Distinguish personal facts and connections from at
         (nodes, edges, hybrid, semantic)
     }
 
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
     pub(crate) fn code_host(
         &self,
         path: &std::path::Path,
@@ -319,6 +320,7 @@ Public does not mean learned. Distinguish personal facts and connections from at
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn build_agent_with_params(
         &self,
         model_id: &str,

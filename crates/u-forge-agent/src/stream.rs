@@ -9,24 +9,26 @@ use futures::StreamExt;
 use rig::agent::{MultiTurnStreamItem, StreamingResult};
 use rig::completion::PromptError;
 use rig::streaming::{Item, StreamEvent};
+#[cfg(test)]
+use u_forge_core::AssistantMode;
 use u_forge_core::lemonade::{
     ChatEvent, ChatEventSink, ChatRunContext, ChatRunError, ChatRunHandle, ChatRunOutcome,
     ChatUsage,
 };
-use u_forge_core::{AssistantMode, MutationRun, ReasoningPolicy};
+use u_forge_core::{MutationRun, ReasoningPolicy};
 
 use crate::agent::{AgentParams, GraphAgent, HistoryMessage};
 use crate::budget::{BudgetTermination, ContextHook};
 
 /// Mutations commit through the normal tools. Their optional embedding work
 /// cannot recursively queue behind its own chat, so coalesce changed IDs and
-/// run it after Rig releases the grant, under the same parent cancellation.
+/// run it after Pi releases the grant, under the same parent cancellation.
 #[derive(Clone)]
 pub(crate) struct AgentTools {
     pub(crate) writes: crate::report::WriteLog,
     next_mutation: Arc<std::sync::Mutex<MutationDelivery>>,
     pub(crate) ontology: Arc<u_forge_core::EffectiveOntology>,
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
     pub(crate) worker: Option<std::path::PathBuf>,
     pub(crate) cancellation: u_forge_core::queue::CancellationToken,
     pending: Arc<std::sync::Mutex<DeferredEmbeddings>>,
@@ -39,7 +41,7 @@ struct DeferredEmbeddings {
 }
 
 impl AgentTools {
-    // Rig's sequential dispatch orders both mutation tools in one namespace.
+    // Pi's sequential dispatch orders both mutation tools in one namespace.
     // Provider IDs still correlate messages, never persisted operations.
     pub(crate) fn issue(&self) -> MutationDelivery {
         let mut next = self.next_mutation.lock().expect("mutation cursor poisoned");
@@ -65,7 +67,7 @@ impl AgentTools {
         Self {
             next_mutation: Arc::new(std::sync::Mutex::new(MutationDelivery { run, slot: 0 })),
             ontology,
-            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+            #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
             worker: None,
             cancellation,
             writes: Default::default(),
@@ -123,7 +125,7 @@ pub struct AgentRunRequest {
 }
 
 impl GraphAgent {
-    /// Start the whole Rig operation, including profile acquisition, on Tokio.
+    /// Start the whole Pi operation, including profile acquisition, on Tokio.
     pub fn start_run(self: Arc<Self>, request: AgentRunRequest) -> ChatRunHandle {
         self.start_with_provider(request, None)
     }
@@ -161,72 +163,7 @@ impl GraphAgent {
         provider: Option<u_forge_core::lemonade::LemonadeChatProvider>,
         run: MutationRun,
     ) -> (ChatRunHandle, crate::WriteReportHandle) {
-        let parent = request.context.cancellation.clone();
-        // Capture before waiting for admission. Prompt and tools share one immutable view.
-        let mut budget = self.prepare_budget(&request.prompt, &request.params);
-        if let Some(id) = run.selection() {
-            budget.bind_selection(id);
-        }
-        let tools = AgentTools::new(run, budget.ontology.clone(), parent);
-        let report = tools.writes.handle(self.graph.clone());
-        let chat = request.context.start_assistant(move |mut sink| async move {
-            if let Some(tokens) = sink.loaded_context() {
-                budget.set_loaded_context(tokens);
-            }
-            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-            let tools = {
-                let mut tools = tools;
-                if request.params.assistant_mode != AssistantMode::Tool
-                    && let Some(path) = &self.worker
-                    && crate::tools::code_mode::available(path.clone()).await
-                {
-                    tools.worker = Some(path.clone());
-                    budget.include_macros(&self.macros);
-                    budget.include_code_mode();
-                }
-                tools
-            };
-            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-            let ready = tools.worker.is_some();
-            #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
-            let ready = false;
-            if request.params.assistant_mode == AssistantMode::Code && !ready {
-                return Err(ChatRunError::Agent(
-                    "Code mode requires a ready u-forge-js-worker beside the desktop on Linux x86-64. The helper is missing, busy or failed to start.".into(),
-                ));
-            }
-            let chat = sink
-                .agent_chat(
-                    self.connection.clone().ok_or_else(|| ChatRunError::Agent("No answer model configured".into()))?,
-                    &request.model_id,
-                )
-                .await
-                .map_err(|e| ChatRunError::Runtime(format!("{e:#}")))?;
-            let chat = match provider {
-                Some(provider) => chat.with_provider(&provider),
-                None => chat,
-            };
-            let agent = self.build_agent_with_params(
-                &request.model_id,
-                request.reasoning,
-                &request.params,
-                &tools,
-                budget.clone(),
-                chat,
-            );
-            let rig_history = rig_history(&request.history);
-            let stream = agent
-                .prompt(request.prompt)
-                .history(rig_history)
-                .tool_concurrency(1)
-                .max_turns(request.params.max_tool_turns)
-                .stream();
-            let outcome = drive_turns(stream, &sink, &budget).await;
-            drop(agent);
-            self.finish_indexing(&tools).await;
-            outcome
-        });
-        (chat, report)
+        self.start_pi(request, provider, run)
     }
 }
 

@@ -1,5 +1,7 @@
+#[cfg(test)]
 use futures::TryStreamExt;
 use rig::http_client as http;
+#[cfg(test)]
 use u_forge_core::lemonade::chat::AgentChat;
 
 // Neither the URI nor provider headers are forwarded. Core owns admission,
@@ -16,7 +18,9 @@ pub(crate) fn chat_body(
 
     Ok(serde_json::from_slice(&bytes)?)
 }
+#[cfg(test)]
 pub(crate) struct AgentHttp(pub(crate) AgentChat, pub(crate) crate::budget::ContextHook);
+#[cfg(test)]
 impl http::HttpClientExt for AgentHttp {
     fn send(
         &self,

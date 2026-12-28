@@ -22,8 +22,8 @@ const MODEL: &str = "Gemma-4-E4B-it-GGUF";
 #[cfg(target_arch = "x86_64")]
 pub(super) const ASTERION: crate::tests::ordinary::asterion::Host =
     crate::tests::ordinary::asterion::Host {
-        start: crate::GraphAgent::start_pi_code_reported,
-        history: false,
+        start: |agent, request, run| agent.start_bound_reported(request, None, run),
+        history: true,
     };
 
 #[cfg(target_arch = "x86_64")]
@@ -45,6 +45,7 @@ fn start(
     pause: Option<Pause>,
 ) -> ChatRunHandle {
     let snapshot = Snapshot {
+        history: vec![],
         model: provider.provider.model.clone(),
         params,
         reasoning: ReasoningPolicy::Disabled,

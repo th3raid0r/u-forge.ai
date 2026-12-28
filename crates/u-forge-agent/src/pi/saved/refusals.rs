@@ -26,9 +26,12 @@ struct Starts {
 }
 
 impl Calls {
-    #[cfg(test)]
-    pub(super) fn for_agent(agent: &crate::GraphAgent) -> Self {
-        Self(Default::default(), agent.asterion_reads.clone())
+    pub(super) fn for_agent(_agent: &crate::GraphAgent) -> Self {
+        Self(
+            Default::default(),
+            #[cfg(test)]
+            _agent.asterion_reads.clone(),
+        )
     }
 
     pub(super) fn take_refused(&self) -> Vec<u64> {

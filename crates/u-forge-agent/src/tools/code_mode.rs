@@ -1,32 +1,35 @@
 //! Ordinary GM turns only. Rig's Bridge owns protocol admission; neither the
 //! worker nor its result determines authority, slot order or committed identities.
+#[cfg(test)]
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
+#[cfg(test)]
 use rig::tool::{Tool, ToolContext};
+#[cfg(test)]
 use rig_js_codemode::{
     RUN_JS,
     bridge::{Action, Bridge, Ended, Limits},
-    protocol::{HostToWorker, ToolReply, WorkerToHost},
+    protocol::{HostToWorker, ToolReply},
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+#[cfg(test)]
 use tokio::sync::Semaphore;
-use u_forge_core::{
-    KnowledgeGraph, ObjectId,
-    graph::read::PAGE_SIZE,
-    queue::{CancellationToken, InferenceError, TimeoutClass},
-};
+use u_forge_core::{KnowledgeGraph, ObjectId, graph::read::PAGE_SIZE, queue::CancellationToken};
+#[cfg(test)]
 use u_forge_js_worker::{Failure, OUTPUT_LIMIT_ERROR, Worker};
 
-use super::{
-    FtsSearchTool, HybridSearchTool, SemanticSearchTool, ToolError, UpsertEdgeTool, UpsertNodeTool,
-    ViewpointTool, mutation::MutationOutcome, validation,
-};
+#[cfg(test)]
+use super::{FtsSearchTool, HybridSearchTool, SemanticSearchTool, ToolError, ViewpointTool};
+use super::{UpsertEdgeTool, UpsertNodeTool, mutation::MutationOutcome, validation};
 use crate::stream::AgentTools;
+#[cfg(test)]
+use u_forge_core::queue::{InferenceError, TimeoutClass};
 
 mod batch;
 
+#[cfg(test)]
 const LIMITS: Limits = Limits {
     max_code_bytes: u_forge_js_worker::MAX_CODE_BYTES,
     max_calls: u_forge_js_worker::MAX_CALLS,
@@ -36,9 +39,12 @@ const LIMITS: Limits = Limits {
     timeout: Duration::from_secs(5),
     boot_timeout: Duration::from_secs(1),
 };
+#[cfg(test)]
 static WORKERS: Semaphore = Semaphore::const_new(2);
+#[cfg(test)]
 const READ: &str = "read";
 const EDIT: &str = "edit";
+#[cfg(test)]
 const NAMES: [&str; 8] = [
     validation::FTS_NAME,
     validation::HYBRID_NAME,
@@ -50,6 +56,7 @@ const NAMES: [&str; 8] = [
     validation::UPSERT_EDGE_NAME,
 ];
 
+#[cfg(test)]
 pub(super) const DESCRIPTION: &str = "Async JavaScript function body in code; no imports or IO. Await calls sequentially. \
 For multi-step questions resolve names AND fetch, page, join and filter facts in this script. Do not stop at IDs. \
 For citations return {facts, sourceIds:{name:hit.id}}. The app adds the IDs automatically; answer with facts and item keys only. \
@@ -61,6 +68,7 @@ Only when asked to write: inspect graph.upsert_node, graph.upsert_edge or graph.
 Return only the facts needed for the answer. Script, result and receipts must fit the model context. Intermediate reads and logs stay local. \
 64 KiB UTF-8 per body. A script and its nested macros share 5 seconds and 1,000 sequential host calls (reads, searches and writes combined).";
 
+#[cfg(test)]
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Program {
@@ -121,25 +129,7 @@ struct Versioned<T> {
     version: [u8; 32],
 }
 
-// Do not advertise a path merely because it exists. Ready follows sandbox setup.
-pub(crate) async fn available(path: PathBuf) -> bool {
-    let Ok(permit) = WORKERS.try_acquire() else {
-        return false;
-    };
-    tokio::task::spawn_blocking(move || {
-        let _permit = permit;
-        let Ok(mut worker) = Worker::spawn(&path, LIMITS.boot_timeout) else {
-            return false;
-        };
-        let Ok(frame) = tokio::runtime::Handle::current().block_on(worker.next()) else {
-            return false;
-        };
-        matches!(serde_json::from_str(&frame), Ok(WorkerToHost::Ready))
-    })
-    .await
-    .unwrap_or(false)
-}
-
+#[cfg(test)]
 #[derive(Clone)]
 pub(crate) struct CodeMode {
     pub(crate) macros: Arc<[crate::ScriptMacro]>,
@@ -159,6 +149,7 @@ impl Drop for Stop {
     }
 }
 
+#[cfg(test)]
 impl Tool for CodeMode {
     const NAME: &'static str = RUN_JS;
     type Error = ToolError;
@@ -181,6 +172,7 @@ impl Tool for CodeMode {
     }
 }
 
+#[cfg(test)]
 impl CodeMode {
     pub(crate) async fn run(
         &self,
@@ -569,6 +561,7 @@ pub(crate) fn graph_read(
     }
 }
 
+#[cfg(test)]
 fn stopped(error: InferenceError) -> String {
     match error {
         InferenceError::TimedOut { .. } => Failure::Timeout.to_string(),

@@ -89,7 +89,7 @@ schema_accessors!(upsert_edge_schema, upsert_edge_validator, UpsertEdgeArgs);
 
 schema_accessors!(viewpoint_schema, viewpoint_validator, ViewpointArgs);
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
 schema_accessors!(code_schema, code_validator, super::code_mode::Program);
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 schema_accessors!(read_schema, read_validator, super::code_mode::Read);
@@ -108,7 +108,7 @@ pub(super) fn decode_edit(value: serde_json::Value) -> Option<super::mutation::p
     serde_json::from_value(value).ok()
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
 pub(crate) static CODE_MODE: ToolSpec = ToolSpec {
     name: rig_js_codemode::RUN_JS,
     description: super::code_mode::DESCRIPTION,
@@ -176,7 +176,7 @@ pub(crate) fn catalog() -> &'static [ToolSpec] {
 }
 
 pub(crate) fn find(tool_name: &str) -> Option<&'static ToolSpec> {
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
     if tool_name == CODE_MODE.name {
         return Some(&CODE_MODE);
     }

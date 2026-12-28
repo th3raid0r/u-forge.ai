@@ -1,6 +1,5 @@
 //! Embedded Pi host for Forge graph tools and saved programs.
 
-#[cfg(test)]
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::{path::Path, sync::Arc};
 
@@ -10,7 +9,6 @@ use rpi_extensions::{
     ActionBridge, NullDiagnostics, PluginToolAdapter, RuntimeActionHost, load_session_mixed,
 };
 use serde_json::Value;
-#[cfg(test)]
 use u_forge_core::AssistantMode;
 
 // The default RuntimeActionHost::tool_program drives Pi's native nested calls.
@@ -61,9 +59,10 @@ fn plugin(path: &Path) -> Result<Arc<dyn AgentTool>> {
 
 pub(crate) fn code_plugin() -> Result<Arc<dyn AgentTool>> {
     #[cfg(test)]
-    if let Some(path) = std::env::var_os("UFORGE_TEST_PI_PLUGIN") {
-        return plugin(Path::new(&path));
-    }
+    return plugin(Path::new(
+        &std::env::var_os("UFORGE_TEST_PI_PLUGIN").context("native Pi Code Mode unavailable")?,
+    ));
+    #[cfg(not(test))]
     plugin(&asset::path()?)
 }
 
@@ -97,7 +96,6 @@ fn loop_config(model: rpi_ai::Model) -> AgentLoopConfig {
 }
 
 // The lower-level Pi loop takes our ToolProgram observer, unlike AgentBuilder.
-#[cfg(test)]
 struct Turn {
     context: AgentContext,
     config: AgentLoopConfig,
@@ -105,7 +103,6 @@ struct Turn {
     stream: rpi_agent::AsyncStreamFn,
 }
 
-#[cfg(test)]
 impl Turn {
     fn new(model: rpi_ai::Model, stream: rpi_agent::AsyncStreamFn) -> Self {
         Self {
@@ -117,14 +114,12 @@ impl Turn {
     }
 }
 
-#[cfg(test)]
 fn executes(name: &str, args: &Value) -> bool {
     name == "codemode"
         && args.get("action").is_none_or(|action| action == "execute")
         && args["code"].is_string()
 }
 
-#[cfg(test)]
 /// A fresh execution witness for each send or retry. Never infer execution
 /// from tool availability, a previous transcript, or text emitted by the model.
 async fn prompt(
@@ -179,18 +174,19 @@ async fn prompt(
     Ok(messages)
 }
 
+#[cfg(not(test))]
 mod asset;
 #[cfg(test)]
 mod live;
+mod ordinary;
 mod read;
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub(crate) mod saved;
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod staged;
 #[cfg(test)]
 mod tests;
-#[cfg(test)]
-mod transport;
+pub(crate) mod transport;
 
 #[cfg(test)]
 fn world() -> Result<(tempfile::TempDir, Arc<u_forge_core::KnowledgeGraph>)> {

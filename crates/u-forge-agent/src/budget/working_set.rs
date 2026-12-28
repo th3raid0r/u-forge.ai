@@ -62,38 +62,95 @@ impl NativeResults {
             {
                 continue;
             }
-            // Preserve whole node headers, bindings, chunk IDs and stage warnings.
-            // Never parse arbitrary JSON or turn untrusted evidence into instructions.
-            let mut lines = raw.lines();
-            let Some(header) = lines.next().filter(|s| s.contains(" search results for ")) else {
+            let Some(text) = search_projection(raw) else {
                 continue;
             };
-            let mut visible = vec![
-                header,
-                "[Earlier search: evidence and descriptions omitted for context. Search again for detail.]",
-            ];
-            for line in lines {
-                if line.starts_with('[') && line.contains("[id: ")
-                    || line.starts_with("  Schema binding: ")
-                    || line.starts_with("  Chunk: ")
-                    || line.starts_with("Search completed with reduced capabilities:")
-                {
-                    visible.push(line);
-                }
-            }
-            if !visible.iter().skip(2).any(|line| line.contains("[id: ")) {
-                continue;
-            }
             changed = true;
-            result.content = vec![ToolResultContent::text(visible.join("\n"))];
+            result.content = vec![ToolResultContent::text(text)];
         }
         changed.then_some(Message::User { content: projected })
     }
 }
 
-pub(super) struct Fit {
+fn search_projection(raw: &str) -> Option<String> {
+    // Preserve whole node headers, bindings, chunk IDs and stage warnings.
+    // Never parse arbitrary JSON or turn untrusted evidence into instructions.
+    let mut lines = raw.lines();
+    let header = lines
+        .next()
+        .filter(|s| s.contains(" search results for "))?;
+    let mut visible = vec![
+        header,
+        "[Earlier search: evidence and descriptions omitted for context. Search again for detail.]",
+    ];
+    for line in lines {
+        if line.starts_with('[') && line.contains("[id: ")
+            || line.starts_with("  Schema binding: ")
+            || line.starts_with("  Chunk: ")
+            || line.starts_with("Search completed with reduced capabilities:")
+        {
+            visible.push(line);
+        }
+    }
+    if !visible.iter().skip(2).any(|line| line.contains("[id: ")) {
+        return None;
+    }
+    Some(visible.join("\n"))
+}
+
+pub(super) trait ArchiveMessage: Clone + serde::Serialize + std::fmt::Debug {
+    fn starts_turn(&self) -> bool;
+    fn disposable(&self) -> bool;
+    fn is_result(&self) -> bool;
+    fn project(&self, previous: &Self, results: &NativeResults) -> Option<Self>;
+}
+
+impl ArchiveMessage for Message {
+    fn starts_turn(&self) -> bool {
+        user_turn(self)
+    }
+    fn disposable(&self) -> bool {
+        archived_text(self)
+    }
+    fn is_result(&self) -> bool {
+        matches!(self, Message::User { content } if content.iter().any(|item| matches!(item, UserContent::ToolResult(_))))
+    }
+    fn project(&self, previous: &Self, results: &NativeResults) -> Option<Self> {
+        results.project(previous, self)
+    }
+}
+
+impl ArchiveMessage for serde_json::Value {
+    fn starts_turn(&self) -> bool {
+        self["role"] == "user"
+    }
+    fn disposable(&self) -> bool {
+        (self.starts_turn() || self["role"] == "assistant")
+            && self.get("tool_calls").is_none()
+            && self["content"]
+                .as_str()
+                .is_some_and(u_forge_core::lemonade::chat::disposable_history_text)
+    }
+    fn is_result(&self) -> bool {
+        self["role"] == "tool"
+    }
+    fn project(&self, _: &Self, results: &NativeResults) -> Option<Self> {
+        if !self.is_result() {
+            return None;
+        }
+        let raw = self["content"].as_str()?;
+        if !results.searches.values().any(|values| values.contains(raw)) {
+            return None;
+        }
+        let mut message = self.clone();
+        message["content"] = search_projection(raw)?.into();
+        Some(message)
+    }
+}
+
+pub(super) struct Fit<M = Message> {
     pub preamble: String,
-    pub history: Option<Vec<Message>>,
+    pub history: Option<Vec<M>>,
     pub estimate: TokenEstimate,
 }
 
@@ -204,16 +261,16 @@ impl ContextHook {
         context: usize,
         citing: bool,
     ) -> Fit {
-        self.fit_serialized(serialize_message(prompt), history, context, citing)
+        self.fit_serialized::<Message>(serialize_message(prompt), history, context, citing)
     }
 
-    pub(super) fn fit_serialized(
+    pub(super) fn fit_serialized<M: ArchiveMessage>(
         &self,
         prompt_json: String,
-        history: &[impl std::borrow::Borrow<Message>],
+        history: &[impl std::borrow::Borrow<M>],
         context: usize,
         citing: bool,
-    ) -> Fit {
+    ) -> Fit<M> {
         let reserve = self.fitting_reserve(context);
         let target = pressure(context).saturating_sub(1).saturating_sub(reserve);
         let limit = context.saturating_sub(reserve);
@@ -230,7 +287,7 @@ impl ContextHook {
             input = input.plus(*cost);
         }
         let base = self.base_preamble();
-        let schema = |messages: &[Option<Cow<'_, Message>>], serialized: &[String], available| {
+        let schema = |messages: &[Option<Cow<'_, M>>], serialized: &[String], available| {
             if self.ontology.is_empty() {
                 return String::new();
             }
@@ -238,8 +295,7 @@ impl ContextHook {
             let mut tools = prompt_json.clone();
             for (message, json) in messages.iter().zip(serialized) {
                 let Some(message) = message else { continue };
-                let text = if matches!(message.as_ref(), Message::User { content } if content.iter().any(|item| matches!(item, UserContent::ToolResult(_))))
-                {
+                let text = if message.is_result() {
                     &mut tools
                 } else {
                     &mut retained
@@ -307,17 +363,14 @@ impl ContextHook {
         let mut starts = history
             .iter()
             .enumerate()
-            .filter_map(|(i, m)| user_turn(m.borrow()).then_some(i))
+            .filter_map(|(i, m)| m.borrow().starts_turn().then_some(i))
             .peekable();
         while let Some(start) = starts.next() {
             let end = starts.peek().copied().unwrap_or(history.len());
             if input.plus(overhead).tokens <= target {
                 break;
             }
-            if history[start..end]
-                .iter()
-                .all(|m| archived_text(m.borrow()))
-            {
+            if history[start..end].iter().all(|m| m.borrow().disposable()) {
                 // Prefer keeping the newest turn over filling the window with
                 // less relevant schema. Only reclaim it if needed to fit.
                 if end == history.len() && !records.is_empty() {
@@ -345,10 +398,9 @@ impl ContextHook {
                     if input.plus(overhead).tokens <= target {
                         break;
                     }
-                    let Some(projected) = self
-                        .lock()
-                        .results
-                        .project(history[index - 1].borrow(), history[index].borrow())
+                    let Some(projected) = history[index]
+                        .borrow()
+                        .project(history[index - 1].borrow(), &self.lock().results)
                     else {
                         continue;
                     };

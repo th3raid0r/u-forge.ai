@@ -229,6 +229,7 @@ fn bindings(
     agent: &GraphAgent,
     tools: &AgentTools,
     source: Arc<Mutex<Value>>,
+    direct: bool,
 ) -> (Vec<Arc<dyn AgentTool>>, Arc<Writes>) {
     // Fetch source as data in one start. Neither the helper code nor the
     // rest of the library reduces the 64 KiB available to a saved body.
@@ -277,6 +278,7 @@ fn bindings(
             operation: Operation::Write(writes.clone()),
         }));
     }
+    ordinary::install(&mut bindings, agent, tools, direct);
     (bindings, writes)
 }
 
@@ -296,7 +298,6 @@ fn outcome(is_error: bool, details: &Value, content: &[Content]) -> Result<Strin
 
 /// Pi validates and records the original model call. Only the native execution
 /// arguments change; the continuation sees the source and Forge's own receipts.
-#[cfg(test)]
 pub(super) fn install(
     turn: &mut Turn,
     agent: &GraphAgent,
@@ -305,7 +306,7 @@ pub(super) fn install(
 ) {
     use rpi_agent::{AfterToolCallResult, BeforeToolCallResult, TextContentOrImage};
     let source = Arc::new(Mutex::new(json!({"macros":&*agent.macros})));
-    let (bindings, writes) = bindings(agent, tools, source.clone());
+    let (bindings, writes) = bindings(agent, tools, source.clone(), !budget.force_code_mode);
     turn.context.tools.extend(bindings);
     let calls = Arc::new(refusals::Calls::for_agent(agent));
     turn.emitter = calls.clone();
@@ -398,7 +399,7 @@ pub(crate) async fn run(
     let source = Arc::new(Mutex::new(
         json!({"code":script.code,"params":script.params,"macros":&*agent.macros}),
     ));
-    let (bindings, writes) = bindings(agent, tools, source);
+    let (bindings, writes) = bindings(agent, tools, source, false);
     let write_refusals = tools.writes.script_refusals();
     let code = program();
     let (result, refused) = execute(plugin, bindings, code)

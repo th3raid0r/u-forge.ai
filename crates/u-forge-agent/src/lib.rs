@@ -1,9 +1,9 @@
-//! Rig-based agent tools for the u-forge knowledge graph.
+//! Pi-based agent tools for the u-forge knowledge graph.
 //!
 //! The crate exposes three searches, viewpoint and two mutations, plus
 //! [`GraphAgent`] for running them through Lemonade's OpenAI-compatible API.
 //! Tool metadata and argument validation are defined once in the internal tool
-//! catalog so prompt-visible definitions, budget accounting, and Rig
+//! catalog so prompt-visible definitions, budget accounting, and Pi
 //! registration cannot drift independently.
 
 mod agent;
@@ -12,7 +12,6 @@ mod macros;
 pub use macros::ScriptMacro;
 #[cfg(target_os = "linux")]
 mod native_search;
-#[cfg(target_os = "linux")]
 mod pi;
 mod report;
 pub use report::{WriteAttempt, WriteOperation, WriteReportHandle, WriteStatus};
