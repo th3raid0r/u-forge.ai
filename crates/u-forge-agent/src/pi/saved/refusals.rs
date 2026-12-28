@@ -16,7 +16,7 @@ use tokio_util::sync::CancellationToken;
 #[derive(Clone, Default)]
 pub(super) struct Calls(
     Arc<Mutex<Starts>>,
-    Option<crate::tests::ordinary::asterion::Reads>,
+    #[cfg(test)] Option<crate::tests::ordinary::asterion::Reads>,
 );
 
 #[derive(Default)]
@@ -26,6 +26,7 @@ struct Starts {
 }
 
 impl Calls {
+    #[cfg(test)]
     pub(super) fn for_agent(agent: &crate::GraphAgent) -> Self {
         Self(Default::default(), agent.asterion_reads.clone())
     }
@@ -59,6 +60,7 @@ struct Call {
     id: String,
     number: u64,
     calls: Calls,
+    #[cfg(test)]
     read: Option<(String, Value)>,
 }
 
@@ -69,6 +71,8 @@ impl ToolProgramObserver for Calls {
         args: &'a Value,
         _: CancellationToken,
     ) -> BoxFuture<'a, Result<Arc<dyn ToolProgramObservation>, String>> {
+        #[cfg(not(test))]
+        let _ = args;
         let mut starts = self.0.lock().unwrap();
         // Only the first snapshot is internal. The guest may call it again.
         if child.ordinal == 1 && child.name == "saved_script" {
@@ -79,6 +83,7 @@ impl ToolProgramObserver for Calls {
             id: number.to_string(),
             number,
             calls: self.clone(),
+            #[cfg(test)]
             read: (self.1.is_some() && matches!(child.name.as_str(), "read" | "viewpoint"))
                 .then(|| (child.name, args.clone())),
         });
@@ -97,6 +102,9 @@ impl ToolProgramObservation for Call {
         is_error: bool,
         cancelled: bool,
     ) -> BoxFuture<'a, Result<(), String>> {
+        #[cfg(not(test))]
+        let _ = (result, cancelled);
+        #[cfg(test)]
         if !is_error
             && !cancelled
             && let Some((name, args)) = &self.read

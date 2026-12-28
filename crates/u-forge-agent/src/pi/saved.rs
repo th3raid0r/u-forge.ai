@@ -48,6 +48,7 @@ pub(super) async fn execute(
     let mut config = loop_config(model);
     config.should_stop_after_turn = Some(Arc::new(|_| Box::pin(async { true })));
     let calls = Arc::new(refusals::Calls::default());
+    let _abort = config.signal.clone().drop_guard();
     let mut messages = run_agent_loop_from_assistant(
         context,
         config,
@@ -193,6 +194,7 @@ impl AgentTool for Binding {
                         .await?;
                     // Test rendezvous after SQLite publication, before even the
                     // nested Pi result (and therefore the next JS statement).
+                    #[cfg(test)]
                     if let Some((call, tx)) = &writes.agent.pause_write
                         && refusals::script_call() == Some(*call)
                     {
@@ -294,6 +296,7 @@ fn outcome(is_error: bool, details: &Value, content: &[Content]) -> Result<Strin
 
 /// Pi validates and records the original model call. Only the native execution
 /// arguments change; the continuation sees the source and Forge's own receipts.
+#[cfg(test)]
 pub(super) fn install(
     turn: &mut Turn,
     agent: &GraphAgent,

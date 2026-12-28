@@ -88,14 +88,15 @@ impl GraphAgent {
             let chat = context.start(move |sink| async move {
                 let internal_id = script.name.clone();
                 let args_display = json!({"code":script.code,"params":script.params}).to_string();
-                let execute = self.prepare_macro(&tools, script)?;
+                let plugin =
+                    crate::pi::code_plugin().map_err(|e| ChatRunError::Agent(format!("{e:#}")))?;
                 sink.send(ChatEvent::ToolCallStart {
                     internal_id: internal_id.clone(),
                     name: "run_js".into(),
                     args_display,
                 })
                 .await?;
-                let result = execute.await;
+                let result = crate::pi::saved::run(plugin, &self, &tools, script).await;
                 self.finish_indexing(&tools).await;
                 let content = result
                     .map_err(|e| ChatRunError::Agent(e.to_string()))?
@@ -109,30 +110,5 @@ impl GraphAgent {
             });
             (chat, report)
         }
-    }
-
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-    fn prepare_macro<'a>(
-        &'a self,
-        tools: &'a crate::stream::AgentTools,
-        script: ScriptMacro,
-    ) -> Result<futures::future::BoxFuture<'a, Result<Value, crate::ToolError>>, ChatRunError> {
-        #[cfg(test)]
-        if let Some(plugin) = &self.macro_plugin {
-            return Ok(Box::pin(crate::pi::saved::run(
-                plugin.clone(),
-                self,
-                tools,
-                script,
-            )));
-        }
-        let path = self
-            .worker
-            .as_ref()
-            .ok_or_else(|| ChatRunError::Agent("Code Mode worker unavailable".into()))?;
-        let host = self.code_host(path, tools);
-        Ok(Box::pin(async move {
-            host.run(script.code, Some(script.params)).await
-        }))
     }
 }
