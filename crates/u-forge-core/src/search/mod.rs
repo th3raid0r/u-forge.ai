@@ -16,7 +16,7 @@ mod pipeline;
 pub use evidence::{GraphHit, GraphSearchEvidence, GraphSearchMode};
 #[cfg(target_os = "linux")]
 pub(crate) use pipeline::execute_native_awaited;
-pub use pipeline::search_fts_evidence;
+pub use pipeline::{admission_denied, rank_contribution, search_fts_evidence};
 mod sanitize;
 
 pub use sanitize::fts5_sanitize;
@@ -211,28 +211,28 @@ pub struct SearchStageOutcome {
 }
 
 impl SearchStageOutcome {
-    fn applied() -> Self {
+    pub fn applied() -> Self {
         Self {
             status: SearchStageStatus::Applied,
             diagnostic: None,
         }
     }
 
-    fn skipped(diagnostic: impl Into<String>) -> Self {
+    pub fn skipped(diagnostic: impl Into<String>) -> Self {
         Self {
             status: SearchStageStatus::IntentionallySkipped,
             diagnostic: Some(diagnostic.into()),
         }
     }
 
-    fn unavailable(diagnostic: impl Into<String>) -> Self {
+    pub fn unavailable(diagnostic: impl Into<String>) -> Self {
         Self {
             status: SearchStageStatus::Unavailable,
             diagnostic: Some(diagnostic.into()),
         }
     }
 
-    fn failed(diagnostic: impl Into<String>) -> Self {
+    pub fn failed(diagnostic: impl Into<String>) -> Self {
         Self {
             status: SearchStageStatus::Failed,
             diagnostic: Some(diagnostic.into()),
@@ -268,7 +268,7 @@ pub struct SearchWindow {
 }
 
 impl SearchWindow {
-    fn take<T>(items: &mut Vec<T>, limit: usize) -> Self {
+    pub fn take<T>(items: &mut Vec<T>, limit: usize) -> Self {
         let end = if items.len() > limit {
             items.truncate(limit);
             WindowEnd::Truncated

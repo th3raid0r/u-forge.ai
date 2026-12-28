@@ -35,7 +35,7 @@ fn isolate() -> Result<Context> {
     // QuickJS seeds its runtime and context from /dev/urandom. Do that
     // during trusted setup, before reading even the first length prefix.
     let runtime = Runtime::new()?;
-    runtime.set_memory_limit(8 << 20);
+    runtime.set_memory_limit(u_forge_js_worker::HEAP_BYTES);
     runtime.set_max_stack_size(512 << 10);
     let context = Context::full(&runtime)?;
     // Workspace builds enable serde_json/preserve_order. Its IndexMap uses

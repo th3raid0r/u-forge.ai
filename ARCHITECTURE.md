@@ -32,11 +32,30 @@ retain its tickets, otherwise create the journal empty.
 [Ordered migrations](crates/u-forge-core/src/graph/storage/migrations.rs)
 commit together. Step 1 isn't a supported on-disk version. Versions 2–4
 resume after chunk identity, mutation receipts or endpoint selectors,
-respectively. Version 5 adds empty local visibility maps. Preserve chunk
+respectively. Version 5 adds empty local visibility maps. Version 6 assigns
+[ordinary citation handles](crates/u-forge-core/src/graph/citations.rs) in UUID
+order from the existing type and name, without editing facts. Preserve chunk
 rowids and copy old edges as plain links; never infer selectors from metadata.
 Check both vector tables against **stored** widths. Unknown layouts, partial
 catalogs, inconsistent widths or unreadable definitions stop opening. Opening
 doesn't rebuild indexes, resize lanes or replay pending edits.
+
+### Ordinary citation handles
+
+A handle belongs to the persisted `world_id`, not the directory. New nodes
+reserve a spelling such as `place:echo-north` in the node transaction. Use
+lowercase alphanumeric words from the initial type and name, joined with
+hyphens; use `node` and `unnamed` for empty parts. Try `-2`, `-3`, … on
+collision. Renames and retyping do not change it. Deleting a node, including
+via Clear Data or Clear All, nulls the reference but keeps its spelling
+reserved, even if an import later supplies the same UUID. Checkpoints preserve
+this history. Handoffs create facts in the destination world, not a copy of
+the source's citation namespace.
+
+Pass the originating world UUID to `KnowledgeGraph::citation_handle` and
+`resolve_citation_handle`. Resolution is exact and returns a UUID, not a
+permission to read it. A missing or retired handle or a different world
+returns no match. Don't substitute the active world for unknown provenance.
 
 ## Editing facts
 
@@ -318,6 +337,13 @@ return {actor, links: await graph.related(actor), report: await macro("worldRepo
   A **ref** is a UUID string, a unique hit with that ID, a chosen candidate or a node.
 - `graph.node(ref)` returns the record (including `id`, `name`, `object_type`,
   `schema_name`, `properties` and `version`) or null for a missing owner.
+- `graph.nodes(refs, properties = [])` reads up to 32 owners in one host
+  call, e.g. `await graph.nodes(page.items, ['situations'])`. Returns one
+  `{id,value}` or `{id,error}` per input in order, including duplicates.
+  IDs are canonical (null on invalid UUID); a null **value** means no owner.
+  Values contain name, object_type, schema_name and a properties object with
+  only requested literal keys. Missing keys stay absent; an empty array is
+  still present. Use the row ID for full reads, keyed items and versions.
 - `graph.items(ref, collection)` uses the node you pass or fetches it, then
   reads its object schema for the literal key field. Returns an array of
   `{id, anchor: {collection, key}, value}` with the owner's ID and original
@@ -329,10 +355,20 @@ return {actor, links: await graph.related(actor), report: await macro("worldRepo
   `"out"`, `"in"` or `"self"` relative to ref. Pass `edge.other` to
   `graph.node` to fetch the opposite endpoint. Follow non-null offsets on
   resolve and related (32 rows per page; separate calls aren't a snapshot).
+- `graph.relatedMany(refs, {edge_type?, direction?} = {})` takes the same
+  batch of up to 32 refs and returns the same ordered rows, each value a
+  `graph.related` page. For each non-null next_offset, pass
+  `{id, offset: value.next_offset}` in the next batch. Exact filters apply
+  **after** paging. An empty filtered page can still have a continuation.
+  Check for errors on each row and on the call. Don't count unfinished
+  neighborhoods. Both batch helpers are sequential GM reads; process one
+  inventory page at a time and use smaller batches for large values.
 - `graph.read(args)` decodes the raw read operations: `{op:"stats"}` →
   `{nodes, relationships}` (counts), `{op:"inventory", cursor?}` (above),
   `{op:"exact", name, offset?}`,
   `{op:"node", id}`, `{op:"edges", id, offset?}` (without derived fields),
+  `{op:"nodes", ids, properties?}`, `{op:"edges_many", inputs:[{id,offset?}]}`
+  (without derived fields or filters),
   `{op:"object_schema", name, schema?}` or `{op:"edge_schema", name}`
   (definition or null). These and the helpers above are unprojected GM reads.
   For personal knowledge use **only** `graph.viewpoint({viewpoint_id,

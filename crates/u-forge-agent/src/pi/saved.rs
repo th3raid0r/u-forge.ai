@@ -71,7 +71,11 @@ pub(super) struct Binding {
 }
 
 enum Operation {
-    Read(Arc<KnowledgeGraph>, Arc<EffectiveOntology>),
+    Read(
+        Arc<KnowledgeGraph>,
+        Arc<EffectiveOntology>,
+        u_forge_core::queue::CancellationToken,
+    ),
     Viewpoint(ViewpointTool),
     Snapshot(Arc<Mutex<Value>>),
     Write(Arc<Writes>),
@@ -117,7 +121,11 @@ impl Writes {
 }
 
 impl Binding {
-    pub(super) fn read(graph: Arc<KnowledgeGraph>, ontology: Arc<EffectiveOntology>) -> Self {
+    pub(super) fn read(
+        graph: Arc<KnowledgeGraph>,
+        ontology: Arc<EffectiveOntology>,
+        cancellation: u_forge_core::queue::CancellationToken,
+    ) -> Self {
         Self {
             schema: Tool {
                 name: "read".into(),
@@ -125,7 +133,7 @@ impl Binding {
                 parameters: rpi_ai::Schema::new(json!(schemars::schema_for!(Read))),
                 constrained_sampling: None,
             },
-            operation: Operation::Read(graph, ontology),
+            operation: Operation::Read(graph, ontology, cancellation),
         }
     }
 }
@@ -151,12 +159,17 @@ impl AgentTool for Binding {
         use rig::tool::{Tool as _, ToolContext};
         let operation = async {
             match &self.operation {
-                Operation::Read(graph, ontology) => {
+                Operation::Read(graph, ontology, cancellation) => {
                     let (graph, ontology) = (graph.clone(), ontology.clone());
-                    tokio::task::spawn_blocking(move || graph_read(&graph, &ontology, args))
-                        .await
-                        .map_err(|e| AgentError::Tool(e.to_string()))?
-                        .map_err(|e| AgentError::Tool(e.into()))
+                    // Dropping the Pi child must also stop a blocking batch between owners.
+                    let stop = Stop(cancellation.child_token());
+                    let cancel = stop.0.clone();
+                    tokio::task::spawn_blocking(move || {
+                        graph_read(&graph, &ontology, &cancel, args)
+                    })
+                    .await
+                    .map_err(|e| AgentError::Tool(e.to_string()))?
+                    .map_err(|e| AgentError::Tool(e.into()))
                 }
                 Operation::Viewpoint(tool) => tool
                     .call(&mut ToolContext::new(), args)
@@ -233,7 +246,11 @@ fn bindings(
             tools.cancellation.clone(),
         )),
     };
-    let read = Binding::read(agent.graph.clone(), tools.ontology.clone());
+    let read = Binding::read(
+        agent.graph.clone(),
+        tools.ontology.clone(),
+        tools.cancellation.clone(),
+    );
     let writes = Arc::new(Writes {
         agent: agent.clone(),
         tools: tools.clone(),

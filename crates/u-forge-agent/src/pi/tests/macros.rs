@@ -297,7 +297,11 @@ async fn saved_non_json_values_keep_the_worker_text_contract() -> Result<()> {
 async fn native_starts_are_per_tree_not_model_turns() -> Result<()> {
     let (_dir, graph) = world()?;
     let plugin = native()?;
-    let read = Arc::new(saved::Binding::read(graph.clone(), graph.ontology()));
+    let read = Arc::new(saved::Binding::read(
+        graph.clone(),
+        graph.ontology(),
+        Default::default(),
+    ));
     for n in [41, 128, 129, 1, 1000, 1] {
         let (result, refused) = saved::execute(
             plugin.clone(),

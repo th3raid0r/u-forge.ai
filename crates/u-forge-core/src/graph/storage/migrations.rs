@@ -8,6 +8,7 @@ use rusqlite_migration::{HookError, M, Migrations};
 #[cfg(test)]
 mod tests;
 
+const CITATION_HANDLES: &str = include_str!("migrations/006.sql");
 const PROPERTY_VISIBILITY: &str = include_str!("migrations/005.sql");
 const ANCHORED_EDGES: &str = include_str!("migrations/004.sql");
 const RECEIPTS: &str = include_str!("migrations/003.sql");
@@ -20,6 +21,7 @@ pub(super) enum Baseline {
     OwnedChunks,
     Receipts,
     AnchoredEdges,
+    PropertyVisibility,
     Current,
 }
 
@@ -32,7 +34,8 @@ impl Baseline {
             2 => Ok(Self::OwnedChunks),
             3 => Ok(Self::Receipts),
             4 => Ok(Self::AnchoredEdges),
-            5 => Ok(Self::Current),
+            5 => Ok(Self::PropertyVisibility),
+            6 => Ok(Self::Current),
             _ => bail!("Unsupported graph schema version {version}"),
         }
     }
@@ -53,6 +56,8 @@ impl Baseline {
             let v3 = catalog(&reference)?;
             reference.execute_batch(ANCHORED_EDGES)?;
             let v4 = catalog(&reference)?;
+            reference.execute_batch(PROPERTY_VISIBILITY)?;
+            let v5 = catalog(&reference)?;
             Migrations::new(vec![
                 // Check *inside* the same transaction as the table copy and version
                 // write. No guessing how to complete an unfamiliar partial schema.
@@ -93,14 +98,34 @@ impl Baseline {
                     tx.execute_batch(PROPERTY_VISIBILITY)?;
                     Ok(())
                 }),
+                M::up_with_hook("", move |tx: &Transaction| {
+                    if catalog(tx)? != v5 {
+                        return Err(HookError::Hook("Unrecognized version 5 graph".into()));
+                    }
+                    tx.execute_batch(CITATION_HANDLES)?;
+                    // Stable order for collisions, independent of physical row layout.
+                    let mut nodes =
+                        tx.prepare("SELECT id, object_type, name FROM nodes ORDER BY id")?;
+                    let mut rows = nodes.query([])?;
+                    while let Some(row) = rows.next()? {
+                        crate::graph::citations::assign(
+                            tx,
+                            &row.get::<_, String>(0)?,
+                            &row.get::<_, String>(1)?,
+                            &row.get::<_, String>(2)?,
+                        )?;
+                    }
+                    Ok(())
+                }),
             ])
             .to_latest(conn)?;
         } else {
             reference.execute_batch(OWNED_CHUNKS)?;
             reference.execute_batch(RECEIPTS)?;
             reference.execute_batch(ANCHORED_EDGES)?;
+            reference.execute_batch(PROPERTY_VISIBILITY)?;
         }
-        reference.execute_batch(PROPERTY_VISIBILITY)?;
+        reference.execute_batch(CITATION_HANDLES)?;
         // A concurrent opener can initialize the world after our empty check,
         // making to_latest a no-op. Verify the actual DDL, including vec0 widths.
         verify_current(conn, &reference)
@@ -126,16 +151,23 @@ impl super::KnowledgeGraphStorage {
             Baseline::OwnedChunks
             | Baseline::Receipts
             | Baseline::AnchoredEdges
+            | Baseline::PropertyVisibility
             | Baseline::Current => {
                 reference.execute_batch(OWNED_CHUNKS)?;
                 if baseline != Baseline::OwnedChunks {
                     reference.execute_batch(RECEIPTS)?;
                 }
-                if matches!(baseline, Baseline::AnchoredEdges | Baseline::Current) {
+                if matches!(
+                    baseline,
+                    Baseline::AnchoredEdges | Baseline::PropertyVisibility | Baseline::Current
+                ) {
                     reference.execute_batch(ANCHORED_EDGES)?;
                 }
-                if baseline == Baseline::Current {
+                if matches!(baseline, Baseline::PropertyVisibility | Baseline::Current) {
                     reference.execute_batch(PROPERTY_VISIBILITY)?;
+                }
+                if baseline == Baseline::Current {
+                    reference.execute_batch(CITATION_HANDLES)?;
                 }
                 verify_current(snapshot, &reference)?;
                 Ok(true)
