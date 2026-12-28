@@ -46,6 +46,21 @@ out irrelevant checks.
 behavior you couldn't check and the least help you need to get unstuck.
 Keep going on everything else. Don't send me your test plan as homework.
 
+## Would you actually hand this to a GM?
+
+Synthetic data is fine. Workers, orchestrators and reviewers: when choosing
+or writing material for representative user workflows, evaluations, examples
+or demos, make it playable. Use natural wording, relationships that make
+sense and alternatives that change what happens at the table.
+
+Why isn't the ferry running? “The baron owes the crew three months' pay.”
+“Something under the pier answers the bell.” Prefer a few good hooks. If
+you need a d100, don't cycle five rows, pad it with near-copies or bury
+one planted answer in filler.
+
+Deliberate duplicates and parser edge cases are fine for testing those
+mechanics. They don't show how a representative workflow behaves.
+
 ## You cannot unit test intelligence
 
 LLM inference is probabilistic. A model making a poor decision,

@@ -4,6 +4,9 @@ description: Test selection, isolation and live provider guards
 
 # Tests and fixtures
 
+Before reusing a fixture for a representative workflow, ask:
+[Would you actually hand this to a GM?](../AGENTS.md#would-you-actually-hand-this-to-a-gm)
+
 ## Canonical suites
 
 Use the [verification stages](development-workflow.mdc#verification-by-stage)
