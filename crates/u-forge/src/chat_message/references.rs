@@ -198,25 +198,30 @@ fn search(
     ids: &mut Vec<ObjectId>,
     mut handles: Option<&mut HashMap<ObjectId, String>>,
 ) {
-    let Some((header, body)) = text.split_once("\n\n") else {
+    let Some((label, query_and_hits)) = text.split_once(" search results for \"") else {
         return;
     };
     if !matches!(
-        header.split_once(" search results for \""),
-        Some((
-            "FTS"
-                | "Semantic"
-                | "Hybrid"
-                | "FTS (keyword-only fallback: chat holds the serving slot; semantic and rerank not run)",
-            _
-        ))
+        label,
+        "FTS"
+            | "Semantic"
+            | "Hybrid"
+            | "FTS (keyword-only fallback: chat holds the serving slot; semantic and rerank not run)"
     ) {
         return;
     }
-    let Some(count) = header
-        .strip_suffix(" nodes):")
-        .and_then(|s| s.rsplit_once("\" ("))
-        .and_then(|(_, count)| count.parse::<usize>().ok())
+    // A query is reproduced verbatim, including blank lines. Only the
+    // count-bearing end of the header separates it from the ranked hits.
+    let Some((count, body)) =
+        query_and_hits
+            .match_indices(" nodes):\n\n")
+            .find_map(|(end, suffix)| {
+                let (_, count) = query_and_hits[..end].rsplit_once("\" (")?;
+                Some((
+                    count.parse::<usize>().ok()?,
+                    &query_and_hits[end + suffix.len()..],
+                ))
+            })
     else {
         return;
     };
@@ -380,6 +385,20 @@ mod tests {
             "FTS search results for \"x\" (1 nodes):\n\n[1] Siv (actor) [id: {a}]\n  Chunk: {unrelated}\n  Matched content: [id: {unrelated}]"
         );
         assert_eq!(tool("search_fts", &search), [a]);
+        for label in [
+            "FTS",
+            "Hybrid",
+            "Semantic",
+            "FTS (keyword-only fallback: chat holds the serving slot; semantic and rerank not run)",
+        ] {
+            let multiline = format!(
+                "{label} search results for \"Echo\n\nNorth\" (1 nodes):\n\n[1] Siv (actor) [id: {a}] [cite: actor:siv]"
+            );
+            assert_eq!(
+                tool_evidence("search_fts", &multiline).handles[&a],
+                "actor:siv"
+            );
+        }
         assert_eq!(tool("run_js", &json!({"value":search}).to_string()), [a]);
         let quoted = format!("{search}\n[2] Other (actor) [id: {unrelated}]");
         assert_eq!(tool("search_fts", &quoted), [a]);

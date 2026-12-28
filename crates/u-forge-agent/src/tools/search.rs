@@ -631,13 +631,17 @@ mod tests {
         let hybrid = HybridSearchTool::new(graph.clone(), queue.clone());
         let semantic =
             SemanticSearchTool::new(graph, queue).during_generation(CancellationToken::new());
-        let args = json!({"query":"Echo"});
+        let args = json!({"query":"Echo\n\nNorth"});
         let mut ctx = ToolContext::new();
         for text in [
             fts.call(&mut ctx, args.clone()).await?,
             hybrid.call(&mut ctx, args.clone()).await?,
             semantic.call(&mut ctx, args.clone()).await?,
         ] {
+            assert!(
+                text.contains(" search results for \"Echo\n\nNorth\" (2 nodes):\n\n"),
+                "{text}"
+            );
             for (header, cue) in &expected {
                 assert!(
                     text.split("\n\n")
@@ -651,6 +655,10 @@ mod tests {
             hybrid.for_script().call(&mut ctx, args.clone()).await?,
             semantic.for_script().call(&mut ctx, args).await?,
         ] {
+            assert!(
+                text.contains(" search results for \"Echo\n\nNorth\" (2 nodes):\n\n"),
+                "{text}"
+            );
             assert!(
                 text.contains("[id: ") && !text.contains("[cite: "),
                 "{text}"
