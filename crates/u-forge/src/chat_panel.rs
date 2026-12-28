@@ -1049,6 +1049,20 @@ impl ChatPanel {
         let user_text = user.text().to_string();
         let binding = user.mutation_run.clone();
 
+        // Retry rebuilds the retained reports without their original row IDs.
+        // Resolve pending pins while those rows are still intact, before we
+        // truncate the transcript or start a new run.
+        if let Some(store) = &self.history_store
+            && let Err(error) = Self::commit_legacy_pins(store, &self.messages, cx)
+        {
+            tracing::warn!(%error, "Could not retain legacy citations before retry");
+            self.composer_notice = Some(ComposerNotice::Error(
+                "Could not confirm saved references. Reopen this chat before retrying.".into(),
+            ));
+            cx.notify();
+            return;
+        }
+
         // A retry replaces the answer, not writes that already happened. Keep
         // only this turn's host reports, never a later user's or macro's.
         let mut earlier = citations::RetryHistory::default();

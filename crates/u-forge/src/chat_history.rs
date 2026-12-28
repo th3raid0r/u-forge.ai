@@ -314,7 +314,6 @@ impl ChatHistoryStore {
         &self,
         mut pins: Vec<(i64, CitationBindings)>,
     ) -> Result<Vec<CitationBindings>> {
-        use rusqlite::OptionalExtension;
         let mut conn = self.conn.lock();
         let tx = conn.transaction()?;
         for (row, binding) in &mut pins {
@@ -323,18 +322,16 @@ impl ChatHistoryStore {
                 params![serde_json::to_string(binding)?, *row],
             )?;
             if changed == 0 {
-                // Another opener pinned first, or a save replaced the row.
-                // Only that opener's durable binding can identify the target.
-                let winner: Option<String> = tx
+                // Adopt only a winner on this exact row. If a competing save
+                // replaced it, abort instead of overwriting the newer transcript.
+                let winner: String = tx
                     .query_row(
                         "SELECT citations FROM chat_messages WHERE id=?1 AND citations IS NOT NULL",
                         [*row],
                         |row| row.get(0),
                     )
-                    .optional()?;
-                *binding = winner
-                    .and_then(|json| serde_json::from_str(&json).ok())
-                    .unwrap_or_default();
+                    .context("Original chat row no longer available for citation pinning")?;
+                *binding = serde_json::from_str(&winner).unwrap_or_default();
             }
         }
         tx.commit()?;
