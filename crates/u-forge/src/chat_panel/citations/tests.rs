@@ -106,8 +106,23 @@ fn saved_answer_and_collapsed_tool_keep_exact_incarnations(cx: &mut TestAppConte
             cx.run_until_parked();
         };
     check(cx, &graph, true, true);
-    graph.delete_object(a).unwrap();
-    graph.add_object(port.clone()).unwrap();
+    // A button can outlive the snapshot that produced it. Activation must
+    // recheck graph identity even before the refresh notification arrives.
+    let stale = open(cx, path, &graph);
+    stale.update(cx, |p, cx| {
+        let row = p.messages[2].read(cx);
+        let (origin, handle) = p.citation_target(row, a).unwrap();
+        let handle = handle.to_owned();
+        graph.delete_object(a).unwrap();
+        graph.add_object(port.clone()).unwrap();
+        p.open_reference(origin, &handle, a, cx);
+        let selection = &p.workspace.as_ref().unwrap().1;
+        assert_eq!(selection.read(cx).selected_node_id, None);
+        p.open_reference(world, "place:echo-north-2", b, cx);
+        assert_eq!(selection.read(cx).selected_node_id, Some(b));
+    });
+    drop(stale);
+    cx.run_until_parked();
     check(cx, &graph, false, true);
     graph.clear_all().unwrap();
     graph.add_object(ridge.clone()).unwrap();
@@ -135,6 +150,36 @@ fn saved_answer_and_collapsed_tool_keep_exact_incarnations(cx: &mut TestAppConte
         Some(b)
     );
     check(cx, &replacement, false, false);
+
+    // A new turn may still run in this workspace. Its answer cannot
+    // retroactively inherit either the former session or replacement world.
+    let panel = open(cx, path, &replacement);
+    panel.update(cx, |p, cx| {
+        p.begin_capability_initialization();
+        p.send_turn(
+            "Again".into(),
+            Ok(Some(replacement.begin_mutation_run(None, false).unwrap())),
+            None,
+            Vec::new(),
+            cx,
+        );
+        p.apply_run_event(
+            ChatRunEvent::Terminal(ChatRunTerminal::Success {
+                full_text: Some(answer.clone()),
+            }),
+            cx,
+        );
+        assert_eq!(p.session_list[0].world_id, Some(world));
+        let row = p.messages.last().unwrap().read(cx);
+        assert_eq!(row.copy_text(), answer);
+        assert_eq!(p.citation_target(row, b), None);
+        p.new_session(cx);
+        p.load_session(&session, cx);
+        assert_eq!(
+            p.citation_target(p.messages.last().unwrap().read(cx), b),
+            None
+        );
+    });
 }
 
 #[gpui::test]

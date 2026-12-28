@@ -188,12 +188,14 @@ impl ChatRunTerminal {
 #[derive(Debug, Default)]
 pub(super) struct ChatRunReducer {
     pub(super) generation: u64,
+    pub(super) turn_world: Option<uuid::Uuid>,
     terminal: bool,
 }
 
 impl ChatRunReducer {
     pub(super) fn begin(&mut self) {
         self.generation += 1;
+        self.turn_world = None;
         self.terminal = false;
     }
 

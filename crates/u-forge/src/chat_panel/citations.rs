@@ -17,7 +17,19 @@ impl CitationBindings {
             .iter()
             .filter_map(|&id| Some((id, graph.citation_handle(world, id).ok()??)))
             .collect();
-        Self { world, handles }
+        Self {
+            world: Some(world),
+            handles,
+        }
+    }
+}
+
+/// The session and a bound turn must agree. A legacy session supplies no
+/// default; an unbound legacy prompt starts a new interval of unknown origin.
+fn origin_for_turn(session: Option<Uuid>, turn: Option<Uuid>) -> Option<Uuid> {
+    match (session, turn) {
+        (Some(session), Some(turn)) if session != turn => None,
+        (session, turn) => session.or(turn),
     }
 }
 
@@ -38,14 +50,17 @@ impl ChatPanel {
             rows.push(cx.new(|cx| {
                 let mut row = ChatMessageView::from_stored(stored, cx);
                 if matches!(row.role, ChatMessageRole::User | ChatMessageRole::Macro) {
-                    let turn = row.mutation_run.as_ref().map(MutationRun::world_id);
-                    origin = match (session.world_id, turn) {
-                        (Some(session), Some(turn)) if session != turn => None,
-                        (session, turn) => session.or(turn),
-                    };
+                    origin = origin_for_turn(
+                        session.world_id,
+                        row.mutation_run.as_ref().map(MutationRun::world_id),
+                    );
                 }
-                if row.citations.is_none()
-                    && let (Some(graph), Some(world)) = (graph, origin)
+                if let Some(binding) = &mut row.citations {
+                    // Contradictory provenance is not a fresh lookup opportunity.
+                    if binding.world != origin {
+                        binding.handles.clear();
+                    }
+                } else if let (Some(graph), Some(world)) = (graph, origin)
                     && Some(world) == active
                     && !row.reference_ids().is_empty()
                 {
@@ -62,8 +77,16 @@ impl ChatPanel {
         Ok(rows)
     }
 
-    /// Only newly delivered evidence can take its origin from this workspace.
-    /// A continuation in a different world cannot repoint the saved session.
+    /// Only a *new session* derives its origin from the workspace. A legacy
+    /// continuation needs its own run; retry never borrows the open graph.
+    fn delivery_origin(&self, graph: &KnowledgeGraph) -> Option<Uuid> {
+        let session = match &self.current_session_id {
+            None => graph.world_id().ok(),
+            Some(id) => self.session_list.iter().find(|s| s.id == *id)?.world_id,
+        };
+        origin_for_turn(session, self.run_reducer.turn_world)
+    }
+
     pub(super) fn capture_citations(&self, row: &mut ChatMessageView) {
         if row.citations.is_some() || row.reference_ids().is_empty() {
             return;
@@ -71,14 +94,11 @@ impl ChatPanel {
         let Some((graph, _)) = &self.workspace else {
             return;
         };
-        let origin = self
-            .current_session_id
-            .as_ref()
-            .and_then(|id| self.session_list.iter().find(|s| s.id == *id))
-            .and_then(|s| s.world_id)
-            .or_else(|| graph.world_id().ok());
-        row.citations =
-            origin.map(|world| CitationBindings::capture(graph, world, row.reference_ids()));
+        row.citations = Some(
+            self.delivery_origin(graph)
+                .map(|world| CitationBindings::capture(graph, world, row.reference_ids()))
+                .unwrap_or_default(),
+        );
     }
 
     pub(crate) fn refresh_citations(&mut self, cx: &mut Context<Self>) {
@@ -94,12 +114,13 @@ impl ChatPanel {
         id: ObjectId,
     ) -> Option<(Uuid, &'a str)> {
         let binding = row.citations.as_ref()?;
+        let world = binding.world?;
         let handle = binding.handles.get(&id)?;
         let (graph, _) = self.workspace.as_ref()?;
         let mut cache = self.citation_cache.borrow_mut();
         let current = cache
-            .entry((binding.world, id))
-            .or_insert_with(|| graph.citation_handle(binding.world, id).ok().flatten());
-        (current.as_ref() == Some(handle)).then_some((binding.world, handle))
+            .entry((world, id))
+            .or_insert_with(|| graph.citation_handle(world, id).ok().flatten());
+        (current.as_ref() == Some(handle)).then_some((world, handle))
     }
 }

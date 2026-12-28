@@ -1198,6 +1198,7 @@ impl ChatPanel {
             }
         };
         if let Some(run) = &binding {
+            self.run_reducer.turn_world = Some(run.world_id());
             user.update(cx, |message, _| message.mutation_run = Some(run.clone()));
             // Persist the retry key before Rig can commit, not after delivery.
             if !self.save_current_session(cx) {

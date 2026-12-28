@@ -96,7 +96,7 @@ impl ChatPanel {
         )
     }
 
-    fn open_reference(
+    pub(super) fn open_reference(
         &self,
         world: uuid::Uuid,
         handle: &str,
@@ -108,7 +108,7 @@ impl ChatPanel {
         };
         if graph.resolve_citation_handle(world, handle).ok().flatten() != Some(id) {
             return;
-        };
+        }
         if !selection
             .read(cx)
             .snapshot

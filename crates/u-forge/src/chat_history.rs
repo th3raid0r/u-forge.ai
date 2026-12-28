@@ -110,7 +110,7 @@ pub(crate) struct StoredToolCall {
 /// An absent entry in a captured map means the ID was already unavailable.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct CitationBindings {
-    pub world: Uuid,
+    pub world: Option<Uuid>,
     pub handles: std::collections::HashMap<u_forge_core::ObjectId, String>,
 }
 
