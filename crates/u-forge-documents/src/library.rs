@@ -19,6 +19,8 @@ pub enum LibraryError {
     Storage(#[from] rusqlite::Error),
     #[error("reading document identity: {0}")]
     Identity(#[from] uuid::Error),
+    #[error("rendering PDF page: {0}")]
+    Render(#[from] docling_pdf::PdfError),
     #[error("document evidence: {0}")]
     Evidence(#[from] serde_json::Error),
     #[error("no such document: {0}")]
@@ -194,6 +196,31 @@ impl Library {
                 |row| row.get(0),
             )
             .optional()?)
+    }
+
+    /// Render just the requested cited page, even after replacement. Don't
+    /// substitute a current edition or a passage changed by a partial retry.
+    pub fn source_page(
+        &self,
+        citation: &Passage,
+        page_no: usize,
+    ) -> Result<Option<docling_pdf::RenderedPage>> {
+        if !citation.regions.iter().any(|r| r.page_no == page_no)
+            || self.resolve(citation)?.is_none()
+        {
+            return Ok(None);
+        }
+        let Some(bytes) = self.pdf(&citation.source)? else {
+            return Ok(None);
+        };
+        if Source::new(citation.source.document_id, &bytes) != citation.source {
+            return Err(LibraryError::SourceMismatch);
+        }
+        Ok(
+            docling_pdf::render_pages(&bytes, None, Some((page_no, page_no)), 2.0)?
+                .pop()
+                .filter(|page| page.page_no == page_no),
+        )
     }
 
     pub fn editions(&self) -> Result<Vec<Edition>> {

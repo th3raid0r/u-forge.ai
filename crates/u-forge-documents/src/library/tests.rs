@@ -310,6 +310,33 @@ fn upgrade_separates_snapshots_without_changing_citations_or_words() -> anyhow::
 }
 
 #[test]
+fn source_page_renders_the_cited_revision_after_replacement() -> anyhow::Result<()> {
+    let profile = tempfile::tempdir()?;
+    let mut library = Library::open_in(profile.path())?;
+    let bytes = include_bytes!("../../../../benchmarks/documents/Salt.pdf");
+    let salt = library.stage("Harbor", bytes)?;
+    let cancel = CancelToken::new();
+    library.publish(&extraction(&salt), &cancel)?;
+    let mut citation = library
+        .words("73", None, 1, &CancellationToken::new())?
+        .hits
+        .remove(0)
+        .passage;
+    let replacement = library.stage_replacement(salt.document_id, "Harbor", b"different")?;
+    library.publish(&extraction(&replacement), &cancel)?;
+    drop(library);
+
+    let reopened = Library::open_in(profile.path())?;
+    assert!(reopened.source_page(&citation, 1)?.is_none());
+    let page = reopened.source_page(&citation, 2)?.unwrap();
+    assert_eq!(page.page_no, 2);
+    assert!(page.png.starts_with(b"\x89PNG"));
+    citation.text.push('?');
+    assert!(reopened.source_page(&citation, 2)?.is_none());
+    Ok(())
+}
+
+#[test]
 fn reopen_recovers_exact_bytes_not_a_similarly_named_book() -> anyhow::Result<()> {
     let profile = tempfile::tempdir()?;
     let original = Library::open_in(profile.path())?.stage("Harbor", b"Salt")?;
