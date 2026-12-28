@@ -178,7 +178,7 @@ impl ChatMessageView {
         self.anchor_selection(cx);
         if let Some(answer) = &mut self.answer {
             let previous = answer.sources.start;
-            let prose = references::prose(&self.text);
+            let prose = references::prose(&self.text, self.supplied_sources.as_deref());
             answer.sources = prose.len()..self.text.len();
             if let Some(doc) = &answer.document {
                 if previous < prose.len() {
@@ -247,7 +247,8 @@ impl ChatMessageView {
     fn prepare_answer(&mut self, end: usize) {
         if !self.text[..end].trim().is_empty() {
             self.answer = Some(Answer {
-                sources: references::prose(&self.text[..end]).len()..end,
+                sources: references::prose(&self.text[..end], self.supplied_sources.as_deref())
+                    .len()..end,
                 ..Default::default()
             });
         }

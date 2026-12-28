@@ -4,7 +4,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use u_forge_core::{KnowledgeGraph, ObjectId, queue::CancellationToken};
 
-use super::{ToolError, validation};
+use super::{ReadFormat, ToolError, validation};
 
 const UUID_PATTERN: &str = "^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$";
 const PAGE_SIZE: usize = 16;
@@ -30,6 +30,7 @@ pub struct ViewpointArgs {
 pub struct ViewpointTool {
     graph: Arc<KnowledgeGraph>,
     cancellation: CancellationToken,
+    format: ReadFormat,
 }
 
 impl ViewpointTool {
@@ -37,7 +38,14 @@ impl ViewpointTool {
         Self {
             graph,
             cancellation,
+            format: ReadFormat::Ordinary,
         }
+    }
+
+    #[cfg(any(test, all(target_os = "linux", target_arch = "x86_64")))]
+    pub(crate) fn for_script(mut self) -> Self {
+        self.format = ReadFormat::Script;
+        self
     }
 }
 
@@ -50,6 +58,7 @@ impl ViewpointTool {
     pub(crate) const NAME: &'static str = validation::VIEWPOINT_NAME;
 
     pub async fn call(&self, raw: serde_json::Value) -> Result<String, ToolError> {
+        let format = self.format;
         let args: ViewpointArgs = validation::decode(Self::NAME, raw)?;
         let viewpoint = parse_id("viewpoint_id", &args.viewpoint_id)?;
         let subject = args
@@ -66,7 +75,11 @@ impl ViewpointTool {
                 if cancellation.is_cancelled() {
                     return Err(ToolError::Diagnostic("Viewpoint cancelled".into()));
                 }
-                let page = graph.viewpoint(Some(viewpoint), subject, args.offset, args.limit.unwrap_or(PAGE_SIZE))?;
+                let limit = args.limit.unwrap_or(PAGE_SIZE);
+                let page = match format {
+                    ReadFormat::Ordinary => graph.cited_viewpoint(viewpoint, subject, args.offset, limit),
+                    ReadFormat::Script => graph.viewpoint(Some(viewpoint), subject, args.offset, limit),
+                }?;
                 serde_json::to_string(&page).map_err(|e| ToolError::Diagnostic(format!("Viewpoint serialization failed: {e}")))
             }) => result.map_err(|e| ToolError::Diagnostic(format!("Viewpoint read failed: {e}")))?,
         }

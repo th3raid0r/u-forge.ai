@@ -70,7 +70,11 @@ impl AgentTool for Search {
         if signal.is_cancelled() || self.parent.is_cancelled() {
             return Err(AgentError::Abort);
         }
-        let search = self.tool.clone();
+        let search = if rpi_agent::tool_program_observation::current_observation().is_some() {
+            self.tool.clone().for_script()
+        } else {
+            self.tool.clone()
+        };
         let result = tokio::task::spawn_blocking(move || search.search(args))
             .await
             .map_err(|_| AgentError::Tool("Search worker failed".into()))?;

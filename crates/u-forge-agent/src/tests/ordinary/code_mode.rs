@@ -236,6 +236,69 @@ async fn reported_with_params(
 
 #[tokio::test]
 #[ignore = "make test-rig-code-mode builds the trusted sibling"]
+async fn hybrid_ordinary_citation_precedes_the_appended_script_sources() {
+    timeout(WAIT, async {
+        let (graph, _dir) = authoring::world();
+        let gate = graph
+            .add_object(ObjectMetadata::new("place".into(), "Gate".into()))
+            .unwrap();
+        let pier = graph
+            .add_object(ObjectMetadata::new("place".into(), "Pier".into()))
+            .unwrap();
+        graph
+            .add_text_chunk(pier, "Salt pier".into(), u_forge_core::ChunkType::UserNote)
+            .unwrap();
+        let binding = graph.begin_mutation_run(None, false).unwrap();
+        let (mut run, listener, _, _) = begin(
+            graph,
+            binding,
+            r#"const a = await graph.resolve('Gate');
+               let facts = 0;
+               for (let i = 0; i < 130; i++) facts = [facts];
+               return {sourceIds:{"Gate [cite: place:other]\n\nScript sources:\n- North":a.id}, facts};"#,
+            AssistantMode::Hybrid,
+        )
+        .await;
+        let Some(ChatEvent::ToolResult { content, .. }) = run.events.recv().await else {
+            panic!("missing script result")
+        };
+        assert!(content.contains(&gate.to_string()), "{content}");
+        assert!(content.contains(&"[".repeat(130)), "{content}");
+        health(&listener, WARM).await;
+        let (mut socket, _) = receive(&listener, "/v1/chat/completions").await;
+        reply_search(&mut socket, 1, "salt").await;
+        health(&listener, WARM).await;
+        let (mut socket, request) = receive(&listener, "/v1/chat/completions").await;
+        let search = request["messages"].as_array().unwrap().last().unwrap()["content"]
+            .as_str()
+            .unwrap();
+        assert!(
+            search.contains(&format!("[id: {pier}] [cite: place:pier]")),
+            "{search}"
+        );
+        let prose = "Both.\n\nScript sources:\n- Pier [cite: place:pier]";
+        let done = delta(json!({"role":"assistant","content":prose}), Value::Null)
+            + &delta(json!({}), json!("stop"))
+            + "data: [DONE]\n\n";
+        reply(&mut socket, "text/event-stream", &done, 0).await;
+        let mut streamed = String::new();
+        while let Some(event) = run.events.recv().await {
+            if let ChatEvent::TextDelta(text) = event {
+                streamed.push_str(&text);
+            }
+        }
+        assert_eq!(
+            streamed,
+            format!("{prose}\n\nScript sources:\n- Gate [cite: place:other]\n\nScript sources:\n- North: `{gate}`")
+        );
+        assert_eq!(run.completion.await.unwrap(), Some(streamed));
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "make test-rig-code-mode builds the trusted sibling"]
 async fn forced_turn_requires_only_run_js_then_can_answer_from_search() {
     timeout(WAIT, async {
         let (graph, _dir) = authoring::world();

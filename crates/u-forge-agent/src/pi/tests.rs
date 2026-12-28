@@ -187,9 +187,12 @@ async fn hybrid_shares_bound_writes_across_direct_tools_and_scripts() -> Result<
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
         let write = call(0, "upsert_node", json!({"name":"Dawn","object_type":"location"}));
         let script = call(1, "codemode", json!({"code":
-            "await graph.upsert_node({name:'Dusk',object_type:'location'}); return await tools.search_fts({query:'Dawn'});"}));
+            "await graph.upsert_node({name:'Dusk',object_type:'location'});
+             const input = {query:'Dawn'};
+             return [await tools.search_fts(input), await tools.search_hybrid(input), await tools.search_semantic(input)];"}));
+        let search = call(2, "search_fts", json!({"query":"Dawn"}));
         for (message, finish) in [
-            (json!({"role":"assistant","tool_calls":[write,script]}), "tool_calls"),
+            (json!({"role":"assistant","tool_calls":[write,script,search]}), "tool_calls"),
             (json!({"role":"assistant","content":"Recorded."}), "stop"),
         ] {
             let (mut socket, request) = receive(&listener, "/v1/chat/completions").await;
@@ -197,14 +200,21 @@ async fn hybrid_shares_bound_writes_across_direct_tools_and_scripts() -> Result<
             assert!(request.get("tool_choice").is_none());
             if finish == "stop" {
                 let messages = request["messages"].as_array().unwrap();
-                let direct = &messages[messages.len()-2];
+                let direct = &messages[messages.len()-3];
                 assert_eq!(direct["tool_call_id"], "call-0");
                 assert!(direct["content"].as_str().unwrap().contains("Committed"), "{direct}");
-                let nested = messages.last().unwrap();
+                let nested = &messages[messages.len()-2];
                 assert_eq!(nested["tool_call_id"], "call-1");
                 let result: Value = serde_json::from_str(nested["content"].as_str().unwrap())?;
                 assert_eq!(result["committed"].as_array().unwrap().len(), 1, "{result}");
-                assert!(result["value"].as_str().unwrap().contains("Dawn"), "{result}");
+                let evidence: Vec<String> = serde_json::from_str(result["value"].as_str().unwrap())?;
+                assert_eq!(evidence.len(), 3);
+                for hit in evidence {
+                    assert!(hit.contains("Dawn (location) [id: ") && !hit.contains("[cite: "), "{hit}");
+                }
+                let ordinary = messages.last().unwrap();
+                assert_eq!(ordinary["tool_call_id"], "call-2");
+                assert!(ordinary["content"].as_str().unwrap().contains("[cite: location:dawn]"), "{ordinary}");
             }
             let body = delta(message, Value::Null) + &delta(json!({}), json!(finish)) + "data: [DONE]\n\n";
             reply(&mut socket, "text/event-stream", &body, 0).await;

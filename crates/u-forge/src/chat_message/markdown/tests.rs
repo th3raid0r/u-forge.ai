@@ -42,7 +42,7 @@ fn image_only_answers_use_local_placeholder(cx: &mut TestAppContext) {
             cx.new(|cx| ChatMessageView::new_text(ChatMessageRole::Assistant, source.clone(), cx));
         row.update(cx, |row, cx| row.finish_answer(source.len(), cx));
         let stored = row.read_with(cx, |row, _| row.to_stored());
-        let restored = cx.new(|cx| ChatMessageView::from_stored(stored, cx));
+        let restored = cx.new(|cx| ChatMessageView::from_stored(stored, None, cx));
         for message in [row, restored] {
             IMAGES.with_borrow_mut(Vec::clear);
             let (_, cx) = cx.add_window_view(|window, cx| {
@@ -74,7 +74,7 @@ fn first_layout_and_repaint_never_load_content(cx: &mut TestAppContext) {
     let row = cx.new(|cx| ChatMessageView::new_text(ChatMessageRole::Assistant, SOURCE.into(), cx));
     row.update(cx, |row, cx| row.finish_answer(SOURCE.len(), cx));
     let stored = row.read_with(cx, |row, _| row.to_stored());
-    let restored = cx.new(|cx| ChatMessageView::from_stored(stored, cx));
+    let restored = cx.new(|cx| ChatMessageView::from_stored(stored, None, cx));
     for message in [row, restored] {
         IMAGES.with_borrow_mut(Vec::clear);
         let (_, cx) = cx

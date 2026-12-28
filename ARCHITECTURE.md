@@ -63,9 +63,17 @@ or Macro mutation run identifies only that turn, up to the next prompt.
 An unbound legacy turn, conflicting origins or a foreign world leave the
 reference readable without a link. Starting a new chat uses the open world.
 
+Ordinary [search](crates/u-forge-agent/src/tools/search.rs) puts a marker such
+as `[cite: place:echo-north-2]` beside the UUID and matched evidence. Viewpoint
+supplies `handle` on projected identities only. Copy the exact marker into the
+answer; UUIDs remain the arguments for tools. Script reads and `sourceIds` use
+their own existing format.
+
 [Assistant citations](crates/u-forge/src/chat_panel/citations.rs) preserve the
 world and exact handle alongside each cited UUID, including collapsed tool
-results. This does not change model inputs, script source maps or copied text.
+results. `[cite: …]` and `[id: …]` share the named links below the answer.
+Unresolved markers stay readable; reopening never retries a captured miss.
+Copy keeps the original text.
 For attributable legacy UUIDs, pin the first matching world's mapping on load;
 old transcripts have no incarnation information from before that lookup.
 Never rebind an unavailable ID on a later save. Resolve again at activation
@@ -348,6 +356,15 @@ return {actor, links: await graph.related(actor), report: await macro("worldRepo
   is local to the open graph; even index writes can invalidate it. After
   processing the last page, compare a fresh first page's revision with the
   original before combining totals. No transaction spans calls.
+- `await graph.inventoryPages(visit)` and `await graph.relatedPages(ref, visit)`
+  await `visit(page)` before fetching another page. Return `false` from the
+  visitor to stop immediately (result `false`, even on the last page).
+  Only exhaustion returns `true`. A missing owner, invalid or repeated
+  continuation, failed read or visitor error rejects the call. Inventory
+  checks the revision again after the last visit, so do downstream work
+  **inside** the visitor. Restart on inventory failure. Relationship reads
+  alone do not check for concurrent changes. For a runnable incremental
+  count see `help('graph.relatedPages')` or `help('example.coverage')`.
 - `graph.resolve(name, offset = 0)` matches an exact name across types.
   Returns `{outcome, candidates: {items: [{id, object_type}], next_offset}}`.
   Outcome is `"missing"`, `"ambiguous"` or `"unique"` across **all** pages.
@@ -381,6 +398,16 @@ return {actor, links: await graph.related(actor), report: await macro("worldRepo
   Check for errors on each row and on the call. Don't count unfinished
   neighborhoods. Both batch helpers are sequential GM reads; process one
   inventory page at a time and use smaller batches for large values.
+- `await graph.relatedManyPages(refs, visit, filters = {})` visits pages
+  for **one** group of up to 32 refs, each starting at zero. It awaits
+  `visit(page, index, id)` for each successful page. Keep counts by original
+  input index (duplicates are independent); publish one only when its
+  `next_offset` is null. Only unfinished inputs enter the next batch.
+  Returning `false` stops the whole traversal; throwing rejects the call.
+  The result is `{complete, stopped, errors:[{index,id,offset,error}]}`.
+  Missing owners, invalid continuations and failed reads leave affected
+  inputs incomplete; a failed call affects all inputs still pending.
+  See `help('graph.relatedManyPages')` for a sample, not a world scan.
 - `graph.read(args)` decodes the raw read operations: `{op:"stats"}` →
   `{nodes, relationships}` (counts), `{op:"inventory", cursor?}` (above),
   `{op:"exact", name, offset?}`,

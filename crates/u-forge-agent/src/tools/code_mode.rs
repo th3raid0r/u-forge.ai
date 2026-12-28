@@ -284,7 +284,12 @@ impl CodeMode {
         // Search replies are evidence text, not JSON receipts.
 
         let read = match name {
-            validation::FTS_NAME => FtsSearchTool::new(self.graph.clone()).call(args).await,
+            validation::FTS_NAME => {
+                FtsSearchTool::new(self.graph.clone())
+                    .for_script()
+                    .call(args)
+                    .await
+            }
             validation::HYBRID_NAME => self.hybrid.call(args).await,
             validation::SEMANTIC_NAME => self.semantic.call(args).await,
             validation::VIEWPOINT_NAME if args.get("viewpoint_id").is_none() => {
@@ -294,6 +299,7 @@ impl CodeMode {
             }
             validation::VIEWPOINT_NAME => {
                 ViewpointTool::new(self.graph.clone(), self.tools.cancellation.clone())
+                    .for_script()
                     .call(args)
                     .await
             }

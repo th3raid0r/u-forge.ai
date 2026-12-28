@@ -289,6 +289,49 @@ async fn missing_state_is_not_a_live_or_empty_collection() -> anyhow::Result<()>
 
 #[tokio::test]
 #[ignore = "make test-rig-code-mode builds the trusted sibling"]
+async fn interrupted_admiral_tail_retains_finished_scores_but_no_top_five() -> anyhow::Result<()> {
+    let dir = TempDir::new()?;
+    let graph = Arc::new(discovery::world(dir.path())?);
+    let mut script = rank_actors(defaults());
+    // No supplied IDs: interrupt before dispatching the only continuation.
+    let interrupt = r#"
+        const read = graph.relatedMany;
+        graph.relatedMany = (inputs, filters) => {
+          if (inputs.some(input => input.offset === 32)) throw Error('interrupted');
+          return read(inputs, filters);
+        };
+    "#;
+    script.code = format!("{interrupt}\n{SOURCE}");
+    let report = run_saved(&graph, script).await;
+    assert_eq!(report["complete"], false, "{report}");
+    assert_eq!(report["stage"], "links");
+    assert!(report.get("top").is_none());
+    assert_eq!(
+        report["counts"],
+        json!({"enumerated":41,"read":41,"eligible":40,"scored":39,"absent":38,"empty":1})
+    );
+    let incomplete = report["incomplete"].as_array().unwrap();
+    assert_eq!(incomplete.len(), 1);
+    assert_eq!(incomplete[0]["name"], "Admiral");
+    assert_eq!(incomplete[0]["offset"], 32);
+    assert_eq!(incomplete[0]["error"], "Error: interrupted");
+    let sample = report["sample"].as_array().unwrap();
+    assert_eq!(sample.len(), 3);
+    for row in sample {
+        let expected = match row["name"].as_str().unwrap() {
+            "Hidden isolate" => 0,
+            "Lantern A" => 11,
+            "Echo [B]" => 3,
+            name if name.starts_with("Sailor ") => 3,
+            other => panic!("unexpected completed actor {other}"),
+        };
+        assert_eq!(row["score"], expected);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "make test-rig-code-mode builds the trusted sibling"]
 async fn interrupted_ranking_withholds_winners_and_identifies_the_read() -> anyhow::Result<()> {
     let dir = TempDir::new()?;
     let graph = Arc::new(discovery::world(dir.path())?);

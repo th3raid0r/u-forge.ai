@@ -1485,19 +1485,15 @@ mod tests {
 
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     fn code_definition() -> anyhow::Result<String> {
-        // The plugin lane supplies the native schema. Ordinary offline runs
-        // still exercise the seventh definition with a representative execute call.
+        // Use the live declaration in the plugin lane. Without the cdylib,
+        // replay its exact serialized parameters, not a cheaper execute stub.
         let mut tool = if std::env::var_os("UFORGE_TEST_PI_PLUGIN").is_some() {
             crate::pi::code_plugin()?.schema().clone()
         } else {
             rpi_ai::Tool {
                 name: "codemode".into(),
                 description: String::new(),
-                parameters: rpi_ai::Schema::new(json!({
-                    "type":"object",
-                    "properties":{"action":{"enum":["list","execute"]},"code":{"type":"string"}},
-                    "required":["code"]
-                })),
+                parameters: serde_json::from_str(include_str!("budget/codemode-0.1.23.json"))?,
                 constrained_sampling: None,
             }
         };
@@ -1892,6 +1888,24 @@ mod tests {
             assert_eq!(reason.contains(SCRIPT_RESULT_GUIDANCE), !prior, "{reason}");
             assert_eq!(budget.take_script_sources(), current);
         }
+    }
+
+    #[test]
+    fn symbolic_history_survives_pressure_like_uuid_history() {
+        let mut original = vec![
+            user("Which Echo?"),
+            assistant("The pier [cite: place:echo-north-2]"),
+            user("other ".repeat(500)),
+            assistant("done"),
+            user("What about the pier?"),
+        ];
+        let preamble = format!("system\n\nguidance\n\n{HISTORY_OMISSION_NOTICE}");
+        let floor = wire_tokens(&preamble, &original[..2], &original[4..]);
+        let mut messages = original.clone();
+        fit(&controller(None, floor), &mut messages)
+            .expect("the cited turn fits after dropping unrelated text");
+        assert_eq!(messages, [&original[..2], &original[4..]].concat());
+        assert!(fit(&controller(None, floor - 1), &mut original).is_err());
     }
 
     #[test]
