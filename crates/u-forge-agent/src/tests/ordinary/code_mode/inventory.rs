@@ -2,6 +2,19 @@ use super::*;
 
 // Exercise the saved-program entry point, with no model, search or supplied IDs.
 async fn saved(graph: &Arc<KnowledgeGraph>, code: &str) -> Value {
+    run_saved(
+        graph,
+        crate::ScriptMacro {
+            name: "discover".into(),
+            description: String::new(),
+            params: Default::default(),
+            code: code.into(),
+        },
+    )
+    .await
+}
+
+pub(super) async fn run_saved(graph: &Arc<KnowledgeGraph>, script: crate::ScriptMacro) -> Value {
     let agent = script_agent("http://127.0.0.1:1/v1", graph.clone());
     let mut run = agent.start_macro(
         ChatRunContext {
@@ -9,12 +22,7 @@ async fn saved(graph: &Arc<KnowledgeGraph>, code: &str) -> Value {
             cancellation: Default::default(),
         },
         graph.begin_mutation_run(None, false).unwrap(),
-        crate::ScriptMacro {
-            name: "discover".into(),
-            description: String::new(),
-            params: Default::default(),
-            code: code.into(),
-        },
+        script,
     );
     assert!(matches!(
         run.events.recv().await,
