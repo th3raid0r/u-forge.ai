@@ -166,36 +166,30 @@ pub(crate) async fn script_write(
                     .await
             }
             validation::UPSERT_NODE_NAME => {
+                let guidance = "invalid node: pass one object with top-level name and object_type strings, optional properties object and node_id only for updates. See help('graph.upsert_node').";
                 nodes
                     .upsert(
                         args.try_into()
-                            .inspect_err(|_| {
-                                refuse("Check the required item name, type and properties.")
-                            })
-                            .map_err(|_| "invalid node")?,
+                            .inspect_err(|_| refuse(guidance))
+                            .map_err(|_| guidance)?,
                         Some(call),
                     )
                     .await
             }
             validation::UPSERT_EDGE_NAME => {
-                // JSON omits both receipt.id after a create and hit.node_id after a lookup.
-                let missing_endpoint = args["edge_type"].is_string()
-                    && (args.get("source").is_none() || args.get("target").is_none());
-                let guidance = if missing_endpoint {
-                    "Use receipt.node_id for committed creates or hit.id for unique matches and read nodes. Check saved nodes and add only the missing link; don't recreate them."
+                // JSON omits undefined fields such as receipt.name after a create.
+                let guidance = if args["edge_type"].is_string()
+                    && (!args["source"].is_string() || !args["target"].is_string())
+                {
+                    "invalid edge: source and target must be UUID strings or unique exact names, not objects. Use receipt.node_id for committed creates, hit.id or node.id for reads. Check saved nodes and add only the missing link; don't recreate them."
                 } else {
-                    "Check the source, target, link type, weight and string metadata. See help('graph.upsert_edge')."
-                };
-                let error = if missing_endpoint {
-                    "invalid edge: missing source or target. Use receipt.node_id after create, hit.id after unique resolve or node read."
-                } else {
-                    "invalid edge"
+                    "invalid edge: check source, target, edge_type, weight and string metadata. See help('graph.upsert_edge')."
                 };
                 edges
                     .upsert(
                         args.try_into()
                             .inspect_err(|_| refuse(guidance))
-                            .map_err(|_| error)?,
+                            .map_err(|_| guidance)?,
                         Some(call),
                     )
                     .await
