@@ -188,6 +188,7 @@ pub(crate) struct ChatPanel {
     /// Assistant agent with graph tools (None until Lemonade + graph are wired up).
     /// When present, messages are routed through the agent loop instead of direct streaming.
     agent: Option<Arc<GraphAgent>>,
+    pub(crate) library_standard: Option<Arc<u_forge_core::queue::InferenceQueue>>,
     pub(crate) assistant_mode: AssistantMode,
     request_config: Option<Arc<AppConfig>>,
     workspace: Option<(Arc<KnowledgeGraph>, Entity<SelectionModel>)>,
@@ -499,6 +500,7 @@ impl ChatPanel {
             demand_target: None,
             composer_notice: None,
             agent: None,
+            library_standard: None,
             assistant_mode: AssistantMode::default(),
             request_config: None,
             macros: Arc::default(),

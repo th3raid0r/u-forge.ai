@@ -120,12 +120,15 @@ impl ChatPanel {
             let binding = graph.begin_mutation_run(selection.read(cx).selected_node_id, true)?;
             // Reuse connected retrieval tools when available. Never install a
             // graph-only runner as the Assistant's chat provider.
-            let agent = if let Some(agent) = &self.agent {
+            let mut agent = if let Some(agent) = &self.agent {
                 agent.clone()
             } else {
                 let _entered = self.tokio_rt.enter();
                 self.bind_libraries(GraphAgent::graph_only(graph.clone())?)
             };
+            // Snapshot the same Standard route as PDF Library, not the
+            // chat agent's graph queue (which may be absent or retired).
+            Arc::make_mut(&mut agent).set_document_standard(self.library_standard.clone());
             self.macro_page = None;
             self.send_turn(
                 title,
@@ -291,6 +294,57 @@ impl ChatPanel {
                 })
             }
         }
+    }
+}
+
+#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+impl ChatPanel {
+    pub(crate) fn run_pdf_fixture(
+        panel: &Entity<Self>,
+        cx: &mut gpui::VisualTestContext,
+    ) -> String {
+        let start = panel.update(cx, |p, cx| {
+            assert!(!p.has_provider() && !p.controls_locked());
+            let mut script = p.macros[0].clone();
+            script.code = r#"
+                const [book] = await documents.list();
+                const r = await documents.semantic({
+                    document_id: book.source.document_id, query: "floodgate"
+                });
+                return [r.outcomes.standard_semantic.status, r.outcomes.fts.status,
+                        r.hits[0].passage.text];
+            "#
+            .into();
+            p.edit_macro(Some(0), script, cx);
+            p.apply_macro(false, cx).unwrap();
+            p.edit_macro(Some(0), p.macros[0].clone(), cx);
+            let start = p.messages.len();
+            p.apply_macro(true, cx).unwrap();
+            assert!(p.queued_send.is_none());
+            let _ = p.tokio_rt.block_on(p.stream_completion.clone().unwrap());
+            start
+        });
+        cx.run_until_parked();
+        panel.read_with(cx, |p, cx| {
+            assert!(!p.has_provider() && !p.has_active_run());
+            assert_eq!(p.messages[start + 1].read(cx).text(), "run_js");
+        });
+        let pos = cx.update(|window, _| {
+            gpui::base::test_support::find(window, &[], &("copy", start + 1).into())
+                .expect("run_js Copy")
+                .bounds()
+                .center()
+        });
+        cx.simulate_click(pos, Default::default());
+        cx.run_until_parked();
+        let copy = cx.read_from_clipboard().unwrap().text().unwrap();
+        let (args, result) = copy.split_once("\nResult:\n").unwrap();
+        assert!(args.starts_with("run_js\nArgs:\n") && args.contains("documents.semantic"));
+        let raw = serde_json::from_str::<serde_json::Value>(result).unwrap();
+        raw["value"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{copy}"))
+            .to_owned()
     }
 }
 

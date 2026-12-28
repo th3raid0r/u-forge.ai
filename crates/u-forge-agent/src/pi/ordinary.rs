@@ -75,7 +75,7 @@ impl Ordinary {
                     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
                     Invocation::Assistant { .. } => Caller::Script,
                     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-                    Invocation::Saved => Caller::Saved(&agent.queue),
+                    Invocation::Saved => Caller::Saved(agent.document_standard.as_deref()),
                 };
                 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
                 let stop = crate::tools::code_mode::Stop(token.child_token());

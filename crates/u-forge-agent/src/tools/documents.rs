@@ -67,7 +67,7 @@ fn failure(error: LibraryError) -> ToolError {
 pub(crate) enum Caller<'a> {
     Direct,
     Script,
-    Saved(&'a u_forge_core::queue::InferenceQueue),
+    Saved(Option<&'a u_forge_core::queue::InferenceQueue>),
 }
 
 pub(crate) async fn dispatch(
@@ -101,7 +101,7 @@ pub(crate) async fn dispatch(
     let route = match search.mode {
         Mode::Fts => PassageSearch::Words,
         Mode::Semantic => match caller {
-            Caller::Saved(queue) => PassageSearch::Semantic(Some(queue)),
+            Caller::Saved(queue) => PassageSearch::Semantic(queue),
             _ => PassageSearch::SemanticDuringGeneration,
         },
     };

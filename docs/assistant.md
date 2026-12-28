@@ -140,10 +140,14 @@ meaning search. If the answer model already holds the slot, an Assistant
 script uses Words instead. Words also works offline. If the right row isn't
 among the nearest passages, try `documents.fts` with `"Roll d100 73"`.
 
-Macro results aren't automatically sent with the next question. Copy the
-chosen passage from the result into a new message, retaining its revision,
-page and quote. For example: “Using this Salt passage, how would opening
-the floodgate affect the harbor district? Suggest two consequences without
+Macro results aren't automatically sent with the next question. Type the
+book, revision, page and exact quote into a new message. You can't select
+just one passage in **run_js**. **Copy** copies the whole tool call,
+including arguments and the raw result. If you use it, paste into a text
+editor first and extract only the passage you want to send.
+
+Then ask, for example: “Using this Salt passage, how would opening the
+floodgate affect the harbor district? Suggest two consequences without
 changing the world.” Check the answer against the source page.
 
 ## Reuse a ranking in another world
