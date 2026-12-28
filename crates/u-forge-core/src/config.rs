@@ -1549,7 +1549,7 @@ impl AppConfig {
         &self,
         path: &Path,
         document: &toml_edit::DocumentMut,
-    ) -> Result<()> {
+    ) -> Result<ChatConfig> {
         let mut inputs = document.clone();
         inputs.as_table_mut().retain(|key, _| {
             matches!(
@@ -1582,7 +1582,7 @@ impl AppConfig {
         {
             bail!("Inference preferences changed on disk. Reload the profile before saving.");
         }
-        Ok(())
+        Ok(disk.chat)
     }
 
     /// Persist setup choices while preserving comments and unknown keys.
@@ -1741,7 +1741,14 @@ impl AppConfig {
     /// flattening the file into a generated configuration dump.
     pub fn persist_settings(&self, settings: &AppConfig) -> Result<PathBuf> {
         self.edit_profile(|path, document| {
-            self.check_inference_baseline(path, document)?;
+            let disk = self.check_inference_baseline(path, document)?;
+            // Only a full Settings save replaces these choices. Check under
+            // the same lock before merging or removing an automatic limit.
+            if disk.max_tool_turns != self.chat.max_tool_turns
+                || disk.agent.repeated_call_limit != self.chat.agent.repeated_call_limit
+            {
+                bail!("Assistant limits changed on disk. Reload the profile before saving.");
+            }
             self.patch_settings(document, settings)
         })
     }
@@ -2283,6 +2290,27 @@ mod tests {
             std::fs::write(&path, &newer)?;
             assert!(config.persist_world_paths(&paths).is_err(), "stale {key}");
             assert_eq!(std::fs::read_to_string(&path)?, newer);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn stale_font_save_cannot_replace_a_new_tool_limit_or_automatic() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("custom.toml");
+        std::fs::write(&path, "[chat]\n")?;
+        for limit in [24, 5, ChatConfig::default_max_tool_turns()] {
+            let stale = AppConfig::load_desktop_profile(&path)?;
+            let mut writer = stale.clone();
+            writer.chat.max_tool_turns = limit;
+            stale.persist_settings(&writer)?;
+            let saved = std::fs::read_to_string(&path)?;
+            let mut draft = stale.clone();
+            draft.ui.font_size += 1.;
+            let result = stale.persist_settings(&draft);
+            assert_eq!(AppConfig::load(&path)?.chat.max_tool_turns, limit);
+            assert!(result.unwrap_err().to_string().contains("Reload"));
+            assert_eq!(std::fs::read_to_string(&path)?, saved);
         }
         Ok(())
     }
