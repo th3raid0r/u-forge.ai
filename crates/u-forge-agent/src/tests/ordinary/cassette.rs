@@ -20,11 +20,29 @@ async fn completion(listener: &TcpListener) -> (TcpStream, Value) {
     })
     .await;
     assert_eq!(admission.into_inner().next(), None);
-    // accept has already peeked the request line; read_request checks the path.
-    let mut method = [0; 5];
-    assert_eq!(socket.peek(&mut method).await.unwrap(), method.len());
-    assert_eq!(&method, b"POST ");
+    assert!(matches_completion(&socket).await);
     read_request(socket, "/v1/chat/completions").await
+}
+
+async fn matches_completion(socket: &TcpStream) -> bool {
+    // accept already peeked through the newline. Check the original target
+    // before read_request lowercases the headers, including the request line.
+    const PREFIX: &[u8] = b"POST /v1/chat/completions ";
+    let mut bytes = [0; PREFIX.len()];
+    let n = socket.peek(&mut bytes).await.unwrap();
+    &bytes[..n] == PREFIX
+}
+
+#[tokio::test]
+async fn replay_rejects_wrong_case_in_completion_path() -> anyhow::Result<()> {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let mut client = TcpStream::connect(listener.local_addr()?).await?;
+    client
+        .write_all(b"POST /v1/CHAT/completions HTTP/1.1\r\nContent-Length: 0\r\n\r\n")
+        .await?;
+    let socket = model_fixture::accept(&listener, |_| None).await;
+    assert!(!matches_completion(&socket).await);
+    Ok(())
 }
 
 // Pin the envelope and conversation independently; share the catalog and schema
