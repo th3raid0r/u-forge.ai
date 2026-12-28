@@ -2,6 +2,7 @@
 mod import;
 #[cfg(test)]
 mod tests;
+mod words;
 
 use std::path::PathBuf;
 
@@ -49,6 +50,7 @@ pub(crate) struct LibraryDialog {
     path: Entity<TextFieldView>,
     browse: BrowseRequest,
     replacing: Option<Edition>,
+    search: Option<words::Search>,
     editions: Vec<Edition>,
     importer: Option<Box<PdfImporter>>,
     job: Option<ImportJob>,
@@ -70,6 +72,7 @@ impl LibraryDialog {
             path: cx.new(|cx| TextFieldView::new(false, "PDF path", cx)),
             browse: BrowseRequest::default(),
             replacing: None,
+            search: None,
             editions: vec![],
             importer: None,
             job: None,
@@ -119,6 +122,7 @@ impl LibraryDialog {
                     Ok((importer, result, editions)) => {
                         this.importer = importer;
                         this.editions = editions;
+                        this.refresh_words(cx);
                         this.status = result.unwrap_or_else(|e| import::message(&e));
                     }
                     Err(e) => this.status = import::message(&e),
@@ -137,6 +141,7 @@ impl LibraryDialog {
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.dialog.close(window, cx) {
             self.job = None;
+            self.search = None;
             self.browse.invalidate();
             self.caller.focus(window, cx);
             cx.emit(LibraryClosed);
@@ -209,6 +214,17 @@ impl LibraryDialog {
         let actions = div()
             .flex()
             .gap_2()
+            .when(edition.current, |row| {
+                let scope = edition.clone();
+                row.child(
+                    Button::new(("library-words", i))
+                        .label("Words")
+                        .accessibility_label(format!("Words in {}", label(edition)))
+                        .on_click(cx.listener(move |this, _, w, cx| {
+                            this.open_words(Some(scope.clone()), w, cx)
+                        })),
+                )
+            })
             .when(!complete(edition), |row| {
                 let source = edition.source.clone();
                 row.child(
@@ -253,12 +269,21 @@ impl LibraryDialog {
                 d.child(format!("Replacing {}. Words keeps using this edition until the replacement is complete.", label(e)))
             })
             .child(self.file_row(cx))
+            .child(div().child(Button::new("library-all").label("Words · All books")
+                .on_click(cx.listener(|this, _, w, cx| this.open_words(None, w, cx)))))
             .when(self.editions.is_empty() && self.job.is_none(), |d| d.child("No books in this library."))
             .children(self.editions.iter().enumerate().map(|(i, e)| self.book(i, e, cx)))
     }
 
     fn build(&mut self, dialog: Dialog, _: &mut Window, cx: &mut Context<Self>) -> Dialog {
         let footer = DialogFooter::new()
+            .when_some(self.search.as_ref(), |footer, search| {
+                footer.child(
+                    Button::new("library-back")
+                        .label(search.back_label())
+                        .on_click(cx.listener(|this, _, w, cx| this.back(w, cx))),
+                )
+            })
             .when_some(self.job.as_ref(), |footer, job| {
                 footer.child(
                     Button::new("library-cancel")
@@ -282,10 +307,14 @@ impl LibraryDialog {
             .title("PDF Library")
             .w(px(880.))
             .close_button(false)
-            .when(!self.status.is_empty(), |d| {
-                d.child(div().text_sm().child(self.status.clone()))
+            .when(
+                !self.status.is_empty() && (self.search.is_none() || self.job.is_some()),
+                |d| d.child(div().text_sm().child(self.status.clone())),
+            )
+            .child(match &self.search {
+                Some(search) => search.body(cx),
+                None => self.books(cx).into_any_element(),
             })
-            .child(self.books(cx))
             .footer(footer)
     }
 }
