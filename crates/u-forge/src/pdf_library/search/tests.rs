@@ -270,6 +270,84 @@ fn meaning_reports_fallback_and_dispatch_failure_with_independent_words(cx: &mut
 }
 
 #[gpui::test]
+fn words_remains_usable_during_reindex_and_after_superseding_meaning(cx: &mut TestAppContext) {
+    submitted_words(cx, 2, |dialog, _, cx| {
+        let runtime = dialog.read_with(cx, |d, _| d.runtime.clone());
+        let install = |model: &Arc<common::Model>, cx: &mut VisualTestContext| {
+            let queue = runtime.block_on(async { model.queue() });
+            dialog.update(cx, |d, cx| d.set_standard(Some(queue), cx));
+        };
+        let paused = |version| {
+            Arc::new(common::Model {
+                version,
+                pause: Some(Default::default()),
+                ..Default::default()
+            })
+        };
+        let started = |m: &common::Model| {
+            runtime.block_on(async {
+                tokio::time::timeout(
+                    std::time::Duration::from_secs(5),
+                    m.pause.as_ref().unwrap().0.notified(),
+                )
+                .await
+                .expect("request did not reach the fixture");
+            })
+        };
+        click_control(cx, "Back to books");
+        let index = dialog.read_with(cx, |d, _| {
+            format!("Index {} for Meaning", label(&d.editions[0]))
+        });
+        install(&Arc::new(common::Model::default()), cx);
+        click_control(cx, &index);
+        settle(dialog, cx);
+        let replacement = paused(1);
+        install(&replacement, cx);
+        click_control(cx, &index);
+        started(&replacement);
+        click_control(cx, "Words · All books");
+        cx.simulate_input("73");
+        cx.simulate_keystrokes("enter");
+        crate::pdf_library::tests::wait_until(dialog, cx, |d| {
+            d.search.as_ref().is_some_and(|s| !s.busy())
+        });
+        dialog.read_with(cx, |d, cx| {
+            assert!(matches!(d.job, Some(Job::Index(..))));
+            assert_eq!(d.search.as_ref().unwrap().snapshot(cx).hits.len(), 1);
+        });
+        click_control(cx, "Cancel");
+        replacement.pause.as_ref().unwrap().1.notify_one();
+        settle(dialog, cx);
+        assert!(dialog.read_with(cx, |d, _| d.status.contains("indexing cancelled")));
+        // An actual query on the previous space proves the cancelled reindex
+        // did not replace it. Supersede that paused query with offline Words.
+        let original = paused(0);
+        install(&original, cx);
+        click_control(cx, "Search Meaning");
+        started(&original);
+        let token = dialog.read_with(cx, |d, _| {
+            d.search
+                .as_ref()
+                .unwrap()
+                .job
+                .as_ref()
+                .unwrap()
+                .cancel
+                .clone()
+        });
+        click_control(cx, "Search Words");
+        assert!(token.is_cancelled());
+        original.pause.as_ref().unwrap().1.notify_one();
+        settle(dialog, cx);
+        dialog.read_with(cx, |d, cx| {
+            let result = d.search.as_ref().unwrap().snapshot(cx);
+            assert_eq!(result.requested, PassageMode::Words);
+            assert_eq!(result.hits[0].passage.text, "73");
+        });
+    });
+}
+
+#[gpui::test]
 fn words_query_failure_is_not_an_empty_result(cx: &mut TestAppContext) {
     cx.background_executor.allow_parking();
     cx.update(UiTheme::init);
