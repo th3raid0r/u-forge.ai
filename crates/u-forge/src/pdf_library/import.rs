@@ -21,6 +21,7 @@ pub(super) fn run(
     progress: watch::Sender<String>,
 ) -> Result<String> {
     ensure!(!cancel.is_cancelled(), ImportError::Cancelled);
+    let ordinary_import = matches!(request, Request::File(_, None));
     let (source, bytes) = match request {
         Request::Refresh => return Ok(String::new()),
         Request::File(path, replace) => {
@@ -31,10 +32,7 @@ pub(super) fn run(
                 .file_stem()
                 .context("Choose a PDF file")?
                 .to_string_lossy();
-            let source = match replace {
-                None => library.stage(&title, &bytes)?,
-                Some(id) => library.stage_replacement(id, &title, &bytes)?,
-            };
+            let source = library.stage_with_cancellation(replace, &title, &bytes, cancel)?;
             (source, bytes)
         }
         Request::Retry(source) => {
@@ -47,6 +45,12 @@ pub(super) fn run(
         .into_iter()
         .find(|e| e.source == source)
         .context("This edition is no longer current or pending")?;
+    if ordinary_import && !edition.current {
+        return Ok(format!(
+            "{} is a pending replacement. Choose Retry on that edition to finish replacing the current book.",
+            label(&edition)
+        ));
+    }
     if complete(&edition) {
         return Ok(format!("Already imported: {}", label(&edition)));
     }

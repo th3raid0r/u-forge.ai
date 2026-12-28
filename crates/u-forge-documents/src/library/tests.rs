@@ -389,21 +389,13 @@ fn interrupted_first_import_keeps_coverage_and_retries_after_reopen() -> anyhow:
     Ok(())
 }
 
-#[test]
-fn cancelling_while_waiting_for_a_writer_does_not_report_duplicate_success() -> anyhow::Result<()> {
-    let profile = tempfile::tempdir()?;
-    let mut library = Library::open_in(profile.path())?;
-    let source = library.stage("Salt", b"Salt")?;
-    let import = extraction(&source);
-    let saved = library.publish(&import, &CancelToken::new())?;
-    let citation = import.passages.last().unwrap();
-
+fn cancel_on_writer_contention(library: &Library, root: &Path) -> anyhow::Result<CancelToken> {
     // rusqlite's busy handler takes a function pointer. Release the other
     // connection's lock only once BEGIN IMMEDIATE has actually contended.
     thread_local! {
         static BLOCKER: std::cell::Cell<Option<(Connection, CancelToken)>> = const { std::cell::Cell::new(None) };
     }
-    let writer = Library::open_in(profile.path())?.0;
+    let writer = Library::open_in(root)?.0;
     writer.execute_batch("BEGIN IMMEDIATE")?;
     let stop = CancelToken::new();
     BLOCKER.set(Some((writer, stop.clone())));
@@ -414,6 +406,38 @@ fn cancelling_while_waiting_for_a_writer_does_not_report_duplicate_success() -> 
         token.cancel();
         writer.execute_batch("ROLLBACK").is_ok()
     }))?;
+    Ok(stop)
+}
+
+#[test]
+fn cancelling_blocked_staging_preserves_the_pending_replacement() -> anyhow::Result<()> {
+    let profile = tempfile::tempdir()?;
+    let mut library = Library::open_in(profile.path())?;
+    let salt = library.stage("Salt", b"Salt")?;
+    library.publish(&extraction(&salt), &CancelToken::new())?;
+    library.stage_replacement(salt.document_id, "Iron", b"Iron")?;
+    let before = library.editions()?;
+    for bytes in [b"Broken".as_slice(), b"Salt"] {
+        let stop = cancel_on_writer_contention(&library, profile.path())?;
+        let result =
+            library.stage_with_cancellation(Some(salt.document_id), "Second choice", bytes, &stop);
+        assert!(stop.is_cancelled());
+        assert_eq!(Library::open_in(profile.path())?.editions()?, before);
+        assert!(matches!(result, Err(LibraryError::Cancelled)), "{result:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn cancelling_while_waiting_for_a_writer_does_not_report_duplicate_success() -> anyhow::Result<()> {
+    let profile = tempfile::tempdir()?;
+    let mut library = Library::open_in(profile.path())?;
+    let source = library.stage("Salt", b"Salt")?;
+    let import = extraction(&source);
+    let saved = library.publish(&import, &CancelToken::new())?;
+    let citation = import.passages.last().unwrap();
+
+    let stop = cancel_on_writer_contention(&library, profile.path())?;
     let result = library.publish(&import, &stop);
     assert!(stop.is_cancelled());
     assert!(matches!(result, Err(LibraryError::Cancelled)), "{result:?}");

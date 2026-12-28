@@ -82,6 +82,36 @@ fn browse_and_replace_are_explicit_and_reopening_lists_saved_pdfs(cx: &mut TestA
 }
 
 #[test]
+fn ordinary_import_of_a_pending_pdf_requires_explicit_retry() -> anyhow::Result<()> {
+    let profile = tempfile::tempdir()?;
+    let mut library = Library::open_in(profile.path())?;
+    let salt = library.stage("Salt", b"Salt")?;
+    let path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../benchmarks/documents/Iron.pdf");
+    let iron = library.stage_replacement(salt.document_id, "Iron", &std::fs::read(&path)?)?;
+    let before = library.editions()?;
+    drop(library);
+
+    let mut library = Library::open_in(profile.path())?;
+    let mut importer = None;
+    let result = import::run(
+        &mut library,
+        &mut importer,
+        Request::File(path, None),
+        &CancelToken::new(),
+        watch::channel(String::new()).0,
+    )?;
+    assert_eq!(library.editions()?, before);
+    assert!(importer.is_none());
+    assert!(
+        result.contains("Retry") && result.contains("Iron"),
+        "{result}"
+    );
+    assert_eq!(before[1].source, iron);
+    Ok(())
+}
+
+#[test]
 fn cancelled_retry_leaves_the_snapshot_and_current_edition_alone() -> anyhow::Result<()> {
     let profile = tempfile::tempdir()?;
     let mut library = Library::open_in(profile.path())?;

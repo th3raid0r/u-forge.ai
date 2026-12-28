@@ -88,6 +88,14 @@ impl Coverage {
 /// Blocking, per-user storage. No world handle, Docling assets or server required.
 pub struct Library(pub(crate) Connection);
 
+fn check_cancelled(cancel: &CancelToken) -> Result<()> {
+    if cancel.is_cancelled() {
+        Err(LibraryError::Cancelled)
+    } else {
+        Ok(())
+    }
+}
+
 impl Library {
     pub fn open(paths: &UserPaths) -> Result<Self> {
         Self::open_in(&paths.data_dir)
@@ -116,20 +124,30 @@ impl Library {
     /// Keep a retryable byte snapshot before running the converter. Identical
     /// bytes recover their original UUID even when imported under a new name.
     pub fn stage(&mut self, title: &str, pdf: &[u8]) -> Result<Source> {
-        self.stage_bytes(None, title, pdf)
+        self.stage_with_cancellation(None, title, pdf, &CancelToken::new())
     }
 
     /// Only an explicit replacement can move an existing document to new bytes.
     /// Its previous edition remains current until a complete import commits.
     pub fn stage_replacement(&mut self, id: Uuid, title: &str, pdf: &[u8]) -> Result<Source> {
-        self.stage_bytes(Some(id), title, pdf)
+        self.stage_with_cancellation(Some(id), title, pdf, &CancelToken::new())
     }
 
-    fn stage_bytes(&mut self, replace: Option<Uuid>, title: &str, pdf: &[u8]) -> Result<Source> {
+    /// Stage an import or explicit replacement, rolling back any pending
+    /// edition change if cancellation arrives while waiting for the writer.
+    pub fn stage_with_cancellation(
+        &mut self,
+        replace: Option<Uuid>,
+        title: &str,
+        pdf: &[u8],
+        cancel: &CancelToken,
+    ) -> Result<Source> {
+        check_cancelled(cancel)?;
         let source = Source::new(replace.unwrap_or_else(Uuid::new_v4), pdf);
         let tx = self
             .0
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        check_cancelled(cancel)?;
         // Explicitly choosing the current bytes also supersedes a different
         // pending import. Ordinary duplicate staging never changes that choice.
         if let Some(id) = replace {
@@ -154,6 +172,7 @@ impl Library {
             if historical || replace.is_some_and(|target| target != found.document_id) {
                 return Err(LibraryError::AlreadyStored(found));
             }
+            check_cancelled(cancel)?;
             tx.commit()?;
             return Ok(found);
         }
@@ -181,6 +200,7 @@ impl Library {
             "INSERT INTO snapshots (revision, pdf) VALUES (?1, ?2)",
             params![source.revision, pdf],
         )?;
+        check_cancelled(cancel)?;
         tx.commit()?;
         Ok(source)
     }
@@ -230,19 +250,12 @@ impl Library {
     /// Publish one extraction atomically. The returned coverage is what was
     /// retained, including on duplicate delivery or a less complete retry.
     pub fn publish(&mut self, import: &Import, cancel: &CancelToken) -> Result<Coverage> {
-        let check = || {
-            if cancel.is_cancelled() {
-                Err(LibraryError::Cancelled)
-            } else {
-                Ok(())
-            }
-        };
-        check()?;
+        check_cancelled(cancel)?;
         let source = &import.source;
         let tx = self
             .0
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        check()?;
+        check_cancelled(cancel)?;
         let edition = editions(&tx, Some(source.document_id))?
             .into_iter()
             .find(|e| e.source == *source)
@@ -254,7 +267,7 @@ impl Library {
                     && (old.pages_done > coverage.pages_done
                         || old.passage_count > coverage.passage_count)))
         {
-            check()?;
+            check_cancelled(cancel)?;
             return Ok(old);
         }
         if !edition.current && coverage.is_complete() {
@@ -282,7 +295,7 @@ impl Library {
                  VALUES (?1, ?2, ?3, ?4)",
             )?;
             for passage in &import.passages {
-                check()?;
+                check_cancelled(cancel)?;
                 if passage.source != *source {
                     return Err(LibraryError::SourceMismatch);
                 }
@@ -294,7 +307,7 @@ impl Library {
                 ])?;
             }
         }
-        check()?;
+        check_cancelled(cancel)?;
         tx.commit()?;
         Ok(coverage)
     }
