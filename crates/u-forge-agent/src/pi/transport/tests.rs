@@ -54,6 +54,40 @@ async fn run(mode: AssistantMode, responses: &[String]) -> Result<(Vec<Value>, V
 }
 
 #[tokio::test]
+async fn repeated_or_fragmented_metadata_delivers_one_search() -> Result<()> {
+    let part = |id, name, args| {
+        let call = json!({"index":0,"type":"function","id":id,
+            "function":{"name":name,"arguments":args}});
+        delta(json!({"tool_calls":[call]}), Value::Null)
+    };
+    for [(id, name), (next_id, next_name)] in [
+        [("c1", "search_fts"), ("c1", "search_fts")],
+        [("c", "search_"), ("1", "fts")],
+    ] {
+        let body = part(id, name, r#"{"query":"co"#)
+            + &part(next_id, next_name, r#"ral"}"#)
+            + &delta(json!({}), json!("tool_calls"));
+        let answer = delta(json!({"content":"Done."}), json!("stop"));
+        let (requests, events) = run(AssistantMode::Tool, &[body, answer]).await?;
+        let messages = requests[1]["messages"].as_array().unwrap();
+        let result = messages.last().unwrap();
+        assert_eq!(result["tool_call_id"], "c1");
+        let content = result["content"].as_str().unwrap();
+        assert!(content.contains(LOCATION), "{content}");
+        assert!(
+            matches!(&events[..], [
+            ChatEvent::ToolCallStart { internal_id, name, args_display },
+            ChatEvent::ToolResult { internal_id: paired, content: delivered },
+            ..
+        ] if internal_id == "c1" && paired == internal_id && name == "search_fts"
+            && args_display == r#"{"query":"coral"}"# && delivered == content),
+            "{events:?}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn usage_is_the_latest_report_once_or_absent() -> Result<()> {
     let usage = json!({"prompt_tokens":7,"completion_tokens":3,"total_tokens":10});
     let expected = ChatUsage {

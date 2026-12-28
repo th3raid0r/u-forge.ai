@@ -621,9 +621,18 @@ async fn stream(
                 let call = calls
                     .entry(part["index"].as_u64().context("tool call index")?)
                     .or_default();
-                call.id.push_str(part["id"].as_str().unwrap_or_default());
-                call.name
-                    .push_str(part["function"]["name"].as_str().unwrap_or_default());
+                // Some providers repeat the identity on each argument delta;
+                // others split it across deltas. Arguments are always fragments.
+                if let Some(id) = part["id"].as_str()
+                    && call.id != id
+                {
+                    call.id.push_str(id);
+                }
+                if let Some(name) = part["function"]["name"].as_str()
+                    && call.name != name
+                {
+                    call.name.push_str(name);
+                }
                 call.args
                     .push_str(part["function"]["arguments"].as_str().unwrap_or_default());
             }
