@@ -444,6 +444,18 @@ pub(super) async fn drive_with(
             // Each dispatch refits its own wire schema, but the script's sources
             // belong to the accepted turn. Read them without consuming the suffix.
             sink.check_open().map_err(|e| anyhow::anyhow!("{e:?}"))?;
+            let failure = batch.last().and_then(|message| match message {
+                Message::ToolResult(last)
+                    if batch.iter().all(|m| {
+                        matches!(m, Message::ToolResult(r)
+                        if r.is_error && crate::tools::validation::find(&r.tool_name).is_some())
+                    }) =>
+                {
+                    Some(last.tool_name.as_str())
+                }
+                _ => None,
+            });
+            budget.finish_batch(failure);
             ensure!(budget.termination().is_none(), "agent stopped");
             let limit = snapshot.params.max_tool_turns;
             if budget.diagnostics().model_calls >= limit {

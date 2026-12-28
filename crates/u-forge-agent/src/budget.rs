@@ -543,6 +543,7 @@ struct BudgetState {
     diagnostics: AgentBudgetDiagnostics,
     termination: Option<BudgetTermination>,
     tracked_call: Option<TrackedCall>,
+    failed_batches: usize,
     results: working_set::NativeResults,
     script_sources: String,
     citing_before_batch: bool,
@@ -629,6 +630,7 @@ impl ContextHook {
                 diagnostics: AgentBudgetDiagnostics::default(),
                 termination: None,
                 tracked_call: None,
+                failed_batches: 0,
                 results: Default::default(),
                 script_sources: String::new(),
                 citing_before_batch: false,
@@ -906,6 +908,25 @@ impl ContextHook {
             return false;
         }
         true
+    }
+
+    /// Only a new model call can act on feedback. Charge a whole batch
+    /// once, after publishing every result, even when validation rejected
+    /// the arguments before a canonical fingerprint could be made.
+    pub(crate) fn finish_batch(&self, failure: Option<&str>) {
+        let mut state = self.lock();
+        let Some(name) = failure else {
+            state.failed_batches = 0;
+            return;
+        };
+        state.failed_batches = state.failed_batches.saturating_add(1);
+        if state.failed_batches > state.limits.repeated_call_limit.max(1) {
+            let reason = format!(
+                "Repeated `{name}` failures. Check the tool result and correct the arguments \
+                 against the world rules. Review saved changes before continuing."
+            );
+            Self::set_termination(&mut state, BudgetTermination::Repeat(reason));
+        }
     }
 
     pub(crate) fn observe_assistant(&self, text: &str) {
@@ -1473,6 +1494,7 @@ mod tests {
             diagnostics: AgentBudgetDiagnostics::default(),
             termination: None,
             tracked_call: None,
+            failed_batches: 0,
             results: Default::default(),
             script_sources: String::new(),
             citing_before_batch: false,

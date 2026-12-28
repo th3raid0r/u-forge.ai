@@ -346,6 +346,68 @@ async fn pi_preserves_raw_search_arguments_and_stops_valid_repeats() {
 }
 
 #[tokio::test]
+async fn frustration_counts_failed_batches_not_changed_invalid_arguments() {
+    timeout(WAIT, async {
+        let (graph, _temp, ..) = graph_with_edge_contract();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/v1", listener.local_addr().unwrap());
+        let queue = Arc::new(InferenceQueueBuilder::new().build());
+        let agent = Arc::new(GraphAgent::new(&url, graph, queue, None, "").unwrap());
+        let mut run = agent.start_run(AgentRunRequest {
+            model_id: "model".into(),
+            prompt: "Look up the Guardian.".into(),
+            history: vec![],
+            reasoning: ReasoningPolicy::Default,
+            params: AgentParams {
+                assistant_mode: u_forge_core::AssistantMode::Tool,
+                ..Default::default()
+            },
+            context: ChatRunContext {
+                profile: None,
+                cancellation: Default::default(),
+            },
+        });
+        for round in 0..2 {
+            let (mut socket, request) = receive(&listener, "/v1/chat/completions").await;
+            if round == 1 {
+                assert!(request["messages"].to_string().contains("/query"));
+            }
+            let calls = [0, 1].map(|index| {
+                let mut tool = call(index, "search_fts", json!({"query":round * 2 + index}));
+                tool["id"] = json!(format!("lookup-{round}-{index}"));
+                tool
+            });
+            let data = delta(json!({"role":"assistant","tool_calls":calls}), Value::Null)
+                + &delta(json!({}), json!("tool_calls"))
+                + "data: [DONE]\n\n";
+            reply(&mut socket, "text/event-stream", &data, 0).await;
+        }
+        let mut failures = 0;
+        while let Some(event) = run.events.recv().await {
+            if let ChatEvent::ToolResult { content, .. } = event {
+                assert!(content.contains("/query"), "{content}");
+                failures += 1;
+            }
+        }
+        assert_eq!(failures, 4);
+        let Err(ChatRunError::RepeatStop {
+            reason,
+            diagnostics,
+        }) = run.completion.await
+        else {
+            panic!("expected frustration stop");
+        };
+        assert_eq!(diagnostics.model_calls, 2);
+        assert!(
+            reason.contains("search_fts") && reason.contains("arguments"),
+            "{reason}"
+        );
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 async fn tool_turns_count_model_calls_including_the_final_answer() {
     for limit in [None, Some(5), Some(7)] {
         timeout(WAIT, async {
