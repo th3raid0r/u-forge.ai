@@ -20,22 +20,10 @@ pub(crate) use search::append_evidence;
 pub(crate) use search::format_search_response;
 
 /// The script bridge reuses ordinary reads but has its own sourceIds protocol.
-pub(crate) struct ScriptRead;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 pub(crate) enum ReadFormat {
     Ordinary,
     Script,
-}
-
-impl ReadFormat {
-    fn from_context(context: &rig::tool::ToolContext) -> Self {
-        if context.scope::<ScriptRead>().is_some() {
-            Self::Script
-        } else {
-            Self::Ordinary
-        }
-    }
 }
 
 /// Error returned by all agent tools (reads and writes).

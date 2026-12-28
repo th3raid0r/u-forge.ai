@@ -394,10 +394,11 @@ impl CodeMode {
         }
         // Reuse the normal validation, retrieval and viewpoint projection.
         // Search replies are evidence text, not JSON receipts.
-        let mut context = ToolContext::new().with_scope(Arc::new(super::ScriptRead));
+        let mut context = ToolContext::new();
         let read = match name {
             validation::FTS_NAME => {
                 FtsSearchTool::new(self.graph.clone())
+                    .for_script()
                     .call(&mut context, args)
                     .await
             }
@@ -405,6 +406,7 @@ impl CodeMode {
             validation::SEMANTIC_NAME => self.semantic.call(&mut context, args).await,
             validation::VIEWPOINT_NAME => {
                 ViewpointTool::new(self.graph.clone(), self.tools.cancellation.clone())
+                    .for_script()
                     .call(&mut context, args)
                     .await
             }

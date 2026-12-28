@@ -203,9 +203,10 @@ async fn pages_complete_neighborhood_records_and_rejects_invalid_calls() -> anyh
     let page = w.read(json!({"viewpoint_id":id})).await?;
     assert!(!page.to_string().contains(&w.stranger.to_string()));
     assert!(!page.to_string().contains("actor:ivo-2"));
-    let mut script = ToolContext::new().with_scope(Arc::new(crate::tools::ScriptRead));
-    let tool = ViewpointTool::new(w.graph.clone(), CancellationToken::new());
-    let plain = tool.call(&mut script, json!({"viewpoint_id":id})).await?;
+    let tool = ViewpointTool::new(w.graph.clone(), CancellationToken::new()).for_script();
+    let plain = tool
+        .call(&mut ToolContext::new(), json!({"viewpoint_id":id}))
+        .await?;
     assert!(!plain.contains("\"handle\"") && plain.contains(TIP));
     assert!(page.to_string().contains(TIP));
     let records = page["records"].as_array().unwrap();

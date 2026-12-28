@@ -31,6 +31,7 @@ pub struct ViewpointArgs {
 pub struct ViewpointTool {
     graph: Arc<KnowledgeGraph>,
     cancellation: CancellationToken,
+    format: ReadFormat,
 }
 
 impl ViewpointTool {
@@ -38,7 +39,14 @@ impl ViewpointTool {
         Self {
             graph,
             cancellation,
+            format: ReadFormat::Ordinary,
         }
+    }
+
+    #[cfg(any(test, all(target_os = "linux", target_arch = "x86_64")))]
+    pub(crate) fn for_script(mut self) -> Self {
+        self.format = ReadFormat::Script;
+        self
     }
 }
 
@@ -70,8 +78,8 @@ impl Tool for ViewpointTool {
             .parameters()
     }
 
-    async fn call(&self, context: &mut ToolContext, raw: Self::Args) -> Result<String, ToolError> {
-        let format = ReadFormat::from_context(context);
+    async fn call(&self, _: &mut ToolContext, raw: Self::Args) -> Result<String, ToolError> {
+        let format = self.format;
         let args: ViewpointArgs = validation::decode(Self::NAME, raw)?;
         let viewpoint = parse_id("viewpoint_id", &args.viewpoint_id)?;
         let subject = args

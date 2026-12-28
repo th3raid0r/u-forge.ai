@@ -91,11 +91,21 @@ pub struct FtsSearchArgs {
 #[derive(Clone)]
 pub struct FtsSearchTool {
     graph: Arc<KnowledgeGraph>,
+    format: ReadFormat,
 }
 
 impl FtsSearchTool {
     pub fn new(graph: Arc<KnowledgeGraph>) -> Self {
-        Self { graph }
+        Self {
+            graph,
+            format: ReadFormat::Ordinary,
+        }
+    }
+
+    #[cfg(any(test, all(target_os = "linux", target_arch = "x86_64")))]
+    pub(crate) fn for_script(mut self) -> Self {
+        self.format = ReadFormat::Script;
+        self
     }
 
     /// The same validated keyword read as the ordinary tool, before display.
@@ -137,10 +147,9 @@ impl Tool for FtsSearchTool {
 
     async fn call(
         &self,
-        context: &mut ToolContext,
+        _context: &mut ToolContext,
         raw: Self::Args,
     ) -> Result<Self::Output, Self::Error> {
-        let format = ReadFormat::from_context(context);
         let response = self.evidence(raw)?;
         if response.outcomes.fts.status == SearchStageStatus::Failed {
             return Err(ToolError::Diagnostic("FTS search failed".to_string()));
@@ -159,7 +168,7 @@ impl Tool for FtsSearchTool {
                 hit.name,
                 hit.object_type,
                 hit.id,
-                format.citation(&hit.handle)
+                self.format.citation(&hit.handle)
             ));
             append_binding(&mut output, hit.schema_name.as_deref());
             if let Some(chunk) = hit.matched_chunks.first() {
@@ -337,13 +346,21 @@ pub struct SemanticSearchArgs {
 #[derive(Clone)]
 pub struct SemanticSearchTool {
     context: RankedSearchContext,
+    format: ReadFormat,
 }
 
 impl SemanticSearchTool {
     pub fn new(graph: Arc<KnowledgeGraph>, queue: Arc<InferenceQueue>) -> Self {
         Self {
             context: RankedSearchContext::new(graph, queue),
+            format: ReadFormat::Ordinary,
         }
+    }
+
+    #[cfg(any(test, all(target_os = "linux", target_arch = "x86_64")))]
+    pub(crate) fn for_script(mut self) -> Self {
+        self.format = ReadFormat::Script;
+        self
     }
 
     pub fn with_hq_queue(mut self, hq_queue: Option<Arc<InferenceQueue>>) -> Self {
@@ -400,12 +417,10 @@ impl Tool for SemanticSearchTool {
 
     async fn call(
         &self,
-        context: &mut ToolContext,
+        _context: &mut ToolContext,
         raw: Self::Args,
     ) -> Result<Self::Output, Self::Error> {
-        self.request(raw)?
-            .execute(ReadFormat::from_context(context))
-            .await
+        self.request(raw)?.execute(self.format).await
     }
 }
 
@@ -431,13 +446,21 @@ pub struct HybridSearchArgs {
 #[derive(Clone)]
 pub struct HybridSearchTool {
     context: RankedSearchContext,
+    format: ReadFormat,
 }
 
 impl HybridSearchTool {
     pub fn new(graph: Arc<KnowledgeGraph>, queue: Arc<InferenceQueue>) -> Self {
         Self {
             context: RankedSearchContext::new(graph, queue),
+            format: ReadFormat::Ordinary,
         }
+    }
+
+    #[cfg(any(test, all(target_os = "linux", target_arch = "x86_64")))]
+    pub(crate) fn for_script(mut self) -> Self {
+        self.format = ReadFormat::Script;
+        self
     }
 
     pub fn with_hq_queue(mut self, hq_queue: Option<Arc<InferenceQueue>>) -> Self {
@@ -496,12 +519,10 @@ impl Tool for HybridSearchTool {
 
     async fn call(
         &self,
-        context: &mut ToolContext,
+        _context: &mut ToolContext,
         raw: Self::Args,
     ) -> Result<Self::Output, Self::Error> {
-        self.request(raw)?
-            .execute(ReadFormat::from_context(context))
-            .await
+        self.request(raw)?.execute(self.format).await
     }
 }
 
@@ -625,11 +646,10 @@ mod tests {
                 );
             }
         }
-        let mut script = ToolContext::new().with_scope(Arc::new(crate::tools::ScriptRead));
         for text in [
-            fts.call(&mut script, args.clone()).await?,
-            hybrid.call(&mut script, args.clone()).await?,
-            semantic.call(&mut script, args).await?,
+            fts.for_script().call(&mut ctx, args.clone()).await?,
+            hybrid.for_script().call(&mut ctx, args.clone()).await?,
+            semantic.for_script().call(&mut ctx, args).await?,
         ] {
             assert!(
                 text.contains("[id: ") && !text.contains("[cite: "),

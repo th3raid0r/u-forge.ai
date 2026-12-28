@@ -279,8 +279,8 @@ Public does not mean learned. Distinguish personal facts and connections from at
             graph: self.graph.clone(),
             tools: tools.clone(),
             macros: self.macros.clone(),
-            hybrid,
-            semantic,
+            hybrid: hybrid.for_script(),
+            semantic: semantic.for_script(),
             nodes,
             edges,
         }

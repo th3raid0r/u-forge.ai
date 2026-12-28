@@ -63,9 +63,17 @@ or Macro mutation run identifies only that turn, up to the next prompt.
 An unbound legacy turn, conflicting origins or a foreign world leave the
 reference readable without a link. Starting a new chat uses the open world.
 
+Ordinary [search](crates/u-forge-agent/src/tools/search.rs) puts a marker such
+as `[cite: place:echo-north-2]` beside the UUID and matched evidence. Viewpoint
+supplies `handle` on projected identities only. Copy the exact marker into the
+answer; UUIDs remain the arguments for tools. Script reads and `sourceIds` use
+their own existing format.
+
 [Assistant citations](crates/u-forge/src/chat_panel/citations.rs) preserve the
 world and exact handle alongside each cited UUID, including collapsed tool
-results. This does not change model inputs, script source maps or copied text.
+results. `[cite: …]` and `[id: …]` share the named links below the answer.
+Unresolved markers stay readable; reopening never retries a captured miss.
+Copy keeps the original text.
 For attributable legacy UUIDs, pin the first matching world's mapping on load;
 old transcripts have no incarnation information from before that lookup.
 Never rebind an unavailable ID on a later save. Resolve again at activation
