@@ -51,6 +51,92 @@ async fn raw_batches_keep_each_input_and_its_own_continuation() -> anyhow::Resul
 
 #[tokio::test]
 #[ignore = "make test-rig-code-mode builds the trusted sibling"]
+async fn batch_visitors_follow_each_input_until_finished_failed_or_stopped() -> anyhow::Result<()> {
+    let dir = TempDir::new()?;
+    let graph = Arc::new(discovery::world(dir.path())?);
+    let result = inventory::saved(
+        &graph,
+        r#"
+        const hub = await graph.resolve('Admiral'), lantern = await graph.resolve('Lantern A');
+        const missing = '00000000-0000-0000-0000-000000000000';
+        const read = graph.relatedMany, calls = [], visits = [];
+        graph.relatedMany = async (refs, filters) => {
+          calls.push(refs.map(ref => ref.offset));
+          return read(refs, filters);
+        };
+        const stopped = await graph.relatedManyPages([hub, lantern], async () => false);
+        const status = await graph.relatedManyPages(
+          [hub, missing, lantern, 'bad', hub.id.toUpperCase()],
+          (page, i) => visits.push([i, page.items.length, page.next_offset]),
+          {direction:'self'}
+        );
+        const sample = await graph.relatedManyPages([hub], () => {});
+        return {calls, visits, stopped, sample, complete:status.complete,
+          errors:status.errors.map(e => [e.index, e.offset, e.error])};
+        "#,
+    )
+    .await;
+    assert_eq!(
+        result,
+        json!({
+            "calls":[[0,0],[0,0,0,0,0],[32,32],[0],[32]],
+            "visits":[[0,0,32],[2,1,null],[4,0,32],[0,0,null],[4,0,null]],
+            "stopped":{"complete":false,"stopped":true,"errors":[]},
+            "sample":{"complete":true,"stopped":false,"errors":[]},
+            "complete":false,
+            "errors":[[1,0,"Missing relationship owner"],[3,0,"invalid UUID"]]
+        })
+    );
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+async fn batch_continuation_failures_keep_only_finished_inputs() -> anyhow::Result<()> {
+    let dir = TempDir::new()?;
+    let graph = Arc::new(discovery::world(dir.path())?);
+    let result = inventory::saved(
+        &graph,
+        r#"
+        const hub = await graph.resolve('Admiral'), lantern = await graph.resolve('Lantern A');
+        const read = graph.relatedMany, results = [];
+        for (const fault of ['missing','repeat','throw']) {
+          graph.relatedMany = async (refs, filters) => {
+            if (!refs[0].offset) return read(refs, filters);
+            if (fault === 'throw') throw Error('interrupted');
+            const rows = await read(refs, filters);
+            if (fault === 'missing') rows[0].value = null;
+            else rows[0].value.next_offset = refs[0].offset;
+            return rows;
+          };
+          const finished = [], counts = [0,0,0];
+          const status = await graph.relatedManyPages([hub, lantern, hub], (page, i) => {
+            counts[i] += page.items.length;
+            if (page.next_offset === null) finished.push([i, counts[i]]);
+          });
+          results.push({finished, complete:status.complete, stopped:status.stopped,
+            errors:status.errors.map(e => [e.index, e.offset, e.error])});
+        }
+        return results;
+        "#,
+    )
+    .await;
+    assert_eq!(
+        result,
+        json!([
+            {"finished":[[1,5],[2,35]],"complete":false,"stopped":false,
+             "errors":[[0,32,"Missing relationship owner"]]},
+            {"finished":[[1,5],[2,35]],"complete":false,"stopped":false,
+             "errors":[[0,32,"Invalid or repeated relationship offset"]]},
+            {"finished":[[1,5]],"complete":false,"stopped":false,
+             "errors":[[0,32,"Error: interrupted"],[2,32,"Error: interrupted"]]}
+        ])
+    );
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "make test-rig-code-mode builds the trusted sibling"]
 async fn empty_uuid_only_fails_its_own_batch_row() {
     let (graph, _dir, guardian, sanctum, _) = graph_with_edge_contract();
     let result = inventory::saved(
