@@ -57,10 +57,12 @@ mod traversal;
 mod vector_space;
 pub mod viewpoint;
 
+pub use fts::vector_bytes;
 pub(crate) use fts::{Rebuild, RepairGuard};
 pub(crate) use vector_space::EmbeddingLaneAccess;
 
 pub use storage::{
     DEFAULT_EMBEDDING_CONTEXT_TOKENS, EMBEDDING_DIMENSIONS, GraphStats,
     HIGH_QUALITY_EMBEDDING_DIMENSIONS, KnowledgeGraphStorage, MAX_CHUNK_TOKENS,
+    register_sqlite_vec,
 };

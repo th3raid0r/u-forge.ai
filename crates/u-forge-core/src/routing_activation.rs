@@ -525,7 +525,8 @@ impl FixedCompanion {
     }
 }
 
-pub(crate) struct BulkPublication(Arc<Gate>);
+/// Hold until a bulk indexing operation has finished publishing.
+pub struct BulkPublication(Arc<Gate>);
 
 impl Drop for BulkPublication {
     fn drop(&mut self) {
