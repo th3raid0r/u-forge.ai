@@ -172,7 +172,7 @@ async fn filtered_batch_pages_keep_offsets_and_gm_scope() -> anyhow::Result<()> 
 // JS numbers or derived edge fields. Replay via public helpers without counters
 // to estimate only the final result with its receipts, never intermediate rows.
 const SCAN: &str = r#"
-const stats = {inventory:0, schema:0, data:0, bytes:0, peak:0};
+const stats = {inventory:0, schema:0, data:0, bytes:0, peak:0, owners:0};
 async function raw(kind, args) {
   const text = await tools.read(args);
   stats[kind]++;
@@ -182,10 +182,30 @@ async function raw(kind, args) {
     bytes += n < 128 ? 1 : n < 2048 ? 2 : n < 65536 ? 3 : 4;
   }
   stats.bytes += bytes;
-  if (kind === 'data') stats.peak = Math.max(stats.peak, bytes);
+  if (kind === 'data') {
+    stats.peak = Math.max(stats.peak, bytes);
+    stats.owners = Math.max(stats.owners, args.ids?.length ?? args.inputs?.length ?? 1);
+  }
   return JSON.parse(text);
 }
 const inventory = cursor => measure ? raw('inventory', {op:'inventory',cursor}) : graph.inventory(cursor);
+async function nodes(ids) {
+  if (width === 1) {
+    const [id] = ids;
+    const value = await (measure ? raw('data',{op:'node',id}) : graph.node(id));
+    return [{id:value.id,value}];
+  }
+  const properties = ['situations'];
+  return measure ? raw('data',{op:'nodes',ids,properties}) : graph.nodes(ids,properties);
+}
+async function edges(inputs) {
+  if (width === 1) {
+    const [{id,offset}] = inputs;
+    const value = await (measure ? raw('data',{op:'edges',id,offset}) : graph.related(id,offset));
+    return [{id,value}];
+  }
+  return measure ? raw('data',{op:'edges_many',inputs}) : graph.relatedMany(inputs);
+}
 const types = new Set();
 const report = {enumerated:0, read:0, complete:0, incidents:0, live:0};
 let cursor, revision;
@@ -200,18 +220,38 @@ do {
     if (!(await (measure ? raw('schema', args) : graph.read(args)))) throw Error('schema');
     types.add(name);
   }
-  for (const {id} of page.items) {
-    const node = await (measure ? raw('data',{op:'node',id}) : graph.node(id));
-    if (node.id !== id) throw Error('owner');
-    report.read++;
-    report.live += (node.properties.situations ?? []).filter(s => s.status === 'live').length;
-    let offset = 0;
-    do {
-      const links = await (measure ? raw('data',{op:'edges',id,offset}) : graph.related(id,offset));
-      report.incidents += links.items.length;
-      offset = links.next_offset;
-    } while (offset !== null);
-    report.complete++;
+  for (let start = 0; start < page.items.length; start += width) {
+    const ids = page.items.slice(start,start + width).map(row => row.id);
+    const totals = new Map();
+    for (const [i,{id,value}] of (await nodes(ids)).entries()) {
+      if (id !== ids[i] || !value) throw Error('owner');
+      report.read++;
+      report.live += (value.properties.situations ?? []).filter(s => s.status === 'live').length;
+      totals.set(id,0);
+    }
+    let pending = ids.map(id => ({id,offset:0}));
+    while (pending.length) {
+      let rows;
+      try { rows = await edges(pending); }
+      catch {
+        report.interrupted = pending.map(({id,offset}) =>
+          ({owner:page.items.find(row => row.id === id).name,offset}));
+        break;
+      }
+      const next = [];
+      for (const [i,{id,value}] of rows.entries()) {
+        if (id !== pending[i].id || !value) throw Error('page');
+        const count = totals.get(id) + value.items.length;
+        if (value.next_offset !== null) {
+          totals.set(id,count);
+          next.push({id,offset:value.next_offset});
+        } else {
+          report.incidents += count;
+          report.complete++;
+        }
+      }
+      pending = next;
+    }
   }
   cursor = page.next_cursor;
 } while (cursor !== null);
@@ -226,23 +266,33 @@ async fn scan(
     live: usize,
     data: usize,
 ) {
-    let measured = inventory::saved(graph, &format!("const measure = true; {SCAN}")).await;
-    let stats = &measured["stats"];
-    let (report, output) =
-        inventory::saved_result(graph, &format!("const measure = false; {SCAN}")).await;
-    assert_eq!(measured["report"], report);
-    assert_eq!(
-        report,
-        json!({"enumerated":count,"read":count,"complete":count,"incidents":incidents,"live":live})
-    );
-    assert_eq!(stats["inventory"], count.div_ceil(32) + 1);
-    assert_eq!(stats["schema"], 2);
-    assert_eq!(stats["data"], data);
-    eprintln!(
-        "individual: {report} {stats} result={} bytes, {} estimated tokens",
-        output.len(),
-        crate::estimate_tokens(&output).tokens
-    );
+    let expected =
+        json!({"enumerated":count,"read":count,"complete":count,"incidents":incidents,"live":live});
+    for width in [1, 4, 8, 16, 32] {
+        let program = |measure: bool| format!("const measure={measure}, width={width}; {SCAN}");
+        let measured = inventory::saved(graph, &program(true)).await;
+        let stats = &measured["stats"];
+        let (report, output) = inventory::saved_result(graph, &program(false)).await;
+        assert_eq!(measured["report"], expected);
+        assert_eq!(report, expected);
+        assert_eq!(stats["inventory"], count.div_ceil(32) + 1);
+        assert_eq!(stats["schema"], 2);
+        assert_eq!(stats["owners"], width.min(count));
+        let extra_pages = data - 2 * count;
+        let starts = 2 * count.div_ceil(width) + extra_pages;
+        assert_eq!(stats["data"], starts);
+        if width > 1 {
+            assert!(starts < data);
+            // #551's saved library snapshot costs an additional start. This
+            // is a projection from measured Rig calls, not a native Pi run.
+            assert!(1 + count.div_ceil(32) + 1 + 2 + starts <= 128);
+        }
+        eprintln!(
+            "width={width}: {report} {stats} result={} bytes, {} estimated tokens",
+            output.len(),
+            crate::estimate_tokens(&output).tokens
+        );
+    }
 }
 
 #[tokio::test]
@@ -257,6 +307,31 @@ async fn measure_inventory_scans() -> anyhow::Result<()> {
     let shared = Arc::new(discovery::world(dir.path())?);
     // One self-edge counts once. Admiral needs a second page.
     scan(&shared, 41, 79, 1, 83).await;
+
+    // Throw only on the Admiral continuation. Keep all completed owners,
+    // not the first 32 links of its unfinished neighborhood.
+    let interrupted = inventory::saved(
+        &shared,
+        &format!(
+            r#"
+        const width = 32, measure = false;
+        const read = graph.relatedMany;
+        graph.relatedMany = inputs => {{
+          if (inputs.some(input => input.offset)) throw Error('interrupted');
+          return read(inputs);
+        }};
+        {SCAN}
+    "#
+        ),
+    )
+    .await;
+    assert_eq!(
+        interrupted,
+        json!({
+            "enumerated":41,"read":41,"complete":40,"incidents":44,"live":1,
+            "interrupted":[{"owner":"Admiral","offset":32}]
+        })
+    );
 
     // Extend the small graph into a chain of 88 nodes, no extra pages.
     graph.connect_objects_str(intruder, guardian, "knows")?;
