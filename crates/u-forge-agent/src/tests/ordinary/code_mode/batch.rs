@@ -1,6 +1,104 @@
 use super::*;
 use u_forge_core::ObjectBuilder;
 
+#[tokio::test]
+#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+async fn raw_batches_keep_each_input_and_its_own_continuation() -> anyhow::Result<()> {
+    let dir = TempDir::new()?;
+    let graph = Arc::new(discovery::world(dir.path())?);
+    let result = inventory::saved(&graph, r#"
+        const a = (await graph.resolve('Lantern A')).id;
+        const hub = (await graph.resolve('Admiral')).id;
+        const isolate = (await graph.resolve('Hidden isolate')).id;
+        const missing = '00000000-0000-0000-0000-000000000000';
+        const ids = [hub, missing, isolate, a, hub, 'invalid', a];
+        const nodes = await graph.read({op:'nodes', ids, properties:['situations']});
+        const inputs = ids.map((id,i) => ({id, offset:i === 4 ? 32 : 0}));
+        const pages = await graph.read({op:'edges_many',inputs});
+        for (let i = 0; i < ids.length; ++i) {
+          if (i === 5) continue;
+          if (nodes[i].id !== ids[i] || pages[i].id !== ids[i]) throw Error('owner');
+          const single = await graph.read({op:'edges',...inputs[i]});
+          if (JSON.stringify(pages[i].value) !== JSON.stringify(single)) throw Error('edges');
+        }
+        return {nodes, counts:pages.map(p => p.value ? [p.value.items.length,p.value.next_offset] : p.error ?? null)};
+    "#).await;
+    assert_eq!(
+        result["counts"],
+        json!([
+            [32, 32],
+            null,
+            [0, null],
+            [5, null],
+            [3, null],
+            "invalid UUID",
+            [5, null]
+        ])
+    );
+    let rows = &result["nodes"];
+    assert!(rows[1]["value"].is_null());
+    assert_eq!(rows[2]["value"]["name"], "Hidden isolate");
+    assert_eq!(rows[2]["value"]["properties"], json!({}));
+    assert_eq!(
+        rows[3]["value"]["properties"],
+        json!({"situations":[{"issue":"Blackout","status":"live"}]})
+    );
+    assert_eq!(rows[0], rows[4]);
+    assert_eq!(rows[5]["error"], "invalid UUID");
+    assert_eq!(rows[3], rows[6]);
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+async fn raw_batches_fit_an_inventory_page_or_refuse_before_returning_rows() {
+    let (graph, _dir, ..) = graph_with_edge_contract();
+    let binding = graph.begin_mutation_run(None, false).unwrap();
+    let result = turn(
+        &graph,
+        &binding,
+        r#"
+        const id = (await graph.inventory()).items[0].id;
+        const sizes = [];
+        for (const n of [0,32,33]) {
+          const ids = Array(n).fill(id);
+          for (const args of [{op:'nodes', ids},{op:'edges_many',inputs:ids.map(id=>({id}))}]) {
+            try { sizes.push((await graph.read(args)).length); }
+            catch { sizes.push('refused'); }
+          }
+        }
+        return sizes;
+    "#,
+    )
+    .await;
+    assert_eq!(result["refused"], json!([6, 7]), "{result}");
+    assert_eq!(result["value"], r#"[0,0,32,32,"refused","refused"]"#);
+}
+
+#[tokio::test]
+#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+async fn oversized_selected_property_does_not_lose_siblings() -> anyhow::Result<()> {
+    let (graph, _dir, _, sanctum, _) = graph_with_edge_contract();
+    let mut edit = graph.begin_patch(sanctum)?;
+    // Fits as a JSON row, not as text inside the host reply frame.
+    edit.node
+        .set_property("description".into(), "\"".repeat(2_100_000));
+    graph.commit_edit(&edit, &CancellationToken::new())?;
+    let result = inventory::saved(&graph, r#"
+        const ids = [];
+        for (const name of ['Guardian','Sanctum','Intruder']) ids.push((await graph.resolve(name)).id);
+        const selected = await graph.read({op:'nodes',ids,properties:['description']});
+        const identity = await graph.read({op:'nodes',ids});
+        return {selected,identity};
+    "#).await;
+    assert_eq!(result["selected"][0], result["identity"][0]);
+    assert_eq!(result["selected"][2], result["identity"][2]);
+    assert_eq!(result["selected"][1]["id"], json!(sanctum));
+    assert!(result["selected"][1]["error"].is_string());
+    assert_eq!(result["identity"][1]["value"]["properties"], json!({}));
+    Ok(())
+}
+
 // Measure actual UTF-8 reply text (before the pipe envelope), not re-encoded
 // JS numbers or derived edge fields. Replay via public helpers without counters
 // to estimate only the final result with its receipts, never intermediate rows.
