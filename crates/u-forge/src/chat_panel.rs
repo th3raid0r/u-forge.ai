@@ -24,7 +24,8 @@ use u_forge_core::{
     AppConfig, AssistantMode, ChatConfig, ChatDeviceConfig, ChatMessage, ChatRequest,
     EffectiveAgentBudget, KnowledgeGraph, LemonadeRuntime, LemonadeRuntimeProfile,
     ModelLoadOptions, MutationRun, ReasoningPolicy,
-    config::ReasoningControl,
+    config::{ReasoningControl, SamplingOverrides},
+    lemonade::catalog::LogicalModelId,
     lemonade::{
         ChatRunCompletion, ChatRunContext, ChatRunHandle, EffectiveChatLimits,
         LemonadeChatProvider, SelectedModel, chat_selection::ChatProfile,
@@ -91,6 +92,7 @@ struct ProfileReload {
 }
 
 struct QueuedSend {
+    thinking_requested: bool,
     assistant_mode: AssistantMode,
     request_config: Option<Arc<AppConfig>>,
     script: Option<ScriptMacro>,
@@ -220,7 +222,7 @@ pub(crate) struct ChatPanel {
     context_menu: Option<Popup>,
 }
 
-pub(crate) fn device_sampling<'a>(
+pub(crate) fn device_generation<'a>(
     chat: &'a ChatConfig,
     slot: Option<&str>,
 ) -> &'a ChatDeviceConfig {
@@ -231,7 +233,7 @@ pub(crate) fn device_sampling<'a>(
     }
 }
 
-/// One resolved Assistant profile, including the sampling settings for its device.
+/// Activation captures identity and generation limits, not sampling.
 #[derive(Debug, Clone)]
 pub(crate) struct AvailableModel {
     pub(crate) base_name: Option<String>,
@@ -242,7 +244,8 @@ pub(crate) struct AvailableModel {
     pub(crate) load_options: ModelLoadOptions,
     pub(crate) tool_capable: bool,
     pub(crate) reasoning_capable: bool,
-    pub(crate) sampling: ChatDeviceConfig,
+    pub(crate) logical: Option<LogicalModelId>,
+    pub(crate) generation: ChatDeviceConfig,
     pub(crate) effective_limits: Option<EffectiveChatLimits>,
     pub(crate) max_tool_turns: usize,
     pub(crate) agent_budget: EffectiveAgentBudget,
@@ -263,7 +266,8 @@ impl From<&SelectedModel> for AvailableModel {
             load_options,
             tool_capable: sel.tool_capable,
             reasoning_capable: sel.reasoning_capable,
-            sampling: ChatDeviceConfig::default(),
+            logical: None,
+            generation: ChatDeviceConfig::default(),
             effective_limits: None,
             max_tool_turns: u_forge_core::ChatConfig::default_max_tool_turns(),
             agent_budget: EffectiveAgentBudget::default(),
@@ -274,12 +278,12 @@ impl From<&SelectedModel> for AvailableModel {
 impl AvailableModel {
     pub(crate) fn with_chat_profile(
         mut self,
-        sampling: ChatDeviceConfig,
+        generation: ChatDeviceConfig,
         effective_limits: Option<EffectiveChatLimits>,
         max_tool_turns: usize,
         agent_budget: EffectiveAgentBudget,
     ) -> Self {
-        self.sampling = sampling;
+        self.generation = generation;
         self.effective_limits = effective_limits;
         self.max_tool_turns = max_tool_turns;
         self.agent_budget = agent_budget;
@@ -292,10 +296,10 @@ impl AvailableModel {
         if self.recipe == "cloud" {
             return;
         }
-        let sampling = device_sampling(chat, self.device_slot());
-        self.sampling.clone_from(sampling);
+        let slot = device_generation(chat, self.device_slot());
+        self.generation.clone_from(slot);
         if let Some(limits) = &mut self.effective_limits {
-            let generation = sampling
+            let generation = slot
                 .max_tokens
                 .map_or(chat.response_reserve, |n| n as usize)
                 .min(limits.context);
@@ -304,24 +308,28 @@ impl AvailableModel {
         }
     }
 
-    pub(crate) fn agent_params(&self, assistant_mode: AssistantMode) -> AgentParams {
+    pub(crate) fn agent_params(
+        &self,
+        assistant_mode: AssistantMode,
+        sampling: SamplingOverrides,
+    ) -> AgentParams {
         AgentParams {
             system_prompt: None,
             assistant_mode,
-            temperature: self.sampling.temperature.map(f64::from),
+            temperature: sampling.temperature.map(f64::from),
             max_tokens: self
                 .effective_limits
                 .as_ref()
                 .map(|limits| limits.agent_generation as u64)
-                .or_else(|| self.sampling.max_tokens.map(u64::from)),
-            top_p: self.sampling.top_p.map(f64::from),
-            top_k: self.sampling.top_k,
-            min_p: self.sampling.min_p.map(f64::from),
-            frequency_penalty: self.sampling.frequency_penalty.map(f64::from),
-            presence_penalty: self.sampling.presence_penalty.map(f64::from),
-            repetition_penalty: self.sampling.repetition_penalty.map(f64::from),
-            seed: self.sampling.seed,
-            stop: self.sampling.stop.clone(),
+                .or_else(|| self.generation.max_tokens.map(u64::from)),
+            top_p: sampling.top_p.map(f64::from),
+            top_k: sampling.top_k,
+            min_p: sampling.min_p.map(f64::from),
+            frequency_penalty: sampling.frequency_penalty.map(f64::from),
+            presence_penalty: sampling.presence_penalty.map(f64::from),
+            repetition_penalty: sampling.repetition_penalty.map(f64::from),
+            seed: sampling.seed,
+            stop: self.generation.stop.clone(),
             max_tool_turns: self.max_tool_turns,
             budget: self.agent_budget.clone(),
         }
@@ -544,8 +552,8 @@ impl ChatPanel {
                 && self.chat_provider.is_none()
         );
         self.cpu_chat = Some(chat);
-        let sampling = config.chat.cpu.clone();
-        let tokens = sampling
+        let generation = config.chat.cpu.clone();
+        let tokens = generation
             .max_tokens
             .map_or(config.chat.response_reserve, |n| n as usize);
         self.available_models = vec![AvailableModel {
@@ -557,7 +565,8 @@ impl ChatPanel {
             load_options: ModelLoadOptions::default(),
             tool_capable: false,
             reasoning_capable: false,
-            sampling,
+            logical: Some(u_forge_core::lemonade::cpu_chat::logical_model()),
+            generation,
             effective_limits: Some(EffectiveChatLimits {
                 load_context: Some(CONTEXT),
                 context: CONTEXT,
@@ -660,12 +669,11 @@ impl ChatPanel {
             (!notes.is_empty()).then(|| ComposerNotice::Profile(notes.join(" ")));
     }
 
-    fn selected_runtime_profile(&self) -> Option<LemonadeRuntimeProfile> {
+    fn selected_runtime_profile(&self, reasoning_enabled: bool) -> Option<LemonadeRuntimeProfile> {
         let model = self.available_models.get(self.selected_model_idx)?;
         if model.recipe == "cloud" {
             return None;
         }
-        let reasoning_enabled = self.reasoning_enabled && model.reasoning_capable;
         let device = model.device_slot().map(str::to_owned);
         Some(
             LemonadeRuntimeProfile::new(
@@ -685,6 +693,11 @@ impl ChatPanel {
                 model.reasoning_capable,
             ),
         )
+    }
+
+    pub(crate) fn active_sampling(&self) -> Option<(LogicalModelId, bool)> {
+        let model = self.available_models.get(self.selected_model_idx)?;
+        Some((model.logical.clone()?, self.selected_reasoning_enabled()))
     }
 
     fn selected_reasoning_enabled(&self) -> bool {
@@ -749,7 +762,7 @@ impl ChatPanel {
             cx.notify();
             return;
         };
-        let Some(profile) = self.selected_runtime_profile() else {
+        let Some(profile) = self.selected_runtime_profile(self.selected_reasoning_enabled()) else {
             self.profile_reload_state = ProfileReloadState::Failed(
                 "No Assistant model is selected. Choose one in Backend Settings.".to_string(),
             );
@@ -1192,6 +1205,7 @@ impl ChatPanel {
 
         // A settings save during discovery applies to the next send or retry.
         let send = QueuedSend {
+            thinking_requested: self.reasoning_enabled,
             assistant_mode: self.assistant_mode,
             request_config: self.request_config.clone(),
             script,
@@ -1217,6 +1231,7 @@ impl ChatPanel {
 
     fn start_send_with_text(&mut self, send: QueuedSend, cx: &mut Context<Self>) {
         let QueuedSend {
+            thinking_requested,
             assistant_mode,
             request_config,
             text,
@@ -1263,11 +1278,30 @@ impl ChatPanel {
             chat.system_prompt.as_str()
         });
         let mut selected = self.available_models.get(self.selected_model_idx).cloned();
+        // Auto may resolve after acceptance. Match the actual capability, but
+        // read both the preference and overrides from that accepted send.
+        let thinking = thinking_requested && selected.as_ref().is_some_and(|m| m.reasoning_capable);
+        let sampling = selected
+            .as_ref()
+            .and_then(|m| m.logical.as_ref())
+            .zip(chat)
+            .map(|(id, chat)| chat.sampling.get(id, thinking))
+            .unwrap_or_default();
+        if let (Some(model), Some(chat)) = (&mut selected, chat) {
+            model.apply_request_settings(chat);
+        }
         if self.cpu_only {
             let terminal = match &self.cpu_chat {
                 Some(chat) => {
                     match chat.start_run(
-                        self.direct_request(text, history, selected, system_prompt),
+                        Self::direct_request(
+                            text,
+                            history,
+                            selected,
+                            system_prompt,
+                            thinking,
+                            sampling,
+                        ),
                         cancellation,
                     ) {
                         Ok(handle) => {
@@ -1284,11 +1318,11 @@ impl ChatPanel {
             self.apply_run_event(ChatRunEvent::Terminal(terminal), cx);
             return; // No legacy or Rig fallback, including retries.
         }
-        if let (Some(model), Some(chat)) = (&mut selected, chat) {
-            model.apply_request_settings(chat);
-        }
         let context = ChatRunContext {
-            profile: self.runtime.clone().zip(self.selected_runtime_profile()),
+            profile: self
+                .runtime
+                .clone()
+                .zip(self.selected_runtime_profile(thinking)),
             cancellation,
         };
         let runtime = self.tokio_rt.clone();
@@ -1300,7 +1334,7 @@ impl ChatPanel {
                 self.apply_run_event(ChatRunEvent::Terminal(ChatRunTerminal::AgentFailure("No original edit binding. Send a new message instead of retrying this turn.".into())),cx);
                 return;
             };
-            let mut params = model.agent_params(assistant_mode);
+            let mut params = model.agent_params(assistant_mode, sampling);
             if let Some(chat) = chat {
                 params.system_prompt = Some(chat.system_prompt.clone());
                 params.max_tool_turns = chat.max_tool_turns;
@@ -1311,7 +1345,7 @@ impl ChatPanel {
                     model_id: model.model_id.clone(),
                     prompt: text,
                     history,
-                    reasoning: if self.selected_reasoning_enabled() {
+                    reasoning: if thinking {
                         ReasoningPolicy::Enabled
                     } else {
                         ReasoningPolicy::Disabled
@@ -1325,7 +1359,7 @@ impl ChatPanel {
             self.observe_run(handle, Some(report), cx);
         } else if let Some(provider) = &self.chat_provider {
             let handle = provider.start_run(
-                self.direct_request(text, history, selected, system_prompt),
+                Self::direct_request(text, history, selected, system_prompt, thinking, sampling),
                 context,
             );
             self.observe_run(handle, None, cx);
@@ -1349,11 +1383,12 @@ impl ChatPanel {
     }
 
     fn direct_request(
-        &self,
         text: String,
         history: Vec<HistoryMessage>,
         selected_model: Option<AvailableModel>,
         system_prompt: &str,
+        thinking: bool,
+        sampling: SamplingOverrides,
     ) -> ChatRequest {
         let active_context = selected_model
             .as_ref()
@@ -1376,12 +1411,12 @@ impl ChatPanel {
         api_messages.push(ChatMessage::user(&text));
 
         // Determine model override if user selected a different model.
-        let mut req =
-            ChatRequest::new(api_messages).with_thinking(self.selected_reasoning_enabled());
+        let mut req = ChatRequest::new(api_messages)
+            .with_thinking(thinking)
+            .with_sampling(&sampling);
         if let Some(model) = selected_model {
-            req = req
-                .with_model(model.model_id)
-                .with_sampling(&model.sampling);
+            req = req.with_model(model.model_id);
+            req.stop = model.generation.stop;
             if let Some(limits) = model.effective_limits {
                 req = req.with_max_tokens(limits.direct_generation.min(u32::MAX as usize) as u32);
             }
@@ -1588,7 +1623,8 @@ mod tests {
             load_options: ModelLoadOptions::default(),
             tool_capable: true,
             reasoning_capable: true,
-            sampling: ChatDeviceConfig::default(),
+            logical: None,
+            generation: ChatDeviceConfig::default(),
             effective_limits: None,
             max_tool_turns: 5,
             agent_budget: EffectiveAgentBudget::default(),
@@ -2632,12 +2668,10 @@ mod tests {
             load_options: ModelLoadOptions::default(),
             tool_capable: true,
             reasoning_capable: true,
-            sampling: ChatDeviceConfig {
-                temperature: Some(0.25),
-                top_p: Some(0.8),
-                repetition_penalty: Some(1.1),
+            logical: None,
+            generation: ChatDeviceConfig {
                 max_tokens: Some(999),
-                ..ChatDeviceConfig::default()
+                ..Default::default()
             },
             effective_limits: Some(EffectiveChatLimits {
                 load_context: Some(4096),
@@ -2651,7 +2685,15 @@ mod tests {
                 .reconcile(4096)
                 .unwrap(),
         };
-        let params = model.agent_params(AssistantMode::Tool);
+        let params = model.agent_params(
+            AssistantMode::Tool,
+            SamplingOverrides {
+                temperature: Some(0.25),
+                top_p: Some(0.8),
+                repetition_penalty: Some(1.1),
+                ..Default::default()
+            },
+        );
         assert_eq!(params.assistant_mode, AssistantMode::Tool);
         assert_eq!(params.max_tokens, Some(300));
         assert_eq!(params.temperature, Some(0.25));

@@ -37,15 +37,17 @@ fn dispatch(
         .recv_timeout(std::time::Duration::from_secs(3))
         .unwrap();
     assert_eq!(turn.request["model"], model);
-    let chat = &saved.get(saved.active).chat;
-    let (temperature, backend) = match model {
-        GPU => (chat.gpu.temperature, Some("cuda")),
-        NPU => (chat.npu.temperature, None),
-        _ => (chat.cpu.temperature, Some("cpu")),
+    let backend = match model {
+        GPU => Some("cuda"),
+        NPU => None,
+        _ => Some("cpu"),
     };
+    let id = panel.read_with(cx, |p, _| p.active_sampling().unwrap().0);
     assert_eq!(
-        turn.request["temperature"].as_f64().unwrap() as f32,
-        temperature.unwrap()
+        turn.request
+            .get("temperature")
+            .map(|v| v.as_f64().unwrap() as f32),
+        saved.sampling.get(&id, false).temperature
     );
     let options = server.loaded_options();
     assert_eq!(options["model_name"], model);
@@ -63,6 +65,100 @@ fn two_model_server() -> FakeLemonade {
         {"id":"B","recipe":"llamacpp","labels":["chat"],"checkpoint":"model-B","downloaded":true}
     ]})));
     server
+}
+
+#[gpui::test]
+fn sampling_exact_alias_edits_canonical_profile_and_reopens_on_exact_flm(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("u-forge.toml");
+    std::fs::write(
+        &path,
+        "[lemonade]\nhardware_profile_initialized=true\n[chat.npu]\ntemperature=0.0\n",
+    )
+    .unwrap();
+    let config = AppConfig::load(&path).unwrap();
+    let mut pair = config.backend_profiles();
+    let alias = sampling_id("registration:gemma4-it-e4b-FLM");
+    let base = sampling_id("gemma-4-E4B-it");
+    let unrelated = sampling_id("registration:Desktop-GGUF");
+    let picker = pair.picker_mut(Performance);
+    picker.chat = Some(alias.clone());
+    picker.lineup = vec![
+        alias.clone(),
+        sampling_id("registration:Gemma-4-E4B-it-GGUF"),
+        unrelated.clone(),
+    ];
+    picker
+        .backends
+        .insert(alias.clone(), u_forge_core::config::ChatBackend::Flm);
+    let exact = picker.clone();
+    pair.sampling.set(alias.clone(), false, sample(0.75, None));
+    pair.sampling.set(base.clone(), false, sample(0.25, None));
+    pair.sampling
+        .set(unrelated.clone(), false, sample(0.5, None));
+    config.persist_backend_profiles(&pair).unwrap();
+    let server = dual_server();
+    server.respond("/v1/models",Some(json!({"data":[
+        {"id":NPU,"recipe":"flm","labels":["chat"],"checkpoint":"gemma4-it:e4b","downloaded":true},
+        {"id":"Gemma-4-E4B-it-GGUF","recipe":"llamacpp","labels":["chat"],"checkpoint":"unsloth/gemma-4-E4B-it-GGUF:Q4_K_M","downloaded":true},
+        {"id":GPU,"recipe":"llamacpp","labels":["chat"],"checkpoint":GPU,"downloaded":true}
+    ]})));
+    {
+        let (_app, settings, cx) = open_existing(cx, &server, &path);
+        settings.update(cx, |s, cx| {
+            assert_eq!(s.chooser.active_sampling, Some((base.clone(), false)));
+            // With no active model, the initial target comes from the exact picker.
+            s.chooser.active_sampling = None;
+            cx.notify();
+        });
+        press(cx, "settings-expert");
+        press(cx, "settings-sampling-defaults");
+        settings.read_with(cx, |s, _| {
+            assert_eq!(
+                s.draft.chat.sampling.get(&base, false),
+                SamplingOverrides::default()
+            );
+            assert_eq!(s.draft.chat.sampling.get(&alias, false), sample(0.75, None));
+        });
+        press(cx, "sampling-alias-copy-0");
+        settings.read_with(cx, |s, _| {
+            assert_eq!(s.draft.chat.sampling.get(&base, false), sample(0.75, None))
+        });
+        press(cx, "settings-sampling-defaults");
+        // A selection made before discovery also resolves against the new rows.
+        settings.update(cx, |s, cx| {
+            s.chooser.edit_sampling = Some((alias.clone(), false));
+            cx.notify();
+        });
+        press(cx, "settings-sampling-model");
+        cx.update(|window, _| {
+            let rows = gpui::base::test_support::snapshots(window);
+            let menu = rows
+                .iter()
+                .filter(|r| r.role() == Some(gpui::Role::MenuItem))
+                .filter_map(|r| r.label())
+                .collect::<Vec<_>>();
+            assert_eq!(menu.len(), 2);
+            assert!(menu.contains(&base.as_str()) && menu.contains(&unrelated.as_str()));
+        });
+        click_control(cx, base.as_str());
+        press(cx, "sampling-copy-0");
+        click(cx, "settings-save");
+        pair.sampling.set(base.clone(), false, sample(0., None));
+        assert_eq!(AppConfig::load(&path).unwrap().backend_profiles(), pair);
+    }
+    let (app, settings, cx) = open_existing(cx, &server, &path);
+    assert_eq!(settings.read_with(cx, |s, _| s.draft.chat_picker()), exact);
+    assert_eq!(
+        settings.read_with(cx, |s, _| s.chooser.active_sampling.clone()),
+        Some((base, false))
+    );
+    dispatch(&app, cx, &server, NPU, pair.clone());
+    press(cx, "settings-expert");
+    press(cx, "sampling-alias-remove-0");
+    click(cx, "settings-save");
+    pair.sampling.set(alias, false, Default::default());
+    assert_eq!(AppConfig::load(&path).unwrap().backend_profiles(), pair);
 }
 
 #[gpui::test]
@@ -99,7 +195,10 @@ llamacpp_device = 'disabled'
             dispatch(&app, cx, &server, "A", read());
             pin_model(cx, "backend-Chat-registration:B");
             press(cx, "settings-expert");
-            press(cx, "settings-cpu-temp-plus");
+            press(cx, "settings-sampling-model");
+            click_control(cx, "registration:B");
+            press(cx, "sampling-copy-1"); // Old CPU slot, not the dormant NPU pin.
+            press(cx, "settings-sampling-temp-plus");
             if save_pin {
                 click(cx, "settings-save");
                 dispatch(&app, cx, &server, "B", read());
@@ -118,7 +217,9 @@ llamacpp_device = 'disabled'
             click(cx, "settings-save");
             dispatch(&app, cx, &server, "A", read());
             expected.picker_mut(PowerSaver).chat = None;
-            expected.power_saver.chat.cpu.temperature = Some(0.5);
+            expected
+                .sampling
+                .set(sampling_id("registration:B"), false, sample(0.5, None));
             assert_eq!(read(), expected);
         }
         let server = two_model_server();
@@ -167,7 +268,7 @@ llamacpp_device = 'disabled'
             };
             let imported = draft(cx);
             assert_eq!(imported.active, PowerSaver);
-            assert_eq!(imported.power_saver.chat.npu.temperature, Some(0.6));
+            assert_eq!(imported.sampling.legacy[0].values.temperature, Some(0.6));
             // Only the newly created profile gets portable placement.
             // The legacy saver above keeps its disabled lane.
             let mut fresh = AppConfig::default().backend_profiles().performance;
@@ -183,11 +284,13 @@ llamacpp_device = 'disabled'
             assert_eq!(imported.power_saver.chat.selection().unwrap().model, NPU);
             assert!(cx.debug_bounds("release-PowerSaver-Chat(Npu)").is_some());
             press(cx, "settings-expert");
-            press(cx, "settings-npu-temp-plus");
+            press(cx, "sampling-copy-0");
+            press(cx, "settings-sampling-temp-plus");
             press(cx, "settings-standard-npu");
             let mut saver = draft(cx).power_saver;
             assert_eq!(saver.chat.selection().unwrap().target, ExecutionTarget::Npu);
-            assert!(saver.chat.npu.temperature.unwrap() > 0.6);
+            let npu = settings.read_with(cx, |s, _| s.chooser.active_sampling.clone().unwrap().0);
+            assert_eq!(draft(cx).sampling.get(&npu, false).temperature, Some(0.7));
             assert!(saver.embedding.standard.npu_enabled);
             if separate {
                 click(cx, "settings-save");
@@ -199,7 +302,9 @@ llamacpp_device = 'disabled'
             pin_model(cx, "backend-Chat-registration:Desktop-GGUF");
             // The first picker edit materializes both inherited lineups.
             saver.picker = Some(imported.picker(PowerSaver));
-            press(cx, "settings-gpu-temp-plus");
+            press(cx, "settings-sampling-model");
+            click_control(cx, "registration:Desktop-GGUF");
+            press(cx, "settings-sampling-temp-plus");
             if draft(cx).performance.embedding.standard.npu_enabled {
                 press(cx, "settings-standard-npu");
             }
@@ -208,8 +313,14 @@ llamacpp_device = 'disabled'
                 draft(cx).picker(Performance).chat.unwrap().as_str(),
                 "registration:Desktop-GGUF"
             );
-            assert!(performance.chat.gpu.temperature.is_some());
-            assert_ne!(performance.chat.gpu.temperature, saver.chat.npu.temperature);
+            assert_eq!(
+                draft(cx)
+                    .sampling
+                    .get(&sampling_id("registration:Desktop-GGUF"), false)
+                    .temperature,
+                Some(0.1)
+            );
+            assert_eq!(draft(cx).sampling.get(&npu, false).temperature, Some(0.7));
             assert_ne!(performance.embedding.standard, saver.embedding.standard);
             assert_eq!(std::fs::read(&path).unwrap(), before);
             dispatch(&app, cx, &server, NPU, read()); // Preview must not change the running provider.
@@ -249,21 +360,32 @@ llamacpp_device = 'disabled'
             *expected.get(mode)
         );
         press(cx, "settings-expert");
-        press(
-            cx,
-            if next == GPU {
-                "settings-gpu-temp-plus"
-            } else {
-                "settings-npu-temp-plus"
-            },
-        );
+        press(cx, "settings-sampling-model");
+        let id = if next == GPU {
+            sampling_id("registration:Desktop-GGUF")
+        } else {
+            settings.read_with(cx, |s, _| {
+                s.chooser
+                    .catalog
+                    .as_ref()
+                    .unwrap()
+                    .logical_id_for(u_forge_core::lemonade::Capability::TextGeneration, NPU)
+                    .unwrap()
+            })
+        };
+        click_control(cx, id.as_str());
+        press(cx, "settings-sampling-temp-plus");
         assert_eq!(read(), expected);
         dispatch(&app, cx, &server, current, read());
         click(cx, "settings-save");
         let edited = read();
         assert_eq!(edited.active, mode);
         assert_eq!(edited.get(active), expected.get(active));
-        assert_ne!(edited.get(mode), expected.get(mode));
+        assert_eq!(edited.get(mode), expected.get(mode));
+        assert_ne!(
+            edited.sampling.get(&id, false),
+            expected.sampling.get(&id, false)
+        );
         dispatch(&app, cx, &server, next, read());
     }
 }

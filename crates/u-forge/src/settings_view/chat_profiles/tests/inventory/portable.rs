@@ -80,6 +80,93 @@ fn qwen_embedding_4b_is_only_in_the_high_quality_picker(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+fn sampling_external_refresh_keeps_the_activated_key_until_reactivation(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("u-forge.toml");
+    profile(&path);
+    let config = AppConfig::load(&path).unwrap();
+    let mut pair = config.backend_profiles();
+    let exact = sampling_id(&format!("registration:{GGUF}"));
+    let shared = sampling_id(BASE);
+    pair.picker_mut(Performance).lineup = vec![exact.clone()];
+    pair.sampling.set(exact.clone(), false, sample(0.75, None));
+    config.persist_backend_profiles(&pair).unwrap();
+
+    let server = cpu_gpu_server();
+    let mut local = models();
+    local["data"][0]["registry_source"] = json!("local");
+    server.respond("/v1/models", Some(local));
+    let send = |app: &Entity<AppView>, cx: &mut VisualTestContext, temperature: f64| {
+        let (panel, rt) =
+            app.read_with(cx, |a, _| (a.chat_panel.clone(), a.state.tokio_rt.clone()));
+        let turns = server.hold_turns();
+        let task = panel.update(cx, |p, cx| p.send_cpu_test_message("Hello", cx));
+        let held = turns
+            .recv_timeout(std::time::Duration::from_secs(3))
+            .unwrap();
+        assert_eq!(held.request["model"], GGUF);
+        assert_eq!(held.request["temperature"], temperature);
+        held.reply.send(done(GGUF)).unwrap();
+        rt.block_on(task).unwrap();
+        cx.run_until_parked();
+    };
+    {
+        let (app, settings, cx) = open_portable(cx, server.connection(), &path);
+        assert_eq!(
+            settings.read_with(cx, |s, _| s.chooser.active_sampling.clone()),
+            Some((exact.clone(), false))
+        );
+        let reads = server.request_count("/v1/models?show_all=true");
+        let loads = server.request_count("/v1/load");
+        server.respond("/v1/models", Some(models()));
+        press(cx, "refresh-chat-profiles");
+        assert!(server.request_count("/v1/models?show_all=true") > reads);
+        press(cx, "settings-expert");
+        // The initial editing target follows the running session, not the new row.
+        press(cx, "settings-sampling-off");
+        assert_eq!(
+            settings.read_with(cx, |s, _| s.chooser.edit_sampling.clone()),
+            Some((exact.clone(), false))
+        );
+        press(cx, "settings-sampling-model");
+        click_control(cx, BASE);
+        press(cx, "settings-sampling-temp-minus");
+        click(cx, "settings-save");
+        assert_eq!(server.request_count("/v1/load"), loads);
+        assert_eq!(
+            AppConfig::load(&path)
+                .unwrap()
+                .chat
+                .sampling
+                .get(&shared, false),
+            sample(0., None)
+        );
+        send(&app, cx, 0.75);
+        assert!(
+            cx.debug_bounds("sampling-alias-remove-0").is_none(),
+            "Expert treats the dispatched registration as unsent"
+        );
+        press(cx, "settings-sampling-model");
+        click_control(cx, exact.as_str());
+        press(cx, "settings-sampling-temp-plus");
+        click(cx, "settings-save");
+        send(&app, cx, 0.85);
+    }
+    let (app, settings, cx) = open_portable(cx, server.connection(), &path);
+    assert_eq!(
+        settings.read_with(cx, |s, _| s.chooser.active_sampling.clone()),
+        Some((shared.clone(), false))
+    );
+    press(cx, "settings-expert");
+    expose(cx, "sampling-alias-remove-0");
+    send(&app, cx, 0.);
+    pair.sampling.set(shared, false, sample(0., None));
+    pair.sampling.set(exact, false, sample(0.85, None));
+    assert_eq!(AppConfig::load(&path).unwrap().backend_profiles(), pair);
+    assert!(server.pulls().is_empty());
+}
+
+#[gpui::test]
 fn grouped_backend_edits_keep_the_exact_favorite(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("u-forge.toml");
