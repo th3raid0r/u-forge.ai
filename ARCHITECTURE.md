@@ -32,11 +32,30 @@ retain its tickets, otherwise create the journal empty.
 [Ordered migrations](crates/u-forge-core/src/graph/storage/migrations.rs)
 commit together. Step 1 isn't a supported on-disk version. Versions 2–4
 resume after chunk identity, mutation receipts or endpoint selectors,
-respectively. Version 5 adds empty local visibility maps. Preserve chunk
+respectively. Version 5 adds empty local visibility maps. Version 6 assigns
+[ordinary citation handles](crates/u-forge-core/src/graph/citations.rs) in UUID
+order from the existing type and name, without editing facts. Preserve chunk
 rowids and copy old edges as plain links; never infer selectors from metadata.
 Check both vector tables against **stored** widths. Unknown layouts, partial
 catalogs, inconsistent widths or unreadable definitions stop opening. Opening
 doesn't rebuild indexes, resize lanes or replay pending edits.
+
+### Ordinary citation handles
+
+A handle belongs to the persisted `world_id`, not the directory. New nodes
+reserve a spelling such as `place:echo-north` in the node transaction. Use
+lowercase alphanumeric words from the initial type and name, joined with
+hyphens; use `node` and `unnamed` for empty parts. Try `-2`, `-3`, … on
+collision. Renames and retyping do not change it. Deleting a node, including
+via Clear Data or Clear All, nulls the reference but keeps its spelling
+reserved, even if an import later supplies the same UUID. Checkpoints preserve
+this history. Handoffs create facts in the destination world, not a copy of
+the source's citation namespace.
+
+Pass the originating world UUID to `KnowledgeGraph::citation_handle` and
+`resolve_citation_handle`. Resolution is exact and returns a UUID, not a
+permission to read it. A missing or retired handle or a different world
+returns no match. Don't substitute the active world for unknown provenance.
 
 ## Editing facts
 
@@ -258,6 +277,15 @@ returns the owner ID, secret key, title and recipient ID. An unknown query
 returns alternative names. Examples use sample data, not facts about the
 open world; edit examples perform real writes.
 
+To explore a GM world without names, run the sample in `help('graph.inventory')`.
+For an exhaustive scan, run the body in `help('example.coverage')` or save
+it as a macro. It counts incident links for actors as an example, not a
+default ranking. It reports distinct IDs enumerated, nodes actually read,
+eligible actors, actors scored across **all** their link pages and omissions
+by reason. `exhaustive` describes inventory only; `complete` also requires
+all reads and scores. An interrupted or changed scan requires a restart.
+Search hits and walks, even from a well-connected node, are samples.
+
 For a count with examples, inspect `help('graph.node')`. In Asterion the
 example follows every outgoing `involves` link from The Night Shift Strike.
 It counts three distinct actors (not the faction) and cites two. It keeps
@@ -295,6 +323,13 @@ return {actor, links: await graph.related(actor), report: await macro("worldRepo
 
 ### Script graph API
 
+- `graph.inventory()` returns `{items:[{id,name,object_type}], next_cursor,
+  revision}` in UUID order, up to 32 GM identities including isolates.
+  Pass each non-null cursor unchanged to `graph.inventory(cursor)`. Only
+  null means exhaustion. Restart on error or a changed revision. The cursor
+  is local to the open graph; even index writes can invalidate it. After
+  processing the last page, compare a fresh first page's revision with the
+  original before combining totals. No transaction spans calls.
 - `graph.resolve(name, offset = 0)` matches an exact name across types.
   Returns `{outcome, candidates: {items: [{id, object_type}], next_offset}}`.
   Outcome is `"missing"`, `"ambiguous"` or `"unique"` across **all** pages.
@@ -314,7 +349,8 @@ return {actor, links: await graph.related(actor), report: await macro("worldRepo
   `graph.node` to fetch the opposite endpoint. Follow non-null offsets on
   resolve and related (32 rows per page; separate calls aren't a snapshot).
 - `graph.read(args)` decodes the raw read operations: `{op:"stats"}` →
-  `{nodes, relationships}` (counts), `{op:"exact", name, offset?}`,
+  `{nodes, relationships}` (counts), `{op:"inventory", cursor?}` (above),
+  `{op:"exact", name, offset?}`,
   `{op:"node", id}`, `{op:"edges", id, offset?}` (without derived fields),
   `{op:"object_schema", name, schema?}` or `{op:"edge_schema", name}`
   (definition or null). These and the helpers above are unprojected GM reads.

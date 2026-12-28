@@ -63,6 +63,8 @@ pub fn register_sqlite_vec() {
 /// Share via `Arc`. Never hold the connection lock across an await.
 pub struct KnowledgeGraphStorage {
     pub(super) conn: Arc<Mutex<Connection>>,
+    // SQLite revision counters are comparable only on the same connection.
+    pub(super) connection_id: uuid::Uuid,
     standard: VectorLaneDescriptor,
     high_quality: VectorLaneDescriptor,
 }
@@ -469,6 +471,7 @@ impl KnowledgeGraphStorage {
 
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
+            connection_id: uuid::Uuid::new_v4(),
             standard,
             high_quality,
         })
@@ -1004,7 +1007,8 @@ mod tests {
         {
             let conn = storage.conn.lock();
             // The graph never mutates a primary key. Remove its dependent
-            // fixture ticket before deliberately corrupting the UUID.
+            // fixture rows before deliberately corrupting the UUID.
+            conn.execute("DELETE FROM citation_handles", []).unwrap();
             assert_eq!(
                 conn.execute("DELETE FROM pending_import_index", [])
                     .unwrap(),
