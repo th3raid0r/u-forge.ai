@@ -44,11 +44,15 @@ pub(crate) fn install(
 
 impl Ordinary {
     async fn dispatch(&self, args: Value) -> Result<String, ToolError> {
+        // Hybrid exposes the same registered searches both directly and
+        // inside a script. Only direct evidence gets symbolic cite markers.
+        let script = rpi_agent::tool_program_observation::current_observation().is_some();
         let agent = &self.agent;
         let token = self.tools.cancellation.clone();
         match self.schema.name.as_str() {
             validation::FTS_NAME => {
                 let search = crate::FtsSearchTool::new(agent.graph.clone());
+                let search = if script { search.for_script() } else { search };
                 tokio::task::spawn_blocking(move || search.search(args))
                     .await
                     .map_err(|e| ToolError::Diagnostic(e.to_string()))?
@@ -59,20 +63,14 @@ impl Ordinary {
                     .await
             }
             validation::HYBRID_NAME => {
-                agent
-                    .generation_tools(&self.tools)
-                    .2
-                    .during_generation(token)
-                    .call(args)
-                    .await
+                let search = agent.generation_tools(&self.tools).2;
+                let search = if script { search.for_script() } else { search };
+                search.during_generation(token).call(args).await
             }
             validation::SEMANTIC_NAME => {
-                agent
-                    .generation_tools(&self.tools)
-                    .3
-                    .during_generation(token)
-                    .call(args)
-                    .await
+                let search = agent.generation_tools(&self.tools).3;
+                let search = if script { search.for_script() } else { search };
+                search.during_generation(token).call(args).await
             }
             validation::UPSERT_NODE_NAME => agent.mutation_tools(&self.tools).0.call(args).await,
             validation::UPSERT_EDGE_NAME => agent.mutation_tools(&self.tools).1.call(args).await,

@@ -31,6 +31,15 @@ fn open(cx: &mut TestAppContext, path: &Path, graph: &Arc<KnowledgeGraph>) -> En
 
 #[gpui::test]
 fn saved_answer_and_collapsed_tool_keep_exact_incarnations(cx: &mut TestAppContext) {
+    saved_echoes(cx, false);
+}
+
+#[gpui::test]
+fn symbolic_echoes_survive_rename_but_not_recreation_or_world_replacement(cx: &mut TestAppContext) {
+    saved_echoes(cx, true);
+}
+
+fn saved_echoes(cx: &mut TestAppContext, symbolic: bool) {
     cx.update(UiTheme::init);
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path();
@@ -40,7 +49,11 @@ fn saved_answer_and_collapsed_tool_keep_exact_incarnations(cx: &mut TestAppConte
     let ridge = echo("Mountain pass");
     let a = graph.add_object(port.clone()).unwrap();
     let b = graph.add_object(ridge.clone()).unwrap();
-    let answer = format!("Port [id: {a}], ridge [id: {b}]");
+    let answer = if symbolic {
+        "Port [cite: place:echo-north], ridge [cite: place:echo-north-2]".to_owned()
+    } else {
+        format!("Port [id: {a}], ridge [id: {b}]")
+    };
     let result = format!(
         "FTS search results for \"Echo\" (2 nodes):\n\n[1] Echo [North] (place) [id: {a}]\n\n[2] Echo [North] (place) [id: {b}]"
     );
@@ -90,7 +103,9 @@ fn saved_answer_and_collapsed_tool_keep_exact_incarnations(cx: &mut TestAppConte
                         p.load_session(&session, cx);
                     }
                     assert_eq!(p.session_list[0].world_id, Some(world));
-                    assert_eq!(p.messages[2].read(cx).copy_text(), answer);
+                    let reply = p.messages[2].read(cx);
+                    assert_eq!(reply.copy_text(), answer);
+                    assert_eq!(reply.visible_references(), [a, b]);
                     let tool = p.messages[1].read(cx);
                     assert!(tool.visible_references().is_empty());
                     assert!(tool.copy_text().ends_with(&result));

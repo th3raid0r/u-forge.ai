@@ -1,6 +1,6 @@
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[path = "../../u-forge-core/tests/support/discovery.rs"]
-mod discovery;
+pub(crate) mod discovery;
 #[path = "../../u-forge-core/tests/support/location_world.rs"]
 mod location_world;
 mod mutations;
@@ -420,8 +420,14 @@ fn semantic_search_failure_explains_unavailable_lanes_and_recovery() {
         reranking: stage(SearchStageStatus::IntentionallySkipped, None),
     };
 
-    let message = format_search_response("Semantic", "Z-Rho", Vec::new(), &outcomes)
-        .expect("expected search unavailability is a normal tool response");
+    let message = format_search_response(
+        "Semantic",
+        "Z-Rho",
+        Vec::new(),
+        &outcomes,
+        crate::tools::ReadFormat::Ordinary,
+    )
+    .expect("expected search unavailability is a normal tool response");
     assert!(message.contains("Semantic search is unavailable"));
     assert!(message.contains("embedding provider rejected the request"));
     assert!(message.contains("HQ embedding queue is not configured"));
@@ -522,13 +528,13 @@ async fn keyword_tool_returns_the_best_node_and_its_best_chunk_first() {
             .await
             .unwrap();
         let best = format!(
-            "[1] Archive (location) [id: {archive}]\n  Chunk: {archive_best}\n  Matched content: Vault Vault Vault\n"
+            "[1] Archive (location) [id: {archive}] [cite: location:archive]\n  Chunk: {archive_best}\n  Matched content: Vault Vault Vault\n"
         );
         assert!(output.contains(&best), "{output}");
         assert_eq!(output.matches("Matched content:").count(), limit);
         if limit == 2 {
             let next = format!(
-                "[2] City (location) [id: {city}]\n  Chunk: {city_best}\n  Matched content: The Vault stands by the river\n"
+                "[2] City (location) [id: {city}] [cite: location:city]\n  Chunk: {city_best}\n  Matched content: The Vault stands by the river\n"
             );
             assert!(output.contains(&next), "{output}");
         }

@@ -92,6 +92,8 @@ pub struct Identity {
     pub id: ObjectId,
     pub name: String,
     pub object_type: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub handle: Option<String>,
 }
 
 impl From<&ObjectMetadata> for Identity {
@@ -100,6 +102,7 @@ impl From<&ObjectMetadata> for Identity {
             id: node.id,
             name: node.name.clone(),
             object_type: node.object_type.clone(),
+            handle: None,
         }
     }
 }
@@ -150,8 +153,31 @@ impl KnowledgeGraph {
         offset: usize,
         limit: usize,
     ) -> Result<ContextPage> {
+        self.viewpoint_page(viewpoint, subject, offset, limit, false)
+    }
+
+    /// Ordinary Assistant reads cite only the identities on the projected page.
+    pub fn cited_viewpoint(
+        &self,
+        viewpoint: ObjectId,
+        subject: Option<ObjectId>,
+        offset: usize,
+        limit: usize,
+    ) -> Result<ContextPage> {
+        self.viewpoint_page(Some(viewpoint), subject, offset, limit, true)
+    }
+
+    fn viewpoint_page(
+        &self,
+        viewpoint: Option<ObjectId>,
+        subject: Option<ObjectId>,
+        offset: usize,
+        limit: usize,
+        cite: bool,
+    ) -> Result<ContextPage> {
         ensure!(limit > 0, "Viewpoint page limit must be positive");
-        let (rows, ontology) = self.viewpoint_rows(false)?;
+        let mut handles = HashMap::new();
+        let (rows, ontology) = self.viewpoint_rows(false, cite.then_some(&mut handles))?;
         let (_, records) = classify(&rows, &ontology, viewpoint, subject, true)?;
         // Order only projected data: a hidden sibling or selector must not
         // affect page membership, offsets, or the order of attributed speech.
@@ -162,7 +188,7 @@ impl KnowledgeGraph {
         records.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         let end = offset.saturating_add(limit);
         let next_offset = (end < records.len()).then_some(end);
-        Ok(ContextPage {
+        let mut page = ContextPage {
             records: records
                 .into_iter()
                 .skip(offset)
@@ -170,7 +196,28 @@ impl KnowledgeGraph {
                 .map(|(_, r)| r)
                 .collect(),
             next_offset,
-        })
+        };
+        if cite {
+            let attach = |identity: &mut Identity| {
+                identity.handle = handles.get(&identity.id).cloned();
+            };
+            for record in &mut page.records {
+                match record {
+                    ContextRecord::Identity { subject, .. }
+                    | ContextRecord::Property { subject, .. } => attach(subject),
+                    ContextRecord::Relationship { source, target, .. }
+                    | ContextRecord::Speech {
+                        sender: source,
+                        recipient: target,
+                        ..
+                    } => {
+                        attach(source);
+                        attach(target);
+                    }
+                }
+            }
+        }
+        Ok(page)
     }
 
     /// Unlike canvas_rows, these GM rows include anchored relationships.
@@ -178,7 +225,7 @@ impl KnowledgeGraph {
         &self,
         viewpoint: Option<ObjectId>,
     ) -> Result<(CanvasRows, CanvasCues)> {
-        let (rows, ontology) = self.viewpoint_rows(true)?;
+        let (rows, ontology) = self.viewpoint_rows(true, None)?;
         let (cues, _) = classify(&rows, &ontology, viewpoint, None, false)?;
         Ok((rows, cues))
     }
@@ -186,6 +233,7 @@ impl KnowledgeGraph {
     fn viewpoint_rows(
         &self,
         layout: bool,
+        handles: Option<&mut HashMap<ObjectId, String>>,
     ) -> Result<(CanvasRows, std::sync::Arc<EffectiveOntology>)> {
         let ontology = self.ontology();
         let mut conn = self.storage.conn.lock();
@@ -200,6 +248,16 @@ impl KnowledgeGraph {
                 Default::default()
             },
         };
+        if let Some(handles) = handles {
+            // Capture alongside the rows, not by UUID after releasing the snapshot.
+            let mut query = tx.prepare(
+                "SELECT node_id, handle FROM citation_handles WHERE node_id IS NOT NULL",
+            )?;
+            let mut entries = query.query([])?;
+            while let Some(row) = entries.next()? {
+                handles.insert(ObjectId::parse_str(row.get_ref(0)?.as_str()?)?, row.get(1)?);
+            }
+        }
         tx.commit()?;
         Ok((rows, ontology))
     }

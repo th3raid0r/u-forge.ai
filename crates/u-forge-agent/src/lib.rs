@@ -23,7 +23,7 @@ pub use budget::{
     BoundedSchemaSummary, SchemaPriorityContext, TokenEstimate, bounded_schema_summary,
     count_tokens, estimate_tokens,
 };
-pub use stream::{AgentRunRequest, MutationDelivery};
+pub use stream::{AgentRunRequest, MutationDelivery, ScriptSources, script_sources};
 pub use tools::{
     FtsSearchArgs, FtsSearchTool, HybridSearchArgs, HybridSearchTool, SemanticSearchArgs,
     SemanticSearchTool, ToolError, UpsertEdgeArgs, UpsertEdgeTool, UpsertNodeArgs, UpsertNodeTool,

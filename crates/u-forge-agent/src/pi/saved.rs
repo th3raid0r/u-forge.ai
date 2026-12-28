@@ -246,10 +246,9 @@ fn bindings(
     };
     let viewpoint = Binding {
         schema: read::schema(validation::VIEWPOINT_NAME),
-        operation: Operation::Viewpoint(ViewpointTool::new(
-            agent.graph.clone(),
-            tools.cancellation.clone(),
-        )),
+        operation: Operation::Viewpoint(
+            ViewpointTool::new(agent.graph.clone(), tools.cancellation.clone()).for_script(),
+        ),
     };
     let read = Binding::read(
         agent.graph.clone(),

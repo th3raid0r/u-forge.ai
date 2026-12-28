@@ -3,8 +3,6 @@
 pub(crate) mod asterion;
 mod backfill;
 mod cassette;
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-pub(crate) mod code_mode;
 mod remote;
 mod viewpoint;
 use super::*;
@@ -27,7 +25,7 @@ use u_forge_core::{
     queue::InferenceError,
 };
 
-const WAIT: Duration = Duration::from_secs(10);
+pub(crate) const WAIT: Duration = Duration::from_secs(10);
 pub(crate) const WARM: &str = r#"{"status":"ok","all_models_loaded":[{"model_name":"model","recipe":"llamacpp","device":"gpu","recipe_options":{"llamacpp_backend":"vulkan"}}]}"#;
 
 pub(crate) fn profile() -> LemonadeRuntimeProfile {
@@ -181,6 +179,9 @@ async fn loaded_window_caps_generation_before_and_after_tool_calls() {
                 let unknown = turn == 0 && !initially_known;
                 health(&listener, if unknown { WARM } else { &warm }).await;
                 let (mut socket, request) = receive(&listener, "/v1/chat/completions").await;
+                assert_graph_tools(&request, false);
+                let prompt = request["messages"][0]["content"].as_str().unwrap();
+                assert!(prompt.contains("[cite: place:port-2]") && prompt.contains("never guess"));
                 let reserve = request["max_tokens"].as_u64().unwrap();
                 if unknown {
                     assert!(reserve > 65_536);
@@ -565,7 +566,7 @@ async fn per_run_prompt_and_tool_limits_stay_with_pi_continuations() {
     .unwrap();
 }
 
-fn assert_graph_tools(request: &Value, with_script: bool) {
+pub(crate) fn assert_graph_tools(request: &Value, with_script: bool) {
     let mut names: Vec<_> = request["tools"]
         .as_array()
         .unwrap()
@@ -599,7 +600,7 @@ fn assert_system_prompt(request: &Value, expected_prefix: &str) {
     );
 }
 
-async fn reply_search(socket: &mut TcpStream, round: usize, query: &str) {
+pub(crate) async fn reply_search(socket: &mut TcpStream, round: usize, query: &str) {
     let mut tool = call(0, "search_fts", json!({"query":query}));
     tool["id"] = json!(format!("search-{round}"));
     let body = delta(json!({"role":"assistant","tool_calls":[tool]}), Value::Null)
