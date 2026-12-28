@@ -134,6 +134,13 @@ async fn stage_outcomes_distinguish_discovery_empty_failure_and_fallback() -> an
         .await?;
     assert_eq!(bad_width.outcomes.standard_semantic.status, Status::Failed);
     assert_eq!(bad_width.hits[0].passage, found.hits[0].passage);
+    assert_eq!(bad_width.outcomes.fts.status, Status::Applied);
+    assert!(bad_width.standard_semantic.is_none());
+    assert!(
+        bad_width.semantic_coverage.is_empty(),
+        "{:?}",
+        bad_width.semantic_coverage
+    );
     db.execute_batch("DROP TABLE words")?;
     let failed = reader.search("vault", None, 5, Words, &token).await?;
     assert_eq!(failed.outcomes.fts.status, Status::Failed);

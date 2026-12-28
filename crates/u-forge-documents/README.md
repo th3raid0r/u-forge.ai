@@ -68,7 +68,10 @@ document UUID or `None` for the library:
   cosine ranks current passages in the same embedding space, not every
   edition with the same vector width. Only the winning passages are read
   back as citations. An unavailable or failed semantic stage tries Words.
-  Pass `Semantic(None)` when there is no queue.
+  Pass `Semantic(None)` when there is no queue. The isolated CPU pilot
+  returns `FabricBusy` for this unbound search even before answer admission.
+  That is an unavailable semantic stage with Words fallback, not semantic
+  success. Use the ordinary Standard queue for pre-answer retrieval.
 - `PassageSearch::SemanticDuringGeneration` records the requested semantic
   operation but uses Words without submitting inference on the held slot.
 

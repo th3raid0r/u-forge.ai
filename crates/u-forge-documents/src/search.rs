@@ -268,8 +268,7 @@ impl PassageEvidence {
                 indexed: indexed as usize,
             });
         }
-        self.semantic_coverage = coverage;
-        if self.semantic_coverage.iter().all(|e| e.indexed == 0) {
+        if coverage.iter().all(|e| e.indexed == 0) {
             return Ok(Stage::unavailable(
                 "no compatible indexed passages remain in scope",
             ));
@@ -307,6 +306,9 @@ impl PassageEvidence {
                 rrf_score: Some(rank_contribution(1., hits.len())),
             });
         }
+        // Counts alone don't establish usable vectors. Publish them only
+        // after cosine lookup and citation decoding have both succeeded.
+        self.semantic_coverage = coverage;
         self.standard_semantic = Some(SearchWindow::take(&mut hits, limit));
         self.hits = hits;
         Ok(Stage::applied())
