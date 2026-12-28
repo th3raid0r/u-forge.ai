@@ -157,26 +157,24 @@ pub(super) async fn drive(
 }
 
 pub(crate) const GRAPH_CODE: &str = concat!(
-    "Write the async body directly, e.g. `return await graph.read({op:'stats'});` ",
-    "If defining main, finish with `return await main();` so the outer body returns evidence. ",
-    "Use `return help();` or `return help('graph.read');` for the actual API. ",
-    "tools.read returns JSON text. Use await macro(name, params) for saved programs. ",
-    "Resolve full names first; a missing exact match is not absence. Ask if unclear. ",
-    "For resolved sender a and recipient b, relationships are edges, not graph.items collections. ",
-    "For relationship type string type: `const links = []; let offset = 0; do { ",
-    "const page = await graph.related(a,offset); if (!page) return {incomplete:true}; ",
-    "links.push(...page.items.filter(e => e.direction==='out' && e.to===b.id && e.edge_type===type)); ",
-    "offset = page.next_offset; } while (offset !== null);` ",
-    "Select e from links by e.from_anchor?.collection and e.from_anchor?.key for keyed sources. ",
+    "Async body: `return await graph.read({op:'stats'});` or end with `return await main();` ",
+    "API: `return help();` or `return help('graph.read');` tools.read returns JSON text. ",
+    "Saved: await macro(name, params). Await before reading fields. Resolve full names; clarify ambiguity. ",
+    "Exact miss isn't absence. Try `return help('graph.resolve');` or ",
+    "`const r=await graph.search({mode:'fts',query:'Mara'}); return {fts:r.outcomes.fts,coverage:r.coverage,matches:r.hits.map(h=>[h.name,h.object_type])};` ",
+    "Use graph.node(hit) on confirmed hits. For resolved a,b and label type, ",
+    "use edges, not graph.items: `const links=[]; await graph.relatedPages(a,page=>{ ",
+    "links.push(...page.items.filter(e=>e.direction==='out' && e.to===b.id && e.edge_type===type)); });` ",
+    "Choose e from links by e.from_anchor?.collection AND e.from_anchor?.key for keyed sources. ",
     "Personal speech: `return await graph.viewpoint({viewpoint_id:b.id,subject_id:a.id});` ",
-    "Use records of kind 'speech', not private GM facts. ",
-    "Only for requested edits, merge changed fields (object changes) into existing metadata: ",
+    "Use 'speech' records, not GM facts. ",
+    "Requested edits only: merge changes into metadata: ",
     "`await graph.edit({op:'update',version:e.version,edge:{edge_type:e.edge_type,",
     "from:{id:e.from,anchor:e.from_anchor??null},to:{id:e.to,anchor:e.to_anchor??null}},",
     "metadata:{...e.metadata,...changes}});` ",
     "Await writes in order. Only committed receipts establish saves, even after errors. ",
     "Read back with graph.related and return the verified fields. No RegExp. ",
-    "Loading the Forge bindings uses one of the 128 native calls."
+    "Bindings use 1 of 128 native calls."
 );
 
 impl GraphAgent {

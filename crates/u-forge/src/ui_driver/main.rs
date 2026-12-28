@@ -22,6 +22,13 @@ use u_forge::{
 };
 use u_forge_core::AppConfig;
 
+fn is_wayland(mode: &str) -> bool {
+    matches!(
+        mode,
+        "--wayland" | "--wayland-graph" | "--wayland-anchors" | "--wayland-words"
+    )
+}
+
 fn main() -> Result<()> {
     if env::args().nth(1).as_deref() == Some("--isolated") {
         ensure!(
@@ -30,10 +37,7 @@ fn main() -> Result<()> {
             "missing isolated driver home"
         );
         let scenario = env::args().nth(2);
-        if matches!(
-            scenario.as_deref(),
-            Some("--wayland" | "--wayland-graph" | "--wayland-anchors")
-        ) {
+        if scenario.as_deref().is_some_and(is_wayland) {
             return wayland(scenario);
         }
         return drive(scenario.as_deref());
@@ -69,11 +73,11 @@ fn main() -> Result<()> {
         }
         Some("--smoke") => smoke::run(child, &artifacts)?,
         #[cfg(not(target_os = "linux"))]
-        Some("--wayland" | "--wayland-graph" | "--wayland-anchors") => {
+        Some(mode) if is_wayland(mode) => {
             anyhow::bail!("Wayland capture requires Linux")
         }
         #[cfg(target_os = "linux")]
-        Some(mode @ ("--wayland" | "--wayland-graph" | "--wayland-anchors")) => {
+        Some(mode) if is_wayland(mode) => {
             use std::os::unix::fs::FileTypeExt;
             ensure!(
                 cfg!(debug_assertions),
@@ -139,7 +143,17 @@ fn open_workspace(
     }
     let config = Arc::new(config);
     let mut prepared = prepare_app(&config, &StartupTimeline::default())?;
-    if scenario == Some("--wayland-anchors") {
+    if scenario == Some("--wayland-words") {
+        for description in ["Iron gate", "Salt pier"] {
+            u_forge_core::ObjectBuilder::location("Echo [North]".into())
+                .with_description(description.into())
+                .add_to_graph(&prepared.graph)?;
+        }
+        prepared
+            .graph
+            .refresh_search(&u_forge_core::queue::CancellationToken::new())?;
+        prepared.snapshot = u_forge_graph_view::build_snapshot(&prepared.graph)?;
+    } else if scenario == Some("--wayland-anchors") {
         viewpoint::anchored_only(&prepared.graph)?;
         prepared.snapshot = u_forge_graph_view::build_snapshot(&prepared.graph)?;
     } else if scenario == Some("--wayland-graph") {

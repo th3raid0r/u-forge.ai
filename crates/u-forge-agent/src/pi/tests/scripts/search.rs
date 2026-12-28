@@ -4,6 +4,45 @@ use u_forge_core::{ChunkType, ObjectBuilder};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "make test-pi-code-mode builds the native plugin"]
+async fn resolve_example_distinguishes_misses_candidates_and_failed_search() -> anyhow::Result<()> {
+    let dir = TempDir::new()?;
+    let graph = Arc::new(KnowledgeGraph::new(dir.path())?);
+    let id = ObjectBuilder::location("Mara Vale".into()).add_to_graph(&graph)?;
+    for _ in 0..2 {
+        ObjectBuilder::location("Wharf".into()).add_to_graph(&graph)?;
+    }
+    graph.refresh_search(&CancellationToken::new())?;
+    let docs = inventory::saved(&graph, "return help('graph.resolve');").await;
+    let example = docs["example"].as_str().unwrap();
+    let lookup = |name: &str| example.replace("'Mara'", &json!(name).to_string());
+    let suggestions = inventory::saved(&graph, example).await;
+    assert_eq!(suggestions["exact"]["outcome"], "missing");
+    assert_eq!(suggestions["fts"], "applied");
+    assert_eq!(suggestions["candidates"][0]["id"], json!(id));
+    assert_eq!(suggestions["candidates"][0]["name"], "Mara Vale");
+    let unique = inventory::saved(&graph, &lookup("Mara Vale")).await;
+    assert_eq!(unique["id"], json!(id));
+    let ambiguous = inventory::saved(&graph, &lookup("Wharf")).await;
+    assert_eq!(ambiguous["exact"]["outcome"], "ambiguous");
+    assert_eq!(
+        ambiguous["exact"]["candidates"]["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert!(ambiguous["ask"].is_string());
+    let empty = inventory::saved(&graph, &lookup("Atlantis")).await;
+    assert_eq!(empty["search"], "no matches");
+    assert_eq!(empty["fts"], "applied");
+    let failed = inventory::saved(&graph, &lookup("OR")).await;
+    assert_eq!(failed["fts"], "failed");
+    assert!(failed.get("search").is_none());
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
 async fn search_help_merges_overlaps_by_id_without_losing_query_ranks() -> anyhow::Result<()> {
     let dir = TempDir::new()?;
     let graph = Arc::new(KnowledgeGraph::new(dir.path())?);

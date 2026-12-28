@@ -28,10 +28,19 @@ try {
 }`
         },
         resolve: {
-            task: "GM read: resolve exact name before a lookup or relationship join",
+            task: "GM lookup: resolve a full name before a join, search after a missing exact match or clarify ambiguity",
             args: "name, offset = 0",
-            returns: `{outcome:'missing'|'ambiguous'|'unique', candidates:{items:[{id,object_type}],next_offset}}. Outcome spans all pages. Only unique with a candidate here has .id. ${page}`,
-            example: `return await graph.resolve('Rhea Olos');`
+            returns: `{outcome:'missing'|'ambiguous'|'unique', candidates:{items:[{id,object_type}],next_offset}}. Outcome spans all pages. Only unique with a candidate here has .id. ${page} A miss is not absence. Search hits are suggestions, not exact matches. Pass a confirmed hit to graph.node(hit). Exceptions are failed execution, not empty results.`,
+            example: `const name = 'Mara';
+const exact = await graph.resolve(name);
+if (exact.id) return exact;
+if (exact.outcome === 'ambiguous') return {exact, ask:'Which candidate?'};
+const {hits,outcomes,coverage} = await graph.search({mode:'fts',query:name,limit:3});
+const result = {exact, fts:outcomes.fts.status, coverage};
+if (result.fts !== 'applied') return result;
+if (!hits.length) return {...result, search:coverage.fts.count === 0 ? 'no matches' : 'evidence unavailable'};
+const candidates = hits.map(({id,name,object_type}) => ({id,name,object_type}));
+return {...result, candidates, ask:'Confirm the full name if unclear.'};`
         },
         node: {
             task: "GM read: fetch a node's properties by ID; count distinct matches with examples",
@@ -86,9 +95,10 @@ do {
   const page = await graph.related(actor, offset);
   if (!page) return null;
   for (const e of page.items) {
-    if (e.edge_type !== 'shared_with' || e.to !== recipient.id || !e.from_anchor) continue;
+    if (e.direction !== 'out' || e.edge_type !== 'shared_with' || e.to !== recipient.id || !e.from_anchor) continue;
     const item = items.find(i => i.id === e.from && i.anchor.collection === e.from_anchor.collection && i.anchor.key === e.from_anchor.key);
-    if (item) matches.push({actor:e.from, key:item.anchor.key, title:item.value.title, target:e.to});
+    if (item) matches.push({actor:e.from, key:item.anchor.key, title:item.value.title,
+      fact:item.value.fact, target:e.to, message:e.metadata.message});
   }
   offset = page.next_offset;
 } while (offset !== null);
@@ -142,8 +152,9 @@ return rows.map(({id,value,error}) => value
             task: "Projected evidence: personal knowledge, speech and relationships",
             args: "{viewpoint_id, subject_id?, offset?, limit?}",
             returns: "One object with UUIDs, offset starts at 0, positive limit. {records:[{kind,cue,...}],next_offset}; identity, property, relationship or speech (message, when). Empty if no visible evidence. Follow next_offset until null. Do not supplement with GM facts.",
-            example: `const h = await graph.resolve('Bren Kada');
-return h.id ? await graph.viewpoint({viewpoint_id:h.id}) : h;`
+            example: `const sender = await graph.resolve('Rhea Olos'), viewer = await graph.resolve('Bren Kada');
+if (!sender.id || !viewer.id) return {sender, viewer};
+return await graph.viewpoint({viewpoint_id:viewer.id, subject_id:sender.id});`
         },
         upsert_node: {
             task: "Edit: create or update a node",
@@ -153,10 +164,24 @@ return h.id ? await graph.viewpoint({viewpoint_id:h.id}) : h;`
 return h.outcome === 'missing' ? await graph.upsert_node({name:'North Gate',object_type:'place'}) : h;`
         },
         upsert_edge: {
-            task: "Edit: create or update a plain relationship link",
+            task: "Edit: create or update a plain relationship link; repair a missing link after committed creates",
             args: "{source, target, edge_type, weight?, metadata?}",
             returns: `Endpoints: UUIDs or unique exact names. Use a declared directed relationship, weight 0–1 (default 1). Metadata is a complete string map of declared fields; omit it to keep existing metadata. For anchors use graph.edit. ${receipt}`,
-            example: `return await graph.upsert_edge({source:'Mara',target:'Guild',edge_type:'member_of',weight:0.75,metadata:{role:'Archivist'}});`
+            example: `const a = await graph.resolve('Mara'), f = await graph.resolve('Guild');
+if (!a.id || !f.id) return {a,f};
+async function membership() {
+  let link;
+  await graph.relatedPages(a, page => {
+    link = page.items.find(e => e.direction === 'out' && e.to === f.id &&
+      e.edge_type === 'member_of' && !e.from_anchor && !e.to_anchor);
+    if (link) return false;
+  });
+  return link;
+}
+const existing = await membership();
+if (existing) return {existing};
+await graph.upsert_edge({source:a.id,target:f.id,edge_type:'member_of',weight:0.75,metadata:{role:'Archivist'}});
+return {saved:await membership() ?? null};`
         },
         edit: {
             task: "Edit: patch or replace properties, set or reset property visibility (public/private), link, update, unlink or move an anchored relationship",
