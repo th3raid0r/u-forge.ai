@@ -5,7 +5,8 @@ use crate::editable::{TextChanged, TextSubmit};
 use gpui::{Image, ImageFormat, SharedString, Subscription, img};
 use std::sync::Arc;
 use u_forge_core::queue::CancellationToken;
-use u_forge_documents::{Header, Passage, Words};
+use u_forge_core::search::WindowEnd;
+use u_forge_documents::{Header, Passage, PassageEvidence, PassageSearch, Retrieval};
 
 pub(super) struct Search {
     scope: Option<Edition>,
@@ -16,7 +17,7 @@ pub(super) struct Search {
     job: Option<SearchJob>,
     status: String,
     // Each publication gets a fresh identity, even for a retry at the same locator.
-    results: Option<Entity<Words>>,
+    results: Option<Entity<PassageEvidence>>,
     preview: Option<Preview>,
 }
 
@@ -107,9 +108,13 @@ impl LibraryDialog {
         let data_dir = self.data_dir.clone();
         let cancel = CancellationToken::new();
         let stop = cancel.clone();
-        let worker = self
-            .runtime
-            .spawn_blocking(move || Library::open_in(&data_dir)?.words(&query, scope, 25, &stop));
+        let worker = self.runtime.spawn(async move {
+            let library =
+                tokio::task::spawn_blocking(move || Library::open_in(&data_dir)).await??;
+            Retrieval::from(library)
+                .search(&query, scope, 25, PassageSearch::Words, &stop)
+                .await
+        });
         // Replacing the retained foreground task also drops its cancellation
         // token guard, so a superseded query cannot publish into a new scope.
         let task = cx.spawn(async move |this, cx| {
@@ -236,14 +241,26 @@ impl LibraryDialog {
     }
 }
 
-fn summary(words: &Words) -> String {
+fn summary(words: &PassageEvidence) -> String {
     let count = words.hits.len();
-    let mut text = if words.truncated {
-        format!("First {count} matches · narrow your search for more")
-    } else if count == 0 {
-        "No matching indexed passages".to_owned()
+    let mut text = if let Some(window) = words.fts {
+        if window.end == WindowEnd::Truncated {
+            format!("First {count} matches · narrow your search for more")
+        } else if count == 0 {
+            "No matching indexed passages".to_owned()
+        } else {
+            format!("Matching passages: {count}")
+        }
     } else {
-        format!("Matching passages: {count}")
+        format!(
+            "Words search failed: {}",
+            words
+                .outcomes
+                .fts
+                .diagnostic
+                .as_deref()
+                .unwrap_or("lookup failed")
+        )
     };
     for edition in words.editions.iter().filter(|e| !e.current || !complete(e)) {
         let note = if edition.current {
@@ -276,7 +293,7 @@ fn evidence(p: &Passage) -> String {
     lines.join("\n")
 }
 
-fn title(words: &Words, p: &Passage) -> String {
+fn title(words: &PassageEvidence, p: &Passage) -> String {
     words
         .editions
         .iter()

@@ -9,7 +9,7 @@ use gpui::{
 use u_forge_documents::{Bounds, Import, Region, Source};
 
 impl Search {
-    fn words<'a>(&self, cx: &'a gpui::App) -> &'a Words {
+    fn words<'a>(&self, cx: &'a gpui::App) -> &'a PassageEvidence {
         self.results.as_ref().unwrap().read(cx)
     }
 
@@ -122,9 +122,18 @@ fn check_obsolete_show(
         let salt = library.editions().unwrap()[0].source.clone();
         let source = next(library, &salt);
         publish(library, source.clone(), "73 corrected", 2);
-        let refreshed = library
-            .words("73", None, 25, &CancellationToken::new())
-            .unwrap();
+        let refreshed = dialog.read_with(cx, |d, _| {
+            let library = Library::open_in(&d.data_dir).unwrap();
+            d.runtime
+                .block_on(Retrieval::from(library).search(
+                    "73",
+                    None,
+                    25,
+                    PassageSearch::Words,
+                    &CancellationToken::new(),
+                ))
+                .unwrap()
+        });
         assert_eq!(refreshed.hits[0].passage.source, source);
         assert_eq!(refreshed.hits[0].passage.text, "73 corrected");
         // Deliver the new snapshot and release against the last painted Salt
@@ -254,7 +263,8 @@ fn editing_words_cancels_inflight_search_and_prevents_import_refresh(cx: &mut Te
     cx.background_executor.allow_parking();
     cx.update(UiTheme::init);
     let profile = tempfile::tempdir().unwrap();
-    let runtime = tokio::runtime::Builder::new_current_thread()
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
         .max_blocking_threads(1)
         .build()
         .unwrap();
