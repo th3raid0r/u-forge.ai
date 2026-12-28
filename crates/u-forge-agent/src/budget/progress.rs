@@ -154,3 +154,49 @@ impl Progress {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn first_feedback_is_free_but_only_evidence_or_an_edit_refills_the_budget() {
+        let progress = Progress::default();
+        let miss = || progress.finish("upsert_node", true, 2);
+        for step in 0..3 {
+            assert!(miss().is_none()); // first failure
+            assert!(miss().is_none()); // spent one
+            assert!(progress.finish("codemode", true, 2).is_none()); // new error class
+            match step {
+                0 => progress.fact("new evidence"),
+                1 => progress.edit(),
+                _ => {
+                    progress.fact("new evidence"); // unchanged
+                    let reason = miss().expect("second unresolved repeat should stop");
+                    assert!(reason.contains("2 repeat(s)") && reason.contains("upsert_node"));
+                    return;
+                }
+            }
+            assert!(progress.finish("codemode", false, 2).is_none());
+        }
+    }
+
+    #[test]
+    fn pages_count_new_records_not_offsets_or_overlapping_results() {
+        let progress = Progress::default();
+        for (index, page) in [json!([1, 2]), json!([2, 3]), json!([3, 2])]
+            .into_iter()
+            .enumerate()
+        {
+            let reply = json!({"records":page, "next_offset":index + 1});
+            progress.host_result(
+                "viewpoint",
+                &json!({"offset":index}),
+                &rpi_agent::AgentToolResult::text(reply.to_string()),
+                false,
+            );
+            assert_eq!(progress.finish("viewpoint", false, 1).is_some(), index == 2);
+        }
+    }
+}

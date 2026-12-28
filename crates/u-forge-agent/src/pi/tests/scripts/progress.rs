@@ -227,6 +227,94 @@ async fn frustration_ignores_script_claims_reordered_reads_and_caught_refusals()
     }).await.unwrap();
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
+async fn schema_feedback_then_discovery_allows_the_corrected_write() {
+    timeout(WAIT, async {
+        let (graph, _dir, ..) = graph_with_edge_contract();
+        let mut session = Session::start(
+            &graph, graph.begin_mutation_run(None, true).unwrap(), AssistantMode::Code,
+        ).await;
+        let miss = session.script("return await graph.upsert_node({name:'Port',object_type:'location',properties:{bio:'Harbor'}});").await;
+        assert_eq!(miss["refused"], json!([1]));
+        assert!(miss["write_refusals"]["1"]["reason"].as_str().unwrap().contains("property"));
+        let schema = session.script("return await graph.read({op:'object_schema',name:'location'});").await;
+        assert!(schema["value"].as_str().unwrap().contains("description"));
+        let fixed = session.script(CREATE).await;
+        assert_eq!(fixed["committed"].as_array().unwrap().len(), 1);
+        let attempts = session.answer().await;
+        assert!(matches!(attempts.as_slice(), [
+            WriteAttempt {status:WriteStatus::Refused(_),..},
+            WriteAttempt {status:WriteStatus::Saved{replayed:Some(false),..},..}
+        ]));
+        let port = graph.find_by_name_only("Port").unwrap();
+        assert_eq!(port.len(), 1);
+        assert_eq!(port[0].properties["description"], "Harbor");
+    }).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
+async fn stop_reopen_retry_replays_two_creates_and_adds_only_the_missing_link() {
+    const ACTOR: &str = "return await graph.upsert_node({name:'Siv',object_type:'character'});";
+    const BAD: &str =
+        "return await graph.upsert_edge({source:'Port',target:'Siv',edge_type:'protects'});";
+    timeout(Duration::from_secs(20), async {
+        let (graph, dir, ..) = graph_with_edge_contract();
+        let binding = serde_json::to_string(&graph.begin_mutation_run(None, true).unwrap()).unwrap();
+        drop(graph);
+        let mut receipts = Vec::new();
+        for retry in [false, true] {
+            let graph = Arc::new(KnowledgeGraph::new(dir.path()).unwrap());
+            let mut changes = graph.subscribe_changes();
+            let mut session = Session::start(
+                &graph, serde_json::from_str(&binding).unwrap(), AssistantMode::Hybrid,
+            ).await;
+            for (index, code) in [ACTOR, CREATE].into_iter().enumerate() {
+                let result = session.script(code).await;
+                let receipt = &result["committed"][0];
+                assert_eq!(receipt["replayed"], retry);
+                if retry {
+                    assert_eq!(receipt["operation_id"], receipts[index]);
+                } else {
+                    receipts.push(receipt["operation_id"].clone());
+                    changes.try_recv().unwrap();
+                }
+            }
+            assert!(changes.is_empty());
+            let failed = session.script(BAD).await;
+            assert_eq!(failed["refused"], json!([1]));
+            assert_eq!(failed["write_refusals"]["1"]["operation"], "upsert_edge");
+            assert!(graph.get_all_edges().unwrap().is_empty());
+            let attempts = if !retry {
+                // Stop while Pi is waiting for the correction, not at a limit.
+                let (_socket, _) = receive(&session.listener, "/v1/chat/completions").await;
+                session.run.cancellation.cancel();
+                assert!(matches!(session.run.completion.await,
+                    Err(ChatRunError::Interrupted(InferenceError::Cancelled))));
+                session.report.resolve()
+            } else {
+                let fixed = session.script("return await graph.upsert_edge({source:'Siv',target:'Port',edge_type:'protects'});").await;
+                assert_eq!(fixed["committed"][0]["replayed"], false);
+                let attempts = session.answer().await;
+                assert!(matches!(changes.try_recv().unwrap(), u_forge_core::GraphChange::EdgeUpserted(_)));
+                assert!(changes.is_empty());
+                attempts
+            };
+            assert_eq!(attempts.len(), if retry { 4 } else { 3 });
+            assert!(matches!(attempts[2].status, WriteStatus::Refused(_)));
+        }
+        let graph = KnowledgeGraph::new(dir.path()).unwrap();
+        let siv = graph.find_by_name_only("Siv").unwrap();
+        let port = graph.find_by_name_only("Port").unwrap();
+        assert_eq!((siv.len(), port.len()), (1, 1));
+        let edges = graph.get_all_edges().unwrap();
+        assert_eq!(edges.len(), 1);
+        assert_eq!((edges[0].from, edges[0].to), (siv[0].id, port[0].id));
+        assert_eq!(edges[0].edge_type.to_string(), "protects");
+    }).await.unwrap();
+}
+
 #[tokio::test]
 async fn frustration_does_not_count_noop_receipts_as_edits() {
     timeout(WAIT, async {
