@@ -92,6 +92,9 @@ pub struct NodeSearchResult {
     /// Full metadata for the matched knowledge graph node.
     pub node: ObjectMetadata,
 
+    /// Stable citation spelling in the searched world, not an editable field.
+    pub handle: String,
+
     /// All text chunks belonging to this node, in storage order.
     pub chunks: Vec<TextChunk>,
 
@@ -1729,6 +1732,11 @@ mod tests {
                 assert_eq!(hit.name, "Echo [North]");
                 assert_eq!(hit.object_type, "location");
                 assert_eq!(serialized["hits"][index]["id"], hit.id.to_string());
+                assert_eq!(serialized["hits"][index]["handle"], hit.handle);
+                assert_eq!(
+                    graph.resolve_citation_handle(graph.world_id()?, &hit.handle)?,
+                    Some(hit.id)
+                );
                 assert_eq!(graph.get_object(hit.id)?.unwrap().name, hit.name);
                 let chunk = &hit.matched_chunks[0];
                 assert_eq!(graph.get_text_chunks(hit.id)?[0].id, chunk.id);

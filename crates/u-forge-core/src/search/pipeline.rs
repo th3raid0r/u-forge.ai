@@ -419,8 +419,18 @@ fn assemble_fts(
     let nodes = SearchWindow::take(&mut groups, limit);
     let mut hits = Vec::with_capacity(nodes.count);
     for (id, chunks) in groups {
-        if let Some(node) = graph.get_object(id).context("Node hydration failed")? {
-            hits.push(GraphHit::new(query_id, hits.len() + 1, node, chunks));
+        if let Some((node, handle)) = graph
+            .storage
+            .cited_node(id)
+            .context("Node hydration failed")?
+        {
+            hits.push(GraphHit::new(
+                query_id,
+                hits.len() + 1,
+                node,
+                handle,
+                chunks,
+            ));
         }
     }
     let disabled = SearchStageOutcome::skipped("disabled by keyword-only search");
@@ -788,7 +798,7 @@ fn hydrate_nodes(
     let mut results = Vec::with_capacity(ranked_nodes.len());
 
     for (object_id, accumulator) in ranked_nodes {
-        let node = match graph.get_object(object_id)? {
+        let (node, handle) = match graph.storage.cited_node(object_id)? {
             Some(metadata) => metadata,
             None => {
                 warn!(
@@ -832,6 +842,7 @@ fn hydrate_nodes(
 
         results.push(NodeSearchResult {
             node,
+            handle,
             chunks,
             matched_chunks: accumulator.matched_chunks,
             edges,
