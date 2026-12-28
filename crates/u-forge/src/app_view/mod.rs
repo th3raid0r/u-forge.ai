@@ -265,6 +265,7 @@ pub struct AppView {
     // ── Path picker modal ─────────────────────────────────────────────────────
     /// One-step, session-only return path. Never an undo of authored data.
     previous_schemas: Option<u_forge_core::PreviousSchemas>,
+    pdf_library: Option<(Entity<crate::pdf_library::LibraryDialog>, Subscription)>,
     /// Active path-picker dialog and which field it's editing, or None.
     pub(crate) path_picker: Option<(PathPickerKind, Entity<PathPickerModal>)>,
     /// Subscriptions for the active path picker's confirm/cancel events.
@@ -1500,6 +1501,7 @@ impl AppView {
             failed_editor_save: None,
             import_generation: 0,
             previous_schemas: None,
+            pdf_library: None,
             path_picker: None,
             _path_picker_subs: vec![],
             confirmation: None,
@@ -1950,6 +1952,28 @@ impl AppView {
             .ok();
         });
         self.import_task = Some(task);
+    }
+
+    fn open_library(&mut self, cx: &mut Context<Self>) {
+        use crate::pdf_library::{LibraryClosed, LibraryDialog};
+
+        let runtime = self.state.tokio_rt.handle().clone();
+        let paths = match u_forge_core::UserPaths::discover() {
+            Ok(paths) => paths,
+            Err(error) => {
+                self.state.data_status = Some(format!("Could not open PDF Library: {error}"));
+                cx.notify();
+                return;
+            }
+        };
+        let caller = self.file_menu_button_focus.clone();
+        let dialog = cx.new(|cx| LibraryDialog::new(paths.data_dir, runtime, caller, cx));
+        let close = cx.subscribe(&dialog, |this, _, _: &LibraryClosed, cx| {
+            this.pdf_library = None;
+            cx.notify();
+        });
+        self.pdf_library = Some((dialog, close));
+        cx.notify();
     }
 
     fn open_world_setup(&mut self, cx: &mut Context<Self>) {

@@ -9,6 +9,7 @@ use gpui::{Action, App, KeyBinding, KeyBindingContextPredicate, Menu, MenuItem a
 use crate::ui::icons::IconName;
 
 gpui::actions!([
+    OpenLibrary,
     SaveActiveItem,
     SaveAllItems,
     OpenLemonadeSetup,
@@ -40,6 +41,7 @@ gpui::actions!([
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ActionId {
+    OpenLibrary,
     SaveActiveItem,
     SaveAllItems,
     OpenLemonadeSetup,
@@ -180,6 +182,7 @@ impl ActionDescriptor {
             ActionId::SaveActiveItem => Box::new(SaveActiveItem),
             ActionId::SaveAllItems => Box::new(SaveAllItems),
             ActionId::OpenLemonadeSetup => Box::new(OpenLemonadeSetup),
+            ActionId::OpenLibrary => Box::new(OpenLibrary),
             ActionId::OpenSettings => Box::new(OpenSettings),
             ActionId::ToggleSidebar => Box::new(ToggleSidebar),
             ActionId::ToggleSearchPanel => Box::new(ToggleSearchPanel),
@@ -322,6 +325,19 @@ pub const ACTION_DESCRIPTORS: &[ActionDescriptor] = &[
         false,
         Normal,
         AnyDetailsDirty,
+        Never
+    ),
+    descriptor!(
+        OpenLibrary,
+        "pdf-library-item",
+        "PDF Library…",
+        "Import and search PDFs across all worlds",
+        None,
+        menu(ActionMenu::File, 1),
+        None,
+        false,
+        Normal,
+        Always,
         Never
     ),
     descriptor!(

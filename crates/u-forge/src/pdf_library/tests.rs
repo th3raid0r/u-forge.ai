@@ -1,0 +1,102 @@
+use super::*;
+use crate::ui::{click_control, theme::UiTheme};
+use gpui::{TestAppContext, VisualTestContext};
+use std::time::{Duration, Instant};
+use u_forge_documents::{Import, Issue};
+
+fn settle(dialog: &Entity<LibraryDialog>, cx: &mut VisualTestContext) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        cx.run_until_parked();
+        if dialog.read_with(cx, |d, _| d.job.is_none()) {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "library operation did not settle"
+        );
+        std::thread::yield_now();
+    }
+}
+
+#[gpui::test]
+fn browse_and_replace_are_explicit_and_reopening_lists_saved_pdfs(cx: &mut TestAppContext) {
+    cx.update(UiTheme::init);
+    let profile = tempfile::tempdir().unwrap();
+    let mut library = Library::open_in(profile.path()).unwrap();
+    let source = library.stage("Salt", b"saved").unwrap();
+    library
+        .publish(
+            &Import {
+                source: source.clone(),
+                pages_done: 0,
+                pages_selected: 2,
+                issues: vec![Issue::TimedOut],
+                passages: vec![],
+            },
+            &CancelToken::new(),
+        )
+        .unwrap();
+    drop(library);
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let dialog = cx.new(|cx| {
+        LibraryDialog::new(
+            profile.path().into(),
+            runtime.handle().clone(),
+            cx.focus_handle(),
+            cx,
+        )
+    });
+    let mut closed = cx.events::<LibraryClosed, _>(&dialog);
+    let (_, cx) = cx.add_window_view(|w, cx| gpui::base::Root::new(dialog.clone(), w, cx));
+    cx.update(|window, _| window.refresh());
+    settle(&dialog, cx);
+    dialog.read_with(cx, |d, _| {
+        assert_eq!(d.editions[0].source, source);
+        assert_eq!(
+            coverage(&d.editions[0]),
+            "Partial · 0/2 pages · 0 passages · Timed out"
+        );
+    });
+    click_control(cx, "Replace…");
+    click_control(cx, "Browse for a path");
+    cx.simulate_path_prompt_response(|opts| {
+        assert!(opts.files && !opts.multiple && !opts.directories);
+        Some(vec!["new.pdf".into()])
+    });
+    cx.run_until_parked();
+    dialog.read_with(cx, |d, cx| {
+        assert_eq!(d.replacing.as_ref().unwrap().source, source);
+        assert_eq!(d.path.read(cx).value(cx), "new.pdf");
+        assert!(d.job.is_none());
+    });
+    click_control(cx, "Back");
+    assert!(dialog.read_with(cx, |d, cx| d.replacing.is_none()
+        && d.path.read(cx).value(cx).is_empty()));
+    cx.simulate_keystrokes("escape");
+    assert!(closed.try_recv().is_ok());
+}
+
+#[test]
+fn cancelled_retry_leaves_the_snapshot_and_current_edition_alone() -> anyhow::Result<()> {
+    let profile = tempfile::tempdir()?;
+    let mut library = Library::open_in(profile.path())?;
+    let source = library.stage("Salt", b"saved")?;
+    let pending = library.stage_replacement(source.document_id, "Iron", b"new")?;
+    let cancel = CancelToken::new();
+    cancel.cancel();
+    let error = import::run(
+        &mut library,
+        &mut None,
+        Request::Retry(pending.clone()),
+        &cancel,
+        watch::channel(String::new()).0,
+    )
+    .unwrap_err();
+    assert_eq!(import::message(&error), "Import cancelled.");
+    let editions = library.editions()?;
+    assert!(editions[0].current && editions[0].source == source);
+    assert!(!editions[1].current && editions[1].source == pending);
+    assert_eq!(library.pdf(&pending)?.unwrap(), b"new");
+    Ok(())
+}
