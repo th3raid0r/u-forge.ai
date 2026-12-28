@@ -122,6 +122,14 @@ impl Progress {
         }
     }
 
+    // Listing and searching expose the same edition rows, even on a miss.
+    // A scoped subset of a known catalog is not new evidence.
+    fn document_editions(&self, editions: &Value) {
+        for edition in editions.as_array().into_iter().flatten() {
+            self.fact(("edition", edition));
+        }
+    }
+
     fn structured_hit(&self, hit: &Value) {
         let Some(id) = object_id(&hit["id"]) else {
             return;
@@ -223,7 +231,11 @@ impl Progress {
         }
         if !matches!(
             name,
-            "read" | "search" | "list_documents" | "search_documents" | validation::VIEWPOINT_NAME
+            "read"
+                | "search"
+                | validation::LIST_DOCUMENTS
+                | validation::SEARCH_DOCUMENTS
+                | validation::VIEWPOINT_NAME
         ) {
             return;
         }
@@ -250,8 +262,9 @@ impl Progress {
                     self.structured_hit(hit);
                 }
             }
-            "list_documents" => rows(&value),
-            "search_documents" => {
+            validation::LIST_DOCUMENTS => self.document_editions(&value),
+            validation::SEARCH_DOCUMENTS => {
+                self.document_editions(&value["editions"]);
                 for hit in value["hits"].as_array().into_iter().flatten() {
                     if let Some(passage) = hit.get("passage") {
                         record(passage);
