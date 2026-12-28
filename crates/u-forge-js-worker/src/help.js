@@ -110,6 +110,18 @@ try {
   return {outgoing, complete:false, reason:String(error)};
 }`
         },
+        relatedManyPages: {
+            task: "GM batch read: visit relationship pages for each input, retain complete counts",
+            args: "refs, visit, {edge_type?, direction?} = {}",
+            returns: "Up to 32 refs from offset zero. Await visit(page,index,id) for each successful page, including empty filtered pages. Original input index; null next_offset finishes that input. Return false to stop all. Result {complete,stopped,errors:[{index,id,offset,error}]}; missing owners and failed reads are errors. Visitor errors throw.",
+            example: `const sample = (await graph.inventory()).items.slice(0, 3);
+const counts = sample.map(() => 0), finished = [];
+const status = await graph.relatedManyPages(sample, (page, index, id) => {
+  counts[index] += page.items.length;
+  if (page.next_offset === null) finished.push({id, outgoing:counts[index]});
+}, {direction:'out'});
+return {scope:'sample', finished, status};`
+        },
         relatedMany: {
             task: "GM batch read: relationship edges for multiple IDs with per-owner pages",
             args: "refs, {edge_type?, direction?} = {}",

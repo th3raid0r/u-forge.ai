@@ -390,6 +390,16 @@ return {actor, links: await graph.related(actor), report: await macro("worldRepo
   Check for errors on each row and on the call. Don't count unfinished
   neighborhoods. Both batch helpers are sequential GM reads; process one
   inventory page at a time and use smaller batches for large values.
+- `await graph.relatedManyPages(refs, visit, filters = {})` visits pages
+  for **one** group of up to 32 refs, each starting at zero. It awaits
+  `visit(page, index, id)` for each successful page. Keep counts by original
+  input index (duplicates are independent); publish one only when its
+  `next_offset` is null. Only unfinished inputs enter the next batch.
+  Returning `false` stops the whole traversal; throwing rejects the call.
+  The result is `{complete, stopped, errors:[{index,id,offset,error}]}`.
+  Missing owners, invalid continuations and failed reads leave affected
+  inputs incomplete; a failed call affects all inputs still pending.
+  See `help('graph.relatedManyPages')` for a sample, not a world scan.
 - `graph.read(args)` decodes the raw read operations: `{op:"stats"}` →
   `{nodes, relationships}` (counts), `{op:"inventory", cursor?}` (above),
   `{op:"exact", name, offset?}`,

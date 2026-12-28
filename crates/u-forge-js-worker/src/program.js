@@ -36,9 +36,10 @@
     // Endpoints are canonical, but callers can also supply simple, braced
     // and urn:uuid: spellings. Filter after paging: even an empty filtered
     // page may have a continuation for this owner.
+    const uuidKey = id => id.toLowerCase().replace("urn:uuid:", "").replace("{", "").replace("}", "").replaceAll("-", "");
     const relative = (id, page, {edge_type, direction} = {}) => {
         if (!page) return null;
-        const owner = id.toLowerCase().replace("urn:uuid:", "").replace("{", "").replace("}", "").replaceAll("-", "");
+        const owner = uuidKey(id);
         for (const edge of page.items) {
             const outgoing = edge.from.replaceAll("-", "") === owner;
             edge.direction = edge.from === edge.to ? "self" : outgoing ? "out" : "in";
@@ -117,6 +118,39 @@
                 if (await visit(page) === false) return false;
             } while (offset !== null);
             return true;
+        },
+        async relatedManyPages(refs, visit, {edge_type, direction} = {}) {
+            // Keep input positions, not just IDs: duplicate owners are independent.
+            let pending = refs.map((ref, index) => ({index, id: identity(ref, true), offset: 0}));
+            const errors = [];
+            while (pending.length) {
+                let rows;
+                try {
+                    rows = await graph.relatedMany(pending, {edge_type, direction});
+                } catch (error) {
+                    for (const input of pending) errors.push({...input, error: String(error)});
+                    break;
+                }
+                const next = [];
+                for (const [i, input] of pending.entries()) {
+                    const row = rows[i];
+                    let offset;
+                    try {
+                        if (row?.error) throw new Error(row.error);
+                        if (!row || uuidKey(row.id) !== uuidKey(input.id)) throw new Error("Unexpected relationship owner");
+                        offset = nextOffset(row.value, input.offset);
+                    } catch (error) {
+                        errors.push({...input, error: error.message});
+                        continue;
+                    }
+                    if (await visit(row.value, input.index, row.id) === false) {
+                        return {complete: false, stopped: true, errors};
+                    }
+                    if (offset !== null) next.push({index: input.index, id: row.id, offset});
+                }
+                pending = next;
+            }
+            return {complete: !errors.length, stopped: false, errors};
         },
         async relatedMany(refs, filters) {
             const inputs = refs.map(ref => ({id: identity(ref, true), offset: ref.offset ?? 0}));
