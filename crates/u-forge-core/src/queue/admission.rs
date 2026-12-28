@@ -61,21 +61,27 @@ enum Work {
     Search(SearchAdmission),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Only the queue view installed for this agent run can refer to its grant.
+/// Jobs and tools must not keep the generation alive after the loop exits.
+pub(crate) type SearchParent = std::sync::Weak<tokio::sync::Mutex<ExclusiveAttempt>>;
+
+#[derive(Clone, Debug)]
 pub(crate) struct SearchPolicy {
+    pub parent: Option<SearchParent>,
     pub wait: SearchAdmission,
     pub caller: crate::search::SearchCaller,
 }
 
 impl SearchPolicy {
     pub(crate) const UNBOUND: Self = Self {
+        parent: None,
         wait: SearchAdmission::Bounded,
         caller: crate::search::SearchCaller::Unbound,
     };
 }
 
 /// The typed embedding producer determines policy before a worker sees inputs.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub(crate) enum EmbeddingOrigin {
     AdHoc,
     Search(SearchPolicy),
@@ -505,6 +511,7 @@ impl FabricAdmission {
             };
             if let Admission::Granted { bypass_changed } = admission {
                 let lease = Lease {
+                    _parent: None,
                     owner: self.clone(),
                     id,
                 };
@@ -600,11 +607,38 @@ impl FabricAdmission {
     ) -> InferenceResult<ExclusiveAttempt> {
         let work = match origin {
             EmbeddingOrigin::AdHoc => Work::Exclusive,
-            EmbeddingOrigin::Search(policy) => Work::Search(policy.wait),
+            EmbeddingOrigin::Search(SearchPolicy {
+                parent: Some(parent),
+                ..
+            }) => {
+                cancellation.check_cancelled()?;
+                let parent = parent
+                    .upgrade()
+                    .ok_or(InferenceError::Cancelled)?
+                    .try_lock_owned()
+                    .map_err(|_| InferenceError::FabricBusy)?;
+                if !Arc::ptr_eq(&self.0, &parent.0.owner.0) {
+                    return Err(InferenceError::FabricBusy);
+                }
+                // Use the actual provider claim, not the parent's placement.
+                // Keep the parent locked through transport cleanup. Unlike the
+                // single-use staged bridge, Pi can await several serial stages.
+                let id = self
+                    .0
+                    .state
+                    .lock()
+                    .try_awaited_child(parent.0.id, Claims::Lemonade(claim))?;
+                return Ok(ExclusiveAttempt(Lease {
+                    owner: self.clone(),
+                    id,
+                    _parent: Some(parent),
+                }));
+            }
+            EmbeddingOrigin::Search(ref policy) => Work::Search(policy.wait),
             EmbeddingOrigin::Bulk | EmbeddingOrigin::BulkCompanion => Work::BulkEmbedding,
         };
         let grant = self.acquire(Claims::Lemonade(claim), work, cancellation, None);
-        if origin == EmbeddingOrigin::BulkCompanion {
+        if matches!(origin, EmbeddingOrigin::BulkCompanion) {
             // Try the same ordered bulk grant once. Dropping a waiting
             // acquire unregisters its ticket; no search/burst privileges.
             use futures::FutureExt;
@@ -856,6 +890,18 @@ impl ExclusiveAttempt {
         Ok(())
     }
 
+    /// The ordinary agent driver serializes model turns, including the
+    /// interval from a successful wire terminal through awaited tool calls.
+    pub(crate) fn set_chat_paused(&mut self, paused: bool) -> InferenceResult<()> {
+        self.check_unfenced()?;
+        self.0.change(if paused {
+            Activity::Paused
+        } else {
+            Activity::Reserved
+        });
+        Ok(())
+    }
+
     /// Borrow execution from this exact paused chat, on its own fabric. The
     /// parent stays reserved; this is not admission for a new queue job.
     pub(crate) fn try_awaited_chat_search(&mut self) -> InferenceResult<AwaitedChatSearch<'_>> {
@@ -879,7 +925,11 @@ impl ExclusiveAttempt {
             id
         };
         Ok(AwaitedChatSearch {
-            attempt: Self(Lease { owner, id }),
+            attempt: Self(Lease {
+                owner,
+                id,
+                _parent: None,
+            }),
             _parent: self,
         })
     }
@@ -982,7 +1032,11 @@ impl GenerationReservation {
             .state
             .lock()
             .try_awaited_child(self.lease.id, claims)?;
-        let mut child = Lease { owner, id };
+        let mut child = Lease {
+            owner,
+            id,
+            _parent: None,
+        };
         child.run(&self.cancellation, attempt).await?.into_result()
     }
 }
@@ -1061,6 +1115,7 @@ impl Drop for Pending<'_> {
 struct Lease {
     owner: FabricAdmission,
     id: Ticket,
+    _parent: Option<tokio::sync::OwnedMutexGuard<ExclusiveAttempt>>,
 }
 
 impl Lease {

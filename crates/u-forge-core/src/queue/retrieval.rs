@@ -27,6 +27,7 @@ const MAX_DOCUMENT_BYTES: usize = 2 * 1024 * 1024;
 #[derive(Clone, Default)]
 pub(super) struct RetrievalRoutes {
     pub(super) search_admission: crate::config::SearchAdmission,
+    pub(super) search_parent: Option<super::admission::SearchParent>,
     pub(super) embedding: Option<Route<LemonadeProvider>>,
     pub(super) companion: Option<Arc<crate::lemonade::SelectedModel>>,
     pub(super) rerank: Option<Route<LemonadeRerankProvider>>,
@@ -166,10 +167,10 @@ impl Route<LemonadeProvider> {
                     execute_service_embedding(
                         context,
                         response,
-                        origin,
+                        origin.clone(),
                         text.len(),
                         Some(permit),
-                        |token| provider.single(text.clone(), origin, token),
+                        |token| provider.single(text.clone(), origin.clone(), token),
                     )
                     .await;
                 });

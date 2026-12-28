@@ -23,9 +23,9 @@ pub enum PassageSearch<'a> {
     Words,
     /// Explicit desktop search, with the queue's user admission preference.
     UserSemantic(Option<&'a InferenceQueue>),
-    /// Retrieve before admitting the answer. None means no queue is available.
+    /// Standalone retrieval or a tool using its chat-bound Standard queue.
     Semantic(Option<&'a InferenceQueue>),
-    /// The caller already holds the generation slot. Never wait on that grant.
+    /// An active generation with no settled tool pause cannot lend its slot.
     SemanticDuringGeneration,
 }
 

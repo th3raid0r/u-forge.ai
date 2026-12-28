@@ -9,7 +9,7 @@ our requests, not other clients of the server.
 ## Order and lifetime
 
 Acquire the chat profile gate **before** generation admission. Hold both
-through activation, streaming and the entire Rig tool loop. Pass the grant
+through activation, streaming and the entire Pi tool loop. Pass the grant
 into the provider; don't acquire it again at a worker. Unprofiled providers
 acquire their own grant. Speech shares the table. Whispercpp tries once at
 provider entry and reports `FabricBusy`; other speech waits.
@@ -108,13 +108,17 @@ bounds admission, not inference. A denied semantic grant skips later inference;
 retain keyword and fused evidence. Ordinary ceilings are 64 KiB per query and
 128 rerank documents totaling 2 MiB; adapters can impose smaller limits.
 
-**Rig:** ordinary semantic and hybrid tools on a retained reservation report
-keyword fallback rather than waiting on their own parent or cold-loading a
-model. Revalidate the chat profile before resuming. Coalesce committed mutation
-IDs for cancellable indexing after release; missed work remains recoverable
-through [projection tickets](../ARCHITECTURE.md#from-commit-to-search). Only
-a qualified paused parent may lend to one awaited child. That child ignores
-only its parent, fails fast on other conflicts and must settle before resume.
+**Assistant:** after a successful chat terminal and clean HTTP body end,
+Pi can await multiple searches before the next model request. Each configured
+Standard, HQ or rerank stage uses its own provider claim and borrows only
+from that run's paused reservation. Other conflicts still fail fast. This
+isn't stream interruption and doesn't spend its allowance. The provider
+keeps its normal activation and permission checks. The child holds the
+parent through transport drain; close the pause before revalidating the
+chat profile for continuation. The staged CPU bridge remains single-use.
+
+Coalesce committed mutation IDs for cancellable indexing after release;
+missed work remains recoverable through [projection tickets](../ARCHITECTURE.md#from-commit-to-search).
 
 ## When can requests overlap?
 

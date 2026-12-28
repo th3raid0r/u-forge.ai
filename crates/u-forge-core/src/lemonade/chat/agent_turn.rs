@@ -26,7 +26,14 @@ pub struct AgentChat {
 
 struct TurnState {
     mode: ProfileMode,
-    subsequent: bool,
+    previous: PreviousTurn,
+}
+
+#[derive(PartialEq)]
+enum PreviousTurn {
+    None,
+    Sent,
+    Settled,
 }
 
 impl ChatEventSink {
@@ -65,7 +72,7 @@ impl ChatEventSink {
                     }
                     mode => mode,
                 },
-                subsequent: false,
+                previous: PreviousTurn::None,
             })),
         })
     }
@@ -75,6 +82,15 @@ impl AgentChat {
     #[cfg(test)]
     pub(crate) async fn wait_for_exchange(&self) {
         self.session.exchange_started.notified().await;
+    }
+
+    /// Bind only the tool search path of a queue clone. User queries, bulk
+    /// indexing and the original queue retain independent admission.
+    pub fn search_queue(
+        &self,
+        queue: &crate::queue::InferenceQueue,
+    ) -> crate::queue::InferenceQueue {
+        queue.for_agent_search(self.session.search_parent())
     }
 
     pub fn with_provider(mut self, provider: &super::LemonadeChatProvider) -> Self {
@@ -121,7 +137,12 @@ impl AgentChat {
         );
         let mut turns = self.turns.lock().await;
         self.cancellation.check_cancelled()?;
-        if turns.subsequent
+        if turns.previous == PreviousTurn::Settled {
+            // A cancelled tool may still be draining its POST. Close the
+            // pause before checking the live profile, not just before send.
+            self.session.set_chat_paused(false).await?;
+        }
+        if turns.previous != PreviousTurn::None
             && let Some((runtime, profile)) = &self.profile
         {
             // Health is authoritative again after tools; never reacquire our
@@ -182,7 +203,7 @@ impl AgentChat {
             )
             .await?;
         }
-        turns.subsequent = true;
+        turns.previous = PreviousTurn::Sent;
         let client = self.client.clone();
         let local_model = self.remote.is_none().then(|| self.model.clone());
         self.session
@@ -197,6 +218,9 @@ impl AgentChat {
                 .await
             })
             .await?;
+        // Only the validated terminal and clean body end can lend this slot.
+        self.session.set_chat_paused(true).await?;
+        turns.previous = PreviousTurn::Settled;
         Ok(())
     }
 }

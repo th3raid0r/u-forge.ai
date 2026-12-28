@@ -143,21 +143,31 @@ async fn exercise_backfill() {
                 "viewpoint"
             ])
         );
-        let search = call(0, "search_hybrid", json!({"query":"Guardian bell"}));
+        let query = "chime";
+        assert!(graph.search_chunks_fts(query, 5).unwrap().is_empty());
+        let search = call(0, "search_semantic", json!({"query":query}));
         let body = delta(
             json!({"role":"assistant","tool_calls":[search]}),
             Value::Null,
         ) + &delta(json!({}), json!("tool_calls"))
             + "data: [DONE]\n\n";
-        reply(&mut socket, "text/event-stream", &body, 0).await;
+        // A complete tool delta and [DONE] still aren't a settled HTTP body.
+        reply(&mut socket, "text/event-stream", &body, 1).await;
+        assert_occupied(&listener, &graph, &queue).await;
+        assert!(run.events.is_empty());
+        socket.write_all(b"\n").await.unwrap();
         assert!(
-            matches!(run.events.recv().await, Some(ChatEvent::ToolCallStart {name,..}) if name == "search_hybrid")
+            matches!(run.events.recv().await, Some(ChatEvent::ToolCallStart {name,..}) if name == "search_semantic")
         );
+        let (stage, input) = batch(&listener).await;
+        assert_eq!(input, json!([query]));
+        vectors(stage, 1).await;
         let Some(ChatEvent::ToolResult { content, .. }) = run.events.recv().await else {
             panic!("missing awaited evidence")
         };
         assert!(
-            content.contains("keyword-only fallback: chat holds the serving slot")
+            content.contains("Semantic search results")
+                && content.contains("[SEM]")
                 && content.contains("Guardian keeps the bell.")
                 && content.contains(&guardian.to_string()),
             "{content}"
@@ -166,6 +176,7 @@ async fn exercise_backfill() {
         let (mut answer, continuation) = receive(&listener, "/v1/chat/completions").await;
         let last = continuation["messages"].as_array().unwrap().last().unwrap();
         assert_eq!(last["tool_call_id"], "call-0");
+        assert_eq!(last["content"], content);
         assert!(
             last["content"]
                 .to_string()
@@ -186,12 +197,12 @@ async fn exercise_backfill() {
 
         // Pi's delta doesn't synchronize with the bulk producer. The outer
         // timeout bounds this wait; join! keeps driving embed_many until the
-        // tail starts behind chat (first batch + admission probe + tail).
+        // tail starts behind chat (first batch + two probes + search + tail).
         tokio::select! {
             biased;
             _ = listener.accept() => panic!("tail dispatched before chat HTTP settled"),
             () = async {
-                while queue.stats().counters.started < 3 {
+                while queue.stats().counters.started < 5 {
                     tokio::task::yield_now().await;
                 }
             } => {}
@@ -201,7 +212,7 @@ async fn exercise_backfill() {
         let before = queue.stats().counters;
         assert_eq!(
             (before.started, before.succeeded, before.timed_out),
-            (3, 1, 1)
+            (5, 2, 2)
         );
         let response = search_user_hybrid_response_with_cancellation(
             &graph,

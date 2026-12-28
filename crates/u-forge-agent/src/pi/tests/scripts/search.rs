@@ -76,7 +76,7 @@ async fn search_help_merges_overlaps_by_id_without_losing_query_ranks() -> anyho
     let reply = turn(&graph, &graph.begin_mutation_run(None, false)?, code).await;
     assert_eq!(reply["refused"], json!([]), "{reply}");
     let assistant: Value = serde_json::from_str(reply["value"].as_str().unwrap())?;
-    for (result, held) in [(&saved, false), (&assistant, true)] {
+    for result in [&saved, &assistant] {
         let queries = result["queries"].as_array().unwrap();
         assert_eq!(queries.len(), 3);
         let records = result["records"].as_array().unwrap();
@@ -88,9 +88,6 @@ async fn search_help_merges_overlaps_by_id_without_losing_query_ranks() -> anyho
             assert_eq!(record["missing"], false);
             let matches = record["matches"].as_array().unwrap();
             let mut origins = vec![&queries[0]["query_id"]];
-            if held {
-                origins.push(&queries[1]["query_id"]);
-            }
             if *name == "Rhea [Olos]" {
                 origins.push(&queries[2]["query_id"]);
             }
@@ -104,7 +101,7 @@ async fn search_help_merges_overlaps_by_id_without_losing_query_ranks() -> anyho
             let query = &queries[i];
             assert_eq!(query["requested"]["mode"], mode);
             assert_eq!(query["query"], if i == 2 { "Olos" } else { "Rhea" });
-            assert_eq!(query["generation_slot_fallback"], held && i != 0);
+            assert_eq!(query["generation_slot_fallback"], false);
             let mut ranks = records
                 .iter()
                 .flat_map(|row| row["matches"].as_array().unwrap())
@@ -206,8 +203,7 @@ async fn standalone_ranked_search_uses_the_bound_queue_or_reports_unavailable() 
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "make test-pi-code-mode builds the native plugin"]
-async fn assistant_search_preserves_requested_mode_and_actual_keyword_fallback()
--> anyhow::Result<()> {
+async fn unavailable_assistant_search_keeps_only_hybrid_keyword_hits() -> anyhow::Result<()> {
     let dir = TempDir::new()?;
     let graph = Arc::new(KnowledgeGraph::new(dir.path())?);
     let id = ObjectBuilder::location("Echo [North]".into()).add_to_graph(&graph)?;
@@ -218,8 +214,7 @@ async fn assistant_search_preserves_requested_mode_and_actual_keyword_fallback()
         const results = [];
         for (const mode of ['semantic','hybrid']) {
             const page = await graph.search({mode,query:'pier'});
-            const node = await graph.node(page.hits[0]);
-            results.push({page,id:node.id});
+            results.push(page);
         }
         return results;
     "#;
@@ -233,16 +228,22 @@ async fn assistant_search_preserves_requested_mode_and_actual_keyword_fallback()
         assert_eq!(reply["refused"], json!([1]), "{reply}");
         let results: Value = serde_json::from_str(reply["value"].as_str().unwrap())?;
         for (i, requested) in ["semantic", "hybrid"].into_iter().enumerate() {
-            assert_eq!(results[i]["id"], json!(id));
-            let page = &results[i]["page"];
+            let page = &results[i];
             assert_eq!(page["requested"]["mode"], requested);
-            assert_eq!(page["generation_slot_fallback"], true);
-            assert_eq!(page["outcomes"]["fts"]["status"], "applied");
-            for lane in ["standard_semantic", "high_quality_semantic", "reranking"] {
-                assert_eq!(page["outcomes"][lane]["status"], "intentionally_skipped");
-            }
-            assert_eq!(page["hits"][0]["matched_chunks"][0]["fts_rank"], 0);
+            assert_eq!(page["generation_slot_fallback"], false);
+            assert_eq!(
+                page["outcomes"]["standard_semantic"]["status"],
+                "unavailable"
+            );
         }
+        assert_eq!(
+            results[0]["outcomes"]["fts"]["status"],
+            "intentionally_skipped"
+        );
+        assert_eq!(results[0]["hits"], json!([]));
+        assert_eq!(results[1]["outcomes"]["fts"]["status"], "applied");
+        assert_eq!(results[1]["hits"][0]["id"], json!(id));
+        assert_eq!(results[1]["hits"][0]["matched_chunks"][0]["fts_rank"], 0);
     }
     Ok(())
 }

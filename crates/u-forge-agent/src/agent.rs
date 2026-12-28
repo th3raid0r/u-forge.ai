@@ -159,7 +159,7 @@ impl GraphAgent {
         self
     }
 
-    /// Standalone PDF retrieval follows the active library profile, which
+    /// PDF retrieval follows the active library profile, which
     /// can be replaced or retired independently of the graph/chat binding.
     pub fn set_document_standard(&mut self, queue: Option<Arc<InferenceQueue>>) {
         self.document_standard = queue;
@@ -298,6 +298,18 @@ Public does not mean learned. Distinguish personal facts and connections from at
         )
         .during_generation(tools.clone());
         (nodes, edges)
+    }
+
+    /// Install only on this Pi run's tool catalog. Deferred indexing keeps
+    /// the original queues, after the model loop has released the session.
+    pub(crate) fn with_chat_search(&self, chat: &u_forge_core::lemonade::chat::AgentChat) -> Self {
+        let bind = |queue: &Arc<InferenceQueue>| Arc::new(chat.search_queue(queue));
+        Self {
+            queue: bind(&self.queue),
+            hq_queue: self.hq_queue.as_ref().map(bind),
+            document_standard: self.document_standard.as_ref().map(bind),
+            ..self.clone()
+        }
     }
 
     pub(crate) fn search_tools(&self) -> (HybridSearchTool, SemanticSearchTool) {

@@ -198,7 +198,7 @@ if (i >= 0) return await graph.edit({op:'patch',id:n.id,version:n.version,path:'
             args: "{mode:'fts'|'semantic'|'hybrid', query, limit?, alpha? (hybrid only), rerank? (hybrid only)}",
             returns: "{scope:'graph',query_id,query,requested,generation_slot_fallback,outcomes,coverage,hits}. GM only, not viewpoint evidence. " +
                 "Each hit has id, name, object_type, schema_name, handle, query_id, rank (1-based), rrf_score, rerank_score and matched_chunks (id, content with paths, zero-based lane ranks, scores/distances when available). Pass it to graph.node(hit). " +
-                "Check outcomes.{fts,standard_semantic,high_quality_semantic,reranking}.status: applied, intentionally_skipped, unavailable or failed. Assistant ranked calls use keyword fallback (generation_slot_fallback:true). Standalone macros can use configured retrieval. " +
+                "Check outcomes.{fts,standard_semantic,high_quality_semantic,reranking}.status: applied, intentionally_skipped, unavailable or failed. Semantic uses vectors only. Hybrid can retain keyword results when vectors are unavailable. " +
                 "An empty applied lane has coverage[lane].count=0; null means no usable response. Check lane and nodes windows: end is exhausted, truncated or at_limit (possibly more). Check coverage.missing_nodes. Invalid calls throw. See help('example.search') to merge by ID.",
             example: `return await graph.search({mode:'fts',query:'Rhea Olos'});`
         },
@@ -237,7 +237,7 @@ if (i >= 0) return await graph.edit({op:'patch',id:n.id,version:n.version,path:'
             signature: "await documents.list(); await documents.fts({document_id,query,limit?}); await documents.semantic({document_id,query,limit?})",
             returns: "List → [{source:{document_id,revision},title,current,coverage}]. Search current editions only. " +
                 "Each read → {scope:'documents',query_id,requested,outcomes,fts,standard_semantic,editions,semantic_coverage,hits}. " +
-                "Only applied stages have a window {count,limit,end}. Check outcomes and indexed counts. Semantic falls back to Words under generation or unavailable embeddings. " +
+                "Only applied stages have a window {count,limit,end}. Check outcomes and indexed counts. Semantic uses Standard and falls back to Words if unavailable or failed. " +
                 "Cite title, revision and passage (source,item_ref,regions with page_no,headings,text,table); never graph IDs. See help('example.pdf').",
             example: "return await documents.list();"
         };

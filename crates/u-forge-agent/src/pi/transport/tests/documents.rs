@@ -171,10 +171,10 @@ async fn search_one_or_all_preserves_evidence_and_actual_outcomes() -> Result<()
     }
     let scoped: Value = serde_json::from_str(replies.next().unwrap())?;
     assert_eq!(scoped["requested"], "semantic");
-    assert_eq!(scoped["generation_slot_fallback"], true);
+    assert_eq!(scoped["generation_slot_fallback"], false);
     assert_eq!(
         scoped["outcomes"]["standard_semantic"]["status"],
-        "intentionally_skipped"
+        "unavailable"
     );
     assert_eq!(scoped["outcomes"]["fts"]["status"], "applied");
     assert_eq!(scoped["fts"]["count"], 1);

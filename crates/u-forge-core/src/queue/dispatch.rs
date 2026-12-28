@@ -121,6 +121,12 @@ impl InferenceQueue {
         self.submit_embed_with_cancellation(text, CancellationToken::new())
     }
 
+    pub(crate) fn for_agent_search(&self, parent: super::admission::SearchParent) -> Self {
+        let mut queue = self.clone();
+        queue.retrieval.search_parent = Some(parent);
+        queue
+    }
+
     fn search_admission(
         &self,
         caller: crate::search::SearchCaller,
@@ -131,8 +137,12 @@ impl InferenceQueue {
             SearchCaller::User | SearchCaller::UserHighQuality => SearchPolicy {
                 wait: self.retrieval.search_admission,
                 caller,
+                parent: None,
             },
-            SearchCaller::Unbound => SearchPolicy::UNBOUND,
+            SearchCaller::Unbound => SearchPolicy {
+                parent: self.retrieval.search_parent.clone(),
+                ..SearchPolicy::UNBOUND
+            },
         }
     }
 
@@ -146,8 +156,8 @@ impl InferenceQueue {
         self.submit_search_embedding(query, cancellation, crate::search::SearchCaller::User)
     }
 
-    /// Independent retrieval before answer admission. Unlike a user search,
-    /// this does not request overlap with generation or borrow a chat grant.
+    /// Tool or standalone retrieval without user stream overlap. A queue view
+    /// bound by AgentChat can use its own pause between model requests.
     pub fn submit_unbound_search_embedding(
         &self,
         query: &str,

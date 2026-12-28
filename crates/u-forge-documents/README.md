@@ -107,10 +107,11 @@ document UUID or `None` for the library:
 
 - `PassageSearch::Words` uses the same FTS query as `Library::words`.
 - `PassageSearch::UserSemantic(Some(&queue))` uses the desktop's saved
-  search admission preference for a user query. As with the pre-answer
+  search admission preference for a user query. As with the Assistant
   route below, missing or failed embeddings fall back to Words.
-- `PassageSearch::Semantic(Some(&queue))` runs **before** acquiring the
-  generation slot. The original query goes to the queue. Exact sqlite-vec
+- `PassageSearch::Semantic(Some(&queue))` runs in standalone programs and
+  between Pi requests using the run's bound library queue. The original
+  query goes to the queue. Exact sqlite-vec
   cosine ranks current passages in the same embedding space, not every
   edition with the same vector width. Only the winning passages are read
   back as citations. An unavailable or failed semantic stage tries Words.
@@ -118,8 +119,8 @@ document UUID or `None` for the library:
   returns `FabricBusy` for this unbound search even before answer admission.
   That is an unavailable semantic stage with Words fallback, not semantic
   success. Use the ordinary Standard queue for pre-answer retrieval.
-- `PassageSearch::SemanticDuringGeneration` records the requested semantic
-  operation but uses Words without submitting inference on the held slot.
+- `PassageSearch::SemanticDuringGeneration` is a Words-only fallback for
+  callers without a settled pause, not the route for awaited Pi tools.
 
 Inspect `outcomes` before interpreting `hits`. Only an applied stage has a
 window. Successful semantic evidence includes compatible vector counts for

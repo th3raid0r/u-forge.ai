@@ -22,6 +22,16 @@ pub(crate) use search::append_evidence;
 #[cfg(any(test, target_os = "linux"))]
 pub(crate) use search::format_search_response;
 
+/// Cancel outstanding work if Pi drops this tool's future. Use a child
+/// token so a dropped queue receiver cannot cancel the enclosing run.
+pub(crate) struct Stop(pub(crate) u_forge_core::queue::CancellationToken);
+
+impl Drop for Stop {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
+}
+
 /// The script bridge reuses ordinary reads but has its own sourceIds protocol.
 #[derive(Clone, Copy)]
 pub(crate) enum ReadFormat {

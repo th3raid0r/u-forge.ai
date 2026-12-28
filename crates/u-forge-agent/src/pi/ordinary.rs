@@ -1,6 +1,10 @@
 //! One catalog and one bound graph authority for direct tools and Pi children.
 use super::*;
-use crate::{GraphAgent, ToolError, stream::AgentTools, tools::validation};
+use crate::{
+    GraphAgent, ToolError,
+    stream::AgentTools,
+    tools::{Stop, validation},
+};
 use rpi_agent::{AgentError, AgentToolResult, LiveToolExposure, ToolResultPartial};
 use rpi_ai::Tool;
 use tokio_util::sync::CancellationToken;
@@ -65,7 +69,7 @@ impl Ordinary {
         // inside a script. Only direct evidence gets symbolic cite markers.
         let script = rpi_agent::tool_program_observation::current_observation().is_some();
         let agent = &self.agent;
-        let token = self.tools.cancellation.clone();
+        let token = &self.tools.cancellation;
         match self.schema.name.as_str() {
             validation::LIST_DOCUMENTS | validation::SEARCH_DOCUMENTS => {
                 let library = agent.documents.as_ref().expect("installed with library");
@@ -73,15 +77,18 @@ impl Ordinary {
                 let caller = match self.invocation {
                     Invocation::Tool => Caller::Direct,
                     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-                    Invocation::Assistant { .. } => Caller::Script,
-                    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-                    Invocation::Saved => Caller::Saved(agent.document_standard.as_deref()),
+                    Invocation::Assistant { .. } | Invocation::Saved => Caller::Script,
                 };
-                #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-                let stop = crate::tools::code_mode::Stop(token.child_token());
-                #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-                let token = stop.0.clone();
-                dispatch(library, &self.schema.name, args, caller, &token).await
+                let stop = Stop(token.child_token());
+                dispatch(
+                    library,
+                    &self.schema.name,
+                    args,
+                    caller,
+                    agent.document_standard.as_deref(),
+                    &stop.0,
+                )
+                .await
             }
             validation::FTS_NAME => {
                 let search = crate::FtsSearchTool::new(agent.graph.clone());
@@ -92,25 +99,27 @@ impl Ordinary {
                     .map_err(|e| ToolError::Diagnostic(e.to_string()))?
             }
             validation::VIEWPOINT_NAME => {
-                crate::ViewpointTool::new(agent.graph.clone(), token)
+                crate::ViewpointTool::new(agent.graph.clone(), token.clone())
                     .call(args)
                     .await
             }
             validation::HYBRID_NAME => {
+                let stop = Stop(token.child_token());
                 let search = agent.search_tools().0;
                 let search = if script { search.for_script() } else { search };
                 search
                     .observe(self.tools.progress.clone())
-                    .during_generation(token)
+                    .with_cancellation(stop.0.clone())
                     .call(args)
                     .await
             }
             validation::SEMANTIC_NAME => {
+                let stop = Stop(token.child_token());
                 let search = agent.search_tools().1;
                 let search = if script { search.for_script() } else { search };
                 search
                     .observe(self.tools.progress.clone())
-                    .during_generation(token)
+                    .with_cancellation(stop.0.clone())
                     .call(args)
                     .await
             }
