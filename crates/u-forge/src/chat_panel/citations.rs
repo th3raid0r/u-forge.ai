@@ -1,0 +1,259 @@
+//! A UUID identifies a record, but an import can reuse it after deletion.
+//! Pin the handle on delivery, independently of how the dock presents evidence.
+use super::*;
+use crate::chat_history::CitationBindings;
+use std::cell::RefCell;
+use u_forge_core::ObjectId;
+use uuid::Uuid;
+
+#[cfg(test)]
+mod tests;
+
+pub(super) type CitationCache = RefCell<HashMap<(Uuid, ObjectId), Option<String>>>;
+
+// A missing key means no evidence yet. A present None means unavailable
+// or contradictory evidence: never replace it with a lookup of today's UUID.
+type Observed = HashMap<ObjectId, Option<String>>;
+type Operations = HashMap<(Uuid, ObjectId), Option<String>>;
+
+#[derive(Debug, Default)]
+pub(super) struct TurnEvidence {
+    observed: Observed,
+    sources: Option<Observed>,
+    operations: Operations,
+}
+
+#[derive(Default)]
+pub(super) struct RetryHistory {
+    reports: Vec<(crate::chat_message::Recovery, Option<CitationBindings>)>,
+    operations: Operations,
+}
+
+impl RetryHistory {
+    pub fn remember(&mut self, row: &ChatMessageView) {
+        if let Some(report) = row.earlier_recovery() {
+            self.reports.push((report, row.citations.clone()));
+        }
+        for receipt in row.receipts() {
+            if let Some(op) = receipt.operation {
+                for &id in &receipt.ids {
+                    let original = row.citations.as_ref().and_then(|pin| pin.handles.get(&id));
+                    self.operations
+                        .entry((op, id))
+                        .or_insert_with(|| original.cloned());
+                }
+            }
+        }
+    }
+}
+
+fn observe(map: &mut Observed, id: ObjectId, handle: Option<String>) {
+    map.entry(id)
+        .and_modify(|previous| {
+            if *previous != handle {
+                *previous = None;
+            }
+        })
+        .or_insert(handle);
+}
+
+impl TurnEvidence {
+    pub fn retry(
+        &mut self,
+        history: RetryHistory,
+    ) -> Vec<(crate::chat_message::Recovery, Option<CitationBindings>)> {
+        self.operations = history.operations;
+        history.reports
+    }
+
+    fn capture(
+        &mut self,
+        graph: &KnowledgeGraph,
+        world: Uuid,
+        row: &ChatMessageView,
+    ) -> CitationBindings {
+        let mut pins = CitationBindings {
+            world: Some(world),
+            ..Default::default()
+        };
+        let mut writes = Observed::new();
+        for receipt in row.receipts() {
+            // Publication can precede delivery by an arbitrary amount. Only
+            // the writer's receipt (or an earlier pin) proves which rows won.
+            let committed = receipt
+                .operation
+                .and_then(|op| graph.mutation_citations(world, op).ok())
+                .unwrap_or_default();
+            for &id in &receipt.ids {
+                let handle = receipt.operation.and_then(|op| {
+                    self.operations
+                        .entry((op, id))
+                        .or_insert_with(|| committed.get(&id).map(|(handle, _)| handle.clone()))
+                        .clone()
+                });
+                observe(&mut writes, id, handle);
+            }
+        }
+
+        for &id in row.reference_ids() {
+            let inherited = if row.role == ChatMessageRole::Assistant {
+                // A successful script replaces the explicit source map, but
+                // unrelated reads cannot change what that map meant.
+                if row.has_script_sources()
+                    && let Some(map) = &self.sources
+                {
+                    Some(map.get(&id).cloned().flatten())
+                } else {
+                    self.observed.get(&id).cloned()
+                }
+            } else {
+                writes.get(&id).cloned()
+            };
+            let handle =
+                inherited.unwrap_or_else(|| graph.citation_handle(world, id).ok().flatten());
+            if row.role == ChatMessageRole::ToolCall {
+                observe(&mut self.observed, id, handle.clone());
+            }
+            if let Some(handle) = handle {
+                pins.handles.insert(id, handle);
+            }
+        }
+        if row.role == ChatMessageRole::ToolCall
+            && let Some(ids) = row.script_sources()
+        {
+            self.sources = Some(
+                ids.iter()
+                    .map(|&id| (id, pins.handles.get(&id).cloned()))
+                    .collect(),
+            );
+        }
+        pins
+    }
+}
+
+/// The session and a bound turn must agree. A legacy session supplies no
+/// default; an unbound legacy prompt starts a new interval of unknown origin.
+fn origin_for_turn(session: Option<Uuid>, turn: Option<Uuid>) -> Option<Uuid> {
+    match (session, turn) {
+        (Some(session), Some(turn)) if session != turn => None,
+        (session, turn) => session.or(turn),
+    }
+}
+
+impl ChatPanel {
+    /// A historical mutation binding identifies just its own turn. Never
+    /// promote it to a session origin or carry it across an unbound prompt.
+    pub(super) fn restore_messages(
+        store: &ChatHistoryStore,
+        session: &ChatSessionSummary,
+        graph: Option<&KnowledgeGraph>,
+        cx: &mut App,
+    ) -> anyhow::Result<Vec<Entity<ChatMessageView>>> {
+        let active = graph.and_then(|graph| graph.world_id().ok());
+        let mut origin = session.world_id;
+        let mut evidence = TurnEvidence::default();
+        let mut rows = Vec::new();
+        for (key, stored) in store.load_rows(&session.id)? {
+            rows.push(cx.new(|cx| {
+                let mut row = ChatMessageView::from_stored(stored, cx);
+                if matches!(row.role, ChatMessageRole::User | ChatMessageRole::Macro) {
+                    evidence = TurnEvidence::default();
+                    origin = origin_for_turn(
+                        session.world_id,
+                        row.mutation_run.as_ref().map(MutationRun::world_id),
+                    );
+                }
+                if let Some(binding) = &mut row.citations {
+                    // Contradictory provenance is not a fresh lookup opportunity.
+                    if binding.world != origin {
+                        binding.handles.clear();
+                    }
+                } else if let (Some(graph), Some(world)) = (graph, origin)
+                    && Some(world) == active
+                    && !row.reference_ids().is_empty()
+                {
+                    row.pending_pin = Some((key, evidence.capture(graph, world, &row)));
+                }
+                row
+            }));
+        }
+        if let Err(error) = Self::commit_legacy_pins(store, &rows, cx) {
+            tracing::warn!(%error, "Could not retain legacy Assistant citation handles")
+        }
+        Ok(rows)
+    }
+
+    /// Retry a failed claim with its original row ID and observation before
+    /// replacing a transcript. Never look up the UUID again on save.
+    pub(super) fn commit_legacy_pins(
+        store: &ChatHistoryStore,
+        rows: &[Entity<ChatMessageView>],
+        cx: &mut App,
+    ) -> anyhow::Result<()> {
+        let (pending, pins): (Vec<_>, Vec<_>) = rows
+            .iter()
+            .filter_map(|row| Some((row, row.read(cx).pending_pin.clone()?)))
+            .unzip();
+        if !pending.is_empty() {
+            for (row, binding) in pending.into_iter().zip(store.pin_citations(pins)?) {
+                row.update(cx, |row, _| {
+                    let (_, original) = row.pending_pin.take().unwrap();
+                    row.citations = Some(if binding.world == original.world {
+                        binding
+                    } else {
+                        CitationBindings::default()
+                    });
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Only a *new session* derives its origin from the workspace. A legacy
+    /// continuation needs its own run; retry never borrows the open graph.
+    fn delivery_origin(&self, graph: &KnowledgeGraph) -> Option<Uuid> {
+        let session = match &self.current_session_id {
+            None => graph.world_id().ok(),
+            Some(id) => self.session_list.iter().find(|s| s.id == *id)?.world_id,
+        };
+        origin_for_turn(session, self.run_reducer.turn_world)
+    }
+
+    pub(super) fn capture_citations(&mut self, row: &mut ChatMessageView) {
+        if row.citations.is_some()
+            || (row.reference_ids().is_empty() && row.role != ChatMessageRole::ToolCall)
+        {
+            return;
+        }
+        let Some((graph, _)) = &self.workspace else {
+            return;
+        };
+        row.citations = Some(match self.delivery_origin(graph) {
+            Some(world) => self.run_reducer.evidence.capture(graph, world, row),
+            None => CitationBindings::default(),
+        });
+    }
+
+    pub(crate) fn refresh_citations(&mut self, cx: &mut Context<Self>) {
+        self.citation_cache.get_mut().clear();
+        cx.notify();
+    }
+
+    /// Cache the current mapping only until the next graph notification.
+    /// Activation rechecks the exact handle against the graph, not this cache.
+    pub(super) fn citation_target<'a>(
+        &self,
+        row: &'a ChatMessageView,
+        id: ObjectId,
+    ) -> Option<(Uuid, &'a str)> {
+        let binding = row.citations.as_ref()?;
+        let world = binding.world?;
+        let handle = binding.handles.get(&id)?;
+        let (graph, _) = self.workspace.as_ref()?;
+        let mut cache = self.citation_cache.borrow_mut();
+        let current = cache
+            .entry((world, id))
+            .or_insert_with(|| graph.citation_handle(world, id).ok().flatten());
+        (current.as_ref() == Some(handle)).then_some((world, handle))
+    }
+}

@@ -32,12 +32,13 @@ impl GraphOnlyDriver {
     }
 
     /// Populate the isolated world before AppView reopens the latest session.
-    pub fn seed_encounter(db_path: &std::path::Path) -> anyhow::Result<()> {
+    pub fn seed_encounter(db_path: &std::path::Path, world: uuid::Uuid) -> anyhow::Result<()> {
         let store = ChatHistoryStore::open(db_path)?;
         let title = "Moonrise";
-        let id = store.create_session(title)?;
+        let id = store.create_session(title, Some(world))?;
         let message = |role, text: &str| StoredChatMessage {
             role,
+            citations: None,
             text: text.into(),
             tool_call: None,
             mutation_run: None,

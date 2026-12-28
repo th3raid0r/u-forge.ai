@@ -51,10 +51,11 @@ fn stopped_after_publication_keeps_host_evidence_without_tool_result(cx: &mut Te
             .commit_mutation(&request, &edit, &CancellationToken::new())
             .unwrap();
         let id = receipt.node;
-        let report = summarize(
-            vec![saved(Op::UpsertNode, id, vec![], Some(false))],
-            Some(&graph),
-        );
+        let mut attempt = saved(Op::UpsertNode, id, vec![], Some(false));
+        if let WriteStatus::Saved { operation_id, .. } = &mut attempt.status {
+            *operation_id = receipt.operation_id.to_string();
+        }
+        let report = summarize(vec![attempt], Some(&graph));
         let generation = panel.run_reducer.generation;
         let stopped = || ChatRunEvent::joined(ChatRunTerminal::Cancelled, Some(report.clone()));
         panel.apply_generation_event(generation - 1, stopped(), cx);
