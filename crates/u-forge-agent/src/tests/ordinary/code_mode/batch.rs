@@ -196,6 +196,53 @@ async fn filtered_batch_pages_keep_offsets_and_gm_scope() -> anyhow::Result<()> 
     Ok(())
 }
 
+#[tokio::test]
+#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+async fn large_batch_keeps_small_siblings() -> anyhow::Result<()> {
+    let (graph, _dir, _, sanctum, _) = graph_with_edge_contract();
+    let mut edit = graph.begin_patch(sanctum)?;
+    edit.node
+        .set_property("description".into(), "x".repeat(256 * 1024));
+    graph.commit_edit(&edit, &CancellationToken::new())?;
+
+    let summary = inventory::saved(
+        &graph,
+        r#"
+        const a = (await graph.resolve('Guardian')).id;
+        const b = (await graph.resolve('Sanctum')).id;
+        const c = (await graph.resolve('Intruder')).id;
+        const ids = [a, ...Array(30).fill(b), c];
+        const size = node => node.properties.description?.length ?? node.name;
+        const singles = [];
+        for (const id of ids) singles.push(size(await graph.node(id)));
+        const rows = await graph.nodes(ids, ['description']);
+        return {singles, batch:rows.map(({id,value,error},i) =>
+          id !== ids[i] ? 'wrong ID' : error ?? size(value))};
+    "#,
+    )
+    .await;
+    let singles = summary["singles"].as_array().unwrap();
+    let batch = summary["batch"].as_array().unwrap();
+    assert_eq!(singles.len(), 32);
+    assert_eq!(batch.len(), 32);
+    assert_eq!(batch[0], "Guardian");
+    assert_eq!(batch[31], "Intruder");
+    let accepted = batch[1..31]
+        .iter()
+        .take_while(|size| **size == 262144)
+        .count();
+    assert!((1..30).contains(&accepted));
+    assert_eq!(batch[1..=accepted], singles[1..=accepted]);
+    assert!(singles[1..31].iter().all(|size| size == 262144));
+    assert!(
+        batch[1 + accepted..31]
+            .iter()
+            .all(|error| error == "Batch full; read this input separately")
+    );
+    eprintln!("30 x 256 KiB: {accepted} large selections fit, both small siblings retained");
+    Ok(())
+}
+
 // Measure actual UTF-8 reply text (before the pipe envelope), not re-encoded
 // JS numbers or derived edge fields. Replay via public helpers without counters
 // to estimate only the final result with its receipts, never intermediate rows.

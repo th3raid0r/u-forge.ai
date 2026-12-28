@@ -75,9 +75,12 @@ pub(super) fn read<T: Serialize>(
     inputs: impl IntoIterator<Item = EdgeInput>,
     fetch: impl Fn(ObjectId, usize) -> Result<T, &'static str>,
 ) -> Result<String, &'static str> {
-    // Reserve room for the pipe envelope and one small error per input. The
-    // encoded JSON is itself sent as a JSON string, so charge escaped bytes.
-    let mut remaining = u_forge_js_worker::FRAME - 256 * (PAGE_SIZE + 1);
+    // A frame that fits the pipe can still exhaust QuickJS while parsing
+    // the envelope and then its JSON text. Budget one quarter of the heap
+    // for escaped text, leaving room for decoding, values and the program.
+    // Reserve the envelope and one small error per input even when full.
+    let budget = u_forge_js_worker::FRAME.min(u_forge_js_worker::HEAP_BYTES / 4);
+    let mut remaining = budget - 256 * (PAGE_SIZE + 1);
     let mut reply = String::from("[");
     for EdgeInput { id, offset } in inputs {
         cancel.check_cancelled().map_err(|_| "cancelled")?;
