@@ -178,12 +178,12 @@ async fn prompt(
 mod asset;
 #[cfg(test)]
 mod live;
-mod ordinary;
+pub(crate) mod ordinary;
 mod read;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub(crate) mod saved;
-#[cfg(all(test, target_os = "linux"))]
-mod staged;
+#[cfg(target_os = "linux")]
+pub(crate) mod staged;
 #[cfg(test)]
 mod tests;
 pub(crate) mod transport;

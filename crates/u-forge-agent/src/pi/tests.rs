@@ -111,7 +111,7 @@ async fn rejected_code_continuation_never_publishes_answer_deltas() -> Result<()
         let chat = sink.agent_chat(connection, &request.model).await.unwrap();
         transport::drive(
             request,
-            transport::Route::Ordinary(chat, None),
+            transport::Route::Ordinary(Box::new(chat), None),
             sink,
             Arc::new(tool),
         )
@@ -281,6 +281,8 @@ async fn nested_read_reaches_sqlite_and_hybrid_keeps_direct_search() -> Result<(
 
 #[cfg(target_arch = "x86_64")]
 mod macros;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod receipt_overflow;
 
 #[cfg(target_arch = "x86_64")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

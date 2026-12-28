@@ -1,15 +1,18 @@
-//! Per-request token accounting, bounded schema selection, and Rig hook guards.
+//! Per-request token accounting, bounded schema selection and repeat detection.
 
 mod working_set;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, LazyLock, Mutex};
 
+#[cfg(test)]
 use rig::agent::{
     AgentHook, CompletionCallAction, CompletionCallEvent, DispatchAction, DispatchEvent,
     HookContext, OutcomeAction, OutcomeEvent, RequestPatch, StepEventKind,
 };
+#[cfg(test)]
 use rig::completion::message::{AssistantContent, Message, UserContent};
+#[cfg(test)]
 use rig::tool::ToolOutput;
 use tiktoken_rs::CoreBPE;
 use u_forge_core::lemonade::{AgentBudgetDiagnostics, chat::HISTORY_OMISSION_NOTICE};
@@ -449,7 +452,14 @@ pub(crate) fn select_history_window(
     tool_definition_tokens: usize,
     context_tokens: usize,
 ) -> Vec<HistoryMessage> {
-    let current_message = serialize_message(&Message::user(current_message));
+    let wire = |role: &str, content: &str| {
+        let role = match role {
+            "assistant" | "system" => role,
+            _ => "user",
+        };
+        serialize_message(&serde_json::json!({"role":role,"content":content}))
+    };
+    let current_message = wire("user", current_message);
     let fixed = count_tokens(preamble)
         .saturating_add(count_tokens(&current_message))
         .saturating_add(tool_definition_tokens)
@@ -461,13 +471,8 @@ pub(crate) fn select_history_window(
         let mut selected = Vec::new();
         let mut used = 0usize;
         for message in history.iter().rev() {
-            let rig_message = match message.role.as_str() {
-                "assistant" => Message::assistant(&message.content),
-                "system" => Message::system(&message.content),
-                _ => Message::user(&message.content),
-            };
-            let cost =
-                count_tokens(&serialize_message(&rig_message)).saturating_add(TOKENS_PER_MESSAGE);
+            let cost = count_tokens(&wire(&message.role, &message.content))
+                .saturating_add(TOKENS_PER_MESSAGE);
             if used.saturating_add(cost) > budget {
                 break;
             }
@@ -489,10 +494,8 @@ pub(crate) fn select_history_window(
         return selected;
     }
 
-    let notice_cost = count_tokens(&serialize_message(&Message::system(
-        HISTORY_OMISSION_NOTICE,
-    )))
-    .saturating_add(TOKENS_PER_MESSAGE);
+    let notice_cost =
+        count_tokens(&wire("system", HISTORY_OMISSION_NOTICE)).saturating_add(TOKENS_PER_MESSAGE);
     if notice_cost > available {
         return Vec::new();
     }
@@ -546,7 +549,6 @@ struct TrackedCall {
 
 struct BudgetState {
     limits: EffectiveAgentBudget,
-    fitted_input: usize,
     diagnostics: AgentBudgetDiagnostics,
     termination: Option<BudgetTermination>,
     tracked_call: Option<TrackedCall>,
@@ -574,7 +576,6 @@ fn admit_completion(
     }
     // The next batch can replace or clear sources before the continuation is fitted.
     state.citing_before_batch = !state.script_sources.is_empty();
-    state.fitted_input = request_tokens;
     state.diagnostics.model_calls += 1;
     state.diagnostics.request_tokens = state
         .diagnostics
@@ -620,18 +621,14 @@ impl ContextHook {
         }
         self.script_guidance.push_str("\n\n");
         self.script_guidance.push_str(include_str!("code_mode.md"));
-        // Pi supplies the actual definitions (including the extension) at fit.
+        // Pi supplies the complete definitions at fit_wire. The legacy
+        // fixture fitter does not load an extension; count its wire description.
         #[cfg(test)]
-        {
-            let definition = validation::CODE_MODE.definition();
-            let serialized =
-                serde_json::json!({"type":"function","function":definition}).to_string();
-            add_estimate(
-                &mut self.definitions.tokens,
-                &mut self.definitions.used_fallback,
-                &serialized,
-            );
-        }
+        add_estimate(
+            &mut self.definitions.tokens,
+            &mut self.definitions.used_fallback,
+            crate::pi::transport::GRAPH_CODE,
+        );
     }
 
     pub(crate) fn new(
@@ -644,7 +641,6 @@ impl ContextHook {
         Self {
             inner: Arc::new(Mutex::new(BudgetState {
                 limits: params.budget.clone(),
-                fitted_input: 0,
                 diagnostics: AgentBudgetDiagnostics::default(),
                 termination: None,
                 tracked_call: None,
@@ -751,11 +747,6 @@ impl ContextHook {
         Ok((fit.preamble, input, reserve))
     }
 
-    #[cfg(test)]
-    pub(crate) fn fitted_input(&self) -> usize {
-        self.lock().fitted_input
-    }
-
     pub(crate) fn has_script_sources(&self) -> bool {
         !self.lock().script_sources.is_empty()
     }
@@ -857,9 +848,11 @@ fn fingerprint(tool_name: &str, args: &str) -> Option<String> {
 }
 
 // Only a successful return has a value we can replace. Measure the complete
-// alternative, including the guidance itself, before letting Rig deliver it.
-fn script_fallback(output: &ToolOutput) -> Option<(ToolOutput, String, TokenEstimate)> {
-    let envelope = output.as_json()?.as_object()?;
+// alternative, including the guidance itself, before delivering it to Pi.
+fn script_fallback(
+    output: &serde_json::Value,
+) -> Option<(serde_json::Value, String, TokenEstimate)> {
+    let envelope = output.as_object()?;
     envelope.get("value")?;
     let mut reply = serde_json::Value::Object(
         envelope
@@ -873,8 +866,8 @@ fn script_fallback(output: &ToolOutput) -> Option<(ToolOutput, String, TokenEsti
     )
     .into();
     reply["retry"] = false.into();
-    let output = ToolOutput::json(reply);
-    let text = output.render();
+    let output = reply;
+    let text = output.to_string();
     let estimate = estimate_tokens(&text);
     (estimate.tokens <= UNKNOWN_WINDOW_SCRIPT_TOKENS).then_some((output, text, estimate))
 }
@@ -934,6 +927,7 @@ fn record_fingerprint_result(
         && tracked.unchanged_repeats >= repeated_call_limit
 }
 
+#[cfg(test)]
 impl ContextHook {
     fn completion_call(
         &self,
@@ -1045,7 +1039,7 @@ impl ContextHook {
         {
             if let Some((_, text, cost)) = serde_json::from_str(&raw_text)
                 .ok()
-                .and_then(|value| script_fallback(&ToolOutput::json(value)))
+                .and_then(|value| script_fallback(&value))
             {
                 raw_text = text;
                 estimate = cost;
@@ -1088,6 +1082,7 @@ impl ContextHook {
     }
 }
 
+#[cfg(test)]
 impl AgentHook for ContextHook {
     async fn on_completion_call(
         &self,
@@ -1155,10 +1150,11 @@ impl AgentHook for ContextHook {
             && state.limits.context_tokens == usize::MAX
             && estimate.tokens > UNKNOWN_WINDOW_SCRIPT_TOKENS
         {
-            if let Some((output, text, cost)) = script_fallback(result.output()) {
+            if let Some((output, text, cost)) = result.output().as_json().and_then(script_fallback)
+            {
                 raw_text = text;
                 estimate = cost;
-                action = OutcomeAction::rewrite_tool_output(&event, output);
+                action = OutcomeAction::rewrite_tool_output(&event, ToolOutput::json(output));
             } else {
                 // Stopping here would suppress the tool row. Keep the original
                 // outcome in chat and stop at the next completion boundary.
@@ -1313,7 +1309,7 @@ mod tests {
     #[tokio::test]
     async fn each_run_keeps_its_own_complete_binding_rules() {
         use crate::{AgentParams, GraphAgent, tools::FtsSearchTool};
-        use rig::tool::{Tool, ToolContext};
+
         use u_forge_core::{
             ChunkType, KnowledgeGraph, ObjectMetadata, queue::InferenceQueueBuilder,
         };
@@ -1355,7 +1351,7 @@ mod tests {
             .add_text_chunk(id, "Worker".into(), ChunkType::Description)
             .unwrap();
         let output = FtsSearchTool::new(graph.clone())
-            .call(&mut ToolContext::new(), json!({"query":"Worker"}))
+            .call(json!({"query":"Worker"}))
             .await
             .unwrap();
         assert!(output.contains("Schema binding: \"zeta\""), "{output}");
@@ -1665,7 +1661,6 @@ mod tests {
     #[test]
     fn valid_model_calls_are_not_stopped_by_a_cumulative_cap() {
         let mut state = BudgetState {
-            fitted_input: 0,
             limits: EffectiveAgentBudget {
                 context_tokens: 200,
                 repeated_call_limit: 1,

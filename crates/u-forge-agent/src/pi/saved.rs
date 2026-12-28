@@ -157,7 +157,6 @@ impl AgentTool for Binding {
         signal: CancellationToken,
         _: Arc<dyn Fn(ToolResultPartial) + Send + Sync>,
     ) -> Result<AgentToolResult, AgentError> {
-        use rig::tool::{Tool as _, ToolContext};
         let operation = async {
             match &self.operation {
                 Operation::Read(graph, ontology, cancellation) => {
@@ -173,7 +172,7 @@ impl AgentTool for Binding {
                     .map_err(|e| AgentError::Tool(e.into()))
                 }
                 Operation::Viewpoint(tool) => tool
-                    .call(&mut ToolContext::new(), args)
+                    .call(args)
                     .await
                     .map_err(|_| AgentError::Tool("read refused".into())),
                 Operation::Snapshot(snapshot) => Ok(snapshot.lock().unwrap().to_string()),

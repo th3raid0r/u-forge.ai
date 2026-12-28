@@ -1,24 +1,16 @@
-pub(crate) mod http;
 #[cfg(test)]
 mod tests;
 
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use futures::StreamExt;
-use rig::agent::{MultiTurnStreamItem, StreamingResult};
-use rig::completion::PromptError;
-use rig::streaming::{Item, StreamEvent};
-#[cfg(test)]
-use u_forge_core::AssistantMode;
 use u_forge_core::lemonade::{
     ChatEvent, ChatEventSink, ChatRunContext, ChatRunError, ChatRunHandle, ChatRunOutcome,
-    ChatUsage,
 };
 use u_forge_core::{MutationRun, ReasoningPolicy};
 
 use crate::agent::{AgentParams, GraphAgent, HistoryMessage};
-use crate::budget::{BudgetTermination, ContextHook};
+use crate::budget::ContextHook;
 
 /// Mutations commit through the normal tools. Their optional embedding work
 /// cannot recursively queue behind its own chat, so coalesce changed IDs and
@@ -28,8 +20,6 @@ pub(crate) struct AgentTools {
     pub(crate) writes: crate::report::WriteLog,
     next_mutation: Arc<std::sync::Mutex<MutationDelivery>>,
     pub(crate) ontology: Arc<u_forge_core::EffectiveOntology>,
-    #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
-    pub(crate) worker: Option<std::path::PathBuf>,
     pub(crate) cancellation: u_forge_core::queue::CancellationToken,
     pending: Arc<std::sync::Mutex<DeferredEmbeddings>>,
 }
@@ -67,8 +57,6 @@ impl AgentTools {
         Self {
             next_mutation: Arc::new(std::sync::Mutex::new(MutationDelivery { run, slot: 0 })),
             ontology,
-            #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
-            worker: None,
             cancellation,
             writes: Default::default(),
             pending: Default::default(),
@@ -167,72 +155,6 @@ impl GraphAgent {
     }
 }
 
-pub(crate) fn rig_history(history: &[HistoryMessage]) -> Vec<rig::completion::message::Message> {
-    use rig::completion::message::Message;
-    history
-        .iter()
-        .map(|m| match m.role.as_str() {
-            "assistant" => Message::assistant(&m.content),
-            "system" => Message::system(&m.content),
-            _ => Message::user(&m.content),
-        })
-        .collect()
-}
-
-fn agent_error(
-    error: PromptError,
-    stop: Option<BudgetTermination>,
-    diagnostics: u_forge_core::lemonade::AgentBudgetDiagnostics,
-) -> ChatRunError {
-    // Rig counts all model calls, including the final answer. Discard the
-    // prompt and history carried by this error at the provider boundary.
-    if let PromptError::MaxTurns { max_turns, .. } = error {
-        return ChatRunError::TurnLimit { max_turns };
-    }
-
-    // Only a deliberate hook stop can turn cancellation into a policy outcome.
-    // A transport/tool failure must not inherit a pending repeat observation.
-    if matches!(&error, PromptError::Cancelled { .. }) {
-        match stop {
-            Some(BudgetTermination::Budget(reason)) => {
-                return ChatRunError::ContextOverflow {
-                    reason,
-                    diagnostics,
-                };
-            }
-            Some(BudgetTermination::Repeat(reason)) => {
-                return ChatRunError::RepeatStop {
-                    reason,
-                    diagnostics,
-                };
-            }
-            None => (),
-        }
-    }
-    // The streaming driver may surface a typed report rather than the
-    // original provider error (including for denied continuation requests).
-    use rig::error::ErrorKind;
-    match error {
-        PromptError::Provider(_) => ChatRunError::Provider(error.to_string()),
-        PromptError::Report(ref report)
-            if matches!(
-                report.kind,
-                ErrorKind::Http
-                    | ErrorKind::Json
-                    | ErrorKind::Url
-                    | ErrorKind::Request
-                    | ErrorKind::Response
-                    | ErrorKind::Provider
-                    | ErrorKind::ProviderResponse
-                    | ErrorKind::Timeout
-            ) =>
-        {
-            ChatRunError::Provider(error.to_string())
-        }
-        _ => ChatRunError::Agent(error.to_string()),
-    }
-}
-
 // A script can supply its own citations without asking the model to transcribe
 // UUIDs. These are script output, not verified provenance or commit receipts.
 fn script_sources(value: &str) -> Option<String> {
@@ -277,96 +199,5 @@ impl ContextHook {
             sink.send(ChatEvent::TextDelta(sources)).await?;
         }
         Ok(Some(answer))
-    }
-}
-
-pub(crate) async fn drive_turns(
-    mut stream: StreamingResult,
-    sink: &ChatEventSink,
-    budget: &ContextHook,
-) -> ChatRunOutcome {
-    let mut awaiting_script = budget.force_code_mode;
-    loop {
-        // A ready stream may yield multiple items in one executor poll. Do not
-        // poll Rig into a write tool after the consumer has gone away.
-        sink.check_open()?;
-        let item = stream
-            .next()
-            .await
-            .ok_or(ChatRunError::Incomplete("Agent"))?
-            .map_err(|e| agent_error(e, budget.termination(), budget.diagnostics()))?;
-        match item {
-            MultiTurnStreamItem::StreamAssistantItem(Item::Event(StreamEvent::Text {
-                text,
-                ..
-            })) if !awaiting_script => sink.send(ChatEvent::TextDelta(text)).await?,
-            MultiTurnStreamItem::StreamAssistantItem(Item::Event(StreamEvent::Reasoning {
-                text,
-                ..
-            })) => sink.send(ChatEvent::ReasoningDelta(text)).await?,
-            MultiTurnStreamItem::ToolCall { tool_call } => {
-                sink.send(ChatEvent::ToolCallStart {
-                    internal_id: tool_call.id.to_string(),
-                    name: tool_call.function.name.to_string(),
-                    args_display: serde_json::to_string_pretty(&tool_call.function.arguments)
-                        .unwrap_or_default(),
-                })
-                .await?;
-            }
-            MultiTurnStreamItem::ToolResult { tool_result } => {
-                let content = tool_result
-                    .content
-                    .iter()
-                    .map(|p| p.to_text("[image]"))
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                // A provider may ignore tool_choice or request an unknown tool.
-                // Only the host's successful run_js envelope permits an answer.
-                // Let Rig deliver failures too: the model can correct a bad
-                // lookup in another script without switching to typed tools.
-                if !tool_result.is_error
-                    && tool_result.name.as_str() == "run_js"
-                    && let Ok(result) = serde_json::from_str::<serde_json::Value>(&content)
-                    && let Some(value) = result["value"].as_str()
-                {
-                    awaiting_script = false;
-                    budget.observe_script_value(value);
-                }
-                sink.send(ChatEvent::ToolResult {
-                    internal_id: tool_result.call.to_string(),
-                    content,
-                })
-                .await?;
-            }
-            // Emit reported usage per model call. Missing earlier calls
-            // must not turn a partial sum into a purported run total.
-            MultiTurnStreamItem::CompletionCall(call) => {
-                let usage = call.usage;
-                if usage.total_tokens.unwrap_or_default() > 0 {
-                    sink.send(ChatEvent::Usage(ChatUsage {
-                        prompt_tokens: usage.input_tokens.unwrap_or_default().min(u32::MAX as u64)
-                            as u32,
-                        completion_tokens: usage
-                            .output_tokens
-                            .unwrap_or_default()
-                            .min(u32::MAX as u64) as u32,
-                        total_tokens: usage.total_tokens.unwrap_or_default().min(u32::MAX as u64)
-                            as u32,
-                    }))
-                    .await?;
-                }
-            }
-            MultiTurnStreamItem::FinalResponse(_) if awaiting_script => {
-                return Err(ChatRunError::Agent(
-                    "Code mode requires a successful run_js call. Check any tool results for errors and committed edits.".into(),
-                ));
-            }
-            MultiTurnStreamItem::FinalResponse(response) => {
-                sink.send(ChatEvent::AgentDiagnostics(budget.diagnostics()))
-                    .await?;
-                return budget.finish_answer(sink, response.output()).await;
-            }
-            _ => (),
-        }
     }
 }

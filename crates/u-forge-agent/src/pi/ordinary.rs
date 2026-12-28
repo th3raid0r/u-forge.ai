@@ -14,7 +14,7 @@ struct Ordinary {
     nested: Option<Arc<dyn AgentTool>>,
 }
 
-pub(super) fn install(
+pub(crate) fn install(
     target: &mut Vec<Arc<dyn AgentTool>>,
     agent: &GraphAgent,
     tools: &AgentTools,
@@ -22,12 +22,10 @@ pub(super) fn install(
 ) {
     for spec in validation::catalog() {
         let mut schema = read::schema(spec.name);
-        // Permit the script transport's {input} wrapper for writes. Forge
-        // validates the original arguments (and logs refusals) before issue.
-        // The provider always sees the precise catalog schema, never this one.
-        if spec.mutates_graph {
-            schema.parameters = rpi_ai::Schema::new(serde_json::json!({"type":"object"}));
-        }
+        // Pi coerces typed properties before execution. Keep the raw object
+        // for Forge validation and repeat detection (and nested writes' {input}
+        // wrapper). The provider receives the exact catalog schema separately.
+        schema.parameters = rpi_ai::Schema::new(serde_json::json!({"type":"object"}));
         #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
         let nested = target
             .iter()
@@ -46,8 +44,6 @@ pub(super) fn install(
 
 impl Ordinary {
     async fn dispatch(&self, args: Value) -> Result<String, ToolError> {
-        use rig::tool::{Tool as _, ToolContext};
-        let mut cx = ToolContext::new();
         let agent = &self.agent;
         let token = self.tools.cancellation.clone();
         match self.schema.name.as_str() {
@@ -59,7 +55,7 @@ impl Ordinary {
             }
             validation::VIEWPOINT_NAME => {
                 crate::ViewpointTool::new(agent.graph.clone(), token)
-                    .call(&mut cx, args)
+                    .call(args)
                     .await
             }
             validation::HYBRID_NAME => {
@@ -67,7 +63,7 @@ impl Ordinary {
                     .generation_tools(&self.tools)
                     .2
                     .during_generation(token)
-                    .call(&mut cx, args)
+                    .call(args)
                     .await
             }
             validation::SEMANTIC_NAME => {
@@ -75,23 +71,11 @@ impl Ordinary {
                     .generation_tools(&self.tools)
                     .3
                     .during_generation(token)
-                    .call(&mut cx, args)
+                    .call(args)
                     .await
             }
-            validation::UPSERT_NODE_NAME => {
-                agent
-                    .mutation_tools(&self.tools)
-                    .0
-                    .call(&mut cx, args)
-                    .await
-            }
-            validation::UPSERT_EDGE_NAME => {
-                agent
-                    .mutation_tools(&self.tools)
-                    .1
-                    .call(&mut cx, args)
-                    .await
-            }
+            validation::UPSERT_NODE_NAME => agent.mutation_tools(&self.tools).0.call(args).await,
+            validation::UPSERT_EDGE_NAME => agent.mutation_tools(&self.tools).1.call(args).await,
             _ => unreachable!("catalog tool"),
         }
     }
@@ -131,10 +115,7 @@ impl AgentTool for Ordinary {
         tokio::select! {
             biased;
             _ = signal.cancelled() => Err(AgentError::Abort),
-            result = self.dispatch(args) => result.map(AgentToolResult::text).map_err(|error| match error {
-                ToolError::Input(message) => AgentError::Tool(message),
-                ToolError::Diagnostic(_) => AgentError::Tool("Graph operation failed".into()),
-            }),
+            result = self.dispatch(args) => result.map(AgentToolResult::text).map_err(AgentError::from),
         }
     }
 }
