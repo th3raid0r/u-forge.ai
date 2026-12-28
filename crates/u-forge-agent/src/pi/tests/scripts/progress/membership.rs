@@ -131,8 +131,7 @@ async fn viewpoint_exhaustion_is_specific_to_viewer_and_private_subject() {
     repeat.stopped("No new graph evidence").await;
 }
 
-#[tokio::test]
-async fn identical_projected_speech_advances_only_on_a_real_continuation() {
+fn disclosures() -> (Arc<KnowledgeGraph>, TempDir, ObjectId, ObjectId) {
     let (graph, _dir) = authoring::world();
     let viewer = actor(&graph, "Ivo");
     let mut node = ObjectMetadata::new("actor".into(), "Mara".into());
@@ -148,6 +147,68 @@ async fn identical_projected_speech_advances_only_on_a_real_continuation() {
         ));
     }
     graph.commit_edit(&edit, &CancellationToken::new()).unwrap();
+    (graph, _dir, viewer, subject)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
+async fn hybrid_viewpoint_splits_do_not_refresh_known_membership() {
+    let (graph, _dir, viewer, subject) = disclosures();
+    let script = |limit| {
+        format!(
+            "return await graph.viewpoint({{viewpoint_id:'{viewer}',subject_id:'{subject}',offset:0,limit:{limit}}});"
+        )
+    };
+    let mut params = AgentParams {
+        assistant_mode: AssistantMode::Hybrid,
+        ..Default::default()
+    };
+    // First stalled script gets feedback. The next four known pages must
+    // spend four repeats, even when the citation format changes mid-scan.
+    params.budget.repeated_call_limit = 4;
+    let mut run = Session::with_params(
+        &graph,
+        graph.begin_mutation_run(None, false).unwrap(),
+        params,
+    )
+    .await;
+    let cited = page(&mut run, viewer, subject, 0, 16).await;
+    let body = run.script(&script(16)).await;
+    let plain: Value = serde_json::from_str(body["value"].as_str().unwrap()).unwrap();
+    let records = plain["records"].as_array().unwrap();
+    assert_eq!(records.len(), 3);
+    assert_eq!(records[1], records[2]);
+    assert!(cited["records"][0]["subject"]["handle"].is_string());
+    assert!(cited["records"][1]["sender"]["handle"].is_string());
+    assert!(cited["records"][1]["recipient"]["handle"].is_string());
+    assert!(!plain.to_string().contains("\"handle\""));
+    for split in [1, 2] {
+        let body = run.script(&script(split)).await;
+        let first: Value = serde_json::from_str(body["value"].as_str().unwrap()).unwrap();
+        assert_eq!(first["next_offset"], split);
+        assert_eq!(first["records"], json!(&records[..split]));
+        let tail = page(&mut run, viewer, subject, split, 16).await;
+        assert_eq!(
+            tail["records"],
+            json!(&cited["records"].as_array().unwrap()[split..])
+        );
+        assert!(tail["next_offset"].is_null());
+    }
+    run.stopped("4 repeat(s)").await;
+
+    // A real continuation still learns the second identical speech.
+    let mut fresh = session(&graph, AssistantMode::Hybrid).await;
+    let body = fresh.script(&script(2)).await;
+    let first: Value = serde_json::from_str(body["value"].as_str().unwrap()).unwrap();
+    assert_eq!(first["next_offset"], 2);
+    let tail = page(&mut fresh, viewer, subject, 2, 16).await;
+    assert_eq!(tail["records"][0], cited["records"][2]);
+    fresh.answer().await;
+}
+
+#[tokio::test]
+async fn identical_projected_speech_advances_only_on_a_real_continuation() {
+    let (graph, _dir, viewer, subject) = disclosures();
     let mut run = session(&graph, AssistantMode::Tool).await;
     let mut offset = 0;
     let mut speech = vec![];

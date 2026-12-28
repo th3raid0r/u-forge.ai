@@ -15,6 +15,23 @@ struct Session {
 
 impl Session {
     async fn start(graph: &Arc<KnowledgeGraph>, binding: MutationRun, mode: AssistantMode) -> Self {
+        Self::with_params(
+            graph,
+            binding,
+            AgentParams {
+                assistant_mode: mode,
+                ..Default::default()
+            },
+        )
+        .await
+    }
+
+    async fn with_params(
+        graph: &Arc<KnowledgeGraph>,
+        binding: MutationRun,
+        params: AgentParams,
+    ) -> Self {
+        let mode = params.assistant_mode;
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let agent = script_agent(
             &format!("http://{}/v1", listener.local_addr().unwrap()),
@@ -26,10 +43,7 @@ impl Session {
                 prompt: "Build and verify the world".into(),
                 history: vec![],
                 reasoning: ReasoningPolicy::Default,
-                params: AgentParams {
-                    assistant_mode: mode,
-                    ..Default::default()
-                },
+                params,
                 context: ChatRunContext {
                     profile: None,
                     cancellation: Default::default(),

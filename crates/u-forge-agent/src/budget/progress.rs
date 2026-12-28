@@ -73,6 +73,22 @@ impl Stall {
     }
 }
 
+// Only the ordinary tool decorates projected identities with citations.
+// Normalize the tracker's private parse, never the delivered page or user data.
+fn normalize_viewpoint(row: &mut Value) {
+    let identities: &[&str] = match row["kind"].as_str() {
+        Some("identity" | "property") => &["subject"],
+        Some("relationship") => &["source", "target"],
+        Some("speech") => &["sender", "recipient"],
+        _ => return,
+    };
+    for key in identities {
+        if let Some(identity) = row.get_mut(*key).and_then(Value::as_object_mut) {
+            identity.remove("handle");
+        }
+    }
+}
+
 fn object_id(value: &Value) -> Option<ObjectId> {
     ObjectId::parse_str(value.as_str()?).ok()
 }
@@ -214,7 +230,7 @@ impl Progress {
         let [rpi_agent::TextContentOrImage::Text(text)] = result.content.as_slice() else {
             return;
         };
-        let Ok(value) = serde_json::from_str::<Value>(&text.text) else {
+        let Ok(mut value) = serde_json::from_str::<Value>(&text.text) else {
             return;
         };
         let op = if name == "read" {
@@ -245,7 +261,10 @@ impl Progress {
             "inventory" => rows(&value["items"]),
             "exact" => rows(&value["candidates"]["items"]),
             validation::VIEWPOINT_NAME => {
-                if let Some(viewer) = object_id(&args["viewpoint_id"]) {
+                if let Some(viewer) = object_id(&args["viewpoint_id"])
+                    && let Some(records) = value.get_mut("records").and_then(Value::as_array_mut)
+                {
+                    records.iter_mut().for_each(normalize_viewpoint);
                     let subject = object_id(&args["subject_id"]);
                     self.membership(
                         Membership::Viewpoint(viewer, subject),
@@ -394,6 +413,22 @@ mod tests {
             assert!(progress.finish("codemode", false, 1).is_none());
         }
         assert!(progress.finish("codemode", false, 1).is_some());
+    }
+
+    #[test]
+    fn viewpoint_handles_in_authored_fields_are_still_evidence() {
+        let mut property = json!({"kind":"property","subject":{"id":"a","handle":"actor:a"},
+            "field":"handle","value":{"handle":"Captain"}});
+        normalize_viewpoint(&mut property);
+        assert_eq!(property["subject"], json!({"id":"a"}));
+        assert_eq!(property["field"], "handle");
+        assert_eq!(property["value"], json!({"handle":"Captain"}));
+        let mut edge = json!({"kind":"relationship","source":{"id":"a","handle":"actor:a"},
+            "target":{"id":"b","handle":"actor:b"},"metadata":{"handle":"Captain"}});
+        normalize_viewpoint(&mut edge);
+        assert_eq!(edge["source"], json!({"id":"a"}));
+        assert_eq!(edge["target"], json!({"id":"b"}));
+        assert_eq!(edge["metadata"], json!({"handle":"Captain"}));
     }
 
     #[test]
