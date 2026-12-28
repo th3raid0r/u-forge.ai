@@ -1,13 +1,8 @@
-//! Embedded migration seam. Keep it out of the desktop until the Forge tools
-//! and conversation contract have been ported and compared with the RC.
+//! Embedded Pi host for Forge graph tools and saved programs.
 
-use std::{
-    path::Path,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-};
+#[cfg(test)]
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::{path::Path, sync::Arc};
 
 use anyhow::{Context, Result, ensure};
 use rpi_agent::{AgentContext, AgentLoopConfig, AgentMessage, AgentTool, ToolExecutionMode};
@@ -15,6 +10,7 @@ use rpi_extensions::{
     ActionBridge, NullDiagnostics, PluginToolAdapter, RuntimeActionHost, load_session_mixed,
 };
 use serde_json::Value;
+#[cfg(test)]
 use u_forge_core::AssistantMode;
 
 // The default RuntimeActionHost::tool_program drives Pi's native nested calls.
@@ -63,6 +59,14 @@ fn plugin(path: &Path) -> Result<Arc<dyn AgentTool>> {
     )))
 }
 
+pub(crate) fn code_plugin() -> Result<Arc<dyn AgentTool>> {
+    #[cfg(test)]
+    if let Some(path) = std::env::var_os("UFORGE_TEST_PI_PLUGIN") {
+        return plugin(Path::new(&path));
+    }
+    plugin(&asset::path()?)
+}
+
 fn loop_config(model: rpi_ai::Model) -> AgentLoopConfig {
     AgentLoopConfig {
         model,
@@ -93,6 +97,7 @@ fn loop_config(model: rpi_ai::Model) -> AgentLoopConfig {
 }
 
 // The lower-level Pi loop takes our ToolProgram observer, unlike AgentBuilder.
+#[cfg(test)]
 struct Turn {
     context: AgentContext,
     config: AgentLoopConfig,
@@ -100,6 +105,7 @@ struct Turn {
     stream: rpi_agent::AsyncStreamFn,
 }
 
+#[cfg(test)]
 impl Turn {
     fn new(model: rpi_ai::Model, stream: rpi_agent::AsyncStreamFn) -> Self {
         Self {
@@ -111,12 +117,14 @@ impl Turn {
     }
 }
 
+#[cfg(test)]
 fn executes(name: &str, args: &Value) -> bool {
     name == "codemode"
         && args.get("action").is_none_or(|action| action == "execute")
         && args["code"].is_string()
 }
 
+#[cfg(test)]
 /// A fresh execution witness for each send or retry. Never infer execution
 /// from tool availability, a previous transcript, or text emitted by the model.
 async fn prompt(
@@ -171,14 +179,20 @@ async fn prompt(
     Ok(messages)
 }
 
+mod asset;
+#[cfg(test)]
 mod live;
 mod read;
 #[cfg(target_arch = "x86_64")]
 pub(crate) mod saved;
+#[cfg(test)]
 mod staged;
+#[cfg(test)]
 mod tests;
+#[cfg(test)]
 mod transport;
 
+#[cfg(test)]
 fn world() -> Result<(tempfile::TempDir, Arc<u_forge_core::KnowledgeGraph>)> {
     use u_forge_core::{ChunkType, KnowledgeGraph, ObjectBuilder};
     let dir = tempfile::tempdir()?;
@@ -188,5 +202,7 @@ fn world() -> Result<(tempfile::TempDir, Arc<u_forge_core::KnowledgeGraph>)> {
     Ok((dir, graph))
 }
 
+#[cfg(test)]
 const LOCATION: &str = "Quartz Petrel Observatory";
+#[cfg(test)]
 const SCRIPT: &str = "return await tools.search_fts({query:'coral'});";

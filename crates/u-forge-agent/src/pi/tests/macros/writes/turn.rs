@@ -57,7 +57,7 @@ impl Provider {
                 context: ChatRunContext {
                     profile: Some((
                         Arc::new(LemonadeRuntime::from_connection(
-                            self.agent.connection.clone(),
+                            self.agent.connection.clone().unwrap(),
                         )),
                         profile(),
                     )),

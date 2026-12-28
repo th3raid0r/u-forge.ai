@@ -101,13 +101,11 @@ impl Default for AgentParams {
 /// `Clone` is cheap — the inner client and Arc handles are reference-counted.
 #[derive(Clone)]
 pub struct GraphAgent {
-    pub(crate) connection: Arc<u_forge_core::lemonade::LemonadeConnection>,
+    pub(crate) connection: Option<Arc<u_forge_core::lemonade::LemonadeConnection>>,
     pub(crate) graph: Arc<KnowledgeGraph>,
     pub(crate) macros: Arc<[crate::ScriptMacro]>,
     #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
     pub(crate) asterion_reads: Option<crate::tests::ordinary::asterion::Reads>,
-    #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
-    pub(crate) macro_plugin: Option<Arc<dyn rpi_agent::AgentTool>>,
     #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
     pub(crate) pause_write: Option<(
         u64,
@@ -145,8 +143,33 @@ impl GraphAgent {
         hq_queue: Option<Arc<InferenceQueue>>,
         system_prompt: impl Into<String>,
     ) -> anyhow::Result<Self> {
-        let base_prompt: String = system_prompt.into();
+        Self::configured(
+            Some(connection),
+            graph,
+            queue,
+            hq_queue,
+            system_prompt.into(),
+        )
+    }
 
+    /// Local saved programs need graph authority, not an answer model or endpoint.
+    pub fn graph_only(graph: Arc<KnowledgeGraph>) -> anyhow::Result<Self> {
+        Self::configured(
+            None,
+            graph,
+            Arc::new(u_forge_core::queue::InferenceQueueBuilder::new().build()),
+            None,
+            String::new(),
+        )
+    }
+
+    fn configured(
+        connection: Option<Arc<u_forge_core::lemonade::LemonadeConnection>>,
+        graph: Arc<KnowledgeGraph>,
+        queue: Arc<InferenceQueue>,
+        hq_queue: Option<Arc<InferenceQueue>>,
+        base_prompt: String,
+    ) -> anyhow::Result<Self> {
         let tool_guidance = "\
 ## Tool-use guidelines
 
@@ -164,8 +187,6 @@ Public does not mean learned. Distinguish personal facts and connections from at
             macros: crate::ScriptMacro::examples().into(),
             #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
             asterion_reads: None,
-            #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
-            macro_plugin: None,
             #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
             pause_write: None,
             connection,
