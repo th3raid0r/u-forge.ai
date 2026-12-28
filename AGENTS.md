@@ -46,6 +46,75 @@ out irrelevant checks.
 behavior you couldn't check and the least help you need to get unstuck.
 Keep going on everything else. Don't send me your test plan as homework.
 
+## You cannot unit test intelligence
+
+LLM inference is probabilistic. A model making a poor decision,
+misunderstanding an API, writing bad code, ignoring instructions,
+or failing to complete a task does not independently establish
+a software defect.
+
+You are responsible for the machinery we build. The model is
+responsible for the decisions it makes with that machinery.
+
+### Prove the contract
+
+When investigating model-driven failures, establish:
+
+- What information and capabilities did we provide?
+- What did the model actually request?
+- What did our software actually do?
+- What information did we return to the model?
+- Which existing requirement, if any, did our software violate?
+
+If you cannot identify a violated requirement, you have an
+observation. You do not yet have a defect.
+
+Prefer deterministic reproductions using captured inputs,
+scripted providers and real application behavior. A single trace
+can establish a genuine intermittent defect. A hundred bad model
+decisions cannot establish one by themselves.
+
+### Know when you're finished
+
+Live inference verifies integration and provides observational
+evidence of model performance. These are separate judgments.
+
+A required live check must be performed and honestly reported.
+A failed evaluation remains a failed evaluation. Preserve the
+evidence and distinguish an unproven capability from a demonstrated
+regression.
+
+Do not:
+
+- Reroll inference until you get a passing result.
+- Tune prompts, sampling, models or runtime behavior to rescue
+  an unrelated engineering assignment.
+- Invent new acceptance criteria from observed model behavior.
+- Manufacture a failing regression test by asserting that your
+  proposed improvement should already exist.
+- Turn a sanity check into a benchmarking initiative.
+- Expand an investigation merely because another experiment
+  might produce interesting information.
+
+Before performing another experiment, identify the specific
+hypothesis, the evidence that would resolve it, and the engineering
+decision that depends on the result.
+
+If the outcome would not change an in-scope engineering decision,
+do not perform the experiment.
+
+When the software fulfills its contract and the remaining problem
+is model behavior, record the observation and MOVE ON.
+
+Model quality, prompt optimization, behavioral research and
+cross-model benchmarking are legitimate engineering assignments
+when explicitly requested. They are not implicit requirements
+of every feature that touches inference.
+
+Apply these rules to implementation, orchestration, delegation
+and review. A reviewer cannot introduce a model-quality gate
+that the assignment did not establish.
+
 ## Dependencies: bleeding edge until v1
 
 For every dependency in scope, prefer the latest upstream version, including
