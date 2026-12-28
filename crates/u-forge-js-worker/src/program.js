@@ -18,9 +18,10 @@
     // Endpoints are canonical, but callers can also supply simple, braced
     // and urn:uuid: spellings. Filter after paging: even an empty filtered
     // page may have a continuation for this owner.
+    const uuidKey = id => id.toLowerCase().replace("urn:uuid:", "").replace("{", "").replace("}", "").replaceAll("-", "");
     const relative = (id, page, {edge_type, direction} = {}) => {
         if (!page) return null;
-        const owner = id.toLowerCase().replace("urn:uuid:", "").replace("{", "").replace("}", "").replaceAll("-", "");
+        const owner = uuidKey(id);
         for (const edge of page.items) {
             const outgoing = edge.from.replaceAll("-", "") === owner;
             edge.direction = edge.from === edge.to ? "self" : outgoing ? "out" : "in";
@@ -33,10 +34,38 @@
         }
         return page;
     };
+    const nextOffset = (page, offset) => {
+        if (!page) throw new Error("Missing relationship owner");
+        const next = page.next_offset;
+        if (next !== null && (!Number.isSafeInteger(next) || next <= offset)) {
+            throw new Error("Invalid or repeated relationship offset");
+        }
+        return next;
+    };
     globalThis.graph = {
         read, node,
         nodes: (refs, properties = []) => read({op: "nodes", ids: refs.map(ref => identity(ref, true)), properties}),
         inventory: cursor => read({op: "inventory", cursor}),
+        async inventoryPages(visit) {
+            const seen = new Set();
+            let cursor, revision;
+            do {
+                const page = await graph.inventory(cursor);
+                revision ??= page.revision;
+                if (!revision || page.revision !== revision) throw new Error("Inventory changed");
+                cursor = page.next_cursor;
+                if (cursor !== null) {
+                    if (typeof cursor !== "string" || !cursor || seen.has(cursor)) {
+                        throw new Error("Invalid or repeated inventory cursor");
+                    }
+                    seen.add(cursor);
+                }
+                if (await visit(page) === false) return false;
+            } while (cursor !== null);
+            // The last visitor may itself have read or edited the world.
+            if ((await graph.inventory()).revision !== revision) throw new Error("Inventory changed");
+            return true;
+        },
         viewpoint: structured(tools.viewpoint),
         async resolve(name, offset = 0) {
             const hit = await read({op: "exact", name, offset});
@@ -59,6 +88,49 @@
         async related(ref, offset = 0) {
             const id = identity(ref);
             return relative(id, await read({op: "edges", id, offset}));
+        },
+        async relatedPages(ref, visit) {
+            const id = identity(ref);
+            let offset = 0;
+            do {
+                const page = await graph.related(id, offset);
+                offset = nextOffset(page, offset);
+                if (await visit(page) === false) return false;
+            } while (offset !== null);
+            return true;
+        },
+        async relatedManyPages(refs, visit, {edge_type, direction} = {}) {
+            // Keep input positions, not just IDs: duplicate owners are independent.
+            let pending = refs.map((ref, index) => ({index, id: identity(ref, true), offset: 0}));
+            const errors = [];
+            while (pending.length) {
+                let rows;
+                try {
+                    rows = await graph.relatedMany(pending, {edge_type, direction});
+                } catch (error) {
+                    for (const input of pending) errors.push({...input, error: String(error)});
+                    break;
+                }
+                const next = [];
+                for (const [i, input] of pending.entries()) {
+                    const row = rows[i];
+                    let offset;
+                    try {
+                        if (row?.error) throw new Error(row.error);
+                        if (!row || uuidKey(row.id) !== uuidKey(input.id)) throw new Error("Unexpected relationship owner");
+                        offset = nextOffset(row.value, input.offset);
+                    } catch (error) {
+                        errors.push({...input, error: error.message});
+                        continue;
+                    }
+                    if (await visit(row.value, input.index, row.id) === false) {
+                        return {complete: false, stopped: true, errors};
+                    }
+                    if (offset !== null) next.push({index: input.index, id: row.id, offset});
+                }
+                pending = next;
+            }
+            return {complete: !errors.length, stopped: false, errors};
         },
         async relatedMany(refs, filters) {
             const inputs = refs.map(ref => ({id: identity(ref, true), offset: ref.offset ?? 0}));
