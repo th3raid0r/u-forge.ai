@@ -1,5 +1,7 @@
 //! make test-rig-code-mode passes Cargo's exact helper artifact to this test only.
 mod authoring;
+mod batch;
+mod bindings;
 mod execution;
 mod inventory;
 mod precise;

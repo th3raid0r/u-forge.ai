@@ -8,6 +8,8 @@ pub use wire::FRAME;
 /// Per script, including calls from nested macros and refused attempts.
 pub const MAX_CALLS: u32 = 1_000;
 pub const MAX_CODE_BYTES: usize = 64 * 1024;
+/// QuickJS runtime heap, shared by the program, wire text and decoded values.
+pub const HEAP_BYTES: usize = 8 << 20;
 /// Fixed failure sent in a Rig `done` frame, never a user exception.
 pub const OUTPUT_LIMIT_ERROR: &str = "output limit exceeded";
 

@@ -124,6 +124,44 @@ fn mutation_receipt_and_facts_share_the_cancellation_boundary() -> anyhow::Resul
 }
 
 #[test]
+fn mutation_citations_require_committed_identity_even_after_reopen() -> anyhow::Result<()> {
+    let (dir, graph) = world()?;
+    let run = graph.begin_mutation_run(None, true)?;
+    let origin = run.world_id();
+    let request = run.request(0, "upsert_node", ())?;
+    let service = node("Service", "Store");
+    let edit = graph.begin_create(service.clone());
+    let saved = graph.commit_mutation(&request, &edit, &CancellationToken::new())?;
+    let op = saved.operation_id;
+    drop(graph);
+
+    let graph = KnowledgeGraph::new(dir.path())?;
+    assert_eq!(
+        graph.mutation_citations(origin, op)?[&saved.node],
+        ("service:store".into(), "Store".into())
+    );
+    assert!(graph.mutation_citations(Uuid::new_v4(), op)?.is_empty());
+    graph.delete_object(saved.node)?;
+    graph.add_object(service)?;
+    assert!(graph.mutation_citations(origin, op)?.is_empty());
+
+    // Earlier receipts are still valid deduplication keys, not evidence of
+    // the current UUID's identity.
+    graph.storage.conn.lock().execute(
+        "UPDATE mutation_receipts SET outcome=json_remove(outcome, '$.citation_digests') WHERE request_id=?1",
+        [op.to_string()],
+    )?;
+    assert!(graph.mutation_citations(origin, op)?.is_empty());
+    assert!(
+        graph
+            .commit_mutation(&request, &edit, &CancellationToken::new())?
+            .publication
+            .is_none()
+    );
+    Ok(())
+}
+
+#[test]
 fn cancelled_explicit_swap_rolls_back_both_edges_and_receipt() -> anyhow::Result<()> {
     let (dir, graph) = world()?;
     let old = ownership(&graph)?;

@@ -3,7 +3,7 @@ mod receipt_overflow;
 use super::*;
 use u_forge_core::{Edge, EdgeAnchor, EdgeType, SchemaIngestion};
 
-fn world() -> (Arc<KnowledgeGraph>, TempDir, ObjectId, ObjectId) {
+pub(super) fn world() -> (Arc<KnowledgeGraph>, TempDir, ObjectId, ObjectId) {
     let dir = TempDir::new().unwrap();
     let graph = Arc::new(KnowledgeGraph::new(dir.path()).unwrap());
     let schemas = TempDir::new().unwrap();

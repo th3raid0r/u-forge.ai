@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use tokio::sync::Semaphore;
 use u_forge_core::{
     KnowledgeGraph, ObjectId,
+    graph::read::PAGE_SIZE,
     queue::{CancellationToken, InferenceError, TimeoutClass},
 };
 use u_forge_js_worker::{Failure, OUTPUT_LIMIT_ERROR, Worker};
@@ -23,6 +24,8 @@ use super::{
     ViewpointTool, mutation::MutationOutcome, validation,
 };
 use crate::stream::AgentTools;
+
+mod batch;
 
 const LIMITS: Limits = Limits {
     max_code_bytes: u_forge_js_worker::MAX_CODE_BYTES,
@@ -84,6 +87,16 @@ pub(super) enum Read {
         #[serde(default)]
         offset: usize,
     },
+    Nodes {
+        #[schemars(length(max = PAGE_SIZE))]
+        ids: Vec<String>,
+        #[serde(default)]
+        properties: std::collections::BTreeSet<String>,
+    },
+    EdgesMany {
+        #[schemars(length(max = PAGE_SIZE))]
+        inputs: Vec<EdgeInput>,
+    },
     ObjectSchema {
         name: String,
         schema: Option<String>,
@@ -91,6 +104,14 @@ pub(super) enum Read {
     EdgeSchema {
         name: String,
     },
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct EdgeInput {
+    id: String,
+    #[serde(default)]
+    offset: usize,
 }
 
 #[derive(Serialize)]
@@ -318,6 +339,8 @@ impl CodeMode {
         if name == READ {
             let guidance = if args["op"] == "edges" && args["offset"].is_string() {
                 "graph.related(ref, offset) takes a numeric offset starting at 0, not a label. Filter page.items by edge_type and direction in JS."
+            } else if args["op"] == "nodes" || args["op"] == "edges_many" {
+                "Check batch arguments: at most 32 IDs or {id, offset?} inputs; see help('graph.read')."
             } else {
                 "invalid read"
             };
@@ -350,26 +373,15 @@ impl CodeMode {
                     let version = fact.revision_digest().map_err(|_| "node version failed")?;
                     encode(&Versioned { fact, version })
                 }
-                Read::Edges { id: key, offset } => {
-                    let Some(page) = graph
-                        .incident_edges(id(&key)?, offset)
-                        .map_err(|_| "edge read failed")?
-                    else {
-                        return encode(&Value::Null);
-                    };
-                    encode(&page)?;
-                    let items = page
-                        .items
-                        .into_iter()
-                        .map(|fact| {
-                            let version =
-                                fact.revision_digest().map_err(|_| "edge version failed")?;
-                            Ok(Versioned { fact, version })
-                        })
-                        .collect::<Result<Vec<_>, &'static str>>()?;
-                    encode(&u_forge_core::graph::read::Page {
-                        items,
-                        next_offset: page.next_offset,
+                Read::Edges { id: key, offset } => encode(&batch::edges(graph, id(&key)?, offset)?),
+                Read::Nodes { ids, properties } => batch::read(
+                    &self.tools.cancellation,
+                    ids.into_iter().map(|id| EdgeInput { id, offset: 0 }),
+                    |id, _| batch::node(graph, id, &properties),
+                ),
+                Read::EdgesMany { inputs } => {
+                    batch::read(&self.tools.cancellation, inputs, |id, offset| {
+                        batch::edges(graph, id, offset)
                     })
                 }
                 Read::ObjectSchema { name, schema } => encode(

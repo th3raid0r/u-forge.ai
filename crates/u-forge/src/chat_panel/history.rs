@@ -50,7 +50,13 @@ impl ChatPanel {
         // Ensure we have a session ID.
         let session_id = match &self.current_session_id {
             Some(id) => id.clone(),
-            None => match store.create_session(&title) {
+            None => match self
+                .workspace
+                .as_ref()
+                .map(|(graph, _)| graph.world_id())
+                .transpose()
+                .and_then(|origin| store.create_session(&title, origin))
+            {
                 Ok(id) => {
                     self.current_session_id = Some(id.clone());
                     id
@@ -62,6 +68,10 @@ impl ChatPanel {
             },
         };
 
+        if let Err(error) = Self::commit_legacy_pins(&store, &self.messages, cx) {
+            tracing::warn!(%error, "Could not retain legacy citations before saving chat");
+            return false;
+        }
         let stored: Vec<StoredChatMessage> = self
             .messages
             .iter()
@@ -72,6 +82,7 @@ impl ChatPanel {
             return false;
         }
 
+        self.clear_reopen_notice();
         // Refresh the cached session list.
         self.session_list = store.list_sessions().unwrap_or_default();
         self.history_list_state.reset(self.session_list.len());
@@ -120,12 +131,13 @@ impl ChatPanel {
             None => return,
         };
 
-        match store.load_messages(session_id) {
+        let Some(session) = self.session_list.iter().find(|s| s.id == session_id) else {
+            return;
+        };
+        let graph = self.workspace.as_ref().map(|(graph, _)| graph.as_ref());
+        match Self::restore_messages(&store, session, graph, cx) {
             Ok(msgs) => {
-                self.messages = msgs
-                    .into_iter()
-                    .map(|m| cx.new(|cx| ChatMessageView::from_stored(m, cx)))
-                    .collect();
+                self.messages = msgs;
                 self.current_session_id = Some(session_id.to_string());
                 self.history_dropdown_open = false;
                 self.reset_transcript(cx);
