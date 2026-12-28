@@ -416,12 +416,24 @@ async fn latest_explicit_script_sources_reach_both_answers_once() -> Result<()> 
             let host = Provider::new(graph.clone()).await?;
             let (run, report) = host.start(graph.begin_mutation_run(None, true)?);
             let mut reserve = 65_536;
-            host.respond(0, Some(CREATE), &mut reserve).await;
+            let initial = host.respond(0, Some(CREATE), &mut reserve).await;
+            let reminders = |body: &Value| {
+                let system = &body["messages"][0];
+                assert_eq!(system["role"], "system");
+                system["content"]
+                    .as_str()
+                    .unwrap()
+                    .matches("Source IDs captured for this answer.")
+                    .count()
+            };
+            assert_eq!(reminders(&initial), 0);
             let mut results = vec![];
             for (i, code) in steps.iter().enumerate() {
                 let body = host
                     .respond(i + 1, steps.get(i + 1).copied(), &mut reserve)
                     .await;
+                let citing = !steps[..=i].contains(&CLEAR);
+                assert_eq!(reminders(&body), usize::from(citing), "after {code}");
                 let result = continuation(&body, i, code)?;
                 assert_eq!(result["error"].is_string(), *code == FAILED, "{result}");
                 results.push(result);

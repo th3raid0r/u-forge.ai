@@ -674,6 +674,7 @@ impl ContextHook {
     pub(crate) fn fit_active_turn(
         &self,
         messages: &[serde_json::Value],
+        citing: bool,
     ) -> anyhow::Result<(String, usize, usize)> {
         let context = self.lock().limits.context_tokens;
         let mut budget = self.clone();
@@ -682,7 +683,7 @@ impl ContextHook {
             serde_json::to_string(messages)?,
             &[] as &[Message],
             context,
-            false,
+            citing,
         );
         let input = fit.estimate.tokens;
         let reserve = self.generation_reserve(context, input);
@@ -694,6 +695,10 @@ impl ContextHook {
 
     pub(crate) fn fitted_input(&self) -> usize {
         self.lock().fitted_input
+    }
+
+    pub(crate) fn has_script_sources(&self) -> bool {
+        !self.lock().script_sources.is_empty()
     }
 
     pub(crate) fn set_script_sources(&self, sources: String) {

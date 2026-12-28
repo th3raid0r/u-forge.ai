@@ -53,14 +53,14 @@ fn check_fit(tools: Vec<rpi_ai::Tool>) -> Result<()> {
         .collect::<Value>();
     let mut context = Context::new(vec![Message::User(UserMessage::new("coral", 0))]);
     context.tools = tools;
-    let (first, initial) = snapshot.fit(&context, Some(2048))?;
+    let (first, initial) = snapshot.fit(&context, Some(2048), false)?;
     context.messages.extend(serde_json::from_value::<Vec<Message>>(json!([
         {"role":"assistant","api":"openai-completions","provider":"lemonade","model":"model","timestamp":0,
           "content":[{"type":"toolCall","id":"c1","name":"codemode","arguments":{"code":SCRIPT}}],
           "usage":rpi_ai::Usage::zero(),"stopReason":"tooluse"},
         {"role":"toolResult","toolCallId":"c1","toolName":"codemode","content":[{"type":"text","text":LOCATION.repeat(30)}],"isError":false,"timestamp":0}
     ]))?);
-    let (next, continued) = snapshot.fit(&context, Some(2048))?;
+    let (next, continued) = snapshot.fit(&context, Some(2048), false)?;
     assert!(continued > initial && next["max_tokens"].as_u64() < first["max_tokens"].as_u64());
     assert!(continued + next["max_tokens"].as_u64().unwrap() as usize <= 2048);
     assert_eq!(next["messages"][2]["tool_call_id"], "c1");
@@ -69,7 +69,19 @@ fn check_fit(tools: Vec<rpi_ai::Tool>) -> Result<()> {
     assert_snapshot(&next, &expected);
     assert_eq!(first["tool_choice"], "required");
     assert!(next.get("tool_choice").is_none());
-    assert!(snapshot.fit(&context, Some(continued - 1)).is_err());
+    // With identical messages and tools, the reminder is the only system
+    // text in this world. Its entire cost must come out of generation.
+    let (cited, input) = snapshot.fit(&context, Some(2048), true)?;
+    let reminder = &cited["messages"][0];
+    assert_eq!(reminder["role"], "system");
+    let cost = crate::budget::estimate_tokens(reminder["content"].as_str().unwrap()).tokens;
+    assert!(cost > 0);
+    assert_eq!(input, continued + cost);
+    assert_eq!(
+        cited["max_tokens"].as_u64().unwrap() + cost as u64,
+        next["max_tokens"].as_u64().unwrap()
+    );
+    assert!(snapshot.fit(&context, Some(continued - 1), false).is_err());
     Ok(())
 }
 

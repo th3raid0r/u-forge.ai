@@ -56,6 +56,7 @@ impl Snapshot {
         &self,
         context: &Conversation,
         loaded: Option<usize>,
+        citing: bool,
     ) -> Result<(Value, usize)> {
         let mut messages = context
             .messages
@@ -77,7 +78,7 @@ impl Snapshot {
         if let Some(tokens) = loaded {
             budget.set_loaded_context(tokens);
         }
-        let (system, input, reserve) = budget.fit_active_turn(&messages)?;
+        let (system, input, reserve) = budget.fit_active_turn(&messages, citing)?;
         if !system.is_empty() {
             messages.insert(0, json!({"role":"system","content":system}));
         }
@@ -119,7 +120,6 @@ pub(super) async fn drive(
     .await
 }
 
-#[cfg(target_arch = "x86_64")]
 pub(super) const GRAPH_CODE: &str = concat!(
     "Run an async Forge JavaScript body. Discover functions with `return help();` ",
     "or `return help('graph.read');`. Use await graph.read({op:'stats'}) for structured results; ",
@@ -167,7 +167,7 @@ impl GraphAgent {
                 snapshot,
                 Route::Ordinary(chat, None),
                 &sink,
-                Some(GRAPH_CODE),
+                Some(&budget),
                 |turn| {
                     turn.context.system_prompt = format!(
                         "{}\nCall codemode with action execute and a JavaScript body in code.\n{}",
@@ -190,7 +190,7 @@ async fn drive_with(
     snapshot: Snapshot,
     mut route: Route,
     sink: &ChatEventSink,
-    code_description: Option<&str>,
+    graph_budget: Option<&ContextHook>,
     configure: impl FnOnce(&mut Turn),
 ) -> Result<String> {
     let model = Model::new(
@@ -231,13 +231,13 @@ async fn drive_with(
         while let Some((mut context, mut producer, publish)) = rx.recv().await {
             // Describe the environment installed for this turn before fit counts
             // and serializes the same declarations. Bare Pi keeps its native API.
-            if let Some(description) = code_description
+            if graph_budget.is_some()
                 && let Some(code) = context
                     .tools
                     .iter_mut()
                     .find(|tool| tool.name == "codemode")
             {
-                code.description = description.into();
+                code.description = GRAPH_CODE.into();
             }
             for message in context
                 .messages
@@ -254,7 +254,10 @@ async fn drive_with(
                     .map_err(|e| anyhow::anyhow!("{e:?}"))?;
                 }
             }
-            let (body, input) = snapshot.fit(&context, sink.loaded_context())?;
+            // Each dispatch refits its own wire schema, but the script's sources
+            // belong to the accepted turn. Read them without consuming the suffix.
+            let citing = graph_budget.is_some_and(ContextHook::has_script_sources);
+            let (body, input) = snapshot.fit(&context, sink.loaded_context(), citing)?;
             eprintln!(
                 "Pi model={} loaded={:?} messages={} input={input} reserve={} tools={:?}",
                 snapshot.model,

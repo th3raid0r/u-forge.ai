@@ -193,7 +193,7 @@ impl ContextHook {
         history: &[impl std::borrow::Borrow<Message>],
         context: usize,
     ) -> Fit {
-        let citing = !self.lock().script_sources.is_empty();
+        let citing = self.has_script_sources();
         self.fit_with_citations(prompt, history, context, citing)
     }
 
