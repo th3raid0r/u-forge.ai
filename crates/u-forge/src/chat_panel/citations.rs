@@ -95,7 +95,15 @@ impl TurnEvidence {
             }
         }
 
-        for &id in row.reference_ids() {
+        let answer = row.bind_answer_handles(|handle| {
+            let id = graph.resolve_citation_handle(world, handle).ok()??;
+            pins.handles.insert(id, handle.to_owned());
+            Some(id)
+        });
+        for &id in answer.as_deref().unwrap_or_else(|| row.reference_ids()) {
+            if pins.handles.contains_key(&id) {
+                continue;
+            }
             let inherited = if row.role == ChatMessageRole::Assistant {
                 // A successful script replaces the explicit source map, but
                 // unrelated reads cannot change what that map meant.
@@ -106,6 +114,12 @@ impl TurnEvidence {
                 } else {
                     self.observed.get(&id).cloned()
                 }
+            } else if row.role == ChatMessageRole::ToolCall
+                && let Some(handle) = row.tool_handle(id)
+            {
+                // The result can predate delivery and a UUID can be reused in
+                // between. Pin the supplied pair, not today's incarnation.
+                Some(Some(handle.to_owned()))
             } else {
                 writes.get(&id).cloned()
             };
@@ -170,7 +184,7 @@ impl ChatPanel {
                     }
                 } else if let (Some(graph), Some(world)) = (graph, origin)
                     && Some(world) == active
-                    && !row.reference_ids().is_empty()
+                    && row.has_references()
                 {
                     row.pending_pin = Some((key, evidence.capture(graph, world, &row)));
                 }
@@ -198,7 +212,7 @@ impl ChatPanel {
             for (row, binding) in pending.into_iter().zip(store.pin_citations(pins)?) {
                 row.update(cx, |row, _| {
                     let (_, original) = row.pending_pin.take().unwrap();
-                    row.citations = Some(if binding.world == original.world {
+                    row.set_citations(if binding.world == original.world {
                         binding
                     } else {
                         CitationBindings::default()
@@ -221,14 +235,14 @@ impl ChatPanel {
 
     pub(super) fn capture_citations(&mut self, row: &mut ChatMessageView) {
         if row.citations.is_some()
-            || (row.reference_ids().is_empty() && row.role != ChatMessageRole::ToolCall)
+            || (!row.has_references() && row.role != ChatMessageRole::ToolCall)
         {
             return;
         }
         let Some((graph, _)) = &self.workspace else {
             return;
         };
-        row.citations = Some(match self.delivery_origin(graph) {
+        row.set_citations(match self.delivery_origin(graph) {
             Some(world) => self.run_reducer.evidence.capture(graph, world, row),
             None => CitationBindings::default(),
         });

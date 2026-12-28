@@ -2,12 +2,13 @@
 //! search for a name or scan free text for UUIDs (chunks and operations use them too).
 use super::ReceiptEvidence;
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use u_forge_core::ObjectId;
 
 #[derive(Default)]
 pub(crate) struct ToolEvidence {
     pub ids: Vec<ObjectId>,
+    pub handles: HashMap<ObjectId, String>,
     pub receipts: Vec<ReceiptEvidence>,
     // None leaves the last map alone, Some(empty) explicitly clears it.
     pub sources: Option<Vec<ObjectId>>,
@@ -39,7 +40,10 @@ pub(super) fn prose(text: &str) -> &str {
     if expect_bullet { body } else { text }
 }
 
-pub(super) fn answer(text: &str) -> Vec<ObjectId> {
+pub(super) fn answer(
+    text: &str,
+    mut resolve: impl FnMut(&str) -> Option<ObjectId>,
+) -> Vec<ObjectId> {
     // The agent appends this list from the script's sourceIds, independently
     // of any IDs the model tried to transcribe in the body of its answer.
     let mut ids = Vec::new();
@@ -55,10 +59,18 @@ pub(super) fn answer(text: &str) -> Vec<ObjectId> {
                 .filter_map(source_id),
         );
     } else {
-        // Explicit inline citations in the same notation as the search tools.
-        for tail in text.split("[id: ").skip(1) {
-            if let Some((id, _)) = tail.split_once(']') {
-                push(&mut ids, id);
+        // Keep the order of mixed citations. No trimming, case folding, prefix
+        // matches or guesses from the label. The world owns the exact syntax.
+        for marker in text.split('[').skip(1) {
+            let Some((field, _)) = marker.split_once(']') else {
+                continue;
+            };
+            if let Some(raw) = field.strip_prefix("id: ") {
+                push(&mut ids, raw);
+            } else if let Some(handle) = field.strip_prefix("cite: ")
+                && let Some(id) = resolve(handle)
+            {
+                ids.push(id);
             }
         }
     }
@@ -85,7 +97,7 @@ pub(super) fn tool_evidence(name: &str, result: &str) -> ToolEvidence {
                         });
                         records(&data, &mut ids);
                     } else {
-                        search(value, &mut ids);
+                        search(value, &mut ids, None);
                     }
                 }
                 // A failed program can still have committed edits.
@@ -108,9 +120,23 @@ pub(super) fn tool_evidence(name: &str, result: &str) -> ToolEvidence {
         "viewpoint" => {
             if let Ok(page) = serde_json::from_str::<Value>(result) {
                 records(&page["records"], &mut ids);
+                for record in page["records"].as_array().into_iter().flatten() {
+                    for key in ["subject", "source", "target", "sender", "recipient"] {
+                        let identity = &record[key];
+                        if let Some(handle) = identity["handle"].as_str()
+                            && let Some(id) = identity["id"]
+                                .as_str()
+                                .and_then(|s| ObjectId::parse_str(s).ok())
+                        {
+                            evidence.handles.insert(id, handle.to_owned());
+                        }
+                    }
+                }
             }
         }
-        "search_fts" | "search_semantic" | "search_hybrid" => search(result, &mut ids),
+        "search_fts" | "search_semantic" | "search_hybrid" => {
+            search(result, &mut ids, Some(&mut evidence.handles))
+        }
         "upsert_node" | "upsert_edge" => {
             receipt(name, result, &mut ids);
             if let Some((header, _)) = result
@@ -159,13 +185,23 @@ fn receipt(name: &str, text: &str, ids: &mut Vec<ObjectId>) {
     }
 }
 
-fn search(text: &str, ids: &mut Vec<ObjectId>) {
+fn search(
+    text: &str,
+    ids: &mut Vec<ObjectId>,
+    mut handles: Option<&mut HashMap<ObjectId, String>>,
+) {
     let Some((header, body)) = text.split_once("\n\n") else {
         return;
     };
     if !matches!(
         header.split_once(" search results for \""),
-        Some(("FTS" | "Semantic" | "Hybrid", _))
+        Some((
+            "FTS"
+                | "Semantic"
+                | "Hybrid"
+                | "FTS (keyword-only fallback: chat holds the serving slot; semantic and rerank not run)",
+            _
+        ))
     ) {
         return;
     }
@@ -186,15 +222,25 @@ fn search(text: &str, ids: &mut Vec<ObjectId>) {
             && let Ok(rank) = rank.parse::<usize>()
             && (1..=count).contains(&rank)
             && let Some((_, tail)) = hit.rsplit_once(") [id: ")
-            && let Some((id, _)) = tail.split_once(']')
+            && let Some((raw, rest)) = tail.split_once(']')
         {
             hits.entry(rank)
                 .and_modify(|id| *id = None)
-                .or_insert(Some(id));
+                .or_insert(Some((raw, rest)));
         }
     }
-    for id in hits.into_values().flatten() {
-        push(ids, id);
+    for (raw, rest) in hits.into_values().flatten() {
+        let Ok(id) = ObjectId::parse_str(raw) else {
+            continue;
+        };
+        ids.push(id);
+        if let Some(pins) = handles.as_deref_mut()
+            && let Some((handle, _)) = rest
+                .strip_prefix(" [cite: ")
+                .and_then(|s| s.split_once(']'))
+        {
+            pins.insert(id, handle.to_owned());
+        }
     }
 }
 
@@ -202,7 +248,7 @@ fn search(text: &str, ids: &mut Vec<ObjectId>) {
 // authored fields and item data as opaque, not additional graph records.
 fn records(data: &Value, ids: &mut Vec<ObjectId>) {
     match data {
-        Value::String(text) => search(text, ids),
+        Value::String(text) => search(text, ids, None),
         Value::Array(rows) => rows.iter().for_each(|row| records(row, ids)),
         Value::Object(fields) => {
             for (key, value) in fields {
@@ -264,6 +310,10 @@ fn distinct(mut ids: Vec<ObjectId>) -> Vec<ObjectId> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn answer(text: &str) -> Vec<ObjectId> {
+        super::answer(text, |_| None)
+    }
 
     #[test]
     fn only_explicit_answer_citations_are_targets() {

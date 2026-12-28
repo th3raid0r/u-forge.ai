@@ -241,6 +241,27 @@ impl ChatMessageView {
         self.reference_ids()
     }
 
+    pub(crate) fn has_references(&self) -> bool {
+        // A symbolic-only answer has no IDs until we bind it to its origin.
+        self.answer_source().is_some_and(|s| s.contains("[cite: "))
+            || !self.reference_ids().is_empty()
+    }
+
+    pub(crate) fn bind_answer_handles(
+        &self,
+        bind: impl FnMut(&str) -> Option<u_forge_core::ObjectId>,
+    ) -> Option<Vec<u_forge_core::ObjectId>> {
+        let source = self.answer_source()?;
+        source
+            .contains("[cite: ")
+            .then(|| references::answer(source, bind))
+    }
+
+    pub(crate) fn set_citations(&mut self, pins: crate::chat_history::CitationBindings) {
+        self.references.take();
+        self.citations = Some(pins);
+    }
+
     pub(crate) fn reference_ids(&self) -> &[u_forge_core::ObjectId] {
         match self.role {
             ChatMessageRole::Recovery => &self.recovery.as_ref().unwrap().ids,
@@ -249,7 +270,17 @@ impl ChatMessageView {
                 let Some(source) = self.answer_source() else {
                     return &[];
                 };
-                self.references.get_or_init(|| references::answer(source))
+                self.references.get_or_init(|| {
+                    // Never retry a missing spelling against a later world or
+                    // a newly created record. Only the saved pins are eligible.
+                    references::answer(source, |handle| {
+                        self.citations
+                            .as_ref()?
+                            .handles
+                            .iter()
+                            .find_map(|(&id, pin)| (pin == handle).then_some(id))
+                    })
+                })
             }
             _ => &[],
         }
@@ -262,6 +293,10 @@ impl ChatMessageView {
                 .map(|result| references::tool_evidence(self.text(), result))
                 .unwrap_or_default()
         })
+    }
+
+    pub(crate) fn tool_handle(&self, id: u_forge_core::ObjectId) -> Option<&str> {
+        self.tool_evidence().handles.get(&id).map(String::as_str)
     }
 
     pub(crate) fn receipts(&self) -> &[ReceiptEvidence] {
