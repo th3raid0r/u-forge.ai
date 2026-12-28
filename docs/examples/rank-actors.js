@@ -26,10 +26,81 @@ async function checkActor(schema) {
   }
 }
 
-const invalid = await checkActor();
-if (invalid) return invalid;
-const edge = await graph.read({op: "edge_schema", name: stance});
-if (!edge?.rule?.endpoints.actor?.some(pair =>
-  pair.targetType === "actor" && !pair.sourceCollection && !pair.targetCollection))
-  return mapping("stance", "expected a plain actor to actor edge rule");
-return {preflight: true};
+// Don't use a partial neighborhood or a changed inventory to pick winners.
+const scope = "GM: all nodes; score actors";
+const counts = {enumerated: 0, read: 0, eligible: 0, scored: 0, absent: 0, empty: 0};
+const scores = [];
+const checked = new Set();
+let stage = "schema";
+try {
+  const invalid = await checkActor();
+  if (invalid) return invalid;
+  const edge = await graph.read({op: "edge_schema", name: stance});
+  if (!edge?.rule?.endpoints.actor?.some(pair =>
+    pair.targetType === "actor" && !pair.sourceCollection && !pair.targetCollection))
+    return mapping("stance", "expected a plain actor to actor edge rule");
+
+  let cursor, revision;
+  do {
+    stage = "inventory";
+    const page = await graph.inventory(cursor);
+    revision ??= page.revision;
+    if (page.revision !== revision) throw new Error("changed");
+    for (const row of page.items) {
+      counts.enumerated++;
+      stage = "node";
+      const node = await graph.node(row);
+      if (!node) throw new Error("missing");
+      counts.read++;
+      if (node.object_type !== "actor") continue;
+      counts.eligible++;
+      const {id, name, schema_name, properties} = node;
+      if (schema_name && !checked.has(schema_name)) {
+        stage = "schema";
+        const problem = await checkActor(schema_name);
+        if (problem) return {...problem, id};
+        checked.add(schema_name);
+      }
+
+      // Absent means no recorded items, not proof that none exist.
+      const items = properties[collection];
+      if (items === undefined) counts.absent++;
+      else if (!Array.isArray(items)) return {...mapping("collection", "expected an array"), id};
+      else if (!items.length) counts.empty++;
+      let liveSituations = 0;
+      for (const item of items ?? []) {
+        if (typeof item?.[topic] !== "string" || !item[topic].trim())
+          return {...mapping("topic", "missing item text"), id};
+        if (item[lifecycle] === live) liveSituations++;
+        else if (item[lifecycle] !== retired)
+          return {...mapping("lifecycle", "missing or unknown state; check live and retired"), id};
+      }
+
+      stage = "links";
+      const neighbors = new Set();
+      let offset = 0, stanceLinks = 0;
+      do {
+        const links = await graph.related(node, offset);
+        if (!links) throw new Error("missing");
+        for (const link of links.items) {
+          if (link.other !== id) neighbors.add(link.other);
+          if (link.edge_type === stance) stanceLinks++;
+        }
+        offset = links.next_offset;
+      } while (offset !== null);
+      const distinctNeighbors = neighbors.size;
+      const score = distinctNeighbors + 2 * stanceLinks + 3 * liveSituations;
+      scores.push({id, name, distinctNeighbors, stanceLinks, liveSituations, score});
+      counts.scored++;
+    }
+    cursor = page.next_cursor;
+  } while (cursor !== null);
+  stage = "inventory";
+  if ((await graph.inventory()).revision !== revision) throw new Error("changed");
+} catch {
+  return {scope, counts, complete: false, restart: "Check " + stage + " reads and restart"};
+}
+
+const compare = (a, b) => a < b ? -1 : a > b ? 1 : 0;
+scores.sort((a, b) => b.score - a.score || compare(a.name, b.name) || compare(a.id, b.id));
+return {scope, counts, complete: true, top: scores.slice(0, 5)};
