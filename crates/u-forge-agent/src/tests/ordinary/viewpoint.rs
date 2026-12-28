@@ -113,7 +113,7 @@ impl World {
 }
 
 #[tokio::test]
-async fn rig_sends_only_projected_evidence_back_to_the_model() {
+async fn pi_sends_only_projected_evidence_back_to_the_model() {
     timeout(WAIT, async {
         let w = World::new().unwrap();
         let (queue, calls) = counting_embedding_queue();

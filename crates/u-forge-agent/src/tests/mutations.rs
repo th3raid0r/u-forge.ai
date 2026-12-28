@@ -70,7 +70,7 @@ fn lost_host_result_reconciles_only_the_issued_slots() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
-async fn committed_mutations_share_slots_across_host_and_rig_replay() -> anyhow::Result<()> {
+async fn committed_mutations_share_slots_across_host_and_pi_replay() -> anyhow::Result<()> {
     let (graph, _dir, guardian, _, _) = graph_with_edge_contract();
     let (queue, _) = counting_embedding_queue();
     let binding = graph.begin_mutation_run(None, true)?;
@@ -155,7 +155,7 @@ async fn committed_mutations_share_slots_across_host_and_rig_replay() -> anyhow:
             matches!(writes[3].status, crate::WriteStatus::Refused(reason) if reason.contains("direction"))
         );
 
-        // Retry the same sequence with Rig calls on either side of a host call.
+        // Retry the same sequence with Pi calls on either side of a host call.
         let retry = turn();
         let nodes = UpsertNodeTool::new(graph.clone(), queue.clone(), None)
             .during_generation(retry.clone());

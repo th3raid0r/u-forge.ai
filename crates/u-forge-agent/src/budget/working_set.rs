@@ -1,5 +1,5 @@
-//! One measured working set per Rig dispatch. History patches are request-local:
-//! neither Rig's original transcript nor the raw result used for repeats changes.
+//! One measured working set per Pi dispatch. Fit the provider request without
+//! changing Pi's transcript or the raw result used to detect repeats.
 
 use super::*;
 #[cfg(test)]
@@ -364,8 +364,8 @@ impl ContextHook {
         }
 
         // Measure each message once. Change cached costs, not an ever-shrinking
-        // serialized suffix. Rig validates pairs above; a safe suffix alone
-        // could still discard a receipt. Keep all tool messages.
+        // serialized suffix. A safe suffix alone could still discard a receipt.
+        // Keep all tool messages.
         let mut omitted = false;
         let mut projected_read = false;
         let mut starts = history

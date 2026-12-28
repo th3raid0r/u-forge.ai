@@ -54,7 +54,7 @@ fn issue(
 }
 
 /// Only committed identities cross the native host boundary, never the
-/// selection digest, publication work, or ordinary Rig response.
+/// selection digest, publication work, or ordinary Pi response.
 #[derive(Debug, Serialize)]
 pub(crate) struct MutationOutcome {
     pub(crate) operation_id: String,
