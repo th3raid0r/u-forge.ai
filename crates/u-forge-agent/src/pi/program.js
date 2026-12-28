@@ -11,7 +11,8 @@
     const identity = (ref, batch = false) => {
         const id = typeof ref === "string" ? ref : ref?.id;
         // Let the host report malformed strings per row, including "".
-        if (!id && !(batch && id === "")) throw new Error("Expected a UUID, record, candidate or unique match");
+        if (!id && !(batch && id === "")) throw new Error(
+            "Expected a UUID or ref with id. Await the lookup first; use a unique match, chosen candidate or search hit. After create pass receipt.node_id, not the receipt. See help('graph.resolve').");
         return id;
     };
     const node = ref => read({op: "node", id: identity(ref)});

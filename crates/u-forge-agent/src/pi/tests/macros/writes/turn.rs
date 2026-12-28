@@ -368,17 +368,24 @@ async fn advertised_discovery_and_read_work_after_a_commit() -> Result<()> {
         ] {
             assert!(description.contains(example), "{description}");
         }
+        let search = description.split('`').find(|s| s.starts_with("const r=await graph.search")).unwrap();
         let code = r#"
-            await graph.upsert_node({name:'Mara',object_type:'actor'});
+            const receipt = await graph.upsert_node({name:'Mara',object_type:'actor'});
+            let hint;
+            try { await graph.node(receipt); } catch (error) { hint = String(error); }
+            async function lookup() { SEARCH }
             return {catalog:help(), keyed:help('keyed collection'), array:help('node array'),
-                doc:help('graph.read'), stats:await graph.read({op:'stats'})};
-        "#;
-        send(socket, 0, Some(code)).await;
-        let result = continuation(&host.respond(1, None, &mut reserve).await, 0, code)?;
+                doc:help('graph.read'), stats:await graph.read({op:'stats'}), hint, result:await lookup()};
+        "#.replace("SEARCH", search);
+        send(socket, 0, Some(&code)).await;
+        let result = continuation(&host.respond(1, None, &mut reserve).await, 0, &code)?;
         finish(run, std::slice::from_ref(&result), Some("Recorded.")).await?;
         let returned: Value =
             serde_json::from_str(result["value"].as_str().context("discovery failed")?)?;
         assert!(returned["catalog"]["graph.read"].is_string());
+        assert!(returned["hint"].as_str().unwrap().contains("receipt.node_id"));
+        assert_eq!(returned["result"]["fts"]["status"], "applied");
+        assert_eq!(returned["result"]["matches"], json!([["Mara", "actor"]]));
         for query in ["keyed", "array"] {
             assert!(
                 returned[query]["graph.items"].is_string(),

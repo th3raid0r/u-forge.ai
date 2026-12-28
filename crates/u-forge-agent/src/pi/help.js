@@ -28,10 +28,19 @@ try {
 }`
         },
         resolve: {
-            task: "GM read: resolve exact name before a lookup or relationship join",
+            task: "GM lookup: resolve a full name before a join, search after a missing exact match or clarify ambiguity",
             args: "name, offset = 0",
-            returns: `{outcome:'missing'|'ambiguous'|'unique', candidates:{items:[{id,object_type}],next_offset}}. Outcome spans all pages. Only unique with a candidate here has .id. ${page}`,
-            example: `return await graph.resolve('Rhea Olos');`
+            returns: `{outcome:'missing'|'ambiguous'|'unique', candidates:{items:[{id,object_type}],next_offset}}. Outcome spans all pages. Only unique with a candidate here has .id. ${page} A miss is not absence. Search hits are suggestions, not exact matches. Pass a confirmed hit to graph.node(hit). Exceptions are failed execution, not empty results.`,
+            example: `const name = 'Mara';
+const exact = await graph.resolve(name);
+if (exact.id) return exact;
+if (exact.outcome === 'ambiguous') return {exact, ask:'Which candidate?'};
+const {hits,outcomes,coverage} = await graph.search({mode:'fts',query:name,limit:3});
+const result = {exact, fts:outcomes.fts.status, coverage};
+if (result.fts !== 'applied') return result;
+if (!hits.length) return {...result, search:coverage.fts.count === 0 ? 'no matches' : 'evidence unavailable'};
+const candidates = hits.map(({id,name,object_type}) => ({id,name,object_type}));
+return {...result, candidates, ask:'Confirm the full name if unclear.'};`
         },
         node: {
             task: "GM read: fetch a node's properties by ID; count distinct matches with examples",
