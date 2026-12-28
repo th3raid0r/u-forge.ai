@@ -170,6 +170,7 @@ impl AppView {
     pub(super) fn fail_demand(&mut self, reason: &str, cx: &mut Context<Self>) {
         self.lemonade_init_state = LemonadeInitState::Degraded;
         self.active_routes = None;
+        self.set_library_standard(None, cx);
         self.pending_sweep = None;
         self.state.embedding_status = Some(reason.into());
         self.chat_panel.update(cx, |panel, cx| {

@@ -1,8 +1,8 @@
-//! A profile-level library. No graph, queue, model selection or world paths.
+//! A profile-level library. Use the active Standard queue, never world storage.
 mod import;
+mod search;
 #[cfg(test)]
 mod tests;
-mod words;
 
 use std::path::PathBuf;
 
@@ -18,7 +18,8 @@ use gpui::{
     px,
 };
 use tokio::{runtime::Handle, sync::watch};
-use u_forge_documents::{CancelToken, Edition, Library, PdfImporter};
+use u_forge_core::queue::{CancellationToken, InferenceQueue};
+use u_forge_documents::{CancelToken, Edition, Library, PassageMode, PdfImporter, Retrieval};
 
 use crate::{
     editable::TextFieldView,
@@ -31,14 +32,24 @@ use import::{Request, complete, coverage, label};
 pub(crate) struct LibraryClosed;
 impl EventEmitter<LibraryClosed> for LibraryDialog {}
 
-struct ImportJob {
-    cancel: CancelToken,
-    _task: Task<()>,
+enum Job {
+    Import(CancelToken, Task<()>),
+    Index(CancellationToken, Task<()>),
 }
 
-impl Drop for ImportJob {
-    fn drop(&mut self) {
-        self.cancel.cancel();
+impl Job {
+    fn cancel(&self) {
+        match self {
+            Self::Import(token, _) => token.cancel(),
+            Self::Index(token, _) => token.cancel(),
+        }
+    }
+
+    fn cancelled(&self) -> bool {
+        match self {
+            Self::Import(token, _) => token.is_cancelled(),
+            Self::Index(token, _) => token.is_cancelled(),
+        }
     }
 }
 
@@ -50,10 +61,11 @@ pub(crate) struct LibraryDialog {
     path: Entity<TextFieldView>,
     browse: BrowseRequest,
     replacing: Option<Edition>,
-    search: Option<words::Search>,
+    search: Option<search::Search>,
     editions: Vec<Edition>,
     importer: Option<Box<PdfImporter>>,
-    job: Option<ImportJob>,
+    job: Option<Job>,
+    standard: Option<InferenceQueue>,
     status: String,
 }
 
@@ -76,6 +88,7 @@ impl LibraryDialog {
             editions: vec![],
             importer: None,
             job: None,
+            standard: None,
             status: String::new(),
         };
         this.start(Request::Refresh, cx);
@@ -108,7 +121,7 @@ impl LibraryDialog {
             while updates.changed().await.is_ok() {
                 let status = updates.borrow_and_update().clone();
                 this.update(cx, |this, cx| {
-                    if this.job.as_ref().is_some_and(|j| !j.cancel.is_cancelled()) {
+                    if this.job.as_ref().is_some_and(|j| !j.cancelled()) {
                         this.status = status;
                         cx.notify();
                     }
@@ -122,7 +135,7 @@ impl LibraryDialog {
                     Ok((importer, result, editions)) => {
                         this.importer = importer;
                         this.editions = editions;
-                        this.refresh_words(cx);
+                        this.refresh_search(cx);
                         this.status = result.unwrap_or_else(|e| import::message(&e));
                     }
                     Err(e) => this.status = import::message(&e),
@@ -131,16 +144,74 @@ impl LibraryDialog {
             })
             .ok();
         });
-        self.job = Some(ImportJob {
-            cancel,
-            _task: task,
-        });
+        self.job = Some(Job::Import(cancel, task));
         cx.notify();
+    }
+
+    pub(crate) fn set_standard(&mut self, queue: Option<InferenceQueue>, cx: &mut Context<Self>) {
+        if let Some(Job::Index(token, _)) = &self.job {
+            token.supersede();
+        }
+        if let Some(search) = &mut self.search {
+            search.retire_semantic();
+        }
+        self.standard = queue.filter(|q| q.has_embedding());
+        cx.notify();
+    }
+
+    fn index(&mut self, edition: &Edition, cx: &mut Context<Self>) {
+        if self.job.is_some() || self.replacing.is_some() || !self.editions.contains(edition) {
+            return;
+        }
+        let Some(queue) = self.standard.clone() else {
+            self.status = "Meaning index unavailable: no Standard embedding model. Check Backend Settings or use Words.".into();
+            cx.notify();
+            return;
+        };
+        self.browse.invalidate();
+        let data_dir = self.data_dir.clone();
+        let source = edition.source.clone();
+        let name = label(edition);
+        self.status = format!("Indexing {name} for Meaning…");
+        let cancel = CancellationToken::new();
+        let stop = cancel.clone();
+        let worker = self.runtime.spawn(async move {
+            let library =
+                tokio::task::spawn_blocking(move || Library::open_in(&data_dir)).await??;
+            Retrieval::from(library).index(&source, &queue, &stop).await
+        });
+        let task = cx.spawn(async move |this, cx| {
+            let result = worker
+                .await
+                .map_err(anyhow::Error::from)
+                .and_then(|r| Ok(r?));
+            this.update(cx, |this, cx| {
+                let Some(job) = this.job.take() else { return };
+                this.status = match result {
+                    Ok(count) => format!("{name}: indexed {count} passages for Meaning."),
+                    Err(_) if job.cancelled() => format!("{name}: indexing cancelled."),
+                    Err(e) => format!("{name}: indexing failed: {e}"),
+                };
+                cx.notify();
+            })
+            .ok();
+        });
+        self.job = Some(Job::Index(cancel, task));
+        cx.notify();
+    }
+
+    fn cancel_job(&mut self) {
+        if let Some(job) = self.job.take() {
+            job.cancel();
+            match job {
+                Job::Index(_, task) | Job::Import(_, task) => task.detach(),
+            }
+        }
     }
 
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.dialog.close(window, cx) {
-            self.job = None;
+            self.cancel_job();
             self.search = None;
             self.browse.invalidate();
             self.caller.focus(window, cx);
@@ -214,15 +285,39 @@ impl LibraryDialog {
         let actions = div()
             .flex()
             .gap_2()
+            .flex_wrap()
             .when(edition.current, |row| {
                 let scope = edition.clone();
+                let meaning = edition.clone();
+                let target = edition.clone();
                 row.child(
                     Button::new(("library-words", i))
                         .label("Words")
                         .accessibility_label(format!("Words in {}", label(edition)))
                         .on_click(cx.listener(move |this, _, w, cx| {
-                            this.open_words(Some(scope.clone()), w, cx)
+                            this.open_search(Some(scope.clone()), PassageMode::Words, w, cx)
                         })),
+                )
+                .child(
+                    Button::new(("library-meaning", i))
+                        .label("Meaning")
+                        .accessibility_label(format!("Meaning in {}", label(edition)))
+                        .on_click(cx.listener(move |this, _, w, cx| {
+                            this.open_search(Some(meaning.clone()), PassageMode::Semantic, w, cx)
+                        })),
+                )
+                .child(
+                    Button::new(("library-index", i))
+                        .label("Index for Meaning")
+                        .accessibility_label(format!("Index {} for Meaning", label(edition)))
+                        .disabled(
+                            disabled
+                                || !edition
+                                    .coverage
+                                    .as_ref()
+                                    .is_some_and(|c| c.passage_count > 0),
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| this.index(&target, cx))),
                 )
             })
             .when(!complete(edition), |row| {
@@ -264,13 +359,16 @@ impl LibraryDialog {
 
     fn books(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         div().flex().flex_col().gap_2()
-            .child("Books are shared across worlds. Import once; search indexed passages with Words.")
+            .child("Books are shared across worlds. Words works offline. Index a book with Standard embeddings to search by meaning.")
             .when_some(self.replacing.as_ref(), |d, e| {
                 d.child(format!("Replacing {}. Words keeps using this edition until the replacement is complete.", label(e)))
             })
             .child(self.file_row(cx))
-            .child(div().child(Button::new("library-all").label("Words · All books")
-                .on_click(cx.listener(|this, _, w, cx| this.open_words(None, w, cx)))))
+            .child(div().flex().flex_wrap().gap_2()
+                .child(Button::new("library-all").label("Words · All books")
+                    .on_click(cx.listener(|this, _, w, cx| this.open_search(None, PassageMode::Words, w, cx))))
+                .child(Button::new("library-meaning-all").label("Meaning · All books")
+                    .on_click(cx.listener(|this, _, w, cx| this.open_search(None, PassageMode::Semantic, w, cx)))))
             .when(self.editions.is_empty() && self.job.is_none(), |d| d.child("No books in this library."))
             .children(self.editions.iter().enumerate().map(|(i, e)| self.book(i, e, cx)))
     }
@@ -288,11 +386,17 @@ impl LibraryDialog {
                 footer.child(
                     Button::new("library-cancel")
                         .label("Cancel")
-                        .disabled(job.cancel.is_cancelled())
+                        .disabled(job.cancelled())
                         .on_click(cx.listener(|this, _, _, cx| {
                             if let Some(job) = &this.job {
-                                job.cancel.cancel();
-                                this.status = "Cancelling… A running page may finish first.".into();
+                                job.cancel();
+                                this.status = match job {
+                                    Job::Import(..) => {
+                                        "Cancelling… A running page may finish first."
+                                    }
+                                    Job::Index(..) => "Cancelling indexing…",
+                                }
+                                .into();
                                 cx.notify();
                             }
                         })),
@@ -316,6 +420,12 @@ impl LibraryDialog {
                 None => self.books(cx).into_any_element(),
             })
             .footer(footer)
+    }
+}
+
+impl Drop for LibraryDialog {
+    fn drop(&mut self) {
+        self.cancel_job();
     }
 }
 

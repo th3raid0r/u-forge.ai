@@ -1,4 +1,8 @@
 use super::*;
+
+// Same deterministic passage model as the document corpus comparison.
+#[path = "../../../../u-forge-documents/tests/common/mod.rs"]
+mod common;
 use crate::{
     pdf_library::tests::settle,
     ui::{click_control, theme::UiTheme},
@@ -9,7 +13,7 @@ use gpui::{
 use u_forge_documents::{Bounds, Import, Region, Source};
 
 impl Search {
-    fn words<'a>(&self, cx: &'a gpui::App) -> &'a PassageEvidence {
+    fn snapshot<'a>(&self, cx: &'a gpui::App) -> &'a PassageEvidence {
         self.results.as_ref().unwrap().read(cx)
     }
 
@@ -167,7 +171,7 @@ fn check_obsolete_show(
             let search = d.search.as_ref().unwrap();
             let preview = search.preview.as_ref().unwrap();
             assert!(preview.image.is_some());
-            let shown = &search.words(cx).hits[preview.hit].passage;
+            let shown = &search.snapshot(cx).hits[preview.hit].passage;
             assert_eq!(shown.source, source);
             assert_eq!(shown.text, "73 corrected");
         });
@@ -198,7 +202,7 @@ fn check_marked_text(cx: &mut TestAppContext, back: bool) {
             settle(dialog, cx);
             click_control(cx, "Back to results");
         } else {
-            dialog.update(cx, |d, cx| d.refresh_words(cx));
+            dialog.update(cx, |d, cx| d.refresh_search(cx));
         }
         settle(dialog, cx);
         field.read_with(cx, |s, _| {
@@ -206,10 +210,62 @@ fn check_marked_text(cx: &mut TestAppContext, back: bool) {
             assert_eq!(s.value(), if back { "73" } else { "74" });
         });
         dialog.read_with(cx, |d, cx| {
-            let hits = &d.search.as_ref().unwrap().words(cx).hits;
+            let hits = &d.search.as_ref().unwrap().snapshot(cx).hits;
             assert_eq!(hits.len(), 1);
             assert_eq!(hits[0].passage.text, "73");
         });
+    });
+}
+
+#[gpui::test]
+fn meaning_reports_fallback_and_dispatch_failure_with_independent_words(cx: &mut TestAppContext) {
+    submitted_words(cx, 2, |dialog, _, cx| {
+        click_control(cx, "Search Meaning");
+        settle(dialog, cx);
+        dialog.read_with(cx, |d, cx| {
+            let s = d.search.as_ref().unwrap();
+            assert!(s.status.contains("Meaning unavailable: no embedding queue"));
+            assert!(s.status.contains("Words fallback"));
+            assert_eq!(s.snapshot(cx).hits[0].passage.text, "73");
+        });
+        click_control(cx, "Back to books");
+        let index = dialog.read_with(cx, |d, _| {
+            format!("Index {} for Meaning", label(&d.editions[0]))
+        });
+        click_control(cx, &index);
+        assert!(dialog.read_with(cx, |d, _| d.status.contains("no Standard")));
+        let model = Arc::new(common::Model::default());
+        dialog.update(cx, |d, cx| {
+            let _rt = d.runtime.enter();
+            let queue = model.queue();
+            drop(_rt);
+            d.set_standard(Some(queue), cx);
+        });
+        click_control(cx, &index);
+        settle(dialog, cx);
+        assert_eq!(model.inputs.lock().unwrap().len(), 1);
+        click_control(cx, "Meaning · All books");
+        cx.simulate_input("fail");
+        cx.simulate_keystrokes("enter");
+        settle(dialog, cx);
+        dialog.read_with(cx, |d, cx| {
+            let s = d.search.as_ref().unwrap();
+            assert!(s.status.contains("Meaning failed"), "{}", s.status);
+            assert!(
+                s.status.contains("Words fallback · No matching"),
+                "{}",
+                s.status
+            );
+            assert!(s.snapshot(cx).embedding_error.is_some());
+        });
+        let inputs = model.inputs.lock().unwrap().len();
+        click_control(cx, "Search Words");
+        settle(dialog, cx);
+        assert_eq!(model.inputs.lock().unwrap().len(), inputs);
+        assert!(
+            dialog.read_with(cx, |d, _| d.search.as_ref().unwrap().status
+                == "No matching indexed passages")
+        );
     });
 }
 
@@ -253,7 +309,7 @@ fn words_query_failure_is_not_an_empty_result(cx: &mut TestAppContext) {
     settle(&dialog, cx);
     dialog.read_with(cx, |d, cx| {
         let search = d.search.as_ref().unwrap();
-        assert!(search.words(cx).hits.is_empty());
+        assert!(search.snapshot(cx).hits.is_empty());
         assert_eq!(search.status, "No matching indexed passages");
     });
 }
@@ -288,7 +344,7 @@ fn editing_words_cancels_inflight_search_and_prevents_import_refresh(cx: &mut Te
     cx.simulate_keystrokes("ctrl-a");
     cx.simulate_input("74");
     dialog.update(cx, |d, cx| {
-        d.refresh_words(cx); // the import completion path
+        d.refresh_search(cx); // the import completion path
         let search = d.search.as_ref().unwrap();
         assert!(search.results.is_none() && search.job.is_none() && search.status.is_empty());
     });
@@ -311,7 +367,7 @@ fn editing_words_cancels_inflight_search_and_prevents_import_refresh(cx: &mut Te
     release.send(()).unwrap();
     runtime.block_on(blocker).unwrap().unwrap();
     assert!(token.is_cancelled());
-    dialog.update(cx, |d, cx| d.refresh_words(cx));
+    dialog.update(cx, |d, cx| d.refresh_search(cx));
     settle(&dialog, cx);
     dialog.read_with(cx, |d, cx| {
         let search = d.search.as_ref().unwrap();
@@ -360,7 +416,7 @@ fn desktop_pdf_corpus(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("enter");
     settle(&dialog, cx);
     dialog.read_with(cx, |d, cx| {
-        let words = d.search.as_ref().unwrap().words(cx);
+        let words = d.search.as_ref().unwrap().snapshot(cx);
         assert_eq!(words.hits.len(), 2);
         for hit in &words.hits {
             let p = &hit.passage;
@@ -383,7 +439,7 @@ fn desktop_pdf_corpus(cx: &mut TestAppContext) {
     settle(&dialog, cx);
     dialog.read_with(cx, |d, cx| {
         let search = d.search.as_ref().unwrap();
-        let hits = &search.words(cx).hits;
+        let hits = &search.snapshot(cx).hits;
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].passage.source, salt.source);
         assert!(search.preview.as_ref().unwrap().image.is_some());
@@ -391,6 +447,87 @@ fn desktop_pdf_corpus(cx: &mut TestAppContext) {
     click_control(cx, "Back to results");
     settle(&dialog, cx);
     click_control(cx, "Back to books");
+    let model = Arc::new(common::Model::default());
+    let queue = runtime.block_on(async { model.queue() });
+    dialog.update(cx, |d, cx| d.set_standard(Some(queue), cx));
+    let iron = dialog.read_with(cx, |d, _| {
+        d.editions
+            .iter()
+            .find(|e| e.title == "Iron")
+            .unwrap()
+            .clone()
+    });
+    let mut indexed = 0;
+    for (edition, query, text) in [
+        (&salt, "release water?", "73 | Open the floodgate"),
+        (&iron, "protect riches!", "73 | Seal the vault"),
+    ] {
+        click_control(cx, &format!("Index {} for Meaning", label(edition)));
+        settle(&dialog, cx);
+        indexed += edition.coverage.as_ref().unwrap().passage_count;
+        dialog.read_with(cx, |d, _| {
+            assert!(d.status.contains("indexed"), "{}", d.status)
+        });
+        for scoped in [true, false] {
+            let action = if scoped {
+                format!("Meaning in {}", label(edition))
+            } else {
+                "Meaning · All books".into()
+            };
+            click_control(cx, &action);
+            cx.simulate_input(query);
+            cx.simulate_keystrokes("enter");
+            settle(&dialog, cx);
+            dialog.read_with(cx, |d, cx| {
+                let search = d.search.as_ref().unwrap();
+                let result = search.snapshot(cx);
+                assert_eq!(
+                    result.outcomes.standard_semantic.status,
+                    SearchStageStatus::Applied,
+                    "{}",
+                    search.status
+                );
+                assert_eq!(result.hits[0].passage.source, edition.source);
+                assert_eq!(result.hits[0].semantic_distance, Some(0.));
+                assert!(evidence(&result.hits[0].passage).contains(text));
+                assert_eq!(
+                    result
+                        .semantic_coverage
+                        .iter()
+                        .map(|c| c.indexed)
+                        .sum::<usize>(),
+                    if scoped {
+                        edition.coverage.as_ref().unwrap().passage_count
+                    } else {
+                        indexed
+                    }
+                );
+                if !scoped && edition == &salt {
+                    assert!(
+                        search.status.contains("0/104 passages indexed"),
+                        "{}",
+                        search.status
+                    );
+                }
+            });
+            assert_eq!(model.inputs.lock().unwrap().last().unwrap(), query);
+            click_control(cx, "Show p. 2");
+            settle(&dialog, cx);
+            dialog.read_with(cx, |d, cx| {
+                let s = d.search.as_ref().unwrap();
+                let preview = s.preview.as_ref().unwrap();
+                assert_eq!(preview.hit, 0);
+                assert!(preview.image.is_some());
+                assert!(
+                    evidence(&s.snapshot(cx).hits[0].passage)
+                        .contains("Roll d100 | Harbor consequence")
+                );
+            });
+            click_control(cx, "Back to results");
+            settle(&dialog, cx);
+            click_control(cx, "Back to books");
+        }
+    }
     let broken = corpus.join("Broken.pdf");
     dialog.update(cx, |d, cx| {
         d.start(Request::File(broken, Some(salt.source.document_id)), cx)
@@ -401,7 +538,7 @@ fn desktop_pdf_corpus(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("enter");
     settle(&dialog, cx);
     dialog.read_with(cx, |d, cx| {
-        let hits = &d.search.as_ref().unwrap().words(cx).hits;
+        let hits = &d.search.as_ref().unwrap().snapshot(cx).hits;
         assert_eq!(hits.len(), 2);
         let p = &hits
             .iter()

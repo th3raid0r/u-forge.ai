@@ -1954,6 +1954,16 @@ impl AppView {
         self.import_task = Some(task);
     }
 
+    fn set_library_standard(
+        &self,
+        queue: Option<u_forge_core::queue::InferenceQueue>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((dialog, _)) = &self.pdf_library {
+            dialog.update(cx, |dialog, cx| dialog.set_standard(queue, cx));
+        }
+    }
+
     fn open_library(&mut self, cx: &mut Context<Self>) {
         use crate::pdf_library::{LibraryClosed, LibraryDialog};
 
@@ -1967,7 +1977,15 @@ impl AppView {
             }
         };
         let caller = self.file_menu_button_focus.clone();
-        let dialog = cx.new(|cx| LibraryDialog::new(paths.data_dir, runtime, caller, cx));
+        let dialog = cx.new(|cx| {
+            let mut dialog = LibraryDialog::new(paths.data_dir, runtime, caller, cx);
+            // Only the installed ordinary profile, not an early bootstrap or
+            // retiring queue. Activation can finish while the dialog is open.
+            if self.active_routes.is_some() && !self.profile_pending {
+                dialog.set_standard(self.state.inference_queue.clone(), cx);
+            }
+            dialog
+        });
         let close = cx.subscribe(&dialog, |this, _, _: &LibraryClosed, cx| {
             this.pdf_library = None;
             cx.notify();
