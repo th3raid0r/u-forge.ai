@@ -1,17 +1,7 @@
-//! Real helper and graph, no inference. See `make test-rig-code-mode`.
+//! Native Pi script execution limits and mutation delivery, without inference.
 mod comparison;
 use super::*;
-use crate::{ScriptMacro, stream::AgentTools, tools::code_mode::CodeMode};
-
-fn host(graph: &Arc<KnowledgeGraph>) -> CodeMode {
-    let agent = script_agent("http://127.0.0.1:1/v1", graph.clone());
-    let tools = AgentTools::new(
-        graph.begin_mutation_run(None, true).unwrap(),
-        graph.ontology(),
-        CancellationToken::new(),
-    );
-    agent.code_host(agent.worker.as_ref().unwrap(), &tools)
-}
+use crate::{ScriptMacro, tests::saved_writes::reported};
 
 fn script(name: &str, code: &str) -> ScriptMacro {
     ScriptMacro {
@@ -22,9 +12,9 @@ fn script(name: &str, code: &str) -> ScriptMacro {
     }
 }
 
-#[tokio::test]
-#[ignore = "make test-rig-code-mode builds the trusted sibling"]
-async fn positional_viewpoint_reaches_the_host_even_when_caught() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
+async fn positional_viewpoint_gives_guidance_without_a_host_call() {
     let (graph, _dir) = authoring::world();
     let actor = |name: &str| {
         graph
@@ -42,13 +32,11 @@ async fn positional_viewpoint_reaches_the_host_even_when_caught() {
     .await;
     let failed = turn(&graph, &binding, &call).await;
     assert_eq!(caught["value"], "42", "{caught} / {failed}");
-    assert_eq!(caught["refused"], json!([1]), "{caught} / {failed}");
-    assert_eq!(failed["refused"], json!([1]), "{failed}");
+    assert_eq!(caught["refused"], json!([]), "{caught} / {failed}");
+    assert_eq!(failed["refused"], json!([]), "{failed}");
     let error = failed["error"].as_str().unwrap();
     assert!(
-        error.contains("call 1 was refused")
-            && error.contains("graph.viewpoint({viewpoint_id:")
-            && error.contains("subject_id:"),
+        error.contains("graph.viewpoint({viewpoint_id:") && error.contains("subject_id:"),
         "{error}"
     );
     let valid = format!(
@@ -64,84 +52,57 @@ async fn positional_viewpoint_reaches_the_host_even_when_caught() {
     );
 }
 
-#[tokio::test]
-#[ignore = "make test-rig-code-mode builds the trusted sibling"]
-async fn saved_worker_retains_writes_after_fail_fast() -> anyhow::Result<()> {
-    for caught in [true, false] {
-        crate::tests::saved_writes::fail_fast(caught, || {
-            let (graph, dir) = authoring::world();
-            Ok((dir, script_agent("http://127.0.0.1:1/v1", graph)))
-        })
-        .await?;
-    }
-    Ok(())
-}
-
-#[tokio::test]
-#[ignore = "make test-rig-code-mode builds the trusted sibling"]
-async fn saved_worker_debug_and_non_json_results() {
-    let (graph, _dir, ..) = graph_with_edge_contract();
-    let host = host(&graph);
-    for (code, expected) in [
-        (
-            "console.debug('stats'); return (await graph.read({op:'stats'})).nodes;",
-            graph.get_stats().unwrap().node_count.to_string(),
-        ),
-        ("return undefined;", String::new()),
-        ("return Symbol('missing');", "Symbol(missing)".into()),
-    ] {
-        let result = host
-            .run(code.into(), Some(Default::default()))
-            .await
-            .unwrap();
-        assert_eq!(result["value"], expected, "{result}");
-    }
-}
-
-#[tokio::test]
-#[ignore = "make test-rig-code-mode builds the trusted sibling"]
-async fn both_compact_id_macros_return_the_same_uuid_on_the_worker() {
-    let (graph, _dir, ..) = graph_with_edge_contract();
-    let host = host(&graph);
-    for script in crate::tests::uuid_macros() {
-        let result = host.run(script.code, Some(script.params)).await.unwrap();
-        assert_eq!(result["value"], "7606784d717244e0996ebebdb640227b");
-    }
-}
-
-#[tokio::test]
-#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
 async fn utf8_source_limit_applies_to_each_body() {
     let (graph, _dir, ..) = graph_with_edge_contract();
-    let mut host = host(&graph);
+    let mut agent = GraphAgent::graph_only(graph.clone()).unwrap();
     let code = format!("return 42;//{}", "é".repeat(32_762));
     assert_eq!(code.len(), 64 * 1024);
     let over = format!(" {code}");
-    host.macros = [script("exact", &code), script("over", &over)].into();
-    for params in [None, Some(Default::default())] {
-        let result = host.run(code.clone(), params.clone()).await.unwrap();
-        assert_eq!(result["value"], "42");
-        let error = host.run(over.clone(), params).await.unwrap_err();
-        assert!(error.to_string().contains("65536"), "{error}");
+    agent.set_macros([script("exact", &code), script("over", &over)].into());
+    let agent = Arc::new(agent);
+    let binding = graph.begin_mutation_run(None, false).unwrap();
+    assert_eq!(turn(&graph, &binding, &code).await["value"], "42");
+    let (mut run, _, report, _) =
+        begin(graph.clone(), binding.clone(), &over, AssistantMode::Code).await;
+    let Some(ChatEvent::ToolResult { content, .. }) = run.events.recv().await else {
+        panic!("missing native validation error")
+    };
+    assert!(content.contains("65536"), "{content}");
+    run.cancellation.cancel();
+    assert!(run.completion.await.is_err());
+    assert!(!report.has_attempts());
+
+    for source in [
+        &code[..],
+        "try { await macro('over'); } catch { return await macro('exact'); }",
+    ] {
+        let (result, _) = reported(&agent, &script("outer", source), binding.clone())
+            .await
+            .unwrap();
+        assert_eq!(result["value"], "42", "{result}");
     }
-    let result = host
-        .run(
-            "try { await macro('over'); } catch { return await macro('exact'); }".into(),
-            None,
-        )
-        .await
-        .unwrap();
-    assert_eq!(result["value"], "42");
+    let tools = crate::stream::AgentTools::new(binding, graph.ontology(), Default::default());
+    let error = crate::pi::saved::run(
+        crate::pi::code_plugin().unwrap(),
+        &agent,
+        &tools,
+        script("over", &over),
+    )
+    .await
+    .unwrap_err();
+    assert!(error.to_string().contains("64 KiB"), "{error}");
 }
 
-#[tokio::test]
-#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
 async fn nested_macros_share_one_limit_across_reads_searches_and_writes() {
     let (graph, _dir) = authoring::world();
     let guardian = graph
         .add_object(ObjectMetadata::new("actor".into(), "Guardian".into()))
         .unwrap();
-    let mut host = host(&graph);
+    let mut host = GraphAgent::graph_only(graph.clone()).unwrap();
     host.macros = [
         script(
             "search",
@@ -156,38 +117,42 @@ async fn nested_macros_share_one_limit_across_reads_searches_and_writes() {
             "inspect",
             r#"
             await macro('search');
-            for (let i = 0; i < 915; i++) await graph.read({op:'stats'});
+            for (let i = 0; i < 42; i++) await graph.read({op:'stats'});
             "#,
         ),
     ]
     .into();
-    // 41 reads + 40 searches + 3 refusals + 915 reads leave exactly one call.
-    let result = host
-        .run(
-            format!(
-                r#"
+    // The library snapshot plus 41 reads, 40 searches, 3 refusals and
+    // 42 reads leave exactly one of the 128 native starts for a write.
+    let code = format!(
+        r#"
                 for (let i = 0; i < 40; i++) await graph.related('{guardian}', i);
                 await graph.viewpoint({{viewpoint_id: '{guardian}'}});
                 await macro('inspect');
                 const made = await graph.upsert_node({{name:'Port', object_type:'faction', properties:{{}}}});
                 await graph.upsert_edge({{source:'{guardian}', target:made.node_id, edge_type:'member_of'}});
                 "#
-            ),
-            None,
-        )
-        .await
-        .unwrap();
+    );
+    let (result, report) = reported(
+        &Arc::new(host),
+        &script("mixed", &code),
+        graph.begin_mutation_run(None, true).unwrap(),
+    )
+    .await
+    .unwrap();
     assert!(
-        result["error"].as_str().unwrap().contains("1,000"),
+        result["error"]
+            .as_str()
+            .unwrap()
+            .contains("tool call budget exceeded"),
         "{result}"
     );
     assert_eq!(result["refused"], json!([82, 83, 84]));
     assert_eq!(result["committed"].as_array().unwrap().len(), 1);
     assert!(graph.get_all_edges().unwrap().is_empty());
-    let report = host.tools.writes.handle(graph).resolve();
     assert!(matches!(report.as_slice(), [
         WriteAttempt { script_call: Some(84), status: WriteStatus::Refused(reason), .. },
-        WriteAttempt { script_call: Some(1000), status: WriteStatus::Saved { .. }, .. },
+        WriteAttempt { script_call: Some(127), status: WriteStatus::Saved { .. }, .. },
     ] if result["write_refusals"]["84"]["reason"] == *reason));
 }
 
@@ -209,8 +174,8 @@ fn enroll_and_count() -> String {
     format!("{ENROLL} return (await graph.related(watch.node_id)).items.length;")
 }
 
-#[tokio::test]
-#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
 async fn one_program_creates_a_faction_and_twenty_memberships() {
     let (graph, _dir) = authoring::world();
     let binding = graph.begin_mutation_run(None, true).unwrap();
@@ -253,8 +218,8 @@ fn assert_faction_receipts(result: &Value, report: &[WriteAttempt], replayed: bo
     }
 }
 
-#[tokio::test]
-#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
 async fn receipt_pressure_stops_the_continuation_without_losing_commits() {
     timeout(WAIT, async {
         let (graph, _dir) = authoring::world();
@@ -291,36 +256,44 @@ async fn receipt_pressure_stops_the_continuation_without_losing_commits() {
     .unwrap();
 }
 
-#[tokio::test]
-#[ignore = "make test-rig-code-mode builds the trusted sibling"]
-async fn worker_limits_are_distinct_from_exceptions_and_keep_commits() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
+async fn native_limits_are_distinct_from_exceptions_and_keep_commits() {
     let (graph, _dir, ..) = graph_with_edge_contract();
-    let host = host(&graph);
+    let agent = Arc::new(GraphAgent::graph_only(graph.clone()).unwrap());
+    let binding = graph.begin_mutation_run(None, true).unwrap();
     for (code, expected) in [
-        ("throw Error('RAW_SENTINEL');", "JavaScript failed"),
-        ("console.log('RAW_SENTINEL'.repeat(400));", "console"),
+        ("throw Error('bad input');", "bad input"),
+        (
+            "console.log('RAW_SENTINEL'.repeat(6000));",
+            "log budget exceeded",
+        ),
     ] {
-        let result = host.run(code.into(), None).await.unwrap();
-        let error = result["error"].as_str().unwrap();
+        let (result, _) = reported(&agent, &script("limits", code), binding.clone())
+            .await
+            .unwrap();
         assert!(
-            error.contains(expected) && !error.contains("frame"),
+            result["error"].as_str().unwrap().contains(expected),
             "{result}"
         );
         assert!(!result.to_string().contains("RAW_SENTINEL"));
     }
-    // Under the JS heap limit, over the wire limit once escaped as JSON.
-    let code = format!("{CREATE} return String.fromCharCode(1).repeat(1500000);");
-    let result = host.run(code, None).await.unwrap();
+    // Escaped JSON exceeds the native 1 MiB limit even though the source value fits.
+    let code = format!("{CREATE} return String.fromCharCode(1).repeat(200000);");
+    let (result, report) = reported(&agent, &script("large", &code), binding)
+        .await
+        .unwrap();
     assert!(
-        result["error"].as_str().unwrap().contains("8 MiB frame"),
+        result["error"].as_str().unwrap().contains("1 MiB"),
         "{result}"
     );
     let port = graph.find_by_name_only("Port").unwrap()[0].id;
     assert_eq!(result["committed"][0]["node_id"], json!(port));
+    assert_eq!(report.len(), 1);
 }
 
-#[tokio::test]
-#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
 async fn stop_then_replay_at_call_limit_preserves_all_receipts_and_refusals() {
     timeout(WAIT, async {
         let (graph, _dir) = authoring::world();
@@ -329,7 +302,7 @@ async fn stop_then_replay_at_call_limit_preserves_all_receipts_and_refusals() {
         // Leave room for a caught refusal and all 41 writes, but no more calls.
         let code = format!(
             r#"
-            for (let i = 0; i < 958; i++) await graph.read({{op:'stats'}});
+            for (let i = 0; i < 85; i++) await graph.read({{op:'stats'}});
             try {{
                 await graph.upsert_edge({{
                     source: 'Missing', target: 'Haven Watch', edge_type: 'member_of'
@@ -356,7 +329,7 @@ async fn stop_then_replay_at_call_limit_preserves_all_receipts_and_refusals() {
         let report = report.resolve();
         let [
             WriteAttempt {
-                script_call: Some(959),
+                script_call: Some(86),
                 operation: WriteOperation::UpsertEdge,
                 status: WriteStatus::Refused(reason),
             },
@@ -365,7 +338,7 @@ async fn stop_then_replay_at_call_limit_preserves_all_receipts_and_refusals() {
         else {
             panic!("lost write refusal: {report:?}")
         };
-        assert_eq!(saved.last().unwrap().script_call, Some(1000));
+        assert_eq!(saved.last().unwrap().script_call, Some(127));
 
         let result = turn(
             &graph,
@@ -374,12 +347,15 @@ async fn stop_then_replay_at_call_limit_preserves_all_receipts_and_refusals() {
         )
         .await;
         assert!(
-            result["error"].as_str().unwrap().contains("1,000"),
+            result["error"]
+                .as_str()
+                .unwrap()
+                .contains("tool call budget exceeded"),
             "{result}"
         );
-        assert_eq!(result["refused"], json!([959]));
-        assert_eq!(result["write_refusals"]["959"]["operation"], "upsert_edge");
-        assert_eq!(result["write_refusals"]["959"]["reason"], *reason);
+        assert_eq!(result["refused"], json!([86]));
+        assert_eq!(result["write_refusals"]["86"]["operation"], "upsert_edge");
+        assert_eq!(result["write_refusals"]["86"]["reason"], *reason);
         assert_faction_receipts(&result, saved, true);
         assert_eq!(graph.get_all_objects().unwrap().len(), 21);
         assert_eq!(graph.get_all_edges().unwrap().len(), 20);

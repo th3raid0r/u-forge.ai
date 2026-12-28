@@ -514,7 +514,7 @@ fn assert_graph_tools(request: &Value, with_script: bool) {
         "viewpoint",
     ];
     if with_script {
-        assert_eq!(names.remove(0), "run_js");
+        assert_eq!(names.remove(0), "codemode");
     }
     assert_eq!(names, ordinary);
     assert_ne!(request["tool_choice"], "required");

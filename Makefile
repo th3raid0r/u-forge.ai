@@ -123,7 +123,6 @@ help:
 	@printf '%s\n' '  make test-owned-pi            Run a native Pi read on the owned Lemonade fixture'
 	@printf '%s\n' '  make test-owned-pi-asterion   Run native Pi Asterion turns on the owned Lemonade fixture'
 	@printf '%s\n' '  make test-owned-pi-search     Run Pi through the private staged CPU search fixture'
-	@printf '%s\n' '  make test-rig-code-mode       Test isolated Assistant scripts and real graph writes offline'
 	@printf '%s\n' '  make test-native-pi-search    Test staged Pi/GraphAgent and its owned CPU transport offline'
 	@printf '%s\n' '  make test-isolated-retirement    Test exact retirement and snapshot lifetime offline'
 
@@ -373,11 +372,7 @@ test-owned-pi test-owned-pi-asterion:
 	$(call run_tests,owned Pi $(PI_CASE),set -o pipefail; plugin="$$($(PI_PLUGIN))" && env -u UFORGE_LEMOND_PATH UFORGE_TEST_PI_PLUGIN="$$plugin" $(CARGO) run -q --locked -p u-forge-core --example with_embedded_lemonade -- $(CARGO) test --locked -p u-forge-agent --lib pi::live::$(PI_CASE) -- --exact --ignored --nocapture)
 
 test-pi-code-mode:
-	$(call run_tests,embedded Pi Code Mode,set -o pipefail; plugin="$$($(PI_PLUGIN))" && $(CI_OFFLINE_ENV) UFORGE_TEST_PI_PLUGIN="$$plugin" $(CARGO) test --locked -p u-forge-agent --lib pi::tests:: -- --include-ignored --test-threads=1)
-
-.PHONY: test-rig-code-mode
-test-rig-code-mode:
-	$(call run_tests,isolated Rig graph turns,set -o pipefail; helper="$$($(CI_OFFLINE_ENV) $(CARGO) build --offline --locked -p u-forge-js-worker --message-format=json-render-diagnostics | jq -ser 'first(.[] | select(.target.name == "u-forge-js-worker" and .executable) | .executable)')" && $(CI_OFFLINE_ENV) UFORGE_TEST_JS_WORKER="$$helper" $(CARGO) test --offline --locked -p u-forge-agent --lib tests::ordinary::code_mode:: -- --ignored --test-threads=1)
+	$(call run_tests,embedded Pi Code Mode,set -o pipefail; plugin="$$($(PI_PLUGIN))" && $(CI_OFFLINE_ENV) UFORGE_TEST_PI_PLUGIN="$$plugin" $(CARGO) test --locked -p u-forge-agent --lib -- pi::tests:: tests::ordinary::code_mode:: --include-ignored --test-threads=1)
 
 .PHONY: test-native-pi-search
 test-native-pi-search:

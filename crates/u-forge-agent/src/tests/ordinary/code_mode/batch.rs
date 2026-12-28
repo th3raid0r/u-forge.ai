@@ -1,8 +1,8 @@
 use super::*;
 use u_forge_core::ObjectBuilder;
 
-#[tokio::test]
-#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
 async fn raw_batches_keep_each_input_and_its_own_continuation() -> anyhow::Result<()> {
     let dir = TempDir::new()?;
     let graph = Arc::new(discovery::world(dir.path())?);
@@ -49,8 +49,94 @@ async fn raw_batches_keep_each_input_and_its_own_continuation() -> anyhow::Resul
     Ok(())
 }
 
-#[tokio::test]
-#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
+async fn batch_visitors_follow_each_input_until_finished_failed_or_stopped() -> anyhow::Result<()> {
+    let dir = TempDir::new()?;
+    let graph = Arc::new(discovery::world(dir.path())?);
+    let result = inventory::saved(
+        &graph,
+        r#"
+        const hub = await graph.resolve('Admiral'), lantern = await graph.resolve('Lantern A');
+        const missing = '00000000-0000-0000-0000-000000000000';
+        const read = graph.relatedMany, calls = [], visits = [];
+        graph.relatedMany = async (refs, filters) => {
+          calls.push(refs.map(ref => ref.offset));
+          return read(refs, filters);
+        };
+        const stopped = await graph.relatedManyPages([hub, lantern], async () => false);
+        const status = await graph.relatedManyPages(
+          [hub, missing, lantern, 'bad', hub.id.toUpperCase()],
+          (page, i) => visits.push([i, page.items.length, page.next_offset]),
+          {direction:'self'}
+        );
+        const sample = await graph.relatedManyPages([hub], () => {});
+        return {calls, visits, stopped, sample, complete:status.complete,
+          errors:status.errors.map(e => [e.index, e.offset, e.error])};
+        "#,
+    )
+    .await;
+    assert_eq!(
+        result,
+        json!({
+            "calls":[[0,0],[0,0,0,0,0],[32,32],[0],[32]],
+            "visits":[[0,0,32],[2,1,null],[4,0,32],[0,0,null],[4,0,null]],
+            "stopped":{"complete":false,"stopped":true,"errors":[]},
+            "sample":{"complete":true,"stopped":false,"errors":[]},
+            "complete":false,
+            "errors":[[1,0,"Missing relationship owner"],[3,0,"invalid UUID"]]
+        })
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
+async fn batch_continuation_failures_keep_only_finished_inputs() -> anyhow::Result<()> {
+    let dir = TempDir::new()?;
+    let graph = Arc::new(discovery::world(dir.path())?);
+    let result = inventory::saved(
+        &graph,
+        r#"
+        const hub = await graph.resolve('Admiral'), lantern = await graph.resolve('Lantern A');
+        const read = graph.relatedMany, results = [];
+        for (const fault of ['missing','repeat','throw']) {
+          graph.relatedMany = async (refs, filters) => {
+            if (!refs[0].offset) return read(refs, filters);
+            if (fault === 'throw') throw Error('interrupted');
+            const rows = await read(refs, filters);
+            if (fault === 'missing') rows[0].value = null;
+            else rows[0].value.next_offset = refs[0].offset;
+            return rows;
+          };
+          const finished = [], counts = [0,0,0];
+          const status = await graph.relatedManyPages([hub, lantern, hub], (page, i) => {
+            counts[i] += page.items.length;
+            if (page.next_offset === null) finished.push([i, counts[i]]);
+          });
+          results.push({finished, complete:status.complete, stopped:status.stopped,
+            errors:status.errors.map(e => [e.index, e.offset, e.error])});
+        }
+        return results;
+        "#,
+    )
+    .await;
+    assert_eq!(
+        result,
+        json!([
+            {"finished":[[1,5],[2,35]],"complete":false,"stopped":false,
+             "errors":[[0,32,"Missing relationship owner"]]},
+            {"finished":[[1,5],[2,35]],"complete":false,"stopped":false,
+             "errors":[[0,32,"Invalid or repeated relationship offset"]]},
+            {"finished":[[1,5]],"complete":false,"stopped":false,
+             "errors":[[0,32,"Error: interrupted"],[2,32,"Error: interrupted"]]}
+        ])
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
 async fn empty_uuid_only_fails_its_own_batch_row() {
     let (graph, _dir, guardian, sanctum, _) = graph_with_edge_contract();
     let result = inventory::saved(
@@ -77,8 +163,8 @@ async fn empty_uuid_only_fails_its_own_batch_row() {
     }
 }
 
-#[tokio::test]
-#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
 async fn raw_batches_fit_an_inventory_page_or_refuse_before_returning_rows() {
     let (graph, _dir, ..) = graph_with_edge_contract();
     let binding = graph.begin_mutation_run(None, false).unwrap();
@@ -103,12 +189,12 @@ async fn raw_batches_fit_an_inventory_page_or_refuse_before_returning_rows() {
     assert_eq!(result["value"], r#"[0,0,32,32,"refused","refused"]"#);
 }
 
-#[tokio::test]
-#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
 async fn oversized_selected_property_does_not_lose_siblings() -> anyhow::Result<()> {
     let (graph, _dir, _, sanctum, _) = graph_with_edge_contract();
     let mut edit = graph.begin_patch(sanctum)?;
-    // Fits as a JSON row, not as text inside the host reply frame.
+    // A wide selected property exceeds the batch reply budget.
     edit.node
         .set_property("description".into(), "\"".repeat(2_100_000));
     graph.commit_edit(&edit, &CancellationToken::new())?;
@@ -127,8 +213,8 @@ async fn oversized_selected_property_does_not_lose_siblings() -> anyhow::Result<
     Ok(())
 }
 
-#[tokio::test]
-#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
 async fn batch_helpers_keep_direction_both_anchors_and_other() {
     let (graph, _dir, from, to) = precise::world();
     let rows = inventory::saved(&graph, &format!(r#"
@@ -157,8 +243,8 @@ async fn batch_helpers_keep_direction_both_anchors_and_other() {
     }
 }
 
-#[tokio::test]
-#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
 async fn filtered_batch_pages_keep_offsets_and_gm_scope() -> anyhow::Result<()> {
     let dir = TempDir::new()?;
     let graph = Arc::new(discovery::world(dir.path())?);
@@ -196,20 +282,20 @@ async fn filtered_batch_pages_keep_offsets_and_gm_scope() -> anyhow::Result<()> 
     Ok(())
 }
 
-#[tokio::test]
-#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
 async fn large_batch_keeps_small_siblings() -> anyhow::Result<()> {
     check_large_batch('x', "Intruder").await
 }
 
-#[tokio::test]
-#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
 async fn large_batch_with_wide_selections_keeps_small_siblings() -> anyhow::Result<()> {
     check_large_batch('—', "Intruder").await
 }
 
-#[tokio::test]
-#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
 async fn large_batch_with_only_a_wide_final_sibling_keeps_it() -> anyhow::Result<()> {
     check_large_batch('x', "Intruder—").await
 }
@@ -270,7 +356,7 @@ async fn check_large_batch(first: char, last: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-// Measure actual UTF-8 reply text (before the pipe envelope), not re-encoded
+// Measure actual UTF-8 reply text (before the native envelope), not re-encoded
 // JS numbers or derived edge fields. Replay via public helpers without counters
 // to estimate only the final result with its receipts, never intermediate rows.
 const SCAN: &str = r#"
@@ -367,11 +453,37 @@ async fn scan(
     incidents: usize,
     live: usize,
     data: usize,
-) {
+) -> anyhow::Result<()> {
     let expected =
         json!({"enumerated":count,"read":count,"complete":count,"incidents":incidents,"live":live});
     for width in [1, 4, 8, 16, 32] {
         let program = |measure: bool| format!("const measure={measure}, width={width}; {SCAN}");
+        if width == 1 && data + count.div_ceil(32) + 4 > 128 {
+            // A single-owner scan cannot finish in this native tree. The
+            // batched forms below must still return every owner and incident.
+            let agent = Arc::new(GraphAgent::graph_only(graph.clone()).unwrap());
+            let (reply, attempts) = crate::tests::saved_writes::reported(
+                &agent,
+                &crate::ScriptMacro {
+                    name: "scan".into(),
+                    description: String::new(),
+                    params: Default::default(),
+                    code: program(false),
+                },
+                graph.begin_mutation_run(None, false)?,
+            )
+            .await?;
+            assert!(attempts.is_empty());
+            assert!(
+                reply["error"]
+                    .as_str()
+                    .unwrap()
+                    .contains("tool call budget exceeded"),
+                "{reply}"
+            );
+            assert!(reply.get("value").is_none());
+            continue;
+        }
         let measured = inventory::saved(graph, &program(true)).await;
         let stats = &measured["stats"];
         let (report, output) = inventory::saved_result(graph, &program(false)).await;
@@ -385,8 +497,7 @@ async fn scan(
         assert_eq!(stats["data"], starts);
         if width > 1 {
             assert!(starts < data);
-            // #551's saved library snapshot costs an additional start. This
-            // is a projection from measured Rig calls, not a native Pi run.
+            // Include Pi’s initial library snapshot.
             assert!(1 + count.div_ceil(32) + 1 + 2 + starts <= 128);
         }
         eprintln!(
@@ -395,20 +506,21 @@ async fn scan(
             crate::estimate_tokens(&output).tokens
         );
     }
+    Ok(())
 }
 
-#[tokio::test]
-#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
 async fn measure_inventory_scans() -> anyhow::Result<()> {
     let (graph, _dir, guardian, sanctum, intruder) = graph_with_edge_contract();
     graph.connect_objects_str(guardian, sanctum, "protects")?;
     // One directed edge and one isolate.
-    scan(&graph, 3, 2, 0, 6).await;
+    scan(&graph, 3, 2, 0, 6).await?;
 
     let dir = TempDir::new()?;
     let shared = Arc::new(discovery::world(dir.path())?);
     // One self-edge counts once. Admiral needs a second page.
-    scan(&shared, 41, 79, 1, 83).await;
+    scan(&shared, 41, 79, 1, 83).await?;
 
     // Throw only on the Admiral continuation. Keep all completed owners,
     // not the first 32 links of its unfinished neighborhood.
@@ -444,6 +556,6 @@ async fn measure_inventory_scans() -> anyhow::Result<()> {
         graph.connect_objects_str(id, prev, "knows")?;
         prev = id;
     }
-    scan(&graph, 88, 174, 0, 176).await;
+    scan(&graph, 88, 174, 0, 176).await?;
     Ok(())
 }

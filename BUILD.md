@@ -63,9 +63,8 @@ tools and Code reports an error.
 Never replay a partially executed script as fallback. See
 [Assistant scripts](ARCHITECTURE.md#assistant-scripts) for usage.
 
-`make test-rig-code-mode` builds the real helper and uses Cargo's artifact path
-(via `jq`) only in offline tests. The staged CPU search checks below do not
-require the helper.
+`make test-pi-code-mode` uses Cargo’s exact native plugin artifact (via `jq`)
+for offline Pi Assistant and saved program tests.
 
 `make test-appdir` needs cached Cargo dependencies and an executable temporary
 filesystem. It stages a disposable AppDir with desktop and runtime stand-ins,

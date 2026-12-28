@@ -9,7 +9,7 @@ const text = async reply => {
     }
 };
 const bindings = JSON.parse(await text(tools.saved_script({})));
-// Keep the worker's sequential dispatch order, including Promise.all.
+// Keep sequential dispatch order, including Promise.all.
 // A refused call must not prevent the next requested operation.
 let pending = Promise.resolve();
 const raw = Object.create(null);

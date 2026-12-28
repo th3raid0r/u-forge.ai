@@ -153,16 +153,18 @@ Pass up to 32 inventory records, the stance label and optional filters:
 
 ```js
 const page = await graph.inventory();
-const sample = [];
-for await (const row of countLinks(page.items, "stance_toward", {direction: "in"})) {
-  sample.push({id: row.owner.id, neighbors: row.distinctNeighbors, links: row.incidentEdges});
-}
-return {sample, moreOwners: page.next_cursor !== null};
+const {finished, errors} = await countLinks(page.items, "stance_toward", {direction: "in"});
+const sample = finished.map(row => ({
+  id: row.owner.id, neighbors: row.distinctNeighbors, links: row.incidentEdges
+}));
+return {sample, errors, moreOwners: page.next_cursor !== null};
 ```
 
 This sample covers one inventory page. The helper follows each owner’s
-[relatedMany](../ARCHITECTURE.md#script-graph-api) offsets even after an empty
-filtered page. It yields finished owners, not necessarily in input order.
-The full ranking reads every inventory page and checks the revision again.
-If a read fails or the inventory changes, `complete: false` means the counts
-show progress only. Discard partial totals and rerun before naming winners.
+[relatedManyPages](../ARCHITECTURE.md#script-graph-api) continuation even after
+an empty filtered page. It returns only finished counts, with failures by
+input index. The full ranking visits every inventory page and checks the
+revision again. If Admiral’s last three links can’t be read, the first 32
+don’t count as a score of 96. Instead of `top`, the report lists the
+`incomplete` neighborhood and a small unranked `sample` of finished scores.
+A failed inventory check invalidates the totals. Rerun before naming winners.
