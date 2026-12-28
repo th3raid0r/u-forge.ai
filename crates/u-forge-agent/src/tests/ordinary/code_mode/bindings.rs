@@ -121,6 +121,76 @@ async fn saved_bindings_transfer_the_same_unseeded_top_five() -> anyhow::Result<
     Ok(())
 }
 
+fn actor_schema(graph: &KnowledgeGraph, namespace: &str, collection: &str) -> anyhow::Result<()> {
+    let dir = TempDir::new()?;
+    let schema = json!({
+        "name":"add_actor",
+        "properties":{(collection):{"type":"array","items":{"type":"object","properties":{
+            "subject":{"type":"string"}, "state":{"type":"string"}
+        }}}},
+        "edgeRules":{"feels":{"endpoints":[{"targetType":"actor"}]}}
+    });
+    std::fs::write(dir.path().join("actor.json"), schema.to_string())?;
+    let rules =
+        u_forge_core::SchemaIngestion::load_schemas_from_directory(dir.path(), namespace, "1")?;
+    graph.get_schema_manager().save_schema(&rules)?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+async fn preflight_uses_encountered_bindings_and_checks_the_default_without_actors()
+-> anyhow::Result<()> {
+    let dir = TempDir::new()?;
+    let graph = Arc::new(KnowledgeGraph::new(dir.path())?);
+    actor_schema(&graph, "archive", "threads")?;
+    actor_schema(&graph, "imported_schemas", "notes")?;
+    let script = rank_actors(serde_json::from_str(THREADS)?);
+    let empty = run_saved(&graph, script.clone()).await;
+    assert_eq!(empty["concept"], "collection", "{empty}");
+
+    graph.add_object(
+        ObjectMetadata::new("actor".into(), "Bound".into())
+            .with_schema("archive".into())
+            .with_json_property("threads".into(), json!([{"subject":"Fire","state":"open"}])),
+    )?;
+    let mut probe = script.clone();
+    probe.code = "const page = await graph.inventory();
+        return await graph.node(page.items[0]);"
+        .into();
+    assert_eq!(run_saved(&graph, probe).await["schema_name"], "archive");
+    let bound = run_saved(&graph, script.clone()).await;
+    assert_eq!(bound["complete"], true, "{bound}");
+    assert_eq!(bound["top"][0]["liveSituations"], 1);
+
+    let id = graph.add_object(ObjectMetadata::new("actor".into(), "Unbound".into()))?;
+    let mixed = run_saved(&graph, script).await;
+    assert_eq!(mixed["concept"], "collection", "{mixed}");
+    assert_eq!(mixed["id"], json!(id));
+    assert!(mixed.get("top").is_none());
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+async fn inherited_constructor_is_not_a_recorded_collection() -> anyhow::Result<()> {
+    let dir = TempDir::new()?;
+    let graph = Arc::new(KnowledgeGraph::new(dir.path())?);
+    actor_schema(&graph, "imported_schemas", "constructor")?;
+    graph.add_object(ObjectMetadata::new("actor".into(), "Absent".into()))?;
+    graph.add_object(
+        ObjectMetadata::new("actor".into(), "Empty".into())
+            .with_json_property("constructor".into(), json!([])),
+    )?;
+    let mut params: Value = serde_json::from_str(THREADS)?;
+    params["collection"] = json!("constructor");
+    let result = run_saved(&graph, rank_actors(params)).await;
+    assert_eq!(result["complete"], true, "{result}");
+    assert_eq!(result["top"][0]["recorded"], "absent");
+    assert_eq!(result["top"][1]["recorded"], "empty");
+    Ok(())
+}
+
 #[tokio::test]
 #[ignore = "make test-rig-code-mode builds the trusted sibling"]
 async fn missing_state_is_not_a_live_or_empty_collection() -> anyhow::Result<()> {

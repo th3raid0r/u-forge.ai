@@ -33,8 +33,6 @@ const scores = [];
 const checked = new Set();
 let stage = "schema";
 try {
-  const invalid = await checkActor();
-  if (invalid) return invalid;
   const edge = await graph.read({op: "edge_schema", name: stance});
   if (!edge?.rule?.endpoints.actor?.some(pair =>
     pair.targetType === "actor" && !pair.sourceCollection && !pair.targetCollection))
@@ -55,7 +53,8 @@ try {
       if (node.object_type !== "actor") continue;
       counts.eligible++;
       const {id, name, schema_name, properties} = node;
-      if (schema_name && !checked.has(schema_name)) {
+      // null selects the unbound definition; explicit namespaces are exact.
+      if (!checked.has(schema_name)) {
         stage = "schema";
         const problem = await checkActor(schema_name);
         if (problem) return {...problem, id};
@@ -63,7 +62,7 @@ try {
       }
 
       // Absent means no recorded items, not proof that none exist.
-      const items = properties[collection];
+      const items = Object.hasOwn(properties, collection) ? properties[collection] : undefined;
       if (items !== undefined && !Array.isArray(items))
         return {...mapping("collection", "expected an array"), id};
       const recorded = items === undefined ? "absent" : items.length ? "present" : "empty";
@@ -96,6 +95,11 @@ try {
     }
     cursor = page.next_cursor;
   } while (cursor !== null);
+  if (!counts.eligible) {
+    stage = "schema";
+    const problem = await checkActor();
+    if (problem) return problem;
+  }
   stage = "inventory";
   if ((await graph.inventory()).revision !== revision) throw new Error("changed");
 } catch (error) {
