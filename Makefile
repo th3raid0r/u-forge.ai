@@ -72,7 +72,8 @@ endif
 
 help:
 	@printf '%s\n' 'u-forge.ai development targets'
-	@printf '%s\n' '  make build      Build the workspace'
+	@printf '%s\n' '  make build      Build the workspace and stage native Pi Code Mode on Linux x86_64'
+	@printf '%s\n' '  make pi-plugin  Refresh the native Code Mode library for debug binaries'
 	@printf '%s\n' '  make author-mcp                Build the world authoring server and print its path'
 	@printf '%s\n' '  make test-author-mcp           Run the offline Pi smoke with PI_SDK=/path/to/pi-coding-agent'
 	@printf '%s\n' '  make ui-driver                 Drive the headless desktop over stdin'
@@ -85,7 +86,7 @@ help:
 	@printf '%s\n' '  make test-ui-streaming-chat    Capture Assistant selection during streaming'
 	@printf '%s\n' '  make lint-ui-driver            Lint the development driver'
 	@printf '%s\n' '  make release    Build the x86_64 AppImage and checksum in dist/'
-	@printf '%s\n' '  make test-appdir  Stage and run the isolated Linux x86_64 helper offline'
+	@printf '%s\n' '  make test-appdir  Load native Code Mode and run the Linux x86_64 helper offline'
 	@printf '%s\n' '  make clean      Remove workspace build outputs'
 	@printf '%s\n' '  make check      Check required targets and run workspace clippy'
 	@printf '%s\n' '  make test       Test in parallel with one pinned embedded Lemonade server'
@@ -128,7 +129,24 @@ help:
 	@printf '%s\n' '  make test-isolated-retirement    Test exact retirement and snapshot lifetime offline'
 
 UI_DRIVER := --locked -p u-forge --features ui-driver --bin ui-driver
-.PHONY: ui-driver ui-driver-live test-ui-driver test-ui-wayland test-ui-avatar test-ui-viewpoint test-ui-saved-chat test-ui-streaming-chat lint-ui-driver
+UI_RUNNERS := ui-driver ui-driver-live test-ui-driver test-ui-wayland test-ui-avatar test-ui-viewpoint test-ui-saved-chat test-ui-streaming-chat
+.PHONY: $(UI_RUNNERS) lint-ui-driver pi-plugin
+
+# Cargo publishes the cdylib beside executables only as an explicit root.
+# --workspace rejects external -p specs; the quoted glob selects all members.
+# Match the native extension dependency in u-forge-agent/Cargo.toml.
+PI_TARGET := $(shell rustc --print cfg $(if $(CARGO_BUILD_TARGET),--target "$(CARGO_BUILD_TARGET)") \
+	| awk -F'"' '/^target_arch=/ {arch=$$2} /^target_os=/ {os=$$2} END {print os, arch}')
+ifeq ($(PI_TARGET),linux x86_64)
+WORKSPACE_ROOTS := -p '*' -p rpi-codemode
+$(UI_RUNNERS): pi-plugin
+else
+WORKSPACE_ROOTS := --workspace
+endif
+
+pi-plugin:
+	@$(CARGO) build --quiet --locked -p rpi-codemode
+
 ui-driver:
 	@$(CI_OFFLINE_ENV) $(CARGO) run -q $(UI_DRIVER)
 
@@ -160,7 +178,7 @@ lint-ui-driver:
 	$(call run_silent,UI driver lint,$(CI_OFFLINE_ENV) $(CARGO) clippy $(UI_DRIVER) --no-deps -- -D warnings)
 
 build:
-	$(call run_silent,workspace build,$(CARGO) build --workspace)
+	$(call run_silent,workspace build,$(CARGO) build --locked $(WORKSPACE_ROOTS))
 
 # Reserve stdout for the executable path, including with a custom Cargo target directory.
 .PHONY: author-mcp test-author-mcp
@@ -174,7 +192,7 @@ test-author-mcp:
 		env -i PATH=/usr/bin:/bin node scripts/scratch-pi.mjs "$$PI_SDK" "$$server"
 
 release:
-	$(call run_silent,u-forge release build,env -u UFORGE_SKIP_EMBEDDED_LEMONADE -u UFORGE_LEMOND_PATH UFORGE_REQUIRE_EMBEDDED_LEMONADE=1 $(CARGO) build --locked --release -p u-forge -p u-forge-js-worker)
+	$(call run_silent,u-forge release build,env -u UFORGE_SKIP_EMBEDDED_LEMONADE -u UFORGE_LEMOND_PATH UFORGE_REQUIRE_EMBEDDED_LEMONADE=1 $(CARGO) build --locked --release -p u-forge -p u-forge-js-worker -p rpi-codemode)
 	$(call run_silent,u-forge AppImage package,bash ./scripts/package-appimage.sh)
 
 clean:
@@ -199,6 +217,7 @@ test:
 .PHONY: test-js-worker lint-js-worker test-appdir
 test-appdir:
 	@[[ "$$(uname -sm)" == "Linux x86_64" ]] || { echo 'test-appdir requires Linux x86_64' >&2; exit 1; }
+	$(call run_tests,AppDir Pi staging,$(CI_OFFLINE_ENV) bash scripts/test-pi-appdir.sh $(CARGO) build --offline --locked -p u-forge-agent -p rpi-codemode --lib --test pi_appdir)
 	$(call run_tests,AppDir worker staging,$(CI_OFFLINE_ENV) $(CARGO) test --offline --locked -p u-forge-js-worker --test appdir)
 
 test-js-worker:
@@ -373,7 +392,7 @@ test-owned-pi test-owned-pi-asterion:
 	$(call run_tests,owned Pi $(PI_CASE),set -o pipefail; plugin="$$($(PI_PLUGIN))" && env -u UFORGE_LEMOND_PATH UFORGE_TEST_PI_PLUGIN="$$plugin" $(CARGO) run -q --locked -p u-forge-core --example with_embedded_lemonade -- $(CARGO) test --locked -p u-forge-agent --lib pi::live::$(PI_CASE) -- --exact --ignored --nocapture)
 
 test-pi-code-mode:
-	$(call run_tests,embedded Pi Code Mode,set -o pipefail; plugin="$$($(PI_PLUGIN))" && $(CI_OFFLINE_ENV) UFORGE_TEST_PI_PLUGIN="$$plugin" $(CARGO) test --locked -p u-forge-agent --lib pi::tests:: -- --include-ignored --test-threads=1)
+	$(call run_tests,embedded Pi Code Mode,set -o pipefail; plugin="$$($(PI_PLUGIN))" && $(CI_OFFLINE_ENV) UFORGE_TEST_PI_PLUGIN="$$plugin" $(CARGO) test --locked -p u-forge-agent --lib -- pi::tests:: pi::transport::tests:: --include-ignored --test-threads=1)
 
 .PHONY: test-rig-code-mode
 test-rig-code-mode:
