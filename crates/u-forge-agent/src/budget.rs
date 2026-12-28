@@ -1207,7 +1207,7 @@ mod tests {
     use super::*;
     use rig::completion::message::{AssistantMessage, CallId, ToolName};
     use rig::completion::message::{ToolCall as MessageToolCall, ToolFunction};
-    use serde_json::json;
+    use serde_json::{Value, json};
     use u_forge_core::{EdgeTypeSchema, PropertySchema, SchemaDefinition};
 
     fn schema() -> EffectiveOntology {
@@ -1241,6 +1241,41 @@ mod tests {
             .map(|h| h.iter().map(|m| (**m).clone()).collect())
     }
 
+    fn user(text: impl AsRef<str>) -> Value {
+        json!({"role":"user", "content":text.as_ref()})
+    }
+
+    fn assistant(text: impl AsRef<str>) -> Value {
+        json!({"role":"assistant", "content":text.as_ref()})
+    }
+
+    fn fit(
+        budget: &ContextHook,
+        messages: &mut Vec<Value>,
+    ) -> anyhow::Result<(String, usize, usize)> {
+        budget.fit_wire(messages, budget.definitions, budget.has_script_sources())
+    }
+
+    const FIXTURE_DEFINITIONS: TokenEstimate = TokenEstimate {
+        tokens: 10,
+        used_fallback: false,
+    };
+
+    // Measure the expected transcript without selecting or fitting history.
+    // The active prompt or trailing tool batch is tokenized as one JSON slice.
+    fn wire_tokens(preamble: &str, history: &[Value], active: &[Value]) -> usize {
+        count_tokens(preamble)
+            + history
+                .iter()
+                .map(|m| count_tokens(&m.to_string()))
+                .sum::<usize>()
+            + count_tokens(&serde_json::to_string(active).unwrap())
+            + (history.len() + active.len()) * TOKENS_PER_MESSAGE
+            + REPLY_PRIMING_TOKENS
+            + REQUEST_ENVELOPE_TOKENS
+            + FIXTURE_DEFINITIONS.tokens
+    }
+
     fn controller(schema: Option<EffectiveOntology>, context_tokens: usize) -> ContextHook {
         ContextHook::new(
             &crate::AgentParams {
@@ -1253,10 +1288,7 @@ mod tests {
             Arc::new(schema.unwrap_or_default()),
             compose_preamble("system", "guidance", ""),
             "now",
-            TokenEstimate {
-                tokens: 10,
-                used_fallback: false,
-            },
+            FIXTURE_DEFINITIONS,
         )
     }
 
@@ -1420,52 +1452,46 @@ mod tests {
 
     #[test]
     fn a_tight_context_can_omit_all_history_but_keeps_the_notice() {
-        let history = [
-            Message::user("old request ".repeat(100)),
-            Message::assistant("old answer"),
+        let mut messages = vec![
+            user("old request ".repeat(100)),
+            assistant("old answer"),
+            user("now"),
         ];
-        let prompt = Message::user("now");
         let preamble = compose_preamble("system", "guidance", "");
         let preamble_with_notice = format!("{preamble}\n\n{HISTORY_OMISSION_NOTICE}");
-        let context = request_tokens(&preamble_with_notice, &prompt, &[], 10).tokens;
+        let context = wire_tokens(&preamble_with_notice, &[], &messages[2..]);
         let budget = controller(None, context);
-        let action = budget.completion_call(&prompt, &history, 1);
-        let CompletionCallAction::Patch(patch) = action else {
-            panic!("expected a fitted request")
-        };
-        assert_eq!(
-            patch.preamble.as_deref(),
-            Some(preamble_with_notice.as_str())
-        );
-        assert_eq!(patch.history, Some(vec![]));
+        let (system, input, _) = fit(&budget, &mut messages).unwrap();
+        assert_eq!(system, preamble_with_notice);
+        assert_eq!(messages, [user("now")]);
+        assert_eq!(input, context);
         assert_eq!(budget.diagnostics().request_tokens, context);
     }
 
     #[test]
     fn schema_and_retained_history_fit_the_reported_context() {
-        let history = [
-            Message::user("older history ".repeat(300)),
-            Message::user("previous request"),
-            Message::assistant("previous reply"),
+        let original = [
+            user("older history ".repeat(300)),
+            user("previous request"),
+            assistant("previous reply"),
+            user("now"),
         ];
-        let prompt = Message::user("now");
         for (context, expected_start) in [(4096, 0), (300, 1)] {
             let budget = controller(Some(schema()), context);
-            let action = budget.completion_call(&prompt, &history, 1);
-            let CompletionCallAction::Patch(patch) = action else {
-                panic!("expected a fitted request")
-            };
-            let retained = (expected_start != 0).then_some(&history[expected_start..]);
-            assert_eq!(patched_history(&patch).as_deref(), retained);
-            let preamble = patch.preamble.unwrap();
+            let mut messages = original.to_vec();
+            let (preamble, input, _) = fit(&budget, &mut messages).unwrap();
+            assert_eq!(messages, original[expected_start..]);
             assert!(preamble.contains(SCHEMA_HEADER));
             assert_eq!(
                 preamble.matches(HISTORY_OMISSION_NOTICE).count(),
                 expected_start
             );
-            let estimate = request_tokens(&preamble, &prompt, &history[expected_start..], 10);
-            assert!(estimate.tokens <= context);
-            assert_eq!(budget.diagnostics().request_tokens, estimate.tokens);
+            assert_eq!(
+                input,
+                wire_tokens(&preamble, &original[expected_start..3], &original[3..])
+            );
+            assert!(input <= context);
+            assert_eq!(budget.diagnostics().request_tokens, input);
         }
     }
 
