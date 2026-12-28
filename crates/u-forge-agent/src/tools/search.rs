@@ -155,7 +155,7 @@ impl Tool for FtsSearchTool {
             return Err(ToolError::Diagnostic("FTS search failed".to_string()));
         }
         let query = &response.query;
-        let count = response.coverage.nodes.count;
+        let count = response.hits.len();
         if count == 0 {
             return Ok(format!("FTS search found no results for \"{query}\"."));
         }

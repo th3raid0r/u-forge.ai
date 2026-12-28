@@ -122,13 +122,20 @@ impl RetrievalLane {
     }
 }
 
+/// A UUID can be reused between independent lane reads. Its handle cannot.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct Candidate {
+    id: ObjectId,
+    handle: String,
+}
+
 /// One normalized ranked chunk candidate from any retrieval lane.
 #[derive(Debug)]
 struct RankedChunkEvidence {
     lane: RetrievalLane,
     rank: usize,
     chunk_id: ChunkId,
-    object_id: ObjectId,
+    owner: Candidate,
     content: String,
     fts_score: Option<f64>,
     distance: Option<f32>,
@@ -350,17 +357,19 @@ fn fts_stage(graph: &KnowledgeGraph, query: &str, limit: usize) -> Result<Retrie
     };
     // One extra row in SQLite's stable order distinguishes an exact fit
     // from a truncated prefix. It is removed before grouping or fusion.
-    let rows = graph.search_chunks_fts_scored(&fts_query, limit.saturating_add(1))?;
+    let rows = graph
+        .storage
+        .cited_fts(&fts_query, limit.saturating_add(1))?;
     Ok(RetrievalStageResult::applied(
         lane,
         rows.into_iter()
             .enumerate()
             .map(
-                |(rank, (chunk_id, object_id, content, score))| RankedChunkEvidence {
+                |(rank, (chunk_id, id, content, score, handle))| RankedChunkEvidence {
                     lane,
                     rank,
                     chunk_id,
-                    object_id,
+                    owner: Candidate { id, handle },
                     content,
                     fts_score: Some(score),
                     distance: None,
@@ -396,11 +405,11 @@ fn assemble_fts(
     fts: RetrievalStageResult,
 ) -> Result<GraphSearchEvidence> {
     let query_id = Uuid::new_v4();
-    let mut groups = Vec::<(ObjectId, Vec<MatchedChunk>)>::new();
+    let mut groups = Vec::<(Candidate, Vec<MatchedChunk>)>::new();
     let mut positions = HashMap::new();
     for row in fts.evidence {
-        let index = *positions.entry(row.object_id).or_insert_with(|| {
-            groups.push((row.object_id, Vec::new()));
+        let index = *positions.entry(row.owner.id).or_insert_with(|| {
+            groups.push((row.owner, Vec::new()));
             groups.len() - 1
         });
         groups[index].1.push(MatchedChunk {
@@ -418,11 +427,12 @@ fn assemble_fts(
     }
     let nodes = SearchWindow::take(&mut groups, limit);
     let mut hits = Vec::with_capacity(nodes.count);
-    for (id, chunks) in groups {
+    for (owner, chunks) in groups {
         if let Some((node, handle)) = graph
             .storage
-            .cited_node(id)
+            .cited_node(owner.id)
             .context("Node hydration failed")?
+            && handle == owner.handle
         {
             hits.push(GraphHit::new(
                 query_id,
@@ -593,7 +603,7 @@ async fn retrieve_semantic_with(
         limit = request.config.semantic_limit,
         "Running semantic ANN search"
     );
-    let results = match request.graph.storage.search_embedding_lane(
+    let results = match request.graph.storage.cited_embedding_lane(
         &access,
         &query_embedding,
         request.config.semantic_limit,
@@ -631,11 +641,11 @@ async fn retrieve_semantic_with(
             .into_iter()
             .enumerate()
             .map(
-                |(rank, (chunk_id, object_id, content, distance))| RankedChunkEvidence {
+                |(rank, (chunk_id, id, content, distance, handle))| RankedChunkEvidence {
                     lane,
                     rank,
                     chunk_id,
-                    object_id,
+                    owner: Candidate { id, handle },
                     content,
                     fts_score: None,
                     distance: Some(distance),
@@ -648,7 +658,7 @@ async fn retrieve_semantic_with(
 
 /// Per-chunk state after all retrieval contributions have been fused.
 struct ChunkMerge {
-    object_id: ObjectId,
+    owner: Candidate,
     chunk_id: ChunkId,
     content: String,
     rrf_score: f32,
@@ -663,7 +673,7 @@ struct ChunkMerge {
 impl ChunkMerge {
     fn from_evidence(evidence: &RankedChunkEvidence) -> Self {
         Self {
-            object_id: evidence.object_id,
+            owner: evidence.owner.clone(),
             chunk_id: evidence.chunk_id,
             content: evidence.content.clone(),
             rrf_score: 0.0,
@@ -711,7 +721,7 @@ fn fuse_ranked_evidence(
             let contribution = rank_contribution(weight, evidence.rank);
             let key = (
                 evidence.chunk_id,
-                evidence.object_id,
+                &evidence.owner,
                 evidence.content.as_str(),
             );
             let index = *positions.entry(key).or_insert_with(|| {
@@ -740,11 +750,11 @@ struct NodeAccumulator {
     matched_chunks: Vec<MatchedChunk>,
 }
 
-fn aggregate_nodes(fused_chunks: Vec<ChunkMerge>) -> Vec<(ObjectId, NodeAccumulator)> {
-    let mut nodes: HashMap<ObjectId, NodeAccumulator> = HashMap::new();
+fn aggregate_nodes(fused_chunks: Vec<ChunkMerge>) -> Vec<(Candidate, NodeAccumulator)> {
+    let mut nodes: HashMap<Candidate, NodeAccumulator> = HashMap::new();
 
     for chunk in fused_chunks {
-        let accumulator = nodes.entry(chunk.object_id).or_default();
+        let accumulator = nodes.entry(chunk.owner).or_default();
         accumulator.total_score += chunk.rrf_score;
         accumulator.matching_chunk_count += 1;
         accumulator.matched_chunks.push(MatchedChunk {
@@ -785,7 +795,8 @@ fn aggregate_nodes(fused_chunks: Vec<ChunkMerge>) -> Vec<(ObjectId, NodeAccumula
     let mut ranked: Vec<_> = nodes.into_iter().collect();
     ranked.sort_by(|left, right| {
         descending_score(left.1.total_score, right.1.total_score)
-            .then_with(|| left.0.0.cmp(&right.0.0))
+            .then_with(|| left.0.id.0.cmp(&right.0.id.0))
+            .then_with(|| left.0.handle.cmp(&right.0.handle))
     });
     ranked
 }
@@ -793,23 +804,26 @@ fn aggregate_nodes(fused_chunks: Vec<ChunkMerge>) -> Vec<(ObjectId, NodeAccumula
 /// Convert ranked node accumulators into complete public results using graph reads only.
 fn hydrate_nodes(
     graph: &KnowledgeGraph,
-    ranked_nodes: Vec<(ObjectId, NodeAccumulator)>,
+    ranked_nodes: Vec<(Candidate, NodeAccumulator)>,
 ) -> Result<Vec<NodeSearchResult>> {
     let mut results = Vec::with_capacity(ranked_nodes.len());
 
-    for (object_id, accumulator) in ranked_nodes {
+    for (owner, accumulator) in ranked_nodes {
+        let object_id = owner.id;
+        let chunks = graph.get_text_chunks(object_id)?;
+        let edges = graph.get_relationships(object_id)?;
+        // Check after the UUID-based reads so replacement during hydration
+        // cannot attach the new record's chunks or edges to the old evidence.
         let (node, handle) = match graph.storage.cited_node(object_id)? {
-            Some(metadata) => metadata,
-            None => {
+            Some((node, handle)) if handle == owner.handle => (node, handle),
+            _ => {
                 warn!(
                     id = %object_id,
-                    "Winning node disappeared during hydration; skipping"
+                    "Winning node disappeared or was replaced during hydration; skipping"
                 );
                 continue;
             }
         };
-        let chunks = graph.get_text_chunks(object_id)?;
-        let edges = graph.get_relationships(object_id)?;
 
         let mut connected_node_names = HashMap::new();
         for edge in &edges {
@@ -1045,7 +1059,7 @@ fn log_fused_chunks(chunks: &[ChunkMerge]) {
             buffer,
             "  chunk={} obj={} score={:.6} fts_rank={:?} sem_dist={:?} hq_dist={:?}",
             chunk.chunk_id,
-            chunk.object_id,
+            chunk.owner.id,
             chunk.rrf_score,
             chunk.fts_rank,
             chunk.semantic_distance,
@@ -1055,7 +1069,7 @@ fn log_fused_chunks(chunks: &[ChunkMerge]) {
     debug!("{buffer}");
 }
 
-fn log_aggregated_nodes(nodes: &[(ObjectId, NodeAccumulator)], limit: usize) {
+fn log_aggregated_nodes(nodes: &[(Candidate, NodeAccumulator)], limit: usize) {
     if !tracing::enabled!(tracing::Level::DEBUG) {
         return;
     }
@@ -1063,7 +1077,8 @@ fn log_aggregated_nodes(nodes: &[(ObjectId, NodeAccumulator)], limit: usize) {
         "── HYBRID NODE AGGREGATION ({} nodes, limit {limit}) ──\n",
         nodes.len()
     );
-    for (object_id, accumulator) in nodes {
+    for (owner, accumulator) in nodes {
+        let object_id = owner.id;
         let _ = writeln!(
             buffer,
             "  obj={object_id} score={:.6} chunks={} fts_rank={:?} sem_dist={:?} hq_dist={:?}",
@@ -1210,7 +1225,10 @@ mod tests {
             lane,
             rank,
             chunk_id,
-            object_id,
+            owner: Candidate {
+                id: object_id,
+                handle: "fixture:node".into(),
+            },
             content: format!("content-{chunk_id}"),
             fts_score: (lane == RetrievalLane::Fts).then_some(-1.5),
             distance,
@@ -1330,7 +1348,7 @@ mod tests {
         assert_eq!(shared.hq_semantic_distance, Some(0.1));
 
         let nodes = aggregate_nodes(fused);
-        assert_eq!(nodes[0].0, shared_node);
+        assert_eq!(nodes[0].0.id, shared_node);
         assert_eq!(nodes[0].1.matched_chunks.len(), 1);
         let matched = &nodes[0].1.matched_chunks[0];
         assert_eq!(matched.fts_score, Some(-1.5));
@@ -1384,10 +1402,7 @@ mod tests {
         );
         let nodes = aggregate_nodes(fused);
         assert_eq!(
-            nodes
-                .iter()
-                .map(|(object_id, _)| *object_id)
-                .collect::<Vec<_>>(),
+            nodes.iter().map(|(owner, _)| owner.id).collect::<Vec<_>>(),
             vec![low_object, high_object]
         );
     }
@@ -1402,16 +1417,23 @@ mod tests {
         let second = ObjectBuilder::character("Second".to_string())
             .add_to_graph(&graph)
             .unwrap();
+        let candidate = |id| Candidate {
+            id,
+            handle: graph
+                .citation_handle(graph.world_id().unwrap(), id)
+                .unwrap()
+                .unwrap(),
+        };
         let ranked = vec![
             (
-                second,
+                candidate(second),
                 NodeAccumulator {
                     total_score: 1.0,
                     ..Default::default()
                 },
             ),
             (
-                first,
+                candidate(first),
                 NodeAccumulator {
                     total_score: 1.0,
                     ..Default::default()
@@ -1453,8 +1475,10 @@ mod tests {
             graph.add_text_chunk(id, "Harbor".into(), crate::ChunkType::UserNote)?;
         }
         let fts = fts_stage(&graph, "Harbor", 8)?;
-        let survivor = fts.evidence[1].object_id;
-        graph.delete_object(fts.evidence[0].object_id)?;
+        let survivor = fts.evidence[1].owner.id;
+        let replaced = graph.get_object(fts.evidence[0].owner.id)?.unwrap();
+        graph.delete_object(replaced.id)?;
+        graph.add_object(replaced)?;
         let result = assemble_fts(&graph, "Harbor", 2, fts)?;
         assert_eq!(result.coverage.nodes.count, 2);
         assert_eq!(result.coverage.missing_nodes, 1);
@@ -1466,12 +1490,78 @@ mod tests {
         Ok(())
     }
 
+    #[tokio::test]
+    async fn ranked_search_keeps_incarnations_separate_across_embedding_and_hydration() -> Result<()>
+    {
+        use crate::{ChunkType, TextChunk, queue::InferenceQueueBuilder};
+
+        for replace_before_ann in [false, true] {
+            let temp = TempDir::new()?;
+            let graph = KnowledgeGraph::new(temp.path())?;
+            let node = ObjectBuilder::location("Harbor".into()).build();
+            graph.add_object(node.clone())?;
+            let chunk = TextChunk::new(node.id, "Harbor".into(), ChunkType::UserNote);
+            let space = EmbeddingSpace::fixture("standard", 768);
+            let vector = vec![1.0; 768];
+            let index = || -> Result<()> {
+                graph.storage.upsert_chunk(chunk.clone())?;
+                graph.upsert_chunk_embedding(&space, chunk.id, &vector)
+            };
+            let replace = || -> Result<()> {
+                graph.delete_object(node.id)?;
+                graph.add_object(node.clone())?;
+                index()
+            };
+            index()?;
+            let queue = InferenceQueueBuilder::new().build();
+            let request = SearchRequest::new(
+                &graph,
+                &queue,
+                None,
+                "Harbor",
+                &HybridSearchConfig::default(),
+                CancellationToken::new(),
+                SearchCaller::Unbound,
+            );
+            let fts = retrieve_fts(&request);
+            let standard =
+                retrieve_semantic_with(&request, SemanticLane::Standard, &space, async {
+                    if replace_before_ann {
+                        replace().unwrap();
+                    }
+                    Ok(vector.clone())
+                })
+                .await?;
+            let hq = retrieve_semantic(&request, SemanticLane::HighQuality).await?;
+            if !replace_before_ann {
+                replace()?;
+            }
+            let response = assemble(request, fts, standard, hq).await?;
+            assert_eq!(response.coverage.fts.unwrap().count, 1);
+            assert_eq!(response.coverage.standard_semantic.unwrap().count, 1);
+            assert_eq!(response.coverage.missing_nodes, 1);
+            assert_eq!(response.results.len(), usize::from(replace_before_ann));
+            if replace_before_ann {
+                let hit = &response.results[0];
+                assert_eq!(hit.handle, "location:harbor-2");
+                assert_eq!(hit.matched_chunks.len(), 1);
+                assert_eq!(hit.matched_chunks[0].semantic_rank, Some(0));
+                assert_eq!(hit.matched_chunks[0].fts_rank, None);
+                assert_eq!(hit.score, 0.5 / RRF_K);
+            }
+        }
+        Ok(())
+    }
+
     #[test]
     fn hydration_skips_a_node_deleted_after_retrieval() {
         let temp = TempDir::new().unwrap();
         let graph = KnowledgeGraph::new(temp.path()).unwrap();
         let ranked = vec![(
-            ObjectId::new_v4(),
+            Candidate {
+                id: ObjectId::new_v4(),
+                handle: "missing:node".into(),
+            },
             NodeAccumulator {
                 total_score: 1.0,
                 ..Default::default()
