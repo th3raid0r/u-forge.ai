@@ -225,7 +225,7 @@ impl AgentTool for Binding {
 
 fn program() -> String {
     format!(
-        "const run = {};\nconst makeHelp = {};\n{}",
+        "const run = {};\nconst makeHelp = discover => {};\n{}",
         include_str!("program.js"),
         include_str!("help.js"),
         include_str!("saved.js")
@@ -383,6 +383,12 @@ pub(super) fn install(
         // Only a successful script's own return value can supply citations.
         if let Ok(text) = &value {
             budget.observe_script_value(text);
+            // Only the installed wrapper writes this sibling of the guest value.
+            if let Some(discovery) = call.result.details["result"]["discovery"].as_object() {
+                for entry in discovery.keys() {
+                    budget.progress.fact(("help", entry));
+                }
+            }
         }
         let refused = calls.take_refused();
         let writes = writes.clone();

@@ -119,6 +119,46 @@ fn stopped_after_publication_keeps_host_evidence_without_tool_result(cx: &mut Te
 }
 
 #[gpui::test]
+fn frustration_keeps_partial_answer_edits_and_refusal_after_reopen(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let panel = panel(cx, dir.path());
+    let id = ObjectId::new_v4();
+    let writes = vec![
+        saved(Op::UpsertNode, id, vec![], Some(false)),
+        WriteAttempt {
+            operation: Op::UpsertEdge,
+            script_call: Some(2),
+            status: WriteStatus::Refused("Check both endpoints."),
+        },
+    ];
+    panel.update(cx, |panel, cx| {
+        panel.run_reducer.begin();
+        panel.streaming = true;
+        panel.apply_run_event(ChatRunEvent::TextDelta("Partial brief".into()), cx);
+        panel.apply_run_event(
+            ChatRunEvent::joined(
+                ChatRunTerminal::RepeatStop {
+                    reason: "No new graph evidence.".into(),
+                    model_calls: 4,
+                },
+                Some(summarize(writes, None)),
+            ),
+            cx,
+        );
+        let session = panel.current_session_id.clone().unwrap();
+        panel.new_session(cx);
+        panel.load_session(&session, cx);
+        let answer = panel.messages[0].read(cx);
+        assert_eq!(answer.answer_source(), Some("Partial brief"));
+        assert!(answer.text().contains("No new graph evidence."));
+        assert!(answer.text().contains("4 model call(s)"));
+        let row = panel.messages[1].read(cx);
+        assert!(row.text().contains("Check both endpoints."));
+        assert_eq!(row.visible_references(), &[id]);
+    });
+}
+
+#[gpui::test]
 fn limit_preserves_partial_answer_counts_distinct_items_and_explains_refusals(
     cx: &mut TestAppContext,
 ) {

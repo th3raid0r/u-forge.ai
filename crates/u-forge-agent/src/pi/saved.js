@@ -48,9 +48,13 @@ const trackGraph = result => {
 const fitsSource = code => unescape(encodeURIComponent(code)).length <= 65536;
 const savedConsole = Object.freeze({...console, debug: console.log});
 try {
-    const value = await run(bindings.code, raw, savedConsole, makeHelp, bindings, fitsSource, trackGraph);
-    if (value === undefined) return {value: ""};
-    return {value: typeof value === "string" ? value : JSON.stringify(value) ?? String(value)};
+    // Keep discovery private to the real helper and this wrapper. Guest
+    // return values, even objects shaped like our envelope, are text only.
+    const result = {__proto__: null, value: ""};
+    const discover = key => { (result.discovery ??= {__proto__: null})[key] = true; };
+    const value = await run(bindings.code, raw, savedConsole, makeHelp(discover), bindings, fitsSource, trackGraph);
+    if (value !== undefined) result.value = typeof value === "string" ? value : JSON.stringify(value) ?? String(value);
+    return result;
 } finally {
     // A sibling of a rejected Promise.all can enqueue more work as it settles.
     // Wait for both the raw queue and public helpers, then drain any new calls.

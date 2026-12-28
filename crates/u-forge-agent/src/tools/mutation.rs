@@ -82,7 +82,13 @@ fn replay(
     queue: &InferenceQueue,
     receipt: MutationReceipt,
     fields: &str,
+    tools: Option<&AgentTools>,
 ) -> MutationOutcome {
+    // Recovery can span many model calls. Each durable slot is new evidence
+    // once per retry, not a new edit or a reason to republish it.
+    if let Some(progress) = tools.and_then(|tools| tools.progress.as_ref()) {
+        progress.fact(("replay", receipt.operation_id.to_string()));
+    }
     let keyword = if matches!(graph.search_pending(), Ok(false)) {
         "Keyword search current."
     } else {
@@ -302,7 +308,13 @@ impl UpsertNodeTool {
         }
         if let Some(saved) = attempt.lookup(&self.graph, &request).map_err(no_write)? {
             self.advance_selection(&request, &saved);
-            return Ok(replay(&self.graph, &self.queue, saved, &fields));
+            return Ok(replay(
+                &self.graph,
+                &self.queue,
+                saved,
+                &fields,
+                self.deferred.as_ref(),
+            ));
         }
         let mut edit = if let Some(id) = &args.node_id {
             let id = ObjectId::parse_str(id)
@@ -363,7 +375,13 @@ impl UpsertNodeTool {
             .map_err(no_write)?;
         self.advance_selection(request, &receipt);
         let Some(publication) = receipt.publication.take() else {
-            return Ok(replay(&self.graph, &self.queue, receipt, fields));
+            return Ok(replay(
+                &self.graph,
+                &self.queue,
+                receipt,
+                fields,
+                self.deferred.as_ref(),
+            ));
         };
         let action = if edit.original().is_some() {
             "Updated"
@@ -593,7 +611,13 @@ impl UpsertEdgeTool {
             &args,
         )?;
         if let Some(saved) = attempt.lookup(&self.graph, &request).map_err(no_write)? {
-            return Ok(replay(&self.graph, &self.queue, saved, ""));
+            return Ok(replay(
+                &self.graph,
+                &self.queue,
+                saved,
+                "",
+                self.deferred.as_ref(),
+            ));
         }
         let source_id = resolve_node(&self.graph, &args.source)
             .inspect_err(|_| attempt.refuse("Use a unique source name or its full UUID."))
@@ -619,13 +643,19 @@ impl UpsertEdgeTool {
         let weight = args.weight.unwrap_or(1.0);
         let mut edge =
             Edge::new(source_id, target_id, EdgeType::new(&args.edge_type)).with_weight(weight);
-        if let Some(metadata) = args.metadata {
-            edge.metadata = metadata;
-        } else if let Some(old) = edit
+        // A fresh timestamp alone would publish an edit on every retry.
+        // Match the complete key, never an anchored sibling of a plain edge.
+        if let Some(old) = edit
             .original()
             .and_then(|s| s.edges().get(&u_forge_core::EdgeKey::from(&edge)))
         {
-            edge.metadata.clone_from(&old.metadata);
+            edge.created_at = old.created_at;
+            if args.metadata.is_none() {
+                edge.metadata.clone_from(&old.metadata);
+            }
+        }
+        if let Some(metadata) = args.metadata {
+            edge.metadata = metadata;
         }
         let (source, target) = preflight_edge_contract(&self.graph, &edge)
             .map_err(|refusal| refusal.report(&attempt))?;
@@ -634,7 +664,13 @@ impl UpsertEdgeTool {
             .commit(&self.graph, &request, &edit, &self.cancellation)
             .map_err(no_write)?;
         let Some(publication) = receipt.publication.take() else {
-            return Ok(replay(&self.graph, &self.queue, receipt, ""));
+            return Ok(replay(
+                &self.graph,
+                &self.queue,
+                receipt,
+                "",
+                self.deferred.as_ref(),
+            ));
         };
         let summary = format!(
             "Edge upserted: {} -[{}]-> {} (weight: {weight:.2}). source: {source_id}, target: {target_id}.",
@@ -666,6 +702,11 @@ async fn after_commit(
     token: &CancellationToken,
     deferred: Option<&crate::stream::AgentTools>,
 ) -> String {
+    if !receipt.changes.is_empty()
+        && let Some(progress) = deferred.and_then(|tools| tools.progress.as_ref())
+    {
+        progress.edit();
+    }
     let mut ids: Vec<_> = receipt.affected_ids.into_iter().collect();
     ids.sort_unstable_by_key(|id| id.0);
     let saved = format!(

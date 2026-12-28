@@ -145,6 +145,41 @@ async fn saved_program_uses_standard_before_admission_and_identifies_interrupted
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "make test-pi-code-mode builds the native plugin"]
+async fn native_document_continuations_discover_editions_then_passages() -> Result<()> {
+    let (profile, _, salt, iron) = corpus()?;
+    let search = |id, source: &Source, query: &str| {
+        let code = format!(
+            "return await documents.fts({{document_id:'{}',query:'{query}'}});",
+            source.document_id
+        );
+        step(id, "codemode", json!({"action":"execute","code":code}))
+    };
+    let responses = [
+        step("graph", "search_fts", json!({"query":"Coral"})),
+        search("salt", &salt, "nope"),
+        search("iron", &iron, "nope"),
+        search("passage", &iron, "vault"),
+        delta(json!({"content":"Done."}), json!("stop")),
+    ];
+    let exchange = configured_exchange(AssistantMode::Hybrid, &responses, |agent| {
+        agent.with_documents(profile.path())
+    })
+    .await?;
+    assert_eq!(exchange.outcome.unwrap().as_deref(), Some("Done."));
+    assert!(
+        results(&exchange.requests[1])
+            .next()
+            .unwrap()
+            .contains("Guardian")
+    );
+    let reply = results(&exchange.requests[4]).last().unwrap();
+    let page = value(&serde_json::from_str(reply)?);
+    assert_eq!(page["hits"][0]["passage"]["source"], json!(iron));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
 async fn assistant_program_requires_scope_and_reports_words_only() -> Result<()> {
     let (profile, library, salt, _) = corpus()?;
     let (queue, calls) = crate::tests::counting_embedding_queue();

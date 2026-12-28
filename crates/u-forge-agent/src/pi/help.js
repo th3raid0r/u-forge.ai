@@ -377,6 +377,11 @@ return await graph.viewpoint({viewpoint_id:b.id,subject_id:a.id});`
             example: `return await ${signature};`
         });
     }
+    // Snapshot the host catalog before the guest runs. Report only catalog
+    // positions, not the query, returned object or combinations of matches.
+    const catalog = [...entries].map(([name, doc]) => ({
+        name, doc, key: name.toLowerCase(), summary: `${name} ${doc.task}`.toLowerCase()
+    }));
     return (query = "") => {
         const q = query.trim().toLowerCase();
         // trim recognizes the same JS whitespace as the old RegExp tokenizer.
@@ -390,11 +395,19 @@ return await graph.viewpoint({viewpoint_id:b.id,subject_id:a.id});`
             }
         }
         if (word) words.push(word);
+        for (let i = 0; i < catalog.length; i++) {
+            if (catalog[i].key === q) {
+                discover("detail-" + i);
+                return catalog[i].doc;
+            }
+        }
         const matches = {};
-        for (const [name, doc] of entries) {
-            if (name.toLowerCase() === q) return doc;
-            const summary = `${name} ${doc.task}`.toLowerCase();
-            if (words.every(word => summary.includes(word))) matches[name] = doc.task;
+        for (let i = 0; i < catalog.length; i++) {
+            const {name, doc, summary} = catalog[i];
+            if (words.every(word => summary.includes(word))) {
+                discover(words.length ? "match-" + i : "index");
+                matches[name] = doc.task;
+            }
         }
         if (Object.keys(matches).length) return matches;
         return {hint: "No match. Try a keyword or pass one full name to help().", alternatives: [...entries.keys()]};

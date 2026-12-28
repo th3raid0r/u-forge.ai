@@ -5,6 +5,7 @@ mod bindings;
 mod execution;
 mod inventory;
 mod precise;
+mod progress;
 mod receipt_overflow;
 mod search;
 use crate::{

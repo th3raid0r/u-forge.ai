@@ -407,6 +407,7 @@ fn menu_power_switch_applies_the_saved_profile_without_saving_drafts(cx: &mut Te
     cx.update(|window, cx| app.update(cx, |app, cx| app.open_settings(window, cx)));
     cx.run_until_parked();
     click_control(cx, "Increase Text size");
+    save_external_limits(&path);
     click_control(cx, "Power profile: Power saver");
     profiles.active = PowerMode::PowerSaver;
     let saved = AppConfig::load(&path).unwrap();
@@ -423,6 +424,13 @@ fn menu_power_switch_applies_the_saved_profile_without_saving_drafts(cx: &mut Te
         assert_eq!(app.state.app_config.workload, profiles.power_saver.workload);
     });
 
+    let panel = app.read_with(cx, |app, _| app.chat_panel.clone());
+    let next = panel.update(cx, |panel, cx| panel.capture_test_send(cx));
+    assert_eq!(next.ui.font_size, config.ui.font_size);
+    assert_eq!(next.chat.max_tool_turns, 24);
+    assert_eq!(next.chat.agent.repeated_call_limit, 3);
+    click_control(cx, "Save");
+    assert_reopened_limits(&path, config.ui.font_size + 1.0);
     cx.update(|window, cx| app.update(cx, |app, cx| app.open_backend_settings(window, cx)));
     cx.run_until_parked();
     click_control(cx, "Performance");
@@ -434,6 +442,107 @@ fn menu_power_switch_applies_the_saved_profile_without_saving_drafts(cx: &mut Te
         assert_eq!(app.state.app_config.chat.mode(), PowerMode::PowerSaver);
     });
     assert_eq!(AppConfig::load(&path).unwrap().backend_profiles(), profiles);
+}
+
+#[gpui::test]
+fn menu_switch_publishes_clean_settings_limits_to_the_next_send(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("u-forge.toml");
+    let server = fixture(&path);
+    let (app, cx) = desktop(&server, &path, cx);
+    cx.update(|window, cx| app.update(cx, |app, cx| app.open_settings(window, cx)));
+    cx.run_until_parked();
+    let panel = app.read_with(cx, |app, _| app.chat_panel.clone());
+    let previous = panel.update(cx, |panel, cx| panel.capture_test_send(cx));
+    save_external_limits(&path);
+    click_control(cx, "Power profile: Power saver");
+    app.read_with(cx, |app, cx| {
+        let settings = app.settings_view.as_ref().unwrap().read(cx);
+        assert!(!settings.dirty_for(false));
+        assert_eq!(settings.draft().chat.max_tool_turns, 24);
+        assert_eq!(settings.draft().chat.agent.repeated_call_limit, 3);
+        assert!(!app.profile_pending);
+    });
+    let next = panel.update(cx, |panel, cx| panel.capture_test_send(cx));
+    assert_eq!(
+        previous.chat.max_tool_turns,
+        u_forge_core::ChatConfig::default_max_tool_turns()
+    );
+    assert_eq!(previous.chat.agent.repeated_call_limit, 1);
+    assert_eq!(next.chat.mode(), PowerMode::PowerSaver);
+    assert_eq!(next.chat.max_tool_turns, 24);
+    assert_eq!(next.chat.agent.repeated_call_limit, 3);
+}
+
+fn save_external_limits(path: &Path) {
+    let before = AppConfig::load(path).unwrap();
+    assert_eq!(
+        before.chat.max_tool_turns,
+        u_forge_core::ChatConfig::default_max_tool_turns()
+    );
+    let mut other = before.clone();
+    other.chat.max_tool_turns = 24;
+    other.chat.agent.repeated_call_limit = 3;
+    before.persist_settings(&other).unwrap();
+}
+
+fn assert_reopened_limits(path: &Path, font_size: f32) {
+    let reopened = AppConfig::load(path).unwrap();
+    assert_eq!(reopened.chat.max_tool_turns, 24);
+    assert_eq!(reopened.chat.agent.repeated_call_limit, 3);
+    assert_eq!(reopened.ui.font_size, font_size);
+}
+
+#[gpui::test]
+fn backend_save_rebases_untouched_limits_under_a_font_draft(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("u-forge.toml");
+    let server = fixture(&path);
+    let (app, cx) = desktop(&server, &path, cx);
+    let before = AppConfig::load(&path).unwrap();
+    cx.update(|window, cx| app.update(cx, |app, cx| app.open_settings(window, cx)));
+    cx.run_until_parked();
+    click_control(cx, "Increase Text size");
+    save_external_limits(&path);
+    cx.update(|window, cx| app.update(cx, |app, cx| app.open_backend_settings(window, cx)));
+    cx.run_until_parked();
+    click_control(cx, "Power saver");
+    click_control(cx, "Save");
+    let rebased = AppConfig::load(&path).unwrap();
+    assert_eq!(rebased.chat.mode(), PowerMode::PowerSaver);
+    assert_reopened_limits(&path, before.ui.font_size);
+    cx.update(|window, cx| app.update(cx, |app, cx| app.open_settings(window, cx)));
+    cx.run_until_parked();
+    click_control(cx, "Save");
+    assert_reopened_limits(&path, before.ui.font_size + 1.0);
+}
+
+#[gpui::test]
+fn menu_rebase_preserves_conflicting_limit_and_font_drafts(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("u-forge.toml");
+    let server = fixture(&path);
+    let (app, cx) = desktop(&server, &path, cx);
+    let before = AppConfig::load(&path).unwrap();
+    cx.update(|window, cx| app.update(cx, |app, cx| app.open_settings(window, cx)));
+    cx.run_until_parked();
+    click_control(cx, "Increase Text size");
+    click_control(cx, "Tool turns: Automatic");
+    click_control(cx, "Increase Model calls including answer");
+    save_external_limits(&path);
+    click_control(cx, "Power profile: Power saver");
+    click_control(cx, "Save");
+    assert_reopened_limits(&path, before.ui.font_size);
+    app.read_with(cx, |app, cx| {
+        let settings = app.settings_view.as_ref().unwrap().read(cx);
+        assert!(settings.dirty_for(false));
+        assert_eq!(settings.draft().chat.max_tool_turns, 25);
+        assert_eq!(settings.draft().chat.agent.repeated_call_limit, 3);
+        assert_eq!(settings.draft().ui.font_size, before.ui.font_size + 1.0);
+    });
+    click_control(cx, "Decrease Model calls including answer");
+    click_control(cx, "Save");
+    assert_reopened_limits(&path, before.ui.font_size + 1.0);
 }
 
 #[gpui::test]

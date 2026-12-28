@@ -75,7 +75,14 @@ fn desktop_profile_restart(cx: &mut TestAppContext) {
             .is_file()
     );
     assert!(config.chat.local_models_only);
-    assert_eq!(config.chat.max_tool_turns, if released { 5 } else { 24 });
+    assert_eq!(
+        config.chat.max_tool_turns,
+        if released {
+            5
+        } else {
+            ChatConfig::default_max_tool_turns()
+        }
+    );
     assert_eq!(config.ui.font_size, if released { 18.0 } else { 16.0 });
     assert_eq!(
         config.lemonade.max_loaded_models,

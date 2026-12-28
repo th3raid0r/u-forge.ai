@@ -86,7 +86,8 @@ impl Ordinary {
             validation::FTS_NAME => {
                 let search = crate::FtsSearchTool::new(agent.graph.clone());
                 let search = if script { search.for_script() } else { search };
-                tokio::task::spawn_blocking(move || search.search(args))
+                let progress = self.tools.progress.clone();
+                tokio::task::spawn_blocking(move || search.search_for_turn(args, progress.as_ref()))
                     .await
                     .map_err(|e| ToolError::Diagnostic(e.to_string()))?
             }
@@ -98,12 +99,20 @@ impl Ordinary {
             validation::HYBRID_NAME => {
                 let search = agent.search_tools().0;
                 let search = if script { search.for_script() } else { search };
-                search.during_generation(token).call(args).await
+                search
+                    .observe(self.tools.progress.clone())
+                    .during_generation(token)
+                    .call(args)
+                    .await
             }
             validation::SEMANTIC_NAME => {
                 let search = agent.search_tools().1;
                 let search = if script { search.for_script() } else { search };
-                search.during_generation(token).call(args).await
+                search
+                    .observe(self.tools.progress.clone())
+                    .during_generation(token)
+                    .call(args)
+                    .await
             }
             validation::UPSERT_NODE_NAME => agent.mutation_tools(&self.tools).0.call(args).await,
             validation::UPSERT_EDGE_NAME => agent.mutation_tools(&self.tools).1.call(args).await,

@@ -496,6 +496,31 @@ fn first_run_settings_conflict_requires_resolving_the_draft(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+fn assistant_turns_switch_between_automatic_and_explicit_on_save(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("u-forge.toml");
+    let server = FakeLemonade::configured();
+    let (app, settings, cx) = open(cx, &server, &path);
+    cx.update(|window, cx| app.update(cx, |app, cx| app.open_settings(window, cx)));
+    cx.run_until_parked();
+    let auto = ChatConfig::default_max_tool_turns();
+    click_control(cx, "Tool turns: Automatic");
+    click_control(cx, "Increase Model calls including answer");
+    settings.read_with(cx, |view, _| assert_eq!(view.draft.chat.max_tool_turns, 25));
+    app.read_with(cx, |app, _| {
+        assert_eq!(app.state.app_config.chat.max_tool_turns, auto)
+    });
+    click_control(cx, "Save");
+    assert_eq!(AppConfig::load(&path).unwrap().chat.max_tool_turns, 25);
+    click_control(cx, "Tool turns: Limited");
+    click_control(cx, "Save");
+    assert_eq!(AppConfig::load(&path).unwrap().chat.max_tool_turns, auto);
+    app.read_with(cx, |app, _| {
+        assert_eq!(app.state.app_config.chat.max_tool_turns, auto)
+    });
+}
+
+#[gpui::test]
 fn assistant_mode_applies_on_save(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("u-forge.toml");

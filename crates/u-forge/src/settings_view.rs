@@ -83,6 +83,11 @@ pub(crate) struct SettingsView {
     focus: FocusHandle,
     form_scroll: gpui::ScrollHandle,
     draft: AppConfig,
+    // Backend saves can refresh the disk profile while this tab is dirty.
+    saved_turns: usize,
+    saved_repeats: usize,
+    // Retain the number while switching back and forth within a draft.
+    last_tool_limit: usize,
     chooser: chat_profiles::Chooser,
     dirty: bool,
     pub(crate) backend: bool,
@@ -175,7 +180,10 @@ impl SettingsView {
             focus: cx.focus_handle(),
             form_scroll: gpui::ScrollHandle::default(),
             chooser: chat_profiles::Chooser::new(&config, cx),
+            saved_turns: config.chat.max_tool_turns,
+            saved_repeats: config.chat.agent.repeated_call_limit,
             draft: config,
+            last_tool_limit: 24,
             dirty: false,
             backend: true,
             application_dirty: false,
@@ -319,7 +327,40 @@ impl SettingsView {
         cx.notify();
     }
 
+    fn rebase_limits(&mut self, saved: &ChatConfig) {
+        // Adopt untouched fields independently. Keep the old baseline for
+        // a local edit so a conflicting disk edit cannot be overwritten.
+        let draft = &mut self.draft.chat;
+        for (base, value, latest) in [
+            (
+                &mut self.saved_turns,
+                &mut draft.max_tool_turns,
+                saved.max_tool_turns,
+            ),
+            (
+                &mut self.saved_repeats,
+                &mut draft.agent.repeated_call_limit,
+                saved.agent.repeated_call_limit,
+            ),
+        ] {
+            if *value == *base {
+                *value = latest;
+            }
+            if *value == latest {
+                *base = latest;
+            }
+        }
+    }
+
+    pub(crate) fn limits_conflict(&self, saved: &ChatConfig) -> bool {
+        (self.saved_turns != saved.max_tool_turns
+            && self.draft.chat.max_tool_turns != saved.max_tool_turns)
+            || (self.saved_repeats != saved.agent.repeated_call_limit
+                && self.draft.chat.agent.repeated_call_limit != saved.agent.repeated_call_limit)
+    }
+
     pub(crate) fn rebase_backend(&mut self, saved: &AppConfig, cx: &mut Context<Self>) {
+        self.rebase_limits(&saved.chat);
         self.draft = self.candidate(saved, false);
         self.chooser.mark_saved(saved);
         self.rebuild_chat_choices();
@@ -333,6 +374,7 @@ impl SettingsView {
             self.rebase_backend(saved, cx);
         } else {
             copy_application(&mut self.draft, saved);
+            self.rebase_limits(&saved.chat);
             for (field, value) in [
                 (&self.system_prompt, saved.chat.system_prompt.clone()),
                 (&self.db_path, saved.storage.db_path.display().to_string()),
@@ -381,6 +423,7 @@ impl SettingsView {
     ) {
         if self.backend {
             let request_only = self.request_only_backend_edit();
+            self.rebase_limits(&config.chat);
             self.chooser.mark_saved(&config);
             self.draft = if self.application_dirty {
                 self.candidate(&config, false)
@@ -394,6 +437,7 @@ impl SettingsView {
             }
         } else {
             copy_application(&mut self.draft, &config);
+            self.rebase_limits(&config.chat);
             self.application_dirty = false;
         }
         self.status = Some(message);
@@ -902,6 +946,7 @@ impl Render for SettingsView {
                 }
             }),
         ));
+        let limited = self.draft.chat.max_tool_turns != ChatConfig::default_max_tool_turns();
         let assistant = assistant
             .child(
                 div()
@@ -946,20 +991,44 @@ impl Render for SettingsView {
                 .text_sm()
                 .text_color(theme.colors.text_muted),
             )
-            .child(stepper(
+            .child(toggle(
                 "Tool turns",
-                "settings-tool-turns",
-                self.draft.chat.max_tool_turns.to_string(),
+                "settings-limit-turns",
+                if limited { "Limited" } else { "Automatic" }.into(),
+                limited,
                 Box::new(|v| {
-                    v.draft.chat.max_tool_turns =
-                        v.draft.chat.max_tool_turns.saturating_sub(1).max(1)
-                }),
-                Box::new(|v| {
-                    v.draft.chat.max_tool_turns = (v.draft.chat.max_tool_turns + 1).min(32)
+                    let turns = &mut v.draft.chat.max_tool_turns;
+                    if *turns == ChatConfig::default_max_tool_turns() {
+                        *turns = v.last_tool_limit;
+                    } else {
+                        v.last_tool_limit = *turns;
+                        *turns = ChatConfig::default_max_tool_turns();
+                    }
                 }),
             ))
+            .when(limited, |section| {
+                section.child(stepper(
+                    "Model calls including answer",
+                    "settings-tool-turns",
+                    self.draft.chat.max_tool_turns.to_string(),
+                    Box::new(|v| {
+                        v.draft.chat.max_tool_turns =
+                            v.draft.chat.max_tool_turns.saturating_sub(1).max(1)
+                    }),
+                    Box::new(|v| {
+                        v.draft.chat.max_tool_turns =
+                            v.draft.chat.max_tool_turns.saturating_add(1).min(i64::MAX as usize)
+                    }),
+                ))
+            })
+            .child(
+                Label::new("Automatic has no call limit. Both modes stop on repeated attempts without new evidence or changes.")
+                    .whitespace_normal()
+                    .text_sm()
+                    .text_color(theme.colors.text_muted),
+            )
             .child(stepper(
-                "Repeated tool calls",
+                "Repeats without progress",
                 "settings-repeat",
                 self.draft.chat.agent.repeated_call_limit.to_string(),
                 Box::new(|v| {

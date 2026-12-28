@@ -1604,6 +1604,23 @@ mod tests {
             self.stream_completion.clone()
         }
 
+        // Accept through the composer and inspect the actual queued request
+        // before any provider can run.
+        pub(crate) fn capture_test_send(&mut self, cx: &mut Context<Self>) -> Arc<AppConfig> {
+            self.begin_capability_initialization();
+            self.queue_startup_turn(cx);
+            let captured = self
+                .queued_send
+                .as_ref()
+                .unwrap()
+                .request_config
+                .clone()
+                .unwrap();
+            self.stop_stream(cx);
+            self.finish_capability_initialization(cx);
+            captured
+        }
+
         pub(crate) fn queue_startup_turn(&mut self, cx: &mut Context<Self>) {
             self.input_field
                 .update(cx, |field, cx| field.set_content("Hello", cx));

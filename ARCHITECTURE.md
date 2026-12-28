@@ -246,9 +246,31 @@ writes and the current result intact. A completed native search can substitute
 a marked list of hits, bindings and chunk IDs for older evidence in the request
 only. Unknown formats stay whole. Rank complete schema records by the request
 and retained history, then tool results; keep all bindings of a label together
-and report omitted counts. Context overflow and unchanged-call repetition are
-separate typed stops. Repeat checks use canonical arguments and raw outcomes,
-not compacted text; changed results and successful writes are progress.
+and report omitted counts. Context overflow, an explicit model call limit
+and lack of progress are separate typed stops.
+
+### Assistant stopping
+
+Absent `[chat].max_tool_turns` means **Automatic**, not 24. The numeric Rust
+interface uses an out-of-range marker for absence; never send, enforce or
+serialize that marker. Preserve all saved numbers, including 5 and 24: both
+the old template and an unrelated application save could write a default
+without recording its origin. **File → Settings… → Assistant → Tool turns**
+can remove it or set a limit (including the answer). The active send keeps
+its captured limits. The separate two-call staged CPU route is unchanged.
+
+[Progress](crates/u-forge-agent/src/budget/progress.rs) belongs to one Pi send
+or retry. Deliver the entire batch before deciding whether to call the model
+again. Each new host fact, page of new records, schema discovery, recovered
+receipt or actual graph change restores the allowance. Neither fresh receipt
+IDs on unchanged edits, a script's own claims, nor reordering the same hits
+or changing the query or error text counts. A first miss in each category
+allows correction; revisiting a stall spends one repeat per model batch.
+Already-seen ordinary evidence spends a repeat immediately. Changing categories
+doesn't refund spent repeats. Stop at `[chat.agent].repeated_call_limit`
+(default 1); zero additionally blocks consecutive identical valid calls before
+dispatch. A stop preserves earlier results and any saves. Follow the reported
+tool guidance and check those saves before asking for the remaining work.
 
 ## Assistant scripts
 
@@ -282,7 +304,7 @@ repeated on every model call.
 The Assistant can reuse a matching macro or write a program. Keep paging,
 filtering and intermediate records in JavaScript. Answer from sufficient
 evidence; another call can discover an operation, correct an error or fill
-a gap. The ordinary repeat checks still apply.
+a gap. The same [progress checks](#assistant-stopping) apply.
 
 The Assistant can combine reads and edits in one `codemode` execution.
 Ask, for example, “Find the Guardian, create Port with

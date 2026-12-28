@@ -61,7 +61,7 @@ pub struct AgentParams {
     pub seed: Option<u64>,
     /// Stop sequences.
     pub stop: Option<Vec<String>>,
-    /// Maximum model calls per user message, including the final answer.
+    /// Explicit model call limit including the answer, or ChatConfig's automatic marker.
     pub max_tool_turns: usize,
     /// Tool selection for this turn, including all continuations.
     pub assistant_mode: AssistantMode,

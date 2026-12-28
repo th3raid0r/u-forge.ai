@@ -51,6 +51,75 @@ fn corpus() -> Result<(tempfile::TempDir, Retrieval, Source, Source)> {
     Ok((profile, library.into(), salt, iron))
 }
 
+fn step(id: &str, name: &str, args: Value) -> String {
+    let mut tool = call(0, name, args);
+    tool["id"] = json!(id);
+    delta(json!({"tool_calls":[tool]}), json!("tool_calls"))
+}
+
+#[tokio::test]
+async fn scoped_misses_discover_each_returned_edition_before_answering() -> Result<()> {
+    let (profile, _, salt, iron) = corpus()?;
+    let miss = |id, source: &Source| {
+        step(
+            id,
+            "search_documents",
+            json!({"document_id":source.document_id,"query":"nope"}),
+        )
+    };
+    let responses = [
+        miss("salt", &salt),
+        miss("iron", &iron),
+        delta(json!({"content":"Done."}), json!("stop")),
+    ];
+    let exchange = configured_exchange(AssistantMode::Tool, &responses, |agent| {
+        agent.with_documents(profile.path())
+    })
+    .await?;
+    assert_eq!(exchange.outcome.unwrap().as_deref(), Some("Done."));
+    for (request, source) in exchange.requests[1..].iter().zip([salt, iron]) {
+        let page: Value = serde_json::from_str(results(request).last().unwrap())?;
+        assert_eq!(page["hits"], json!([]));
+        assert_eq!(page["editions"].as_array().unwrap().len(), 1);
+        assert_eq!(page["editions"][0]["source"], json!(source));
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn known_editions_and_query_variations_do_not_renew_progress() -> Result<()> {
+    let (profile, _, salt, _) = corpus()?;
+    let list = step("list", "list_documents", json!({}));
+    let miss = step("all", "search_documents", json!({"query":"nope"}));
+    let scoped = step(
+        "scoped",
+        "search_documents",
+        json!({"query":"absent","document_id":salt.document_id,"limit":1}),
+    );
+    for responses in [
+        vec![list.clone(), scoped.clone()],
+        vec![miss.clone(), list.clone()],
+        vec![miss, scoped],
+        // The first passage is new despite the list. Rewording the
+        // search for that same passage must stop on the third call.
+        vec![
+            list,
+            step("hit", "search_documents", json!({"query":"floodgate"})),
+            step("again", "search_documents", json!({"query":"open"})),
+        ],
+    ] {
+        let exchange = configured_exchange(AssistantMode::Tool, &responses, |agent| {
+            agent.with_documents(profile.path())
+        })
+        .await?;
+        let Err(ChatRunError::RepeatStop { diagnostics, .. }) = exchange.outcome else {
+            panic!("expected a repeat stop for {responses:?}");
+        };
+        assert_eq!(diagnostics.model_calls, responses.len());
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn search_one_or_all_preserves_evidence_and_actual_outcomes() -> Result<()> {
     let (profile, _, salt, iron) = corpus()?;

@@ -936,8 +936,12 @@ pub struct ChatConfig {
     #[serde(default)]
     pub assistant_mode: AssistantMode,
 
-    /// Maximum model calls per Assistant message, including the final answer.
-    #[serde(default = "ChatConfig::default_max_tool_turns")]
+    /// Optional model call ceiling, including the final answer. Missing means
+    /// automatic. Retain the numeric interface and all saved TOML integers.
+    #[serde(
+        default = "ChatConfig::default_max_tool_turns",
+        skip_serializing_if = "ChatConfig::automatic_tool_turns"
+    )]
     pub max_tool_turns: usize,
 }
 
@@ -1007,8 +1011,14 @@ impl ChatConfig {
         3.0
     }
 
+    /// In-memory marker only, outside TOML's signed integer range on desktop.
+    /// Like an unknown context, this is never enforced as a numeric limit.
     pub const fn default_max_tool_turns() -> usize {
-        24
+        usize::MAX
+    }
+
+    fn automatic_tool_turns(limit: &usize) -> bool {
+        *limit == Self::default_max_tool_turns()
     }
 }
 
@@ -1539,7 +1549,7 @@ impl AppConfig {
         &self,
         path: &Path,
         document: &toml_edit::DocumentMut,
-    ) -> Result<()> {
+    ) -> Result<ChatConfig> {
         let mut inputs = document.clone();
         inputs.as_table_mut().retain(|key, _| {
             matches!(
@@ -1572,7 +1582,7 @@ impl AppConfig {
         {
             bail!("Inference preferences changed on disk. Reload the profile before saving.");
         }
-        Ok(())
+        Ok(disk.chat)
     }
 
     /// Persist setup choices while preserving comments and unknown keys.
@@ -1731,7 +1741,14 @@ impl AppConfig {
     /// flattening the file into a generated configuration dump.
     pub fn persist_settings(&self, settings: &AppConfig) -> Result<PathBuf> {
         self.edit_profile(|path, document| {
-            self.check_inference_baseline(path, document)?;
+            let disk = self.check_inference_baseline(path, document)?;
+            // Only a full Settings save replaces these choices. Check under
+            // the same lock before merging or removing an automatic limit.
+            if disk.max_tool_turns != self.chat.max_tool_turns
+                || disk.agent.repeated_call_limit != self.chat.agent.repeated_call_limit
+            {
+                bail!("Assistant limits changed on disk. Reload the profile before saving.");
+            }
             self.patch_settings(document, settings)
         })
     }
@@ -1749,6 +1766,9 @@ impl AppConfig {
             }
             chat.remove("route_retrieval");
             chat.remove("force_code_mode");
+            if ChatConfig::automatic_tool_turns(&settings.chat.max_tool_turns) {
+                chat.remove("max_tool_turns");
+            }
         }
         // Serde omits None, so merging the serialized tables alone can't
         // clear a pin (notably the GPU pin used by Auto).
@@ -1939,25 +1959,40 @@ mod tests {
     use tempfile::NamedTempFile;
 
     #[test]
-    fn tool_turns_default_matches_template_and_preserves_saved_five() -> Result<()> {
+    fn tool_turns_missing_is_automatic_and_saved_numbers_survive_upgrade() -> Result<()> {
         let template: toml::Value =
             toml::from_str(include_str!("../../../defaults/config/u-forge.toml"))?;
         let turns = ChatConfig::default().max_tool_turns;
-        assert_eq!(turns, 24);
-        assert_eq!(
-            template["chat"]["max_tool_turns"].as_integer(),
-            Some(turns as i64)
-        );
+        assert_eq!(turns, usize::MAX);
+        assert!(template["chat"].get("max_tool_turns").is_none());
 
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("custom.toml");
-        std::fs::write(&path, "[chat]\n")?;
-        let config = AppConfig::load(&path)?;
-        assert_eq!(config.chat.max_tool_turns, turns);
-        let mut draft = config.clone();
-        draft.chat.max_tool_turns = 5;
-        config.persist_settings(&draft)?;
-        assert_eq!(AppConfig::load(&path)?.chat.max_tool_turns, 5);
+        for saved in [None, Some(0), Some(5), Some(24), Some(32), Some(100)] {
+            let value = saved
+                .map(|n| format!("max_tool_turns = {n}"))
+                .unwrap_or_default();
+            std::fs::write(
+                &path,
+                format!("[chat]\n{value}\n[chat.agent]\nrepeated_call_limit = 4\n"),
+            )?;
+            let config = AppConfig::load_desktop_profile(&path)?;
+            assert_eq!(config.chat.max_tool_turns, saved.unwrap_or(turns));
+            config.persist_settings(&config)?;
+            let reopened = AppConfig::load(&path)?;
+            assert_eq!(reopened.chat.max_tool_turns, saved.unwrap_or(turns));
+            let mut draft = reopened.clone();
+            draft.chat.max_tool_turns = turns;
+            reopened.persist_settings(&draft)?;
+            let text = std::fs::read_to_string(&path)?;
+            assert!(!text.contains("max_tool_turns"));
+            let auto = AppConfig::load_desktop_profile(&path)?;
+            assert_eq!(auto.chat.max_tool_turns, turns);
+            assert_eq!(auto.chat.agent.repeated_call_limit, 4);
+            draft.chat.max_tool_turns = 24;
+            auto.persist_settings(&draft)?;
+            assert_eq!(AppConfig::load(&path)?.chat.max_tool_turns, 24);
+        }
         Ok(())
     }
 
@@ -2255,6 +2290,27 @@ mod tests {
             std::fs::write(&path, &newer)?;
             assert!(config.persist_world_paths(&paths).is_err(), "stale {key}");
             assert_eq!(std::fs::read_to_string(&path)?, newer);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn stale_font_save_cannot_replace_a_new_tool_limit_or_automatic() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("custom.toml");
+        std::fs::write(&path, "[chat]\n")?;
+        for limit in [24, 5, ChatConfig::default_max_tool_turns()] {
+            let stale = AppConfig::load_desktop_profile(&path)?;
+            let mut writer = stale.clone();
+            writer.chat.max_tool_turns = limit;
+            stale.persist_settings(&writer)?;
+            let saved = std::fs::read_to_string(&path)?;
+            let mut draft = stale.clone();
+            draft.ui.font_size += 1.;
+            let result = stale.persist_settings(&draft);
+            assert_eq!(AppConfig::load(&path)?.chat.max_tool_turns, limit);
+            assert!(result.unwrap_err().to_string().contains("Reload"));
+            assert_eq!(std::fs::read_to_string(&path)?, saved);
         }
         Ok(())
     }

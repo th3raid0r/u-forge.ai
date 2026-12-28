@@ -297,7 +297,13 @@ impl UpsertNodeTool {
         let request = issue(self.deferred.as_ref(), None, "edit", &args)?;
         if let Some(saved) = attempt.lookup(&self.graph, &request).map_err(no_write)? {
             self.advance_selection(&request, &saved);
-            return Ok(replay(&self.graph, &self.queue, saved, ""));
+            return Ok(replay(
+                &self.graph,
+                &self.queue,
+                saved,
+                "",
+                self.deferred.as_ref(),
+            ));
         }
         let subject = args
             .subject()
