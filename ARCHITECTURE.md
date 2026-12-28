@@ -15,7 +15,7 @@ keys, visibility and cardinality; it doesn't decide whether a rumor is true.
 - [u-forge](crates/u-forge/src/) owns the GPUI desktop, runtime lifetime and
   settings. It composes core with [u-forge-graph-view](crates/u-forge-graph-view/src/)
   for snapshots, layout and spatial queries, and [u-forge-agent](crates/u-forge-agent/src/)
-  for Rig conversations. Neither library depends on the desktop.
+  for embedded Pi conversations. Neither library depends on the desktop.
 - [u-forge-author](docs/scratch-authoring.md) adapts core to a development
   CLI and stdio MCP. It doesn't run inside the app or grant the Assistant
   file access. Workspace Rust APIs aren't a published SDK.
@@ -192,12 +192,13 @@ with the user row before sending. Retry reuses it across restart; an unbound
 historical row cannot authorize fresh writes. An explicit UUID never falls
 back to a name. A new message starts a new turn.
 
-Rig owns Chat Completions encoding, sequential tool dispatch, call/result
-pairing, continuation and stream parsing. Its HTTP adapter accepts only a
-chat POST body. Core owns the actual destination, credentials, admission and
-wire settlement on every turn. Usage events count individual completions;
-a missing report isn't zero usage. The opt-in staged CPU route uses the same
-codec, but bridges settled turns through a single-use search capability so
+Pi owns the Assistant loop, sequential tool dispatch, call/result pairing
+and continuation. [Forge’s stream adapter](crates/u-forge-agent/src/pi/transport.rs)
+maps Pi messages to Chat Completions and streams the replies. Core owns
+the actual destination, credentials, admission and wire settlement on every turn.
+Usage events count individual completions; a missing report isn't zero usage.
+The opt-in staged CPU route uses the same codec, but bridges settled turns
+through a single-use search capability so
 that only its owner can lend the slot to a child or resume the answer.
 
 Validated mutations share a zero-based slot
@@ -226,7 +227,7 @@ Automatic sizing does not change saved settings or direct-chat loads.
 A generation ceiling at least as large as the window means “as much as fits”: plan for a response the size of the 10% headroom, then give it any spare
 space below pressure. Otherwise plan for the configured generation. After
 compaction, cap generation at the remaining space and send exactly that reserve
-on this Rig call, including tool continuations. With no known window, leave
+on this model call, including tool continuations. With no known window, leave
 sizing to Lemonade. Below 90%
 send the full working set. At or above 90%, try to get back below it; only the
 hard window can stop dispatch. Legacy schema and cumulative caps are read for
@@ -247,11 +248,11 @@ In **Application Settings → Assistant**, choose **Assistant mode** and save.
 The next send or retry uses the saved choice. Queued and running turns keep
 their original mode. For a model with tool calling:
 
-- **Tool** offers the six ordinary tools without probing the script helper.
-- **Hybrid** (default) adds `run_js` when the Linux x86-64 helper is ready.
-- **Code** offers only `run_js`, including on continuations. Each message
-  requires a successful script before the Assistant answers. A missing or
-  busy helper, direct-chat-only route or skipped call gives an error instead
+- **Tool** offers the six ordinary tools without loading the script plugin.
+- **Hybrid** (default) adds `codemode` when the native Pi plugin is ready.
+- **Code** offers only `codemode`, including on continuations. Each message
+  requires a successful script before the Assistant answers. A missing
+  plugin, direct-chat-only route or skipped call gives an error instead
   of falling back. Tool and Hybrid still allow direct chat without tools.
 
 The shared `[chat]` setting is `assistant_mode = "tool"`, `"hybrid"` or
@@ -274,7 +275,7 @@ filtering and intermediate records in JavaScript. Answer from sufficient
 evidence; another call can discover an operation, correct an error or fill
 a gap. The ordinary repeat checks still apply.
 
-The Assistant can combine reads and edits in one `run_js` call.
+The Assistant can combine reads and edits in one `codemode` execution.
 Ask, for example, “Find the Guardian, create Port with
 description Harbor, and link the Guardian to Port with protects. Cite IDs.”
 This assumes those types and the relationship are declared. The tool
@@ -286,7 +287,7 @@ not JSON.
 
 ### Discover script operations
 
-Inside `run_js`, start with `return help();`. It lists graph helpers and
+Inside a script, start with `return help();`. It lists graph helpers and
 declared host tools by task, without reading the world. Search with
 `return help('relationship');`, then inspect a full name with
 `return help('graph.related');`. Run the returned `example` as the next
@@ -331,13 +332,20 @@ refusals and committed edits. Review the body first: scripts can write.
 In Code Mode, `return help('macro');` lists the library. Inspect
 `return help('macro.characterBrief');` for defaults, source and a runnable
 example. Every call uses the current graph. Compose the returned value
-directly in the same worker, sharing the caller's permissions and limits:
+directly in the same native script, sharing the caller's permissions and limits:
 
 ```js
 const actor = await macro("characterBrief", {name: "Rhea Olos"});
 if (!actor?.id) return actor;
 return {actor, links: await graph.related(actor), report: await macro("worldReport")};
 ```
+
+**Older macros.** Pi’s native JavaScript environment does not support regular
+expressions. Saved source is not rewritten. For example, a macro that returns
+`params.id.replace(/-/g, '')` fails to run. Open **Macros** and replace that
+expression with `params.id.replaceAll('-', '')` to remove the same literal
+hyphens. Test the revised body with the same inputs. Patterns that match
+more than a fixed string need a different implementation.
 
 ### Script graph API
 
@@ -518,16 +526,19 @@ const edge = {
 return await graph.edit({op: "update", edge, version: e.version, weight: 0.5});
 ```
 
-The [host](crates/u-forge-agent/src/tools/code_mode.rs) uses Rig's Bridge
-directly and a [fresh isolated worker](crates/u-forge-js-worker/README.md).
-If the sibling fails its readiness probe or both worker slots are occupied,
-Hybrid keeps the six ordinary tools. No automatic retry.
+The [Pi bindings](crates/u-forge-agent/src/pi/saved.rs) run both saved and
+Assistant-issued scripts through the native Code Mode extension. The
+[Forge host](crates/u-forge-agent/src/tools/code_mode.rs) validates graph
+operations and supplies receipts. If the plugin is unavailable, Hybrid
+keeps the six ordinary tools. A failed script is not replayed automatically.
 
-**Execution.** Inline scripts and saved macros allow 64 KiB of UTF-8 per
-body. A program and its nested macros share 5 seconds and 1,000 sequential
-host calls, including refused attempts. Reads, searches and writes draw
-from the same allowance. The worker also limits memory and individual
-messages in bytes.
+**Execution.** Each body allows 64 KiB of UTF-8. A script and its nested
+macros share 128 native tool starts. Loading the library and inputs uses
+one, leaving 127 for graph calls, including refused attempts. Batch large
+scans with `graph.nodes` and `graph.relatedManyPages`. The native extension
+limits the serialized return value to 1 MiB; return summaries rather than
+whole collections. A JavaScript error before a host call (such as calling
+an undefined method) doesn't consume a start or create a refusal.
 
 For example, one script can create a faction, create 20 members and link
 each to the faction. That's 41 writes. Use the IDs from each creation receipt
@@ -560,9 +571,8 @@ versions, not refreshed reads) to recover receipts,
 not a new message. The example stops if Port exists: rerunning it will not
 resume a missing link. Check the committed IDs and inspect both endpoints
 before requesting a separate repair. Synchronous SQLite
-work may outlast cancellation; the child publication gate fences commits
-and the worker slot stays held until cleanup. Read pages bound results,
-not SQLite's materialization of all matching rows or a shared snapshot.
+work may outlast cancellation; the child cancellation token fences commits.
+Read pages bound results, not SQLite's materialization of all matching rows or a shared snapshot.
 
 ## Desktop and inference
 

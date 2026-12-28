@@ -12,13 +12,9 @@ use tokio_util::sync::CancellationToken;
 use u_forge_core::{KnowledgeGraph, queue};
 
 pub(super) fn schema(name: &str) -> Tool {
-    let spec = validation::find(name).expect("registered Forge tool");
-    Tool {
-        name: spec.name.into(),
-        description: spec.description.into(),
-        parameters: rpi_ai::Schema::new(spec.parameters()),
-        constrained_sampling: None,
-    }
+    validation::find(name)
+        .expect("registered Forge tool")
+        .definition()
 }
 
 #[cfg(test)]

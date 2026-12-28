@@ -215,6 +215,24 @@ async fn oversized_selected_property_does_not_lose_siblings() -> anyhow::Result<
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "make test-pi-code-mode builds the native plugin"]
+async fn related_and_help_accept_uuid_and_whitespace_variants() {
+    let (graph, _dir, from, to) = precise::world();
+    let code = format!(
+        r#"
+        const id = "{from}".toUpperCase();
+        for (const ref of [id, id.replaceAll("-", ""), "{{" + id + "}}", "urn:uuid:" + id]) {{
+            const [edge] = (await graph.related(ref)).items;
+            if (edge.direction !== "out" || edge.other !== "{to}") return false;
+        }}
+        return !!help("  JoIn\t\n\u00a0anchored  ")["graph.related"] &&
+            !!help("  ")["graph.resolve"] && !help("join absent")["graph.related"];
+    "#
+    );
+    assert_eq!(inventory::saved(&graph, &code).await, true);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
 async fn batch_helpers_keep_direction_both_anchors_and_other() {
     let (graph, _dir, from, to) = precise::world();
     let rows = inventory::saved(&graph, &format!(r#"

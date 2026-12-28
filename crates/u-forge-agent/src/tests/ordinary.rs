@@ -277,6 +277,74 @@ async fn rig_sampling_overrides_follow_each_request_through_tool_continuation() 
 }
 
 #[tokio::test]
+async fn pi_preserves_raw_search_arguments_and_stops_valid_repeats() {
+    timeout(WAIT, async {
+        let (graph, _temp, ..) = graph_with_edge_contract();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/v1", listener.local_addr().unwrap());
+        let queue = Arc::new(InferenceQueueBuilder::new().build());
+        let agent = Arc::new(GraphAgent::new(&url, graph, queue, None, "").unwrap());
+        let mut params = AgentParams {
+            assistant_mode: u_forge_core::AssistantMode::Tool,
+            ..Default::default()
+        };
+        params.budget.repeated_call_limit = 0;
+        let run = agent.start_run(AgentRunRequest {
+            model_id: "model".into(),
+            prompt: "Look up 123.".into(),
+            history: vec![],
+            reasoning: ReasoningPolicy::Default,
+            params,
+            context: ChatRunContext {
+                profile: None,
+                cancellation: Default::default(),
+            },
+        });
+        for (index, query) in [json!(123), json!("123"), json!("123")]
+            .into_iter()
+            .enumerate()
+        {
+            let (mut socket, body) = receive(&listener, "/v1/chat/completions").await;
+            let tool = body["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|t| t["function"]["name"] == "search_fts")
+                .unwrap();
+            assert_eq!(
+                tool["function"]["parameters"]["properties"]["query"]["type"],
+                "string"
+            );
+            if index > 0 {
+                let result = body["messages"].as_array().unwrap().last().unwrap();
+                let text = result["content"].as_str().unwrap();
+                if index == 1 {
+                    assert!(
+                        text.contains("Tool args invalid for search_fts")
+                            && text.contains("/query"),
+                        "{text}"
+                    );
+                } else {
+                    assert!(text.contains("FTS search found no results"), "{text}");
+                }
+            }
+            let mut tool = call(0, "search_fts", json!({"query":query}));
+            tool["id"] = json!(format!("lookup-{index}"));
+            let data = delta(json!({"role":"assistant","tool_calls":[tool]}), Value::Null)
+                + &delta(json!({}), json!("tool_calls"))
+                + "data: [DONE]\n\n";
+            reply(&mut socket, "text/event-stream", &data, 0).await;
+        }
+        assert!(matches!(
+            run.completion.await,
+            Err(ChatRunError::RepeatStop { .. })
+        ));
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 async fn tool_turns_count_model_calls_including_the_final_answer() {
     for limit in [None, Some(5), Some(7)] {
         timeout(WAIT, async {

@@ -30,11 +30,11 @@ pub enum ToolError {
     Diagnostic(String),
 }
 
-impl ToolError {
-    fn into_rig(self) -> rig::tool::ToolExecutionError {
-        match self {
-            Self::Input(message) => rig::tool::ToolExecutionError::invalid_args(message),
-            Self::Diagnostic(_) => rig::tool::ToolExecutionError::from_error(self),
+impl From<ToolError> for rpi_agent::AgentError {
+    fn from(error: ToolError) -> Self {
+        match error {
+            ToolError::Input(message) => Self::Tool(message),
+            ToolError::Diagnostic(_) => Self::Tool("Graph operation failed".into()),
         }
     }
 }

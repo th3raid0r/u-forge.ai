@@ -53,7 +53,7 @@ impl World {
 
     async fn read(&self, args: Value) -> anyhow::Result<Value> {
         let tool = ViewpointTool::new(self.graph.clone(), CancellationToken::new());
-        let result = tool.call(&mut ToolContext::new(), args).await?;
+        let result = tool.call(args).await?;
         Ok(serde_json::from_str(&result)?)
     }
 
@@ -169,9 +169,7 @@ async fn switches_by_id_and_tracks_canvas_without_changing_gm_search() -> anyhow
     w.graph.refresh_search(&token)?;
     let gm = FtsSearchTool::new(w.graph.clone());
     for query in ["crows", "latch"] {
-        let result = gm
-            .call(&mut ToolContext::new(), json!({"query":query}))
-            .await?;
+        let result = gm.call(json!({"query":query})).await?;
         assert!(
             result.contains(&mara.to_string()) && result.contains(query),
             "{result}"
@@ -232,7 +230,7 @@ async fn pages_complete_neighborhood_records_and_rejects_invalid_calls() -> anyh
     token.cancel();
     let tool = ViewpointTool::new(w.graph.clone(), token);
     assert!(
-        tool.call(&mut ToolContext::new(), w.args(id))
+        tool.call(w.args(id))
             .await
             .unwrap_err()
             .to_string()
@@ -241,7 +239,7 @@ async fn pages_complete_neighborhood_records_and_rejects_invalid_calls() -> anyh
     let (graph, _temp, guardian, _, _) = graph_with_edge_contract();
     let tool = ViewpointTool::new(graph, CancellationToken::new());
     let error = tool
-        .call(&mut ToolContext::new(), json!({"viewpoint_id":guardian}))
+        .call(json!({"viewpoint_id":guardian}))
         .await
         .unwrap_err();
     assert!(error.to_string().contains("visibility"), "{error}");

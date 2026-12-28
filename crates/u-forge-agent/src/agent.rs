@@ -111,8 +111,6 @@ pub struct GraphAgent {
     base_prompt: String,
     tool_guidance: String,
     tool_definition_tokens: TokenEstimate,
-    #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
-    pub(crate) worker: Option<std::path::PathBuf>,
 }
 
 impl GraphAgent {
@@ -190,10 +188,6 @@ Public does not mean learned. Distinguish personal facts and connections from at
             hq_queue,
             base_prompt,
             tool_guidance,
-            #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
-            worker: std::env::current_exe()
-                .ok()
-                .map(|exe| exe.with_file_name("u-forge-js-worker")),
             tool_definition_tokens: budget::estimate_tool_definitions(&tool_definitions),
         })
     }
@@ -289,24 +283,5 @@ Public does not mean learned. Distinguish personal facts and connections from at
         let semantic = SemanticSearchTool::new(self.graph.clone(), self.queue.clone())
             .with_hq_queue(self.hq_queue.clone());
         (nodes, edges, hybrid, semantic)
-    }
-
-    #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
-    pub(crate) fn code_host(
-        &self,
-        path: &std::path::Path,
-        tools: &AgentTools,
-    ) -> crate::tools::code_mode::CodeMode {
-        let (nodes, edges, hybrid, semantic) = self.generation_tools(tools);
-        crate::tools::code_mode::CodeMode {
-            path: path.into(),
-            graph: self.graph.clone(),
-            tools: tools.clone(),
-            macros: self.macros.clone(),
-            hybrid,
-            semantic,
-            nodes,
-            edges,
-        }
     }
 }

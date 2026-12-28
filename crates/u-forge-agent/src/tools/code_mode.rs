@@ -1,79 +1,15 @@
-//! Ordinary GM turns only. Rig's Bridge owns protocol admission; neither the
-//! worker nor its result determines authority, slot order or committed identities.
-#[cfg(test)]
-use std::{path::PathBuf, sync::Arc, time::Duration};
-
-#[cfg(test)]
-use rig::tool::{Tool, ToolContext};
-#[cfg(test)]
-use rig_js_codemode::{
-    RUN_JS,
-    bridge::{Action, Bridge, Ended, Limits},
-    protocol::{HostToWorker, ToolReply},
-};
+//! Forge graph operations and authoritative receipts for native Pi scripts.
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-#[cfg(test)]
-use tokio::sync::Semaphore;
 use u_forge_core::{KnowledgeGraph, ObjectId, graph::read::PAGE_SIZE, queue::CancellationToken};
-#[cfg(test)]
-use u_forge_js_worker::{Failure, OUTPUT_LIMIT_ERROR, Worker};
 
-#[cfg(test)]
-use super::{FtsSearchTool, HybridSearchTool, SemanticSearchTool, ToolError, ViewpointTool};
 use super::{UpsertEdgeTool, UpsertNodeTool, mutation::MutationOutcome, validation};
 use crate::stream::AgentTools;
-#[cfg(test)]
-use u_forge_core::queue::{InferenceError, TimeoutClass};
 
 mod batch;
 
-#[cfg(test)]
-const LIMITS: Limits = Limits {
-    max_code_bytes: u_forge_js_worker::MAX_CODE_BYTES,
-    max_calls: u_forge_js_worker::MAX_CALLS,
-    max_in_flight: 1,
-    max_output_bytes: u_forge_js_worker::FRAME,
-    max_message_bytes: u_forge_js_worker::FRAME,
-    timeout: Duration::from_secs(5),
-    boot_timeout: Duration::from_secs(1),
-};
-#[cfg(test)]
-static WORKERS: Semaphore = Semaphore::const_new(2);
-#[cfg(test)]
-const READ: &str = "read";
 const EDIT: &str = "edit";
-#[cfg(test)]
-const NAMES: [&str; 8] = [
-    validation::FTS_NAME,
-    validation::HYBRID_NAME,
-    validation::SEMANTIC_NAME,
-    validation::VIEWPOINT_NAME,
-    EDIT,
-    READ,
-    validation::UPSERT_NODE_NAME,
-    validation::UPSERT_EDGE_NAME,
-];
-
-#[cfg(test)]
-pub(super) const DESCRIPTION: &str = "Async JavaScript function body in code; no imports or IO. Await calls sequentially. \
-For multi-step questions resolve names AND fetch, page, join and filter facts in this script. Do not stop at IDs. \
-For citations return {facts, sourceIds:{name:hit.id}}. The app adds the IDs automatically; answer with facts and item keys only. \
-Discover inside run_js: return help() to list, help('relationship') to search, help('graph.related') for a signature and runnable example. \
-Discover saved macros with help('macro'); await macro(name, params) returns a composable JS value. \
-Await graph.* for JS values (graph.inventory() for query-free GM discovery, exact names, node facts, edges, active object_schema and edge_schema via graph.read); tools.* returns text. \
-For personal knowledge use only graph.viewpoint for evidence, never GM reads or search. \
-Only when asked to write: inspect graph.upsert_node, graph.upsert_edge or graph.edit first. No schema edits. Refusals throw and are reported by call number even if caught. Commits survive failure; never retry writes. \
-Return only the facts needed for the answer. Script, result and receipts must fit the model context. Intermediate reads and logs stay local. \
-64 KiB UTF-8 per body. A script and its nested macros share 5 seconds and 1,000 sequential host calls (reads, searches and writes combined).";
-
-#[cfg(test)]
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Program {
-    code: String,
-}
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
@@ -129,240 +65,10 @@ struct Versioned<T> {
     version: [u8; 32],
 }
 
-#[cfg(test)]
-#[derive(Clone)]
-pub(crate) struct CodeMode {
-    pub(crate) macros: Arc<[crate::ScriptMacro]>,
-    pub(crate) path: PathBuf,
-    pub(crate) graph: Arc<KnowledgeGraph>,
-    pub(crate) tools: AgentTools,
-    pub(crate) hybrid: HybridSearchTool,
-    pub(crate) semantic: SemanticSearchTool,
-    pub(crate) nodes: UpsertNodeTool,
-    pub(crate) edges: UpsertEdgeTool,
-}
-
 pub(crate) struct Stop(pub(crate) CancellationToken);
 impl Drop for Stop {
     fn drop(&mut self) {
         self.0.cancel();
-    }
-}
-
-#[cfg(test)]
-impl Tool for CodeMode {
-    const NAME: &'static str = RUN_JS;
-    type Error = ToolError;
-    type Args = Value;
-    type Output = Value;
-
-    fn description(&self) -> String {
-        DESCRIPTION.into()
-    }
-    fn parameters(&self) -> Value {
-        validation::CODE_MODE.parameters()
-    }
-    fn map_error(&self, error: ToolError) -> rig::tool::ToolExecutionError {
-        error.into_rig()
-    }
-
-    async fn call(&self, _: &mut ToolContext, raw: Value) -> Result<Value, ToolError> {
-        let Program { code } = validation::decode(RUN_JS, raw)?;
-        self.run(code, None).await
-    }
-}
-
-#[cfg(test)]
-impl CodeMode {
-    pub(crate) async fn run(
-        &self,
-        code: String,
-        params: Option<serde_json::Map<String, Value>>,
-    ) -> Result<Value, ToolError> {
-        let bridge = Bridge::new(LIMITS, code, NAMES.map(String::from).into())
-            .map_err(|e| ToolError::Input(format!("Not started: {e}; shorten the UTF-8 source")))?;
-        let permit = WORKERS
-            .try_acquire()
-            .map_err(|_| ToolError::Input("Not started: Code Mode workers busy".into()))?;
-        let mut host = self.clone();
-        let stop = Stop(self.tools.cancellation.child_token());
-        host.tools.cancellation = stop.0.clone();
-        host.hybrid = host.hybrid.during_generation(stop.0.clone());
-        host.semantic = host.semantic.during_generation(stop.0.clone());
-        host.nodes = host.nodes.during_generation(host.tools.clone());
-        host.edges = host.edges.during_generation(host.tools.clone());
-        // Keep the spawning thread alive through reap (Linux PDEATHSIG). The
-        // same permit covers synchronous graph work even if Rig drops us.
-        let mut job = tokio::task::spawn_blocking(move || {
-            let _permit = permit;
-            tokio::runtime::Handle::current().block_on(host.execute(bridge, params))
-        });
-        let result = tokio::select! {
-            result = &mut job => result,
-            _ = tokio::time::sleep(LIMITS.timeout) => {
-                // Fence publication, then collect any winning commit.
-                stop.0.time_out(TimeoutClass::Operation);
-                job.await
-            }
-        };
-        result.map_err(|_| {
-            ToolError::Diagnostic("Host stopped; check receipts before further edits".into())
-        })
-    }
-
-    async fn execute(
-        &self,
-        bridge: Bridge,
-        params: Option<serde_json::Map<String, Value>>,
-    ) -> Value {
-        let mut committed = Vec::new();
-        let mut refused = Vec::new();
-        let write_refusals = self.tools.writes.script_refusals();
-        let result = self
-            .drive(bridge, params, &mut committed, &mut refused)
-            .await;
-        script_reply(result, &committed, &refused, write_refusals())
-    }
-
-    async fn drive(
-        &self,
-        mut bridge: Bridge,
-        params: Option<serde_json::Map<String, Value>>,
-        committed: &mut Vec<MutationOutcome>,
-        refused: &mut Vec<u64>,
-    ) -> Result<String, String> {
-        let token = &self.tools.cancellation;
-        token.check_cancelled().map_err(stopped)?;
-        let mut worker = Worker::spawn(&self.path, LIMITS.timeout).map_err(|e| e.to_string())?;
-        let mut boot = true;
-        let mut last_refusal = None;
-        loop {
-            let raw = tokio::select! {
-                biased;
-                _ = token.cancelled() => return Err(stopped(token.error())),
-                frame = worker.next() => frame.map_err(|e| e.to_string())?,
-                _ = tokio::time::sleep(LIMITS.boot_timeout), if boot => return Err(Failure::Unavailable.to_string()),
-            };
-            boot = false;
-            let mut actions = bridge.on_message(&raw);
-            while let Some(action) = actions.pop() {
-                match action {
-                    Action::Post(message) => {
-                        // Include Bridge refusals (unknown names) too, without
-                        // copying arguments, raw names or exceptions into history.
-                        if let HostToWorker::ToolReply {
-                            id,
-                            result: ToolReply::Error { .. },
-                        } = &message
-                        {
-                            refused.push(*id);
-                        }
-                        // Extend only the local exec frame; neither names nor
-                        // argument values are interpolated into JavaScript.
-                        let frame = if matches!(message, HostToWorker::Exec { .. }) {
-                            let mut exec =
-                                serde_json::to_value(message).map_err(|_| "invalid program")?;
-                            exec["bindings"] =
-                                json!({"macros":self.macros.as_ref(), "params":params});
-                            exec.to_string()
-                        } else {
-                            serde_json::to_string(&message).map_err(|_| "invalid reply")?
-                        };
-                        worker.post(frame).map_err(|e| e.to_string())?;
-                    }
-                    Action::CallTool { id, name, args } => {
-                        token.check_cancelled().map_err(stopped)?;
-                        let reply = match self.dispatch(id, &name, args, committed).await {
-                            Ok(text) => ToolReply::Ok { text },
-                            Err(reason) => {
-                                last_refusal = Some((id, reason));
-                                ToolReply::Error {
-                                    message: reason.into(),
-                                }
-                            }
-                        };
-                        actions.extend(bridge.on_reply(id, reply));
-                    }
-                    // Bridge::result includes console text. Never forward logs or exceptions.
-                    Action::End(Ended::Returned(value)) => return Ok(value),
-                    Action::End(Ended::Threw(error)) if error == OUTPUT_LIMIT_ERROR => {
-                        return Err(
-                            "Worker result exceeds the 8 MiB frame; return fewer facts".into()
-                        );
-                    }
-                    Action::End(Ended::Threw(_)) => {
-                        // A refusal might have been caught. Report it separately
-                        // from the exception, using only fixed host guidance.
-                        return Err(match last_refusal {
-                            Some((id, reason)) => {
-                                format!("JavaScript failed; call {id} was refused: {reason}")
-                            }
-                            None if !refused.is_empty() => {
-                                "JavaScript failed; check refused tool names with help()".into()
-                            }
-                            None => "JavaScript failed; check syntax, inputs and memory use".into(),
-                        });
-                    }
-                    Action::End(_) => return Err(Failure::Protocol.to_string()),
-                }
-            }
-        }
-    }
-
-    async fn dispatch(
-        &self,
-        call: u64,
-        name: &str,
-        args: Value,
-        committed: &mut Vec<MutationOutcome>,
-    ) -> Result<String, &'static str> {
-        if name == READ {
-            return graph_read(
-                &self.graph,
-                &self.tools.ontology,
-                &self.tools.cancellation,
-                args,
-            );
-        }
-        // Reuse the normal validation, retrieval and viewpoint projection.
-        // Search replies are evidence text, not JSON receipts.
-        let mut context = ToolContext::new();
-        let read = match name {
-            validation::FTS_NAME => {
-                FtsSearchTool::new(self.graph.clone())
-                    .call(&mut context, args)
-                    .await
-            }
-            validation::HYBRID_NAME => self.hybrid.call(&mut context, args).await,
-            validation::SEMANTIC_NAME => self.semantic.call(&mut context, args).await,
-            validation::VIEWPOINT_NAME if args.get("viewpoint_id").is_none() => {
-                return Err(
-                    "Use one object: await graph.viewpoint({viewpoint_id:viewer.id,subject_id:subject.id}), not positional UUIDs.",
-                );
-            }
-            validation::VIEWPOINT_NAME => {
-                ViewpointTool::new(self.graph.clone(), self.tools.cancellation.clone())
-                    .call(&mut context, args)
-                    .await
-            }
-            _ => {
-                return script_write(
-                    &self.tools,
-                    &self.nodes,
-                    &self.edges,
-                    call,
-                    name,
-                    args,
-                    committed,
-                )
-                .await;
-            }
-        };
-        let text = read.map_err(|_| "read refused")?;
-        if text.len() > u_forge_js_worker::FRAME {
-            return Err(REPLY_TOO_LARGE);
-        }
-        Ok(text)
     }
 }
 
@@ -419,7 +125,7 @@ fn edit_guidance(args: &Value) -> &'static str {
 }
 
 /// The script host, not the guest, supplies the call number and bound tools.
-/// Decode here so both hosts record the same validation failures and receipts.
+/// Saved and provider-issued programs share validation, failures and receipts.
 pub(crate) async fn script_write(
     tools: &AgentTools,
     nodes: &UpsertNodeTool,
@@ -561,14 +267,6 @@ pub(crate) fn graph_read(
     }
 }
 
-#[cfg(test)]
-fn stopped(error: InferenceError) -> String {
-    match error {
-        InferenceError::TimedOut { .. } => Failure::Timeout.to_string(),
-        _ => "cancelled".into(),
-    }
-}
-
 fn write_operation(name: &str) -> Option<crate::WriteOperation> {
     use crate::WriteOperation;
     match name {
@@ -579,14 +277,15 @@ fn write_operation(name: &str) -> Option<crate::WriteOperation> {
     }
 }
 
+const MAX_REPLY_BYTES: usize = 8 << 20;
 const REPLY_TOO_LARGE: &str = "Host reply exceeds 8 MiB; request less data at once.";
 
 // Fail closed on overflow, without allocating an unbounded JSON string or
-// truncating a fact. The worker also checks the final escaped frame.
+// truncating a fact.
 fn encode(value: &impl Serialize) -> Result<String, &'static str> {
     use bytes::BufMut;
     let mut bytes = Vec::new();
-    let writer = (&mut bytes).limit(u_forge_js_worker::FRAME).writer();
+    let writer = (&mut bytes).limit(MAX_REPLY_BYTES).writer();
     serde_json::to_writer(writer, value).map_err(|_| REPLY_TOO_LARGE)?;
     String::from_utf8(bytes).map_err(|_| "invalid reply")
 }
