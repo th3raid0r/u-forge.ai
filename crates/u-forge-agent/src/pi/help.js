@@ -1,6 +1,6 @@
 // Generic, local help. Only the script's graph.read calls consult the world.
 ((tools, graph, macros) => {
-    const ref = "ref = UUID string, node, candidate or unique resolve result with id.";
+    const ref = "ref = UUID string, node, search hit, candidate or unique resolve result with id.";
     const page = "Follow next_offset until null (32 rows/page, separate reads).";
     const receipt = "One object per call → {operation_id,node_id,edges,replayed}. Refusals throw.";
     const search = "GM plain text results or no-match text, not JSON. query: string, limit: optional count.";
@@ -167,6 +167,12 @@ if (!h.id) return h;
 const n = await graph.node(h);
 const i = n?.properties.objectives?.findIndex(o => o.id === 'repair');
 if (i >= 0) return await graph.edit({op:'patch',id:n.id,version:n.version,path:'/objectives/'+i+'/progress',value:1});`
+        },
+        search: {
+            task: "GM structured search: FTS keywords, ranked hits and matched chunks",
+            args: "{mode:'fts', query, limit?}",
+            returns: "{query_id,query,requested,outcomes,coverage,hits}. Each hit has id, name, object_type, query_id, rank (1-based) and matched_chunks. Check outcomes.fts.status and coverage.nodes.end before interpreting empty or limited results. Pass a hit directly to graph.node(hit).",
+            example: `return await graph.search({mode:'fts',query:'Rhea Olos'});`
         },
         search_fts: {task: "GM text search: keyword or phrase", args: "{query, limit?}", returns: search},
         search_semantic: {task: "GM text search: similar concepts", args: "{query, limit?}", returns: search},

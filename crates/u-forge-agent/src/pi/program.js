@@ -44,6 +44,7 @@
     };
     globalThis.graph = {
         read, node,
+        search: structured(tools.search),
         nodes: (refs, properties = []) => read({op: "nodes", ids: refs.map(ref => identity(ref, true)), properties}),
         inventory: cursor => read({op: "inventory", cursor}),
         async inventoryPages(visit) {

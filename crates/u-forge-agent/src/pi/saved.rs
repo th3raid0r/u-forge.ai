@@ -80,6 +80,7 @@ enum Operation {
         Arc<EffectiveOntology>,
         u_forge_core::queue::CancellationToken,
     ),
+    Search(crate::FtsSearchTool),
     Viewpoint(ViewpointTool),
     Snapshot(Arc<Mutex<Value>>),
     Write(Arc<Writes>),
@@ -174,6 +175,22 @@ impl AgentTool for Binding {
                     .map_err(|e| AgentError::Tool(e.to_string()))?
                     .map_err(|e| AgentError::Tool(e.into()))
                 }
+                Operation::Search(tool) => {
+                    let mut raw = args;
+                    let mode = raw.as_object_mut().and_then(|args| args.remove("mode"));
+                    if mode.as_ref().and_then(Value::as_str) != Some("fts") {
+                        return Err(AgentError::Tool("Expected search mode 'fts'".into()));
+                    }
+                    let tool = tool.clone();
+                    tokio::task::spawn_blocking(move || {
+                        let evidence = tool.evidence(raw)?;
+                        serde_json::to_string(&evidence)
+                            .map_err(|e| ToolError::Diagnostic(e.to_string()))
+                    })
+                    .await
+                    .map_err(|e| AgentError::Tool(e.to_string()))?
+                    .map_err(AgentError::from)
+                }
                 Operation::Viewpoint(tool) => tool
                     .call(args)
                     .await
@@ -244,6 +261,16 @@ fn bindings(
         },
         operation: Operation::Snapshot(source),
     };
+    let search = Binding {
+        schema: Tool {
+            name: "search".into(),
+            description: "Structured GM graph search evidence".into(),
+            // Pass the original arguments through to Forge's search validators.
+            parameters: rpi_ai::Schema::new(json!({"type":"object"})),
+            constrained_sampling: None,
+        },
+        operation: Operation::Search(crate::FtsSearchTool::new(agent.graph.clone())),
+    };
     let viewpoint = Binding {
         schema: read::schema(validation::VIEWPOINT_NAME),
         operation: Operation::Viewpoint(
@@ -260,8 +287,12 @@ fn bindings(
         tools: tools.clone(),
         committed: Default::default(),
     });
-    let mut bindings: Vec<Arc<dyn AgentTool>> =
-        vec![Arc::new(snapshot), Arc::new(read), Arc::new(viewpoint)];
+    let mut bindings: Vec<Arc<dyn AgentTool>> = vec![
+        Arc::new(snapshot),
+        Arc::new(read),
+        Arc::new(search),
+        Arc::new(viewpoint),
+    ];
     for name in [
         validation::UPSERT_NODE_NAME,
         validation::UPSERT_EDGE_NAME,
