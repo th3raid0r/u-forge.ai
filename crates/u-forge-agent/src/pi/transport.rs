@@ -22,6 +22,9 @@ use u_forge_core::{
 #[cfg(test)]
 use u_forge_core::schema::EffectiveOntology;
 
+#[cfg(test)]
+mod tests;
+
 pub(crate) struct Snapshot {
     pub model: String,
     pub history: Vec<Value>,
@@ -562,6 +565,7 @@ async fn stream(
     let mut events = std::pin::pin!(sse_stream::SseByteStream::new(blocks));
     let mut calls = BTreeMap::<u64, Call>::new();
     let mut finish = None;
+    let mut usage = None;
     // [DONE] is not settlement. Wait for AgentChat EOF before giving Pi a
     // terminal message that could start a tool or another dispatch.
     while let Some(event) = events.next().await {
@@ -573,8 +577,8 @@ async fn stream(
         }
         let chunk: Value = serde_json::from_str(&data)?;
         if !chunk["usage"].is_null() {
-            let usage: ChatUsage = serde_json::from_value(chunk["usage"].clone())?;
-            record_usage(sink, reply, usage).await?;
+            // Snapshots and the usage-only trailer describe the same completion.
+            usage = Some(serde_json::from_value(chunk["usage"].clone())?);
         }
         let choice = &chunk["choices"][0];
         let delta = &choice["delta"];
@@ -639,9 +643,13 @@ async fn stream(
             serde_json::from_str(&call.args)?,
         ));
     }
-    match finish.as_deref() {
-        Some("stop") => Ok(DoneReason::Stop),
-        Some("tool_calls") => Ok(DoneReason::ToolUse),
+    let reason = match finish.as_deref() {
+        Some("stop") => DoneReason::Stop,
+        Some("tool_calls") => DoneReason::ToolUse,
         reason => anyhow::bail!("incomplete completion: {reason:?}"),
+    };
+    if let Some(usage) = usage {
+        record_usage(sink, reply, usage).await?;
     }
+    Ok(reason)
 }
