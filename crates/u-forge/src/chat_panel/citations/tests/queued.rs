@@ -14,6 +14,123 @@ fn response(delta: Value, finish: &str) -> String {
     stream + "data: [DONE]\n\n"
 }
 
+fn start_gated(
+    cx: &mut TestAppContext,
+    panel: &Entity<ChatPanel>,
+    server: &FakeLemonade,
+    graph: &Arc<KnowledgeGraph>,
+    prompt: &str,
+) -> tokio::sync::oneshot::Sender<()> {
+    let (resume, gate) = tokio::sync::oneshot::channel();
+    panel.update(cx, |p, cx| {
+        let queue = u_forge_core::queue::InferenceQueueBuilder::new().build();
+        p.set_agent(
+            GraphAgent::new_with_connection(
+                server.connection(),
+                graph.clone(),
+                Arc::new(queue),
+                None,
+                "system",
+            )
+            .unwrap(),
+        );
+        p.available_models = vec![crate::chat_panel::tests::picker_test_model(
+            "Gemma-4-E4B-it-GGUF",
+        )];
+        p.set_assistant_mode(AssistantMode::Tool);
+        p.observer_gate = Some(gate);
+        p.send_with_text(prompt.into(), cx);
+    });
+    resume
+}
+
+#[gpui::test]
+fn delayed_multiline_search_keeps_the_supplied_incarnations(cx: &mut TestAppContext) {
+    cx.update(UiTheme::init);
+    for name in ["search_fts", "search_hybrid"] {
+        let dir = tempfile::tempdir().unwrap();
+        let graph = Arc::new(KnowledgeGraph::new(dir.path()).unwrap());
+        let gate = echo("Gate");
+        let a = graph.add_object(gate.clone()).unwrap();
+        let b = graph.add_object(echo("Pier")).unwrap();
+        graph.refresh_search(&CancellationToken::new()).unwrap();
+        let panel = open(cx, dir.path(), &graph);
+        let server = FakeLemonade::configured();
+        let turns = server.hold_turns();
+        let resume = start_gated(cx, &panel, &server, &graph, "Which Echo?");
+        let next = || turns.recv_timeout(Duration::from_secs(5)).unwrap();
+        let args = json!({"query":"Echo\n\nNorth"});
+        let call = json!({"index":0,"id":"search","type":"function",
+            "function":{"name":name,"arguments":args.to_string()}});
+        next()
+            .reply
+            .send(response(
+                json!({"role":"assistant","tool_calls":[call]}),
+                "tool_calls",
+            ))
+            .unwrap();
+        let continuation = next();
+        let messages = continuation.request["messages"].as_array().unwrap();
+        let hits = messages.last().unwrap()["content"].as_str().unwrap();
+        assert!(
+            hits.contains(&format!("[id: {a}] [cite: place:echo-north]")),
+            "{hits}"
+        );
+        assert!(
+            hits.contains(&format!("[id: {b}] [cite: place:echo-north-2]")),
+            "{hits}"
+        );
+        let answer = format!(
+            "Gate [id: {a}] [cite: place:echo-north]. Pier [id: {b}] [cite: place:echo-north-2]."
+        );
+        continuation
+            .reply
+            .send(response(
+                json!({"role":"assistant","content":answer}),
+                "stop",
+            ))
+            .unwrap();
+        let (rt, run) = panel.read_with(cx, |p, _| {
+            (p.tokio_rt.clone(), p.stream_completion.clone().unwrap())
+        });
+        rt.block_on(async { tokio::time::timeout(Duration::from_secs(8), run).await })
+            .unwrap()
+            .unwrap();
+
+        // The tool and answer have both finished, but neither has reached GPUI.
+        graph.delete_object(a).unwrap();
+        graph.add_object(gate).unwrap();
+        resume.send(()).unwrap();
+        cx.run_until_parked();
+        panel.update(cx, |p, cx| {
+            assert!(!p.streaming);
+            let session = p.current_session_id.clone().unwrap();
+            for reload in [false, true] {
+                if reload {
+                    p.new_session(cx);
+                    p.load_session(&session, cx);
+                }
+                let last = p.messages.last().unwrap().read(cx);
+                assert_eq!(last.copy_text(), answer);
+                assert_eq!(p.citation_target(last, a), None, "{hits}");
+                for row in [last, p.messages[1].read(cx)] {
+                    assert!(row.reference_ids().contains(&a));
+                    assert!(row.reference_ids().contains(&b));
+                    assert_eq!(
+                        row.citations.as_ref().unwrap().handles[&a],
+                        "place:echo-north"
+                    );
+                    assert_eq!(p.citation_target(row, a), None);
+                    assert_eq!(
+                        p.citation_target(row, b),
+                        Some((graph.world_id().unwrap(), "place:echo-north-2"))
+                    );
+                }
+            }
+        });
+    }
+}
+
 #[gpui::test]
 fn queued_receipts_keep_the_committed_endpoints(cx: &mut TestAppContext) {
     queued(cx, Delivery::Normal, true);
@@ -62,25 +179,14 @@ fn queued(cx: &mut TestAppContext, delivery: Delivery, replace: bool) {
     let panel = open(cx, dir.path(), &graph);
     let server = FakeLemonade::configured();
     let turns = server.hold_turns();
-    let (resume, gate) = tokio::sync::oneshot::channel();
-    let (rt, run) = panel.update(cx, |p, cx| {
-        let queue = u_forge_core::queue::InferenceQueueBuilder::new().build();
-        p.set_agent(
-            GraphAgent::new_with_connection(
-                server.connection(),
-                graph.clone(),
-                Arc::new(queue),
-                None,
-                "system",
-            )
-            .unwrap(),
-        );
-        p.available_models = vec![crate::chat_panel::tests::picker_test_model(
-            "Gemma-4-E4B-it-GGUF",
-        )];
-        p.set_assistant_mode(AssistantMode::Tool);
-        p.observer_gate = Some(gate);
-        p.send_with_text("Rename the pier and connect the two places".into(), cx);
+    let resume = start_gated(
+        cx,
+        &panel,
+        &server,
+        &graph,
+        "Rename the pier and connect the two places",
+    );
+    let (rt, run) = panel.read_with(cx, |p, _| {
         (p.tokio_rt.clone(), p.stream_completion.clone().unwrap())
     });
     let next = || {

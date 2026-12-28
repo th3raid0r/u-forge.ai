@@ -148,6 +148,7 @@ pub(super) fn present(response: SearchResponse) -> anyhow::Result<String> {
         &response.query,
         response.results,
         &response.outcomes,
+        crate::tools::ReadFormat::Ordinary,
     )?)
 }
 

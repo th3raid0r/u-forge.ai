@@ -37,6 +37,7 @@ pub struct GraphHit {
     pub rank: usize,
     pub id: ObjectId,
     pub name: String,
+    pub handle: String,
     pub object_type: String,
     pub schema_name: Option<String>,
     pub rrf_score: Option<f32>,
@@ -50,6 +51,7 @@ impl GraphHit {
         query_id: Uuid,
         rank: usize,
         node: ObjectMetadata,
+        handle: String,
         matched_chunks: Vec<MatchedChunk>,
     ) -> Self {
         Self {
@@ -57,6 +59,7 @@ impl GraphHit {
             rank,
             id: node.id,
             name: node.name,
+            handle,
             object_type: node.object_type,
             schema_name: node.schema_name,
             rrf_score: None,
@@ -80,8 +83,13 @@ impl SearchResponse {
             .into_iter()
             .enumerate()
             .map(|(index, result)| {
-                let mut hit =
-                    GraphHit::new(query_id, index + 1, result.node, result.matched_chunks);
+                let mut hit = GraphHit::new(
+                    query_id,
+                    index + 1,
+                    result.node,
+                    result.handle,
+                    result.matched_chunks,
+                );
                 hit.rrf_score = hit.matched_chunks.iter().map(|chunk| chunk.score).sum();
                 hit.rerank_score = result.sources.rerank_score;
                 hit
