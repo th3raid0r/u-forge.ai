@@ -85,6 +85,13 @@ async fn inventory_discovers_every_gm_identity_without_seeds_or_changing_viewpoi
     let help = saved(&graph, "return help('graph.inventory');").await;
     let sample = saved(&graph, help["example"].as_str().unwrap()).await;
     assert_eq!(sample, json!({"sample":rows[..3].to_vec(),"more":true}));
+    let help = saved(&graph, "return help('graph.inventoryPages');").await;
+    let scan = saved(&graph, help["example"].as_str().unwrap()).await;
+    assert_eq!(scan, json!({"actors":40,"exhaustive":true}));
+    let help = saved(&graph, "return help('graph.relatedManyPages');").await;
+    let batch = saved(&graph, help["example"].as_str().unwrap()).await;
+    assert_eq!(batch["status"]["complete"], true);
+    assert_eq!(batch["finished"].as_array().unwrap().len(), 3);
     Ok(())
 }
 
@@ -93,6 +100,27 @@ async fn inventory_discovers_every_gm_identity_without_seeds_or_changing_viewpoi
 async fn relationship_pages_stop_on_request_without_claiming_exhaustion() -> anyhow::Result<()> {
     let dir = TempDir::new()?;
     let graph = Arc::new(discovery::world(dir.path())?);
+    let example = saved(&graph, "return help('graph.relatedPages');").await;
+    let code = example["example"]
+        .as_str()
+        .unwrap()
+        .replace("Rhea Olos", "Admiral");
+    assert_eq!(
+        saved(&graph, &code).await,
+        json!({"outgoing":35,"complete":true})
+    );
+    let interrupted = format!(
+        "const read = graph.related;
+         graph.related = (id, offset) => {{
+           if (offset) throw Error('interrupted');
+           return read(id, offset);
+         }};
+         {code}"
+    );
+    assert_eq!(
+        saved(&graph, &interrupted).await,
+        json!({"outgoing":32,"complete":false,"reason":"Error: interrupted"})
+    );
     let result = saved(
         &graph,
         r#"
