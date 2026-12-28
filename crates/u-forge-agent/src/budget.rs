@@ -667,8 +667,38 @@ impl ContextHook {
         state.limits.context_tokens = tokens.min(state.limits.context_tokens);
     }
 
+    /// A fresh Pi turn has no archived history yet. Protect the entire active
+    /// chain (including call IDs and results), and refit schema and generation
+    /// against its serialized wire representation on every dispatch.
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn fit_active_turn(
+        &self,
+        messages: &[serde_json::Value],
+        citing: bool,
+    ) -> anyhow::Result<(String, usize, usize)> {
+        let context = self.lock().limits.context_tokens;
+        let mut budget = self.clone();
+        budget.definitions.tokens += messages.len().saturating_sub(1) * TOKENS_PER_MESSAGE;
+        let fit = budget.fit_serialized(
+            serde_json::to_string(messages)?,
+            &[] as &[Message],
+            context,
+            citing,
+        );
+        let input = fit.estimate.tokens;
+        let reserve = self.generation_reserve(context, input);
+        let mut state = self.lock();
+        let turn = state.diagnostics.model_calls + 1;
+        admit_completion(&mut state, input, turn, reserve).map_err(anyhow::Error::msg)?;
+        Ok((fit.preamble, input, reserve))
+    }
+
     pub(crate) fn fitted_input(&self) -> usize {
         self.lock().fitted_input
+    }
+
+    pub(crate) fn has_script_sources(&self) -> bool {
+        !self.lock().script_sources.is_empty()
     }
 
     pub(crate) fn set_script_sources(&self, sources: String) {

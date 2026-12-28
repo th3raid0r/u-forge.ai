@@ -49,6 +49,16 @@ speech](../BUILD.md#owned-speech-tests) preparation filters synchronized with
 test names. Factory tests require the exact prepared model. Count only actual
 successful requests, not skips or empty-input rejection.
 
+The pinned model is a reproducible dependency selection for
+shared integration testing. Its selection establishes no minimum
+reasoning, programming or task-completion capability.
+
+A model is a test fixture, not an oracle.
+
+Use a more capable available model for a bounded diagnostic
+cross-check when useful. Do not expand that check into a model
+evaluation project unless explicitly assigned.
+
 ## Offline fixtures
 
 - Keep a named `TempDir` alive longer than each `KnowledgeGraph`. Verify node

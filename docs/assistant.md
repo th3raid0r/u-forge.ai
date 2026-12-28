@@ -124,11 +124,45 @@ verify an unseen free-text value. A missing or ambiguous mapping or an
 unrecognized item state returns a request for clarification, not a ranking.
 
 No search or starting ID is needed. The script scans the GM inventory,
-including isolates, then ranks actors by **distinct other neighbors +
-2 × incident stance links + 3 × recorded live items**. Parallel links and
-reciprocals count separately as links; a self-link counts once and never as
-a neighbor. An absent property and an empty list both contribute no recorded
-items, but the report distinguishes them. Ties sort by name then UUID.
-Change the formula or the five-row cutoff in your copy. If a read fails
-or the inventory changes, discard partial counts and rerun. This is not
-evidence of what any character knows.
+including isolates, then ranks actors by **distinct external neighbors +
+2 × incident stance links + 3 × recorded live items**. An absent property and
+an empty list both contribute no recorded items, but the report distinguishes
+them. Ties sort by name then UUID. Change the formula or the five-row cutoff
+in your copy. These are GM counts, not evidence of what any character knows.
+
+### Count neighbors and links together
+
+Take Lantern A in the [test world](../crates/u-forge-core/tests/support/discovery.rs).
+A shared two different secrets with B. B has a stance toward A, and A has
+stances toward itself and C. Each directed link counts once at each end,
+even with parallel anchors or a reciprocal. A self-link counts just once,
+not once per end. Only B and C are external neighbors: `countLinks` keeps
+a set of `edge.other` UUIDs per owner across pages, excluding the owner.
+So A has **2 neighbors, 5 incident edges, 3 stances** and one live situation.
+The example scores A as `2 + 2 × 3 + 3 × 1 = 11`.
+
+To count only outgoing disclosures, add this entry to the Situations params:
+`"filters": {"direction":"out", "edge_type":"shared_with"}`. A now has one neighbor,
+two incidents and zero matching stances. The live situation still counts.
+Omit either filter for a wider scope: `direction` is `in`, `out` or `self`
+relative to the owner; `edge_type` is the exact label in this world. Omit
+both for all links. Compare results with the same scope and filters.
+
+To reuse just `countLinks`, copy that function from [rankActors](examples/rank-actors.js).
+Pass up to 32 inventory records, the stance label and optional filters:
+
+```js
+const page = await graph.inventory();
+const sample = [];
+for await (const row of countLinks(page.items, "stance_toward", {direction: "in"})) {
+  sample.push({id: row.owner.id, neighbors: row.distinctNeighbors, links: row.incidentEdges});
+}
+return {sample, moreOwners: page.next_cursor !== null};
+```
+
+This sample covers one inventory page. The helper follows each owner’s
+[relatedMany](../ARCHITECTURE.md#script-graph-api) offsets even after an empty
+filtered page. It yields finished owners, not necessarily in input order.
+The full ranking reads every inventory page and checks the revision again.
+If a read fails or the inventory changes, `complete: false` means the counts
+show progress only. Discard partial totals and rerun before naming winners.

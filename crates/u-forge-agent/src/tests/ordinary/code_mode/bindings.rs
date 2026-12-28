@@ -86,6 +86,14 @@ async fn saved_bindings_transfer_the_same_unseeded_top_five() -> anyhow::Result<
 
         let top = report["top"].as_array().unwrap();
         assert_eq!(top.len(), 5);
+        assert_eq!(top[0]["incidentEdges"], 35);
+        assert_eq!(top[1]["incidentEdges"], 5);
+        // The two names tie, but only one received both anchored disclosures.
+        for echo in &top[2..4] {
+            let incidents = if echo["recorded"] == "empty" { 1 } else { 3 };
+            assert_eq!(echo["incidentEdges"], incidents);
+        }
+        assert_eq!(top[4]["incidentEdges"], 1);
         assert_eq!(top[0]["recorded"], "absent");
         assert_eq!(top[1]["recorded"], "present");
         let mut echoes = [top[2]["recorded"].as_str(), top[3]["recorded"].as_str()];
@@ -118,6 +126,77 @@ async fn saved_bindings_transfer_the_same_unseeded_top_five() -> anyhow::Result<
         assert_eq!(result["complete"], false);
         assert!(result.get("top").is_none());
     }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+async fn saved_ranking_counts_only_matching_incidents_and_other_ids() -> anyhow::Result<()> {
+    let dir = TempDir::new()?;
+    let graph = Arc::new(discovery::world(dir.path())?);
+    for (filters, [neighbors, incidents, stances, score]) in [
+        (json!({"direction":"out"}), [2, 3, 1, 7]),
+        (json!({"direction":"in"}), [1, 1, 1, 6]),
+        (json!({"direction":"self"}), [0, 1, 1, 5]),
+        (json!({"edge_type":"stance_toward"}), [2, 3, 3, 11]),
+        (
+            json!({"edge_type":"shared_with","direction":"out"}),
+            [1, 2, 0, 4],
+        ),
+        (
+            json!({"edge_type":"shared_with","direction":"in"}),
+            [0, 0, 0, 3],
+        ),
+    ] {
+        let mut params = defaults();
+        params["filters"] = filters.clone();
+        let report = run_saved(&graph, rank_actors(params)).await;
+        assert_eq!(report["complete"], true, "{report}");
+        assert_eq!(report["filters"], filters);
+        assert_eq!(report["counts"]["scored"], 40);
+        let a = report["top"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["name"] == "Lantern A")
+            .unwrap();
+        assert_eq!(a["distinctNeighbors"], neighbors);
+        assert_eq!(a["incidentEdges"], incidents);
+        assert_eq!(a["stanceLinks"], stances);
+        assert_eq!(a["liveSituations"], 1);
+        assert_eq!(a["score"], score);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+async fn saved_ranking_deduplicates_neighbors_across_pages() -> anyhow::Result<()> {
+    let dir = TempDir::new()?;
+    let graph = Arc::new(discovery::world(dir.path())?);
+    let mut script = rank_actors(defaults());
+    let expected = run_saved(&graph, script.clone()).await;
+    // Shorten Lantern's actual replies to one edge. Request the rest from
+    // the host so both anchors and the reciprocal land on separate pages.
+    let split = r#"
+        const read = graph.relatedMany;
+        let lantern;
+        graph.relatedMany = async (refs, filters) => {
+          const rows = await read(refs, filters);
+          for (const [i, {id, value}] of rows.entries()) {
+            if (value.items.length === 5) lantern = id;
+            if (id === lantern && value.items.length > 1) {
+              value.items.length = 1;
+              value.next_offset = refs[i].offset + 1;
+            }
+          }
+          return rows;
+        };
+    "#;
+    script.code = format!("{split}\n{SOURCE}");
+    let split = run_saved(&graph, script).await;
+    assert_eq!(split["complete"], true, "{split}");
+    assert_eq!(split, expected);
     Ok(())
 }
 
@@ -215,12 +294,16 @@ async fn interrupted_ranking_withholds_winners_and_identifies_the_read() -> anyh
     let graph = Arc::new(discovery::world(dir.path())?);
     for (stage, fault) in [
         ("schema", "graph.read = () => { throw Error('offline'); };"),
-        ("node", "graph.node = () => null;"),
+        (
+            "node",
+            "graph.nodes = refs => [{id:refs[0].id, value:null}];",
+        ),
         (
             "links",
             // Only the disconnected Admiral needs a second page.
-            "const read = graph.related;
-             graph.related = (node, offset) => offset ? null : read(node, offset);",
+            "const read = graph.relatedMany;
+             graph.relatedMany = (refs, filters) => refs[0].offset
+               ? [{id:refs[0].id, error:'interrupted'}] : read(refs, filters);",
         ),
         (
             "inventory",
@@ -232,6 +315,12 @@ async fn interrupted_ranking_withholds_winners_and_identifies_the_read() -> anyh
         ),
     ] {
         let mut script = rank_actors(defaults());
+        if stage == "links" {
+            // Even an empty filtered first page must request Admiral's tail.
+            script
+                .params
+                .insert("filters".into(), json!({"direction":"self"}));
+        }
         script.code = format!("{fault}\n{SOURCE}");
         let result = run_saved(&graph, script).await;
         assert_eq!(result["complete"], false, "{result}");

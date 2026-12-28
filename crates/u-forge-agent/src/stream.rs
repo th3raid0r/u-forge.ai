@@ -327,6 +327,29 @@ pub fn script_sources(value: &str) -> Option<ScriptSources> {
     })
 }
 
+impl ContextHook {
+    // Reads and errors leave prior citations intact. Only an explicit map
+    // replaces them, including an empty map to clear them.
+    pub(crate) fn observe_script_value(&self, value: &str) {
+        if let Some(sources) = script_sources(value) {
+            self.set_script_sources(sources.suffix);
+        }
+    }
+
+    pub(crate) async fn finish_answer(
+        &self,
+        sink: &ChatEventSink,
+        mut answer: String,
+    ) -> ChatRunOutcome {
+        let sources = self.take_script_sources();
+        if !sources.is_empty() {
+            answer.push_str(&sources);
+            sink.send(ChatEvent::TextDelta(sources)).await?;
+        }
+        Ok(Some(answer))
+    }
+}
+
 pub(crate) async fn drive_turns(
     mut stream: StreamingResult,
     sink: &ChatEventSink,
@@ -377,11 +400,7 @@ pub(crate) async fn drive_turns(
                     && let Some(value) = result["value"].as_str()
                 {
                     awaiting_script = false;
-                    // Further reads don't discard citations. A later explicit
-                    // map replaces them, including an empty map to clear them.
-                    if let Some(sources) = script_sources(value) {
-                        budget.set_script_sources(sources.suffix);
-                    }
+                    budget.observe_script_value(value);
                 }
                 sink.send(ChatEvent::ToolResult {
                     internal_id: tool_result.call.to_string(),
@@ -415,13 +434,7 @@ pub(crate) async fn drive_turns(
             MultiTurnStreamItem::FinalResponse(response) => {
                 sink.send(ChatEvent::AgentDiagnostics(budget.diagnostics()))
                     .await?;
-                let mut answer = response.output();
-                let sources = budget.take_script_sources();
-                if !sources.is_empty() {
-                    answer.push_str(&sources);
-                    sink.send(ChatEvent::TextDelta(sources)).await?;
-                }
-                return Ok(Some(answer));
+                return budget.finish_answer(sink, response.output()).await;
             }
             _ => (),
         }

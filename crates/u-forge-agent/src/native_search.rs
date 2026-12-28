@@ -133,7 +133,7 @@ impl GraphAgent {
     }
 }
 
-fn validate(raw: &Value) -> anyhow::Result<NativeSearchOptions> {
+pub(super) fn validate(raw: &Value) -> anyhow::Result<NativeSearchOptions> {
     let args: HybridSearchArgs = validation::decode(validation::HYBRID_NAME, raw.clone())?;
     Ok(NativeSearchOptions {
         limit: args.limit.unwrap_or(3),
@@ -142,7 +142,7 @@ fn validate(raw: &Value) -> anyhow::Result<NativeSearchOptions> {
     })
 }
 
-fn present(response: SearchResponse) -> anyhow::Result<String> {
+pub(super) fn present(response: SearchResponse) -> anyhow::Result<String> {
     Ok(format_search_response(
         "Hybrid",
         &response.query,

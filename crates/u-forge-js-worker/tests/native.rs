@@ -56,6 +56,32 @@ fn link_by_returned_id() {
 }
 
 #[test]
+fn related_and_help_accept_uuid_and_whitespace_variants() {
+    let mut worker = start(
+        r#"
+        const id = "ABCDEF12-1234-5678-ABCD-1234567890AB";
+        for (const ref of [id, id.replaceAll("-", ""), "{" + id + "}", "urn:uuid:" + id]) {
+            const [edge] = (await graph.related(ref)).items;
+            if (edge.direction !== "out" || edge.other !== "target") return false;
+        }
+        return !!help("  JoIn\t\n\u00a0anchored  ")["graph.related"] &&
+            !!help("  ")["graph.resolve"] && !help("join absent")["graph.related"];
+    "#,
+    );
+    let page = json!({"items":[{"from":"abcdef12-1234-5678-abcd-1234567890ab","to":"target"}]});
+    for id in 1..=4 {
+        let call = next(&mut worker);
+        assert_eq!(call["args"]["op"], "edges");
+        reply(
+            &mut worker,
+            id,
+            json!({"status":"ok","text":page.to_string()}),
+        );
+    }
+    assert_eq!(next(&mut worker)["value"], "true");
+}
+
+#[test]
 fn denial_comes_from_host_not_script() {
     let mut worker = start(
         r#"

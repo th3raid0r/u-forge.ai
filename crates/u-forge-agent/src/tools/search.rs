@@ -150,6 +150,12 @@ impl Tool for FtsSearchTool {
         _context: &mut ToolContext,
         raw: Self::Args,
     ) -> Result<Self::Output, Self::Error> {
+        self.search(raw)
+    }
+}
+
+impl FtsSearchTool {
+    pub(crate) fn search(&self, raw: serde_json::Value) -> Result<String, ToolError> {
         let response = self.evidence(raw)?;
         if response.outcomes.fts.status == SearchStageStatus::Failed {
             return Err(ToolError::Diagnostic("FTS search failed".to_string()));
