@@ -51,7 +51,9 @@ async fn assistant(
     if let Some(saved) = saved {
         Arc::make_mut(&mut agent).set_macros([saved].into());
     }
-    let runtime = Arc::new(LemonadeRuntime::from_connection(agent.connection.clone()));
+    let runtime = Arc::new(LemonadeRuntime::from_connection(
+        agent.connection.clone().unwrap(),
+    ));
     let request = AgentRunRequest {
         model_id: "model".into(),
         prompt: prompt.into(),

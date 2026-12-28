@@ -16,14 +16,18 @@ use std::collections::BTreeMap;
 use tokio::sync::mpsc;
 use u_forge_core::{
     ReasoningPolicy,
-    lemonade::{ChatEvent, ChatEventSink, ChatUsage, chat::AgentChat},
-    schema::EffectiveOntology,
+    lemonade::{ChatEvent, ChatEventSink, ChatRunError, ChatUsage, chat::AgentChat},
 };
+
+#[cfg(test)]
+use u_forge_core::schema::EffectiveOntology;
 
 pub(super) struct Snapshot {
     pub model: String,
+    pub history: Vec<Value>,
     pub params: AgentParams,
     pub reasoning: ReasoningPolicy,
+    #[cfg(test)]
     pub ontology: Arc<EffectiveOntology>,
     pub prompt: String,
 }
@@ -52,33 +56,54 @@ fn wire_message(message: &Message) -> Result<Value> {
 }
 
 impl Snapshot {
+    #[cfg(test)]
     pub(super) fn fit(
         &self,
         context: &Conversation,
         loaded: Option<usize>,
         citing: bool,
     ) -> Result<(Value, usize)> {
-        let mut messages = context
-            .messages
-            .iter()
-            .map(wire_message)
-            .collect::<Result<Vec<_>>>()?;
+        let budget = self.budget();
+        self.fit_request(context, loaded, citing, &budget)
+    }
+
+    #[cfg(test)]
+    fn budget(&self) -> ContextHook {
+        ContextHook::new(
+            &self.params,
+            self.ontology.clone(),
+            self.params.system_prompt.clone().unwrap_or_default(),
+            &self.prompt,
+            crate::estimate_tokens(""),
+        )
+    }
+
+    fn fit_request(
+        &self,
+        context: &Conversation,
+        loaded: Option<usize>,
+        citing: bool,
+        budget: &ContextHook,
+    ) -> Result<(Value, usize)> {
+        let mut messages = self.history.clone();
+        messages.extend(
+            context
+                .messages
+                .iter()
+                .map(wire_message)
+                .collect::<Result<Vec<_>>>()?,
+        );
         let tools = context
             .tools
             .iter()
             .map(|tool| json!({"type":"function", "function":tool}))
             .collect::<Vec<_>>();
-        let budget = ContextHook::new(
-            &self.params,
-            self.ontology.clone(),
-            context.system_prompt.clone().unwrap_or_default(),
-            &self.prompt,
-            estimate_tool_definitions(&tools.iter().map(Value::to_string).collect::<Vec<_>>()),
-        );
+        let definitions =
+            estimate_tool_definitions(&tools.iter().map(Value::to_string).collect::<Vec<_>>());
         if let Some(tokens) = loaded {
             budget.set_loaded_context(tokens);
         }
-        let (system, input, reserve) = budget.fit_active_turn(&messages, citing)?;
+        let (system, input, reserve) = budget.fit_wire(&mut messages, definitions, citing)?;
         if !system.is_empty() {
             messages.insert(0, json!({"role":"system","content":system}));
         }
@@ -103,18 +128,26 @@ impl Snapshot {
 
 pub(super) enum Route {
     Ordinary(AgentChat, Option<tokio::sync::oneshot::Sender<()>>),
+    #[cfg(all(test, target_os = "linux"))]
     Staged(Arc<super::staged::Staged>),
 }
 
 /// Poll the producer and Pi together under ChatRunContext. A Stop drops the
 /// factory, the current stream and the prompt together, not a detached task.
+#[cfg(test)]
 pub(super) async fn drive(
     snapshot: Snapshot,
     route: Route,
     sink: ChatEventSink,
     tool: Arc<dyn AgentTool>,
 ) -> Result<String> {
-    drive_with(snapshot, route, &sink, None, |turn| {
+    let budget = snapshot.budget();
+    let plugin = if snapshot.params.assistant_mode == AssistantMode::Tool {
+        None
+    } else {
+        Some(code_plugin()?)
+    };
+    drive_with(snapshot, route, &sink, &budget, plugin, |turn| {
         turn.context.tools.push(tool)
     })
     .await
@@ -143,24 +176,23 @@ pub(super) const GRAPH_CODE: &str = concat!(
     "Loading the Forge bindings uses one of the 128 native calls."
 );
 
-#[cfg(target_arch = "x86_64")]
 impl GraphAgent {
-    /// Test-only Code turn with the same accepted request and durable binding as Rig.
-    pub(crate) fn start_pi_code_reported(
+    pub(crate) fn start_pi(
         self: Arc<Self>,
         request: crate::AgentRunRequest,
+        provider: Option<u_forge_core::lemonade::LemonadeChatProvider>,
         binding: u_forge_core::MutationRun,
     ) -> (
         u_forge_core::lemonade::ChatRunHandle,
         crate::WriteReportHandle,
     ) {
-        use crate::stream::AgentTools;
-        use u_forge_core::lemonade::ChatRunError;
+        // Bind before admission: this snapshot and its mutation cursor span
+        // every script, direct call, and continuation of the accepted send.
         let mut budget = self.prepare_budget(&request.prompt, &request.params);
         if let Some(id) = binding.selection() {
             budget.bind_selection(id);
         }
-        let tools = AgentTools::new(
+        let tools = crate::stream::AgentTools::new(
             binding,
             budget.ontology.clone(),
             request.context.cancellation.clone(),
@@ -170,42 +202,176 @@ impl GraphAgent {
             model: request.model_id,
             params: request.params,
             reasoning: request.reasoning,
+            #[cfg(test)]
             ontology: tools.ontology.clone(),
             prompt: request.prompt,
+            history: wire_history(&request.history),
         };
         let run = request.context.start_assistant(move |mut sink| async move {
+            let mode = snapshot.params.assistant_mode;
+            let plugin = match mode {
+                AssistantMode::Tool => None,
+                AssistantMode::Hybrid => code_plugin().ok(),
+                AssistantMode::Code => {
+                    Some(code_plugin().map_err(|e| ChatRunError::Agent(format!("{e:#}")))?)
+                }
+            };
+            let scripting = plugin.is_some();
+            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+            if scripting {
+                budget.include_macros(&self.macros);
+                budget.include_code_mode();
+            }
+            let connection = self
+                .connection
+                .clone()
+                .ok_or_else(|| ChatRunError::Agent("No answer model configured".into()))?;
             let chat = sink
-                .agent_chat(self.connection.clone(), &snapshot.model)
+                .agent_chat(connection, &snapshot.model)
                 .await
                 .map_err(|e| ChatRunError::Runtime(format!("{e:#}")))?;
+            let chat = match provider {
+                Some(provider) => chat.with_provider(&provider),
+                None => chat,
+            };
             let result = drive_with(
                 snapshot,
                 Route::Ordinary(chat, None),
                 &sink,
-                Some(&budget),
+                &budget,
+                plugin,
                 |turn| {
-                    turn.context.system_prompt = format!(
-                        "{}\nCall codemode with action execute and a JavaScript body in code.\n{}",
-                        budget.base_preamble(),
-                        include_str!("../code_mode.md")
-                    );
-                    saved::install(turn, &self, &tools, budget.clone());
+                    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+                    if scripting {
+                        saved::install(turn, &self, &tools, budget.clone());
+                        return;
+                    }
+                    ordinary::install(&mut turn.context.tools, &self, &tools, true);
                 },
             )
             .await;
             self.finish_indexing(&tools).await;
-            let answer = result.map_err(|e| ChatRunError::Agent(format!("{e:#}")))?;
-            budget.finish_answer(&sink, answer).await
+            finish(result, &budget, &sink).await
         });
         (run, report)
     }
+}
+
+pub(super) fn wire_history(history: &[crate::HistoryMessage]) -> Vec<Value> {
+    history
+        .iter()
+        .map(|item| {
+            let role = match item.role.as_str() {
+                "assistant" | "system" => &item.role,
+                _ => "user",
+            };
+            json!({"role":role,"content":item.content})
+        })
+        .collect()
+}
+
+#[derive(Debug, thiserror::Error)]
+enum Failure {
+    #[error("model call limit reached")]
+    Limit(usize),
+    #[error("{0}")]
+    Provider(String),
+}
+
+async fn finish(
+    result: Result<String>,
+    budget: &ContextHook,
+    sink: &ChatEventSink,
+) -> u_forge_core::lemonade::ChatRunOutcome {
+    use crate::budget::BudgetTermination;
+    let diagnostics = budget.diagnostics();
+    let answer = result.map_err(|error| {
+        match error.downcast_ref::<Failure>() {
+            Some(Failure::Provider(message)) => return ChatRunError::Provider(message.clone()),
+            Some(Failure::Limit(max_turns)) => {
+                return ChatRunError::TurnLimit {
+                    max_turns: *max_turns,
+                };
+            }
+            None => (),
+        }
+        match budget.termination() {
+            Some(BudgetTermination::Budget(reason)) => ChatRunError::ContextOverflow {
+                reason,
+                diagnostics: budget.diagnostics(),
+            },
+            Some(BudgetTermination::Repeat(reason)) => ChatRunError::RepeatStop {
+                reason,
+                diagnostics: budget.diagnostics(),
+            },
+            None => ChatRunError::Agent(format!("{error:#}")),
+        }
+    })?;
+    sink.send(ChatEvent::AgentDiagnostics(diagnostics)).await?;
+    budget.finish_answer(sink, answer).await
+}
+
+fn observe_calls(turn: &mut Turn, budget: &ContextHook) {
+    let before = turn.config.before_tool_call.take();
+    let admit = budget.clone();
+    turn.config.before_tool_call = Some(Arc::new(move |call, token| {
+        if rpi_agent::tool_program_observation::current_observation().is_none()
+            && !admit.admit_tool(&call.tool_call.name, &call.tool_call.arguments.to_string())
+        {
+            return Box::pin(async {
+                Some(rpi_agent::BeforeToolCallResult {
+                    block: true,
+                    terminate: true,
+                    ..Default::default()
+                })
+            });
+        }
+        match &before {
+            Some(hook) => hook(call, token),
+            None => Box::pin(async { None }),
+        }
+    }));
+    let after = turn.config.after_tool_call.take();
+    let observe = budget.clone();
+    turn.config.after_tool_call = Some(Arc::new(move |call, token| {
+        let nested = rpi_agent::tool_program_observation::current_observation().is_some();
+        let name = call.tool_call.name.clone();
+        let args = call.tool_call.arguments.to_string();
+        let raw = call.result.clone();
+        let error = call.is_error;
+        let update = after.as_ref().map(|hook| hook(call, token));
+        let budget = observe.clone();
+        Box::pin(async move {
+            let mut result = match update {
+                Some(future) => future.await,
+                None => None,
+            };
+            if !nested {
+                let mut delivered = raw;
+                if let Some(content) = result.as_ref().and_then(|update| update.content.clone()) {
+                    delivered.content = content;
+                }
+                let text = Content::text_only(&delivered.into_content(), "");
+                let error = result
+                    .as_ref()
+                    .and_then(|update| update.is_error)
+                    .unwrap_or(error);
+                if let Some(rewrite) = budget.observe_tool(&name, &args, text, !error) {
+                    let update = result.get_or_insert_with(Default::default);
+                    update.content = Some(vec![rpi_agent::TextContentOrImage::text(rewrite)]);
+                }
+            }
+            result
+        })
+    }));
 }
 
 async fn drive_with(
     snapshot: Snapshot,
     mut route: Route,
     sink: &ChatEventSink,
-    graph_budget: Option<&ContextHook>,
+    budget: &ContextHook,
+    plugin: Option<Arc<dyn AgentTool>>,
     configure: impl FnOnce(&mut Turn),
 ) -> Result<String> {
     let model = Model::new(
@@ -233,20 +399,21 @@ async fn drive_with(
         );
         turn.context.system_prompt = snapshot.params.system_prompt.clone().unwrap_or_default();
         configure(&mut turn);
+        observe_calls(&mut turn, budget);
         turn
     };
     let run = prompt(
         builder,
         snapshot.params.assistant_mode,
         vec![],
-        || plugin(Path::new(&std::env::var("UFORGE_TEST_PI_PLUGIN")?)),
+        || plugin.context("native Pi Code Mode unavailable"),
         &snapshot.prompt,
     );
     let dispatch = async {
         while let Some((mut context, mut producer, publish)) = rx.recv().await {
             // Describe the environment installed for this turn before fit counts
             // and serializes the same declarations. Bare Pi keeps its native API.
-            if graph_budget.is_some()
+            if !budget.base_preamble().is_empty()
                 && let Some(code) = context
                     .tools
                     .iter_mut()
@@ -273,16 +440,23 @@ async fn drive_with(
             }
             // Each dispatch refits its own wire schema, but the script's sources
             // belong to the accepted turn. Read them without consuming the suffix.
-            let citing = graph_budget.is_some_and(ContextHook::has_script_sources);
-            let (body, input) = snapshot.fit(&context, sink.loaded_context(), citing)?;
-            eprintln!(
-                "Pi model={} loaded={:?} messages={} input={input} reserve={} tools={:?}",
-                snapshot.model,
+            sink.check_open().map_err(|e| anyhow::anyhow!("{e:?}"))?;
+            ensure!(budget.termination().is_none(), "agent stopped");
+            let limit = snapshot.params.max_tool_turns;
+            if budget.diagnostics().model_calls >= limit {
+                return Err(Failure::Limit(limit).into());
+            }
+            for tool in &mut context.tools {
+                if let Some(spec) = crate::tools::validation::find(&tool.name) {
+                    tool.parameters = rpi_ai::Schema::new(spec.parameters());
+                }
+            }
+            let (body, input) = snapshot.fit_request(
+                &context,
                 sink.loaded_context(),
-                context.messages.len(),
-                body["max_tokens"],
-                context.tools.iter().map(|t| &t.name).collect::<Vec<_>>()
-            );
+                budget.has_script_sources(),
+                budget,
+            )?;
             let mut reply =
                 AssistantMessage::empty(model.api.clone(), &model.provider, &model.id, 0);
             producer
@@ -291,6 +465,7 @@ async fn drive_with(
                 })
                 .await;
             let reason = match &mut route {
+                #[cfg(all(test, target_os = "linux"))]
                 Route::Staged(stage) => {
                     let (reason, usage) = stage.turn(body, &snapshot.prompt, &mut reply).await?;
                     if let Some(usage) = usage {
@@ -303,18 +478,18 @@ async fn drive_with(
                     }
                     reason
                 }
-                Route::Ordinary(chat, first_delta) => {
-                    stream(
-                        chat.stream_fitted(body, input),
-                        &mut producer,
-                        &mut reply,
-                        sink,
-                        publish,
-                        first_delta,
-                    )
-                    .await?
-                }
+                Route::Ordinary(chat, first_delta) => stream(
+                    chat.stream_fitted(body, input),
+                    &mut producer,
+                    &mut reply,
+                    sink,
+                    publish,
+                    first_delta,
+                )
+                .await
+                .map_err(|e| Failure::Provider(format!("{e:#}")))?,
             };
+            budget.observe_assistant(&serde_json::to_string(&reply.content)?);
             for part in &reply.content {
                 if let Content::ToolCall(call) = part {
                     sink.send(ChatEvent::ToolCallStart {
@@ -400,6 +575,15 @@ async fn stream(
         }
         let choice = &chunk["choices"][0];
         let delta = &choice["delta"];
+        if let Some(text) = delta["reasoning_content"]
+            .as_str()
+            .or_else(|| delta["reasoning"].as_str())
+            .filter(|s| !s.is_empty())
+        {
+            sink.send(ChatEvent::ReasoningDelta(text.into()))
+                .await
+                .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+        }
         if let Some(text) = delta["content"].as_str().filter(|s| !s.is_empty()) {
             if publish {
                 sink.send(ChatEvent::TextDelta(text.into()))

@@ -8,6 +8,7 @@ use serde_json::json;
 
 fn snapshot(graph: &u_forge_core::KnowledgeGraph) -> transport::Snapshot {
     transport::Snapshot {
+        history: vec![],
         model: "model".into(),
         ontology: graph.ontology(),
         reasoning: u_forge_core::ReasoningPolicy::Disabled,
@@ -144,6 +145,75 @@ async fn rejected_code_continuation_never_publishes_answer_deltas() -> Result<()
         ensure!(listed, "expected the real nested tool catalog");
         let outcome = run.completion.await;
         ensure!(matches!(&outcome, Err(ChatRunError::Agent(reason)) if reason.contains("requires successful script")), "{outcome:?}");
+        Ok(())
+    }).await?
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
+async fn hybrid_shares_bound_writes_across_direct_tools_and_scripts() -> Result<()> {
+    use crate::{
+        AgentRunRequest, GraphAgent,
+        tests::ordinary::{call, delta, receive, reply},
+    };
+    use u_forge_core::{lemonade::ChatRunContext, queue::InferenceQueueBuilder};
+
+    let (graph, _dir, ..) = crate::tests::graph_with_edge_contract();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("http://{}/v1", listener.local_addr()?);
+    let agent = Arc::new(GraphAgent::new(
+        &url,
+        graph.clone(),
+        Arc::new(InferenceQueueBuilder::new().build()),
+        None,
+        "",
+    )?);
+    let binding = graph.begin_mutation_run(None, true)?;
+    let request = AgentRunRequest {
+        model_id: "model".into(),
+        prompt: "Record both.".into(),
+        history: vec![],
+        reasoning: u_forge_core::ReasoningPolicy::Default,
+        params: crate::AgentParams {
+            assistant_mode: AssistantMode::Hybrid,
+            ..Default::default()
+        },
+        context: ChatRunContext {
+            profile: None,
+            cancellation: Default::default(),
+        },
+    };
+    let (run, report) = agent.start_bound_reported(request, None, binding);
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        let write = call(0, "upsert_node", json!({"name":"Dawn","object_type":"location"}));
+        let script = call(1, "codemode", json!({"code":
+            "await graph.upsert_node({name:'Dusk',object_type:'location'}); return await tools.search_fts({query:'Dawn'});"}));
+        for (message, finish) in [
+            (json!({"role":"assistant","tool_calls":[write,script]}), "tool_calls"),
+            (json!({"role":"assistant","content":"Recorded."}), "stop"),
+        ] {
+            let (mut socket, request) = receive(&listener, "/v1/chat/completions").await;
+            assert_eq!(request["tools"].as_array().unwrap().len(), 7);
+            assert!(request.get("tool_choice").is_none());
+            if finish == "stop" {
+                let messages = request["messages"].as_array().unwrap();
+                let direct = &messages[messages.len()-2];
+                assert_eq!(direct["tool_call_id"], "call-0");
+                assert!(direct["content"].as_str().unwrap().contains("Committed"), "{direct}");
+                let nested = messages.last().unwrap();
+                assert_eq!(nested["tool_call_id"], "call-1");
+                let result: Value = serde_json::from_str(nested["content"].as_str().unwrap())?;
+                assert_eq!(result["committed"].as_array().unwrap().len(), 1, "{result}");
+                assert!(result["value"].as_str().unwrap().contains("Dawn"), "{result}");
+            }
+            let body = delta(message, Value::Null) + &delta(json!({}), json!(finish)) + "data: [DONE]\n\n";
+            reply(&mut socket, "text/event-stream", &body, 0).await;
+        }
+        assert_eq!(run.completion.await.unwrap().as_deref(), Some("Recorded."));
+        let attempts = report.resolve();
+        assert_eq!(attempts.len(), 2);
+        assert_eq!(attempts[0].script_call, None);
+        assert_eq!(attempts[1].script_call, Some(1));
         Ok(())
     }).await?
 }

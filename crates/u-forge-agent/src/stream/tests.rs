@@ -35,7 +35,7 @@ async fn code_mode_without_sibling_stops_before_provider_admission() {
     };
     let result = run_request("http://127.0.0.1:1/v1", params).await;
     assert!(
-        matches!(result, Err(ChatRunError::Agent(message)) if message.contains("u-forge-js-worker"))
+        matches!(result, Err(ChatRunError::Agent(message)) if message.contains("native Pi Code Mode unavailable"))
     );
 }
 

@@ -254,7 +254,7 @@ async fn tool_catalog_matches_validation_budget_and_rig_registration() {
     }
     .start(move |mut sink| async move {
         let chat = sink
-            .agent_chat(graph_agent.connection.clone(), "test-model")
+            .agent_chat(graph_agent.connection.clone().unwrap(), "test-model")
             .await
             .unwrap();
         let rig_agent = graph_agent.build_agent_with_params(
@@ -367,7 +367,7 @@ fn embedding_queue(behavior: EmbeddingBehavior) -> (Arc<InferenceQueue>, Arc<Ato
     (Arc::new(queue), calls)
 }
 
-fn graph_with_edge_contract() -> (Arc<KnowledgeGraph>, TempDir, ObjectId, ObjectId, ObjectId) {
+pub(crate) fn graph_with_edge_contract() -> (Arc<KnowledgeGraph>, TempDir, ObjectId, ObjectId, ObjectId) {
     let temp = TempDir::new().unwrap();
     let graph = Arc::new(KnowledgeGraph::new(temp.path()).unwrap());
     let mut schema = SchemaDefinition::new(

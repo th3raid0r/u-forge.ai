@@ -609,24 +609,29 @@ impl ContextHook {
                 used_fallback: false,
             };
             self.script_guidance.push_str(
-                "\nCode Mode is required. Start every turn by calling run_js, even for a simple question. \
+                "\nCode Mode is required. Call codemode with action execute and a JavaScript body in code, even for a simple question. \
                  All graph operations above are async tools inside the script, not separate calls. \
                  Answer from the returned result.",
             );
         } else {
             self.script_guidance.push_str(
-                "\nPrefer run_js for named records, precise edits and questions needing multiple lookups.",
+                "\nPrefer codemode with action execute and a JavaScript body in code for named records, precise edits and questions needing multiple lookups.",
             );
         }
         self.script_guidance.push_str("\n\n");
         self.script_guidance.push_str(include_str!("code_mode.md"));
-        let definition = validation::CODE_MODE.definition();
-        let serialized = serde_json::json!({"type":"function","function":definition}).to_string();
-        add_estimate(
-            &mut self.definitions.tokens,
-            &mut self.definitions.used_fallback,
-            &serialized,
-        );
+        // Pi supplies the actual definitions (including the extension) at fit.
+        #[cfg(test)]
+        {
+            let definition = validation::CODE_MODE.definition();
+            let serialized =
+                serde_json::json!({"type":"function","function":definition}).to_string();
+            add_estimate(
+                &mut self.definitions.tokens,
+                &mut self.definitions.used_fallback,
+                &serialized,
+            );
+        }
     }
 
     pub(crate) fn new(
@@ -667,32 +672,86 @@ impl ContextHook {
         state.limits.context_tokens = tokens.min(state.limits.context_tokens);
     }
 
-    /// A fresh Pi turn has no archived history yet. Protect the entire active
-    /// chain (including call IDs and results), and refit schema and generation
-    /// against its serialized wire representation on every dispatch.
-    #[cfg(all(test, target_os = "linux"))]
-    pub(crate) fn fit_active_turn(
+    /// Fit the accepted archive and the current Pi transcript together. Only
+    /// older complete turns are disposable. Keep the newest result batch intact.
+    pub(crate) fn fit_wire(
         &self,
-        messages: &[serde_json::Value],
+        messages: &mut Vec<serde_json::Value>,
+        definitions: TokenEstimate,
         citing: bool,
     ) -> anyhow::Result<(String, usize, usize)> {
         let context = self.lock().limits.context_tokens;
         let mut budget = self.clone();
-        budget.definitions.tokens += messages.len().saturating_sub(1) * TOKENS_PER_MESSAGE;
-        let fit = budget.fit_serialized(
-            serde_json::to_string(messages)?,
-            &[] as &[Message],
+        budget.definitions = definitions;
+        let split = messages
+            .iter()
+            .rposition(|m| m["role"] != "tool")
+            .map(|i| (i + 1).min(messages.len().saturating_sub(1)))
+            .unwrap_or(0);
+        budget.definitions.tokens += messages.len().saturating_sub(split + 1) * TOKENS_PER_MESSAGE;
+        let (archive, active) = messages.split_at(split);
+        let fit = budget.fit_serialized::<serde_json::Value>(
+            serde_json::to_string(active)?,
+            archive,
             context,
             citing,
         );
         let input = fit.estimate.tokens;
         let reserve = self.generation_reserve(context, input);
         let mut state = self.lock();
+        state.diagnostics.estimation_fallback |= fit.estimate.used_fallback;
         let turn = state.diagnostics.model_calls + 1;
-        admit_completion(&mut state, input, turn, reserve).map_err(anyhow::Error::msg)?;
+        if let Err(mut reason) = admit_completion(&mut state, input, turn, reserve) {
+            let prior = state.citing_before_batch;
+            drop(state);
+            let mut probe = active.to_vec();
+            let mut changed = false;
+            for message in &mut probe {
+                if message["role"] == "tool"
+                    && let Some(mut reply) = message["content"]
+                        .as_str()
+                        .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+                    && reply.get("error").is_none()
+                    && let Some(serde_json::Value::String(value)) = reply.get_mut("value")
+                    && !value.is_empty()
+                {
+                    value.clear();
+                    message["content"] = reply.to_string().into();
+                    changed = true;
+                }
+            }
+            if changed && {
+                let estimate = budget
+                    .fit_serialized::<serde_json::Value>(
+                        serde_json::to_string(&probe)?,
+                        archive,
+                        context,
+                        prior,
+                    )
+                    .estimate
+                    .tokens;
+                fits_context(
+                    estimate,
+                    self.generation_reserve(context, estimate),
+                    context,
+                )
+            } {
+                reason.push_str(" The script result does not fit. ");
+                reason.push_str(SCRIPT_RESULT_GUIDANCE);
+            } else {
+                reason.push_str(" Select a larger context in Backend Settings → Expert, or use a model with a larger window.");
+            }
+            Self::set_termination(&mut self.lock(), BudgetTermination::Budget(reason.clone()));
+            anyhow::bail!(reason)
+        }
+        if let Some(mut retained) = fit.history {
+            retained.extend_from_slice(active);
+            *messages = retained;
+        }
         Ok((fit.preamble, input, reserve))
     }
 
+    #[cfg(test)]
     pub(crate) fn fitted_input(&self) -> usize {
         self.lock().fitted_input
     }
@@ -738,7 +797,7 @@ impl ContextHook {
     }
 }
 
-fn serialize_message(message: &Message) -> String {
+fn serialize_message(message: &(impl serde::Serialize + std::fmt::Debug)) -> String {
     #[cfg(test)]
     SERIALIZATIONS.set(SERIALIZATIONS.get() + 1);
     serde_json::to_string(message).unwrap_or_else(|_| format!("{message:?}"))
@@ -789,9 +848,11 @@ fn canonical_json(value: &serde_json::Value) -> serde_json::Value {
 }
 
 fn fingerprint(tool_name: &str, args: &str) -> Option<String> {
-    let spec = validation::find(tool_name)?;
     let value: serde_json::Value = serde_json::from_str(args).ok()?;
-    validation::validate_tool_args(spec.name, &value).ok()?;
+    if tool_name != "codemode" {
+        let spec = validation::find(tool_name)?;
+        validation::validate_tool_args(spec.name, &value).ok()?;
+    }
     Some(format!("{tool_name}:{}", canonical_json(&value)))
 }
 
@@ -920,6 +981,110 @@ impl ContextHook {
             patch = patch.history(history);
         }
         CompletionCallAction::patch(patch)
+    }
+}
+
+impl ContextHook {
+    pub(crate) fn admit_tool(&self, name: &str, args: &str) -> bool {
+        if self.termination().is_some() {
+            return false;
+        }
+        let estimate = estimate_tokens(args);
+        let mut state = self.lock();
+        state.diagnostics.tool_argument_tokens = state
+            .diagnostics
+            .tool_argument_tokens
+            .saturating_add(estimate.tokens);
+        state.diagnostics.estimation_fallback |= estimate.used_fallback;
+
+        let Some(call_fingerprint) = fingerprint(name, args) else {
+            return true;
+        };
+        let repeated_call_limit = state.limits.repeated_call_limit;
+        if !admit_fingerprint(
+            &mut state.tracked_call,
+            call_fingerprint,
+            repeated_call_limit,
+        ) {
+            let reason = format!(
+                "Agent stopped unchanged `{}` calls after {} allowed repeat(s). \
+                 Change the arguments or continue with a different approach.",
+                name, state.limits.repeated_call_limit
+            );
+            Self::set_termination(&mut state, BudgetTermination::Repeat(reason.clone()));
+            return false;
+        }
+        true
+    }
+
+    pub(crate) fn observe_assistant(&self, text: &str) {
+        let estimate = estimate_tokens(text);
+        let mut state = self.lock();
+        state.diagnostics.assistant_output_tokens = state
+            .diagnostics
+            .assistant_output_tokens
+            .saturating_add(estimate.tokens);
+        state.diagnostics.estimation_fallback |= estimate.used_fallback;
+    }
+
+    pub(crate) fn observe_tool(
+        &self,
+        name: &str,
+        args: &str,
+        mut raw_text: String,
+        success: bool,
+    ) -> Option<String> {
+        let mut estimate = estimate_tokens(&raw_text);
+        let call_fingerprint = fingerprint(name, args);
+        let mutation_progress = validation::is_mutation(name) && success;
+        let mut state = self.lock();
+        let mut rewrite = None;
+        if name == "codemode"
+            && state.limits.context_tokens == usize::MAX
+            && estimate.tokens > UNKNOWN_WINDOW_SCRIPT_TOKENS
+        {
+            if let Some((_, text, cost)) = serde_json::from_str(&raw_text)
+                .ok()
+                .and_then(|value| script_fallback(&ToolOutput::json(value)))
+            {
+                raw_text = text;
+                estimate = cost;
+                rewrite = Some(raw_text.clone());
+            } else {
+                let reason = "The script reply with receipts and refusals exceeds 200,000 estimated tokens (model context unknown). Check saved edits in the tool result. Do not repeat committed writes.";
+                Self::set_termination(&mut state, BudgetTermination::Budget(reason.into()));
+            }
+        }
+        // As before, fingerprint the complete delivered reply (including a
+        // fallback error), not a request-local projection.
+        let raw_hash = stable_hash(&raw_text);
+        let repeated_call_limit = state.limits.repeated_call_limit;
+        let repeated_without_progress = call_fingerprint.as_deref().is_some_and(|fingerprint| {
+            record_fingerprint_result(
+                &mut state.tracked_call,
+                fingerprint,
+                raw_hash,
+                mutation_progress,
+                repeated_call_limit,
+            )
+        });
+
+        if repeated_without_progress {
+            let reason = format!(
+                "Agent stopped after `{}` returned the same result for {} allowed repeat(s). \
+                 Change the arguments or continue with a different approach.",
+                name, state.limits.repeated_call_limit
+            );
+            Self::set_termination(&mut state, BudgetTermination::Repeat(reason));
+        }
+
+        state.diagnostics.tool_output_tokens = state
+            .diagnostics
+            .tool_output_tokens
+            .saturating_add(estimate.tokens);
+        state.diagnostics.estimation_fallback |= estimate.used_fallback;
+        state.results.observe(name, success, raw_text);
+        rewrite
     }
 }
 

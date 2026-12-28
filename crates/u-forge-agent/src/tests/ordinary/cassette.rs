@@ -9,10 +9,9 @@ use u_forge_core::lemonade::model_fixture;
 async fn completion(listener: &TcpListener) -> (TcpStream, Value) {
     // Each completion revalidates the model before and after the health check.
     let models = ["/v1/models/user.model", "/v1/models/model"];
-    let mut admission = models.into_iter().chain(["/v1/health"]).chain(models);
-    let expected = std::cell::RefCell::new(&mut admission);
+    let admission = std::cell::RefCell::new(models.into_iter().chain(["/v1/health"]).chain(models));
     let socket = model_fixture::accept(listener, |path| {
-        assert_eq!(expected.borrow_mut().next(), Some(path));
+        assert_eq!(admission.borrow_mut().next(), Some(path));
         if path == "/v1/health" {
             Some(serde_json::from_str(WARM).unwrap())
         } else {
@@ -20,11 +19,10 @@ async fn completion(listener: &TcpListener) -> (TcpStream, Value) {
         }
     })
     .await;
-    assert_eq!(admission.next(), None);
+    assert_eq!(admission.into_inner().next(), None);
+    // accept has already peeked the request line; read_request checks the path.
     let mut method = [0; 5];
-    while socket.peek(&mut method).await.unwrap() < method.len() {
-        tokio::task::yield_now().await;
-    }
+    assert_eq!(socket.peek(&mut method).await.unwrap(), method.len());
     assert_eq!(&method, b"POST ");
     read_request(socket, "/v1/chat/completions").await
 }
@@ -52,12 +50,12 @@ fn request(
     );
     let system = format!("{}\n\n{}", budget.base_preamble(), schema.text);
     let mut messages = vec![
-        json!({"role":"system","content":[{"type":"text","text":system}]}),
+        json!({"role":"system","content":system}),
         json!({"role":"user","content":"search"}),
     ];
     if let Some((mut tool, result)) = continuation {
         tool.as_object_mut().unwrap().remove("index");
-        messages.push(json!({"role":"assistant","tool_calls":[tool]}));
+        messages.push(json!({"role":"assistant","content":"","tool_calls":[tool]}));
         messages.push(json!({"role":"tool","tool_call_id":tool["id"],"content":result}));
     }
     let tools: Vec<_> = validation::tool_definitions()
@@ -153,34 +151,30 @@ async fn replay(id: &str, binding: u_forge_core::MutationRun) -> anyhow::Result<
     assert_eq!(internal_id, result_id);
     assert_eq!(internal_id, id);
     let receipt = graph.lookup_mutation(&slot)?.unwrap();
-    let identity = (receipt.operation_id, receipt.node);
+    let (op, node) = (receipt.operation_id, receipt.node);
     let nodes = graph.find_by_name_only("Moonhaven")?;
     assert_eq!(nodes.len(), 1);
     assert_eq!(nodes[0].id, receipt.node);
     assert_eq!(nodes[0].object_type, "location");
-    assert!(
-        content.contains(&receipt.node.to_string())
-            && content.contains(&receipt.operation_id.to_string())
-    );
-    // Match the entire continuation, even when no response is scripted.
-    let mut expected = request(&agent, &graph, Some((tool, &content)));
-    assert_eq!(continuation, expected);
-    let scripted = if let Some((op, node)) = committed {
-        assert_eq!(identity, (op, node));
-        assert_eq!(
-            content,
-            format!("Committed {op} (replay). node_id: {node}. Fields: /name /object_type Do not repeat the write. Keyword search current. Semantic indexing unavailable (no verified provider).")
-        );
-        if id == "wrong-result-id" {
-            expected["messages"][3]["tool_call_id"] = json!("stale-id");
-        }
-        Some(expected)
+    // Build both expected results from SQLite, never from an observed request.
+    let result = if let Some(original) = committed {
+        assert_eq!((op, node), original);
+        format!(
+            "Committed {op} (replay). node_id: {node}. Fields: /name /object_type Do not repeat the write. Keyword search current. Semantic indexing unavailable (no verified provider)."
+        )
     } else {
-        assert!(!content.contains("(replay)"));
-        None
+        format!(
+            "Committed {op}. Created node \"Moonhaven\" (location). node_id: {node}. Fields: /name /object_type Affected: [{node}]. Do not repeat the write. Keyword search current. Semantic indexing unavailable (no provider)."
+        )
     };
-
-    if scripted.as_ref() == Some(&continuation) {
+    assert_eq!(content, result);
+    let mut expected = request(&agent, &graph, Some((tool, &result)));
+    assert_eq!(continuation, expected);
+    // No reply on the first delivery. The negative replay differs only by ID.
+    if id == "wrong-result-id" {
+        expected["messages"][3]["tool_call_id"] = json!("stale-id");
+    }
+    if committed.is_some() && continuation == expected {
         let done = delta(json!({"role":"assistant","content":"saved"}), Value::Null)
             + &delta(json!({}), json!("stop"))
             + "data: [DONE]\n\n";

@@ -106,6 +106,7 @@ async fn private_cached_pi_search() -> Result<()> {
     let (_dir, graph) = world()?;
     let (route, launcher) = NativeSearchFixture::launch_cached().await?;
     let mut snapshot = Snapshot {
+        history: vec![],
         model: route.model().into(),
         ontology: graph.ontology(),
         prompt: "Use search_hybrid with the query coral. Then answer only with the location name you found.".into(),

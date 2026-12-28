@@ -47,7 +47,7 @@ impl Provider {
         let mut params = request.params;
         params.max_tokens = Some(262_144);
         params.budget.context_tokens = 262_144;
-        self.agent.clone().start_pi_code_reported(
+        self.agent.clone().start_bound_reported(
             AgentRunRequest {
                 model_id: request.model,
                 params,
@@ -57,13 +57,14 @@ impl Provider {
                 context: ChatRunContext {
                     profile: Some((
                         Arc::new(LemonadeRuntime::from_connection(
-                            self.agent.connection.clone(),
+                            self.agent.connection.clone().unwrap(),
                         )),
                         profile(),
                     )),
                     cancellation: Default::default(),
                 },
             },
+            None,
             binding,
         )
     }

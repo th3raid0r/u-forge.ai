@@ -72,7 +72,7 @@ async fn stop_after_keyed_publication_then_reopen_and_retry_the_same_turn() -> R
     body.params.insert("finish".into(), json!(true));
     let original = serde_json::to_vec(&body)?;
     let mut agent = embedded(graph.clone())?;
-    let plugin = agent.macro_plugin.as_ref().unwrap();
+    let plugin = &native()?;
     let ms = plugin.schema().parameters.as_value()["properties"]["timeoutMs"]["default"]
         .as_u64()
         .context("missing plugin timeout")?;

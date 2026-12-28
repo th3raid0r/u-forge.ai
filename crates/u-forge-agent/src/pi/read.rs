@@ -1,8 +1,14 @@
+#[cfg(test)]
 use super::*;
-use crate::{FtsSearchTool, ToolError, tools::validation};
+use crate::tools::validation;
+#[cfg(test)]
+use crate::{FtsSearchTool, ToolError};
+#[cfg(test)]
 use rpi_agent::{AgentError, AgentToolResult, LiveToolExposure, ToolResultPartial};
 use rpi_ai::Tool;
+#[cfg(test)]
 use tokio_util::sync::CancellationToken;
+#[cfg(test)]
 use u_forge_core::{KnowledgeGraph, queue};
 
 pub(super) fn schema(name: &str) -> Tool {
@@ -15,6 +21,7 @@ pub(super) fn schema(name: &str) -> Tool {
     }
 }
 
+#[cfg(test)]
 pub(super) struct Search {
     schema: Tool,
     tool: FtsSearchTool,
@@ -24,6 +31,7 @@ pub(super) struct Search {
     pub(super) pause: Option<tokio::sync::mpsc::Sender<CancellationToken>>,
 }
 
+#[cfg(test)]
 impl Search {
     pub(super) fn new(
         graph: Arc<KnowledgeGraph>,
@@ -40,6 +48,7 @@ impl Search {
     }
 }
 
+#[cfg(test)]
 #[async_trait::async_trait]
 impl AgentTool for Search {
     fn schema(&self) -> &Tool {
