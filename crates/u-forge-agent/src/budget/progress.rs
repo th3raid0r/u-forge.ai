@@ -47,6 +47,10 @@ impl Stall {
     }
 }
 
+fn object_id(value: &Value) -> Option<ObjectId> {
+    ObjectId::parse_str(value.as_str()?).ok()
+}
+
 impl Progress {
     pub(crate) fn edit(&self) {
         self.0.lock().unwrap().advanced = true;
@@ -82,7 +86,7 @@ impl Progress {
     }
 
     fn structured_hit(&self, hit: &Value) {
-        let Some(id) = hit["id"].as_str().and_then(|s| ObjectId::parse_str(s).ok()) else {
+        let Some(id) = object_id(&hit["id"]) else {
             return;
         };
         let chunks = hit["matched_chunks"]
@@ -102,6 +106,37 @@ impl Progress {
             hit["schema_name"].as_str(),
             chunks,
         );
+    }
+
+    fn neighborhood(&self, input: &Value, page: &Value) {
+        let Some(edges) = page["items"].as_array() else {
+            return; // missing owner or a refused batch row
+        };
+        if edges.is_empty()
+            && page["next_offset"].is_null()
+            && input.get("offset").is_none_or(|offset| offset == 0)
+            && let Some(owner) = object_id(&input["id"])
+        {
+            self.fact(("isolated", owner));
+        }
+        for edge in edges {
+            self.fact(("edge", edge));
+        }
+    }
+
+    fn node_fields(&self, id: &Value, node: &Value) {
+        self.fact((
+            "identity",
+            id,
+            &node["name"],
+            &node["object_type"],
+            &node["schema_name"],
+        ));
+        if let Some(properties) = node["properties"].as_object() {
+            for (key, value) in properties {
+                self.fact(("property", id, key, value));
+            }
+        }
     }
 
     pub(crate) fn host_result(
@@ -161,24 +196,36 @@ impl Progress {
                     }
                 }
             }
-            "inventory" | "edges" => rows(&value["items"]),
+            "inventory" => rows(&value["items"]),
             "exact" => rows(&value["candidates"]["items"]),
-            validation::VIEWPOINT_NAME => rows(&value["records"]),
-            "nodes" | "edges_many" => {
+            validation::VIEWPOINT_NAME => {
+                let viewer = object_id(&args["viewpoint_id"]);
+                for row in value["records"].as_array().into_iter().flatten() {
+                    self.fact((op, viewer, row));
+                }
+            }
+            "edges" => self.neighborhood(args, &value),
+            "edges_many" => {
+                let inputs = args["inputs"].as_array().into_iter().flatten();
+                for (input, row) in inputs.zip(value.as_array().into_iter().flatten()) {
+                    self.neighborhood(input, &row["value"]);
+                }
+            }
+            "nodes" => {
                 for item in value.as_array().into_iter().flatten() {
                     if !item["value"].is_null() {
-                        if op == "edges_many" {
-                            rows(&item["value"]["items"]);
-                        } else {
-                            record(item);
-                        }
+                        self.node_fields(&item["id"], &item["value"]);
                     }
                 }
+            }
+            "node" if !value.is_null() => {
+                self.node_fields(&value["id"], &value);
+                record(&value); // the complete read also carries version and visibility
             }
             "object_schema" | "edge_schema" if !value.is_null() => {
                 self.fact((op, args["name"].as_str(), &value));
             }
-            "node" | "stats" if !value.is_null() => record(&value),
+            "stats" if !value.is_null() => record(&value),
             _ => (),
         }
     }
@@ -284,6 +331,18 @@ mod tests {
                 rank == 2
             );
         }
+    }
+
+    #[test]
+    fn projection_facts_belong_to_an_owner_and_include_the_field_value() {
+        let progress = Progress::default();
+        for (id, value) in [("first", 1), ("second", 1), ("second", 2)] {
+            let fields = json!({"name":"Twin", "properties":{"score":value}});
+            progress.node_fields(&json!(id), &fields);
+            assert!(progress.finish("codemode", false, 1).is_none());
+            assert!(progress.finish("codemode", false, 1).is_none());
+        }
+        assert!(progress.finish("codemode", false, 1).is_some());
     }
 
     #[test]
