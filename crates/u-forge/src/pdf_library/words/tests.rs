@@ -57,6 +57,67 @@ fn words_query_failure_is_not_an_empty_result(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn editing_words_cancels_inflight_search_and_prevents_import_refresh(cx: &mut TestAppContext) {
+    cx.background_executor.allow_parking();
+    cx.update(UiTheme::init);
+    let profile = tempfile::tempdir().unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap();
+    let dialog = cx.new(|cx| {
+        LibraryDialog::new(
+            profile.path().into(),
+            runtime.handle().clone(),
+            cx.focus_handle(),
+            cx,
+        )
+    });
+    let (_, cx) = cx.add_window_view(|w, cx| gpui::base::Root::new(dialog.clone(), w, cx));
+    cx.update(|window, _| window.refresh());
+    settle(&dialog, cx);
+    click_control(cx, "Words · All books");
+    cx.simulate_input("73");
+    cx.simulate_keystrokes("enter");
+    settle(&dialog, cx);
+    assert!(dialog.read_with(cx, |d, _| d.search.as_ref().unwrap().results.is_some()));
+
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("74");
+    dialog.update(cx, |d, cx| {
+        d.refresh_words(cx); // the import completion path
+        let search = d.search.as_ref().unwrap();
+        assert!(search.results.is_none() && search.job.is_none() && search.status.is_empty());
+    });
+
+    // Hold the only blocking worker so the second edit races a real pending query.
+    let (release, wait) = std::sync::mpsc::channel::<()>();
+    let blocker = runtime.spawn_blocking(move || wait.recv());
+    cx.simulate_keystrokes("enter");
+    let token = dialog.read_with(cx, |d, _| {
+        d.search
+            .as_ref()
+            .unwrap()
+            .job
+            .as_ref()
+            .unwrap()
+            .cancel
+            .clone()
+    });
+    cx.simulate_input("5");
+    release.send(()).unwrap();
+    runtime.block_on(blocker).unwrap().unwrap();
+    assert!(token.is_cancelled());
+    dialog.update(cx, |d, cx| d.refresh_words(cx));
+    settle(&dialog, cx);
+    dialog.read_with(cx, |d, cx| {
+        let search = d.search.as_ref().unwrap();
+        assert_eq!(search.query.read(cx).value(cx), "745");
+        assert!(search.results.is_none() && search.job.is_none() && search.status.is_empty());
+    });
+}
+
+#[gpui::test]
 #[ignore = "set DOCLING_LAYOUT_ONNX to the Docling int8 model"]
 fn desktop_pdf_corpus(cx: &mut TestAppContext) {
     cx.background_executor.allow_parking();

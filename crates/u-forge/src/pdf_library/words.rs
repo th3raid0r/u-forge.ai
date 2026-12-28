@@ -1,7 +1,7 @@
 use super::*;
 #[cfg(test)]
 mod tests;
-use crate::editable::TextSubmit;
+use crate::editable::{TextChanged, TextSubmit};
 use gpui::{Image, ImageFormat, Subscription, img};
 use std::sync::Arc;
 use u_forge_core::queue::CancellationToken;
@@ -11,6 +11,7 @@ pub(super) struct Search {
     scope: Option<Edition>,
     query: Entity<TextFieldView>,
     _submit: Subscription,
+    _edit: Subscription,
     job: Option<SearchJob>,
     status: String,
     results: Option<Words>,
@@ -47,11 +48,22 @@ impl LibraryDialog {
         self.browse.invalidate();
         let query = cx.new(|cx| TextFieldView::new(false, "Find words in PDF passages", cx));
         let submit = cx.subscribe(&query, |this, _, _: &TextSubmit, cx| this.search_words(cx));
+        let edit = cx.subscribe(&query, |this, _, _: &TextChanged, cx| {
+            // An edit is not a submission. Drop the task (and cancel its
+            // worker) before any import refresh can pick up the draft.
+            if let Some(search) = &mut this.search {
+                search.job = None;
+                search.results = None;
+                search.status.clear();
+                cx.notify();
+            }
+        });
         query.focus_handle(cx).focus(window, cx);
         self.search = Some(Search {
             scope,
             query,
             _submit: submit,
+            _edit: edit,
             job: None,
             status: String::new(),
             results: None,
