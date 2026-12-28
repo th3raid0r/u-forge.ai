@@ -4,36 +4,45 @@ use crate::{
     budget::{SchemaPriorityContext, bounded_schema_summary},
     tools::{UpsertNodeArgs, validation},
 };
-use rig_cassette::http::{CassetteError, CassetteMode, CassetteSpec, ProviderCassette, RecordVia};
 use u_forge_core::lemonade::model_fixture;
 
-fn exchange(path: &str, request: Option<Value>, response: &str) -> String {
-    let (method, kind) = if request.is_some() {
-        ("POST", "text/event-stream")
-    } else {
-        ("GET", "application/json")
-    };
-    // One JSON document per YAML interaction, not a recording.
-    let document = json!({
-        "when":{"path":path,"method":method,"body":request.map(|v|v.to_string())},
-        "then":{"status":200,"header":[{"name":"content-type","value":kind}],"body":response}
-    });
-    format!("---\n{document}\n")
+async fn completion(listener: &TcpListener) -> (TcpStream, Value) {
+    // Each completion revalidates the model before and after the health check.
+    let models = ["/v1/models/user.model", "/v1/models/model"];
+    let admission = std::cell::RefCell::new(models.into_iter().chain(["/v1/health"]).chain(models));
+    let socket = model_fixture::accept(listener, |path| {
+        assert_eq!(admission.borrow_mut().next(), Some(path));
+        if path == "/v1/health" {
+            Some(serde_json::from_str(WARM).unwrap())
+        } else {
+            model_fixture::direct(path, "llamacpp", "chat")
+        }
+    })
+    .await;
+    assert_eq!(admission.into_inner().next(), None);
+    assert!(matches_completion(&socket).await);
+    read_request(socket, "/v1/chat/completions").await
 }
 
-fn admission() -> String {
-    let models = ["/v1/models/user.model", "/v1/models/model"]
-        .map(|path| {
-            exchange(
-                path,
-                None,
-                &model_fixture::direct(path, "llamacpp", "chat")
-                    .unwrap()
-                    .to_string(),
-            )
-        })
-        .concat();
-    format!("{models}{}{models}", exchange("/v1/health", None, WARM))
+async fn matches_completion(socket: &TcpStream) -> bool {
+    // accept already peeked through the newline. Check the original target
+    // before read_request lowercases the headers, including the request line.
+    const PREFIX: &[u8] = b"POST /v1/chat/completions ";
+    let mut bytes = [0; PREFIX.len()];
+    let n = socket.peek(&mut bytes).await.unwrap();
+    &bytes[..n] == PREFIX
+}
+
+#[tokio::test]
+async fn replay_rejects_wrong_case_in_completion_path() -> anyhow::Result<()> {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let mut client = TcpStream::connect(listener.local_addr()?).await?;
+    client
+        .write_all(b"POST /v1/CHAT/completions HTTP/1.1\r\nContent-Length: 0\r\n\r\n")
+        .await?;
+    let socket = model_fixture::accept(&listener, |_| None).await;
+    assert!(!matches_completion(&socket).await);
+    Ok(())
 }
 
 // Pin the envelope and conversation independently; share the catalog and schema
@@ -59,12 +68,12 @@ fn request(
     );
     let system = format!("{}\n\n{}", budget.base_preamble(), schema.text);
     let mut messages = vec![
-        json!({"role":"system","content":[{"type":"text","text":system}]}),
+        json!({"role":"system","content":system}),
         json!({"role":"user","content":"search"}),
     ];
     if let Some((mut tool, result)) = continuation {
         tool.as_object_mut().unwrap().remove("index");
-        messages.push(json!({"role":"assistant","tool_calls":[tool]}));
+        messages.push(json!({"role":"assistant","content":"","tool_calls":[tool]}));
         messages.push(json!({"role":"tool","tool_call_id":tool["id"],"content":result}));
     }
     let tools: Vec<_> = validation::tool_definitions()
@@ -113,7 +122,6 @@ async fn replay(id: &str, binding: u_forge_core::MutationRun) -> anyhow::Result<
         "upsert_node",
         serde_json::from_value::<UpsertNodeArgs>(args.clone())?,
     )?;
-    let fixtures = TempDir::new()?;
     let graph = Arc::new(KnowledgeGraph::new(std::env::current_dir()?)?);
     let committed = graph
         .lookup_mutation(&slot)?
@@ -122,57 +130,24 @@ async fn replay(id: &str, binding: u_forge_core::MutationRun) -> anyhow::Result<
     graph.refresh_search(&CancellationToken::new())?;
     let mut changes = graph.subscribe_changes();
     let queue = Arc::new(InferenceQueueBuilder::new().build());
-    let dummy = "http://127.0.0.1:0/v1";
-    let agent = GraphAgent::new_with_connection(
-        Arc::new(LemonadeConnection::external(dummy)?),
-        graph.clone(),
-        queue.clone(),
-        None,
-        "system",
-    )?;
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("http://{}/v1", listener.local_addr()?);
+    let agent = GraphAgent::new(&url, graph.clone(), queue.clone(), None, "system")?;
     let mut tool = call(0, "upsert_node", args.clone());
     tool["id"] = json!(id);
     let response = delta(json!({"role":"assistant","tool_calls":[tool]}), Value::Null)
         + &delta(json!({}), json!("tool_calls"))
         + "data: [DONE]\n\n";
-    let chat = "/v1/chat/completions";
-    let mut script = admission()
-        + &exchange(chat, Some(request(&agent, &graph, None)), &response)
-        + &admission();
-    // Withhold only the continuation on the first delivery. The generated
-    // identities for retry come from SQLite, not an observed HTTP request.
-    if let Some((op, node)) = committed {
-        let result = format!(
-            "Committed {op} (replay). node_id: {node}. Fields: /name /object_type Do not repeat the write. Keyword search current. Semantic indexing unavailable (no verified provider)."
-        );
-        let done = delta(json!({"role":"assistant","content":"saved"}), Value::Null)
-            + &delta(json!({}), json!("stop"))
-            + "data: [DONE]\n\n";
-        let mut continuation = request(&agent, &graph, Some((tool, &result)));
-        if id == "wrong-result-id" {
-            continuation["messages"][3]["tool_call_id"] = json!("stale-id");
-        }
-        script += &exchange(chat, Some(continuation), &done);
-    }
-    let path = fixtures.path().join(format!("{id}.yaml"));
-    std::fs::write(&path, script)?;
-    let tape = ProviderCassette::try_start_at(
-        RecordVia::Proxy,
-        "synthetic",
-        CassetteSpec::new("mutation").exact_matched(),
-        dummy,
-        CassetteMode::Replay,
-        path,
-    )
-    .await?;
     let mut run = start_bound(
-        LemonadeConnection::external(&tape.base_url())?,
+        LemonadeConnection::external(&url)?,
         graph.clone(),
         queue,
         binding,
     );
-    let outcome = run.completion.await;
-    let verdict = tape.try_finish().await;
+    let (mut socket, first) = completion(&listener).await;
+    assert_eq!(first, request(&agent, &graph, None));
+    reply(&mut socket, "text/event-stream", &response, 0).await;
+    let (mut socket, continuation) = completion(&listener).await;
 
     let Some(ChatEvent::ToolCallStart {
         internal_id,
@@ -194,29 +169,48 @@ async fn replay(id: &str, binding: u_forge_core::MutationRun) -> anyhow::Result<
     assert_eq!(internal_id, result_id);
     assert_eq!(internal_id, id);
     let receipt = graph.lookup_mutation(&slot)?.unwrap();
-    let identity = (receipt.operation_id, receipt.node);
+    let (op, node) = (receipt.operation_id, receipt.node);
     let nodes = graph.find_by_name_only("Moonhaven")?;
     assert_eq!(nodes.len(), 1);
     assert_eq!(nodes[0].id, receipt.node);
     assert_eq!(nodes[0].object_type, "location");
-    assert!(
-        content.contains(&receipt.node.to_string())
-            && content.contains(&receipt.operation_id.to_string())
-    );
-    if let Some(original) = committed {
-        assert_eq!(identity, original);
-        assert!(content.contains("(replay)"));
-        assert!(matches!(
-            changes.try_recv(),
-            Err(tokio::sync::broadcast::error::TryRecvError::Empty)
-        ));
+    // Build both expected results from SQLite, never from an observed request.
+    let result = if let Some(original) = committed {
+        assert_eq!((op, node), original);
+        format!(
+            "Committed {op} (replay). node_id: {node}. Fields: /name /object_type Do not repeat the write. Keyword search current. Semantic indexing unavailable (no verified provider)."
+        )
     } else {
-        assert!(!content.contains("(replay)"));
+        format!(
+            "Committed {op}. Created node \"Moonhaven\" (location). node_id: {node}. Fields: /name /object_type Affected: [{node}]. Do not repeat the write. Keyword search current. Semantic indexing unavailable (no provider)."
+        )
+    };
+    assert_eq!(content, result);
+    let mut expected = request(&agent, &graph, Some((tool, &result)));
+    assert_eq!(continuation, expected);
+    // No reply on the first delivery. The negative replay differs only by ID.
+    if id == "wrong-result-id" {
+        expected["messages"][3]["tool_call_id"] = json!("stale-id");
+    }
+    if committed.is_some() && continuation == expected {
+        let done = delta(json!({"role":"assistant","content":"saved"}), Value::Null)
+            + &delta(json!({}), json!("stop"))
+            + "data: [DONE]\n\n";
+        reply(&mut socket, "text/event-stream", &done, 0).await;
+    } else {
+        socket
+            .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            .await?;
+    }
+    let outcome = run.completion.await;
+    if committed.is_none() {
         changes.try_recv()?;
     }
-
+    assert!(matches!(
+        changes.try_recv(),
+        Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+    ));
     if id == "retried" {
-        verdict?;
         assert!(
             matches!(run.events.recv().await,Some(ChatEvent::TextDelta(text)) if text=="saved")
         );
@@ -226,22 +220,6 @@ async fn replay(id: &str, binding: u_forge_core::MutationRun) -> anyhow::Result<
             matches!(outcome, Err(ChatRunError::Provider(ref message)) if message.contains("404")),
             "{outcome:?}"
         );
-        let Err(CassetteError::ReplayMismatch {
-            unused_interactions,
-            unexpected_requests,
-            ..
-        }) = verdict
-        else {
-            panic!("expected refused continuation: {verdict:?}")
-        };
-        assert_eq!(
-            unused_interactions.len(),
-            usize::from(id == "wrong-result-id")
-        );
-        assert_eq!(unexpected_requests.len(), 1);
-        let miss: Value = serde_json::from_str(&unexpected_requests[0])?;
-        assert_eq!(miss["actual_method"], "POST");
-        assert_eq!(miss["actual_path"], chat);
     }
     Ok(())
 }

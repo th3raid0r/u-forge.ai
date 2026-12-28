@@ -30,7 +30,6 @@ rpi-codemode = "=0.1.23"
 
 [dev-dependencies]
 rig = { version = "=0.48.0-rc.2", default-features = false, features = ["agent"] }
-rig-cassette = { version = "=0.48.0-rc.2", default-features = false, features = ["http"] }
 tempfile = "3.27.0"
 
 [target.'cfg(all(target_os = "linux", target_arch = "x86_64"))'.dev-dependencies]
