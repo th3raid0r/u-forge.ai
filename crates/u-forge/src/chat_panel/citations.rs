@@ -154,11 +154,8 @@ impl ChatPanel {
         let active = graph.and_then(|graph| graph.world_id().ok());
         let mut origin = session.world_id;
         let mut evidence = TurnEvidence::default();
-        let mut pins = Vec::new();
-        let mut pending = Vec::new();
         let mut rows = Vec::new();
         for (key, stored) in store.load_rows(&session.id)? {
-            let index = rows.len();
             rows.push(cx.new(|cx| {
                 let mut row = ChatMessageView::from_stored(stored, cx);
                 if matches!(row.role, ChatMessageRole::User | ChatMessageRole::Macro) {
@@ -177,30 +174,41 @@ impl ChatPanel {
                     && Some(world) == active
                     && !row.reference_ids().is_empty()
                 {
-                    let binding = evidence.capture(graph, world, &row);
-                    pins.push((key, binding));
-                    pending.push((index, world));
+                    row.pending_pin = Some((key, evidence.capture(graph, world, &row)));
                 }
                 row
             }));
         }
-        if !pins.is_empty() {
-            // Keep the original text but publish no speculative links, even
-            // temporarily, if the transaction couldn't durably claim them.
-            match store.pin_citations(pins) {
-                Ok(bindings) => {
-                    for ((index, world), binding) in pending.into_iter().zip(bindings) {
-                        if binding.world == Some(world) {
-                            rows[index].update(cx, |row, _| row.citations = Some(binding));
-                        }
-                    }
-                }
-                Err(error) => {
-                    tracing::warn!(%error, "Could not retain legacy Assistant citation handles")
-                }
-            }
+        if let Err(error) = Self::commit_legacy_pins(store, &rows, cx) {
+            tracing::warn!(%error, "Could not retain legacy Assistant citation handles")
         }
         Ok(rows)
+    }
+
+    /// Retry a failed claim with its original row ID and observation before
+    /// replacing a transcript. Never look up the UUID again on save.
+    pub(super) fn commit_legacy_pins(
+        store: &ChatHistoryStore,
+        rows: &[Entity<ChatMessageView>],
+        cx: &mut App,
+    ) -> anyhow::Result<()> {
+        let (pending, pins): (Vec<_>, Vec<_>) = rows
+            .iter()
+            .filter_map(|row| Some((row, row.read(cx).pending_pin.clone()?)))
+            .unzip();
+        if !pending.is_empty() {
+            for (row, binding) in pending.into_iter().zip(store.pin_citations(pins)?) {
+                row.update(cx, |row, _| {
+                    let (_, original) = row.pending_pin.take().unwrap();
+                    row.citations = Some(if binding.world == original.world {
+                        binding
+                    } else {
+                        CitationBindings::default()
+                    });
+                });
+            }
+        }
+        Ok(())
     }
 
     /// Only a *new session* derives its origin from the workspace. A legacy

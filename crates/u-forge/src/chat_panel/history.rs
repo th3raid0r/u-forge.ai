@@ -68,6 +68,10 @@ impl ChatPanel {
             },
         };
 
+        if let Err(error) = Self::commit_legacy_pins(&store, &self.messages, cx) {
+            tracing::warn!(%error, "Could not retain legacy citations before saving chat");
+            return false;
+        }
         let stored: Vec<StoredChatMessage> = self
             .messages
             .iter()

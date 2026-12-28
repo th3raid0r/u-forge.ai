@@ -266,6 +266,33 @@ fn legacy_pin(cx: &mut TestAppContext, locked: bool) {
         }
     });
     drop(db);
+    if locked {
+        // B wins after the lock clears. A still holds the pre-pin transcript.
+        let winner = open(cx, dir.path(), &graph);
+        winner.read_with(cx, |p, cx| {
+            assert_eq!(
+                p.citation_target(p.messages[1].read(cx), id),
+                Some((world, "place:echo-north"))
+            );
+        });
+        panel.update(cx, |p, cx| p.new_session(cx));
+        let saved = store.load_messages(&session).unwrap();
+        assert_eq!(
+            saved[1].citations.as_ref().unwrap().handles[&id],
+            "place:echo-north"
+        );
+        graph.delete_object(id).unwrap();
+        let mut replacement = echo("Replacement");
+        replacement.id = id;
+        graph.add_object(replacement).unwrap();
+        let reopened = open(cx, dir.path(), &graph);
+        reopened.read_with(cx, |p, cx| {
+            assert_eq!(p.current_session_id.as_ref(), Some(&session));
+            let row = p.messages[1].read(cx);
+            assert_eq!(row.copy_text(), answer);
+            assert_eq!(p.citation_target(row, id), None);
+        });
+    }
 }
 
 #[gpui::test]

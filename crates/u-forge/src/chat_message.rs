@@ -64,6 +64,8 @@ pub(crate) struct Recovery {
 pub(crate) struct ChatMessageView {
     pub(crate) role: ChatMessageRole,
     pub(crate) citations: Option<crate::chat_history::CitationBindings>,
+    /// Uncommitted legacy lookup: never displayed or serialized as evidence.
+    pub(crate) pending_pin: Option<(i64, crate::chat_history::CitationBindings)>,
     pub(crate) mutation_run: Option<u_forge_core::MutationRun>,
     /// Main text content (or tool name for `ToolCall` entries).
     /// Stored as SharedString so render clones are O(1) Arc refcount bumps
@@ -102,6 +104,7 @@ impl ChatMessageView {
             .then(|| cx.new(|cx| MessageBody::new(&text, body_color, cx)));
         Self {
             role,
+            pending_pin: None,
             citations: None,
             mutation_run: None,
             text: SharedString::new(text),
@@ -128,6 +131,7 @@ impl ChatMessageView {
     ) -> Self {
         Self {
             role: ChatMessageRole::ToolCall,
+            pending_pin: None,
             citations: None,
             mutation_run: None,
             text: SharedString::new(name),
