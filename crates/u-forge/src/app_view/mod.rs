@@ -860,6 +860,19 @@ impl AppView {
             return;
         };
         let backend = settings.read(cx).backend;
+        if !backend
+            && settings
+                .read(cx)
+                .limits_conflict(&self.saved_settings().chat)
+        {
+            settings.update(cx, |view, cx| {
+                view.set_error(
+                    "Assistant limits changed on disk. Reload the profile before saving.".into(),
+                    cx,
+                )
+            });
+            return;
+        }
         let mut next_config = settings.read(cx).candidate(self.saved_settings(), backend);
         let review = match self.prepare_live_profile(settings.read(cx), &next_config) {
             Ok(review) => review,
