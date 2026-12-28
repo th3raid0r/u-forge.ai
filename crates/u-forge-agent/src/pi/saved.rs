@@ -25,6 +25,9 @@ use std::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 use u_forge_core::{EffectiveOntology, KnowledgeGraph};
 
+// The native extension checks inline code. Saved bodies arrive as data.
+const MAX_CODE_BYTES: usize = 64 * 1024;
+
 pub(super) async fn execute(
     plugin: Arc<dyn AgentTool>,
     mut tools: Vec<Arc<dyn AgentTool>>,
@@ -48,6 +51,7 @@ pub(super) async fn execute(
     let mut config = loop_config(model);
     config.should_stop_after_turn = Some(Arc::new(|_| Box::pin(async { true })));
     let calls = Arc::new(refusals::Calls::default());
+    let _abort = config.signal.clone().drop_guard();
     let mut messages = run_agent_loop_from_assistant(
         context,
         config,
@@ -92,7 +96,7 @@ impl Writes {
         let call = refusals::script_call()
             .ok_or_else(|| AgentError::Tool("missing native script call".into()))?;
         // Pi may drop this future while SQLite is running. Fence publication
-        // through the same child token used by the worker, not a second grant.
+        // through a child token of the accepted turn, not a second grant.
         let stop = Stop(self.tools.cancellation.child_token());
         let mut tools = self.tools.clone();
         tools.cancellation = stop.0.clone();
@@ -156,7 +160,6 @@ impl AgentTool for Binding {
         signal: CancellationToken,
         _: Arc<dyn Fn(ToolResultPartial) + Send + Sync>,
     ) -> Result<AgentToolResult, AgentError> {
-        use rig::tool::{Tool as _, ToolContext};
         let operation = async {
             match &self.operation {
                 Operation::Read(graph, ontology, cancellation) => {
@@ -172,7 +175,7 @@ impl AgentTool for Binding {
                     .map_err(|e| AgentError::Tool(e.into()))
                 }
                 Operation::Viewpoint(tool) => tool
-                    .call(&mut ToolContext::new(), args)
+                    .call(args)
                     .await
                     .map_err(|_| AgentError::Tool("read refused".into())),
                 Operation::Snapshot(snapshot) => Ok(snapshot.lock().unwrap().to_string()),
@@ -193,6 +196,7 @@ impl AgentTool for Binding {
                         .await?;
                     // Test rendezvous after SQLite publication, before even the
                     // nested Pi result (and therefore the next JS statement).
+                    #[cfg(test)]
                     if let Some((call, tx)) = &writes.agent.pause_write
                         && refusals::script_call() == Some(*call)
                     {
@@ -217,8 +221,8 @@ impl AgentTool for Binding {
 fn program() -> String {
     format!(
         "const run = {};\nconst makeHelp = {};\n{}",
-        include_str!("../../../u-forge-js-worker/src/program.js"),
-        include_str!("../../../u-forge-js-worker/src/help.js"),
+        include_str!("program.js"),
+        include_str!("help.js"),
         include_str!("saved.js")
     )
 }
@@ -227,6 +231,7 @@ fn bindings(
     agent: &GraphAgent,
     tools: &AgentTools,
     source: Arc<Mutex<Value>>,
+    direct: bool,
 ) -> (Vec<Arc<dyn AgentTool>>, Arc<Writes>) {
     // Fetch source as data in one start. Neither the helper code nor the
     // rest of the library reduces the 64 KiB available to a saved body.
@@ -241,10 +246,9 @@ fn bindings(
     };
     let viewpoint = Binding {
         schema: read::schema(validation::VIEWPOINT_NAME),
-        operation: Operation::Viewpoint(ViewpointTool::new(
-            agent.graph.clone(),
-            tools.cancellation.clone(),
-        )),
+        operation: Operation::Viewpoint(
+            ViewpointTool::new(agent.graph.clone(), tools.cancellation.clone()).for_script(),
+        ),
     };
     let read = Binding::read(
         agent.graph.clone(),
@@ -275,6 +279,7 @@ fn bindings(
             operation: Operation::Write(writes.clone()),
         }));
     }
+    ordinary::install(&mut bindings, agent, tools, direct);
     (bindings, writes)
 }
 
@@ -302,7 +307,7 @@ pub(super) fn install(
 ) {
     use rpi_agent::{AfterToolCallResult, BeforeToolCallResult, TextContentOrImage};
     let source = Arc::new(Mutex::new(json!({"macros":&*agent.macros})));
-    let (bindings, writes) = bindings(agent, tools, source.clone());
+    let (bindings, writes) = bindings(agent, tools, source.clone(), !budget.force_code_mode);
     turn.context.tools.extend(bindings);
     let calls = Arc::new(refusals::Calls::for_agent(agent));
     turn.emitter = calls.clone();
@@ -317,7 +322,7 @@ pub(super) fn install(
         if executes(&call.tool_call.name, call.args) {
             let code = call.args["code"].as_str().unwrap();
             // Leave out-of-range source to the native validator unchanged.
-            if !code.trim().is_empty() && code.len() <= u_forge_js_worker::MAX_CODE_BYTES {
+            if !code.trim().is_empty() && code.len() <= MAX_CODE_BYTES {
                 source.lock().unwrap()["code"] = json!(code);
                 *begin.lock().unwrap() = Some(log.script_refusals());
                 let mut args = call.args.clone();
@@ -386,7 +391,6 @@ pub(crate) async fn run(
     tools: &AgentTools,
     script: ScriptMacro,
 ) -> Result<Value, ToolError> {
-    use u_forge_js_worker::MAX_CODE_BYTES;
     if script.code.len() > MAX_CODE_BYTES {
         return Err(ToolError::Input(
             "Macro exceeds 64 KiB of UTF-8 JavaScript".into(),
@@ -395,7 +399,7 @@ pub(crate) async fn run(
     let source = Arc::new(Mutex::new(
         json!({"code":script.code,"params":script.params,"macros":&*agent.macros}),
     ));
-    let (bindings, writes) = bindings(agent, tools, source);
+    let (bindings, writes) = bindings(agent, tools, source, false);
     let write_refusals = tools.writes.script_refusals();
     let code = program();
     let (result, refused) = execute(plugin, bindings, code)

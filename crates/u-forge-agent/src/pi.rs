@@ -1,13 +1,7 @@
-//! Embedded migration seam. Keep it out of the desktop until the Forge tools
-//! and conversation contract have been ported and compared with the RC.
+//! Embedded Pi host for Forge graph tools and saved programs.
 
-use std::{
-    path::Path,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::{path::Path, sync::Arc};
 
 use anyhow::{Context, Result, ensure};
 use rpi_agent::{AgentContext, AgentLoopConfig, AgentMessage, AgentTool, ToolExecutionMode};
@@ -61,6 +55,15 @@ fn plugin(path: &Path) -> Result<Arc<dyn AgentTool>> {
         &tool,
         session.keepalive(),
     )))
+}
+
+pub(crate) fn code_plugin() -> Result<Arc<dyn AgentTool>> {
+    #[cfg(test)]
+    return plugin(Path::new(
+        &std::env::var_os("UFORGE_TEST_PI_PLUGIN").context("native Pi Code Mode unavailable")?,
+    ));
+    #[cfg(not(test))]
+    plugin(&asset::path()?)
 }
 
 fn loop_config(model: rpi_ai::Model) -> AgentLoopConfig {
@@ -171,14 +174,21 @@ async fn prompt(
     Ok(messages)
 }
 
+#[cfg(not(test))]
+mod asset;
+#[cfg(test)]
 mod live;
+pub(crate) mod ordinary;
 mod read;
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub(crate) mod saved;
-mod staged;
+#[cfg(target_os = "linux")]
+pub(crate) mod staged;
+#[cfg(test)]
 mod tests;
-mod transport;
+pub(crate) mod transport;
 
+#[cfg(test)]
 fn world() -> Result<(tempfile::TempDir, Arc<u_forge_core::KnowledgeGraph>)> {
     use u_forge_core::{ChunkType, KnowledgeGraph, ObjectBuilder};
     let dir = tempfile::tempdir()?;
@@ -188,5 +198,7 @@ fn world() -> Result<(tempfile::TempDir, Arc<u_forge_core::KnowledgeGraph>)> {
     Ok((dir, graph))
 }
 
+#[cfg(test)]
 const LOCATION: &str = "Quartz Petrel Observatory";
+#[cfg(test)]
 const SCRIPT: &str = "return await tools.search_fts({query:'coral'});";

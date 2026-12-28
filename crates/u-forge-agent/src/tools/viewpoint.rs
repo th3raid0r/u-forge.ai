@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use rig::tool::{Tool, ToolContext};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use u_forge_core::{KnowledgeGraph, ObjectId, queue::CancellationToken};
@@ -55,30 +54,10 @@ fn parse_id(field: &str, value: &str) -> Result<ObjectId, ToolError> {
         .map_err(|_| ToolError::Input(format!("{field} must be a UUID, not a name")))
 }
 
-impl Tool for ViewpointTool {
-    const NAME: &'static str = validation::VIEWPOINT_NAME;
-    type Error = ToolError;
-    type Args = serde_json::Value;
-    type Output = String;
+impl ViewpointTool {
+    pub(crate) const NAME: &'static str = validation::VIEWPOINT_NAME;
 
-    fn map_error(&self, error: Self::Error) -> rig::tool::ToolExecutionError {
-        error.into_rig()
-    }
-
-    fn description(&self) -> String {
-        validation::find(Self::NAME)
-            .expect("registered viewpoint")
-            .description
-            .into()
-    }
-
-    fn parameters(&self) -> serde_json::Value {
-        validation::find(Self::NAME)
-            .expect("registered viewpoint")
-            .parameters()
-    }
-
-    async fn call(&self, _: &mut ToolContext, raw: Self::Args) -> Result<String, ToolError> {
+    pub async fn call(&self, raw: serde_json::Value) -> Result<String, ToolError> {
         let format = self.format;
         let args: ViewpointArgs = validation::decode(Self::NAME, raw)?;
         let viewpoint = parse_id("viewpoint_id", &args.viewpoint_id)?;

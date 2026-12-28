@@ -75,12 +75,10 @@ pub(super) fn read<T: Serialize>(
     inputs: impl IntoIterator<Item = EdgeInput>,
     fetch: impl Fn(ObjectId, usize) -> Result<T, &'static str>,
 ) -> Result<String, &'static str> {
-    // Even a final wide character can widen the entire QuickJS envelope.
-    // Budget for wide strings from the first row: the envelope and parser
-    // buffer alone can cost five bytes per code unit, before decoded values
-    // and the program. Reserve space for framing and one error per input.
-    let budget = u_forge_js_worker::FRAME.min(u_forge_js_worker::HEAP_BYTES / 8);
-    let mut remaining = budget - 256 * (PAGE_SIZE + 1);
+    // Keep the existing 1 MiB escaped-row budget, reserving room for
+    // framing and an error per input even when an early row is too large.
+    const BATCH_BYTES: usize = 1 << 20;
+    let mut remaining = BATCH_BYTES - 256 * (PAGE_SIZE + 1);
     let mut reply = String::from("[");
     for EdgeInput { id, offset } in inputs {
         cancel.check_cancelled().map_err(|_| "cancelled")?;

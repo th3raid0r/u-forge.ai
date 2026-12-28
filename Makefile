@@ -72,7 +72,7 @@ endif
 
 help:
 	@printf '%s\n' 'u-forge.ai development targets'
-	@printf '%s\n' '  make build      Build the workspace and stage native Pi Code Mode on Linux'
+	@printf '%s\n' '  make build      Build the workspace and stage native Pi Code Mode on Linux x86_64'
 	@printf '%s\n' '  make pi-plugin  Refresh the native Code Mode library for debug binaries'
 	@printf '%s\n' '  make author-mcp                Build the world authoring server and print its path'
 	@printf '%s\n' '  make test-author-mcp           Run the offline Pi smoke with PI_SDK=/path/to/pi-coding-agent'
@@ -86,7 +86,7 @@ help:
 	@printf '%s\n' '  make test-ui-streaming-chat    Capture Assistant selection during streaming'
 	@printf '%s\n' '  make lint-ui-driver            Lint the development driver'
 	@printf '%s\n' '  make release    Build the x86_64 AppImage and checksum in dist/'
-	@printf '%s\n' '  make test-appdir  Load native Code Mode and run the Linux x86_64 helper offline'
+	@printf '%s\n' '  make test-appdir  Load native Pi Code Mode from a relocated Linux x86_64 AppDir'
 	@printf '%s\n' '  make clean      Remove workspace build outputs'
 	@printf '%s\n' '  make check      Check required targets and run workspace clippy'
 	@printf '%s\n' '  make test       Test in parallel with one pinned embedded Lemonade server'
@@ -95,7 +95,6 @@ help:
 	@printf '%s\n' '  make test-benches  Smoke-test layout and inference lifecycle without a model'
 	@printf '%s\n' '  make test-canvas  Test graph view and desktop canvas offline'
 	@printf '%s\n' '  make test-ci    Test in parallel without provisioning or Lemonade tests'
-	@printf '%s\n' '  make test-js-worker lint-js-worker  Verify isolated JavaScript offline'
 	@printf '%s\n' '  make test-documents  Check PDF passage extraction and lint without models'
 	@printf '%s\n' '  make test-document-pdfs  Exercise staged Docling lookup with DOCLING_LAYOUT_ONNX'
 	@printf '%s\n' '  make test-owned-document-pdfs  Compare Standard and held-generation Words (Linux; see documents README)'
@@ -124,9 +123,7 @@ help:
 	@printf '%s\n' '  make test-owned-pi            Run a native Pi read on the owned Lemonade fixture'
 	@printf '%s\n' '  make test-owned-pi-asterion   Run native Pi Asterion turns on the owned Lemonade fixture'
 	@printf '%s\n' '  make test-owned-pi-search     Run Pi through the private staged CPU search fixture'
-	@printf '%s\n' '  make test-rig-code-mode       Test isolated Assistant scripts and real graph writes offline'
-	@printf '%s\n' '  make test-native-rig-search    Test the staged Rig/GraphAgent and its owned transport offline'
-	@printf '%s\n' '  make test-owned-rig-search     Run the private cached CPU Rig proof (see BUILD.md)'
+	@printf '%s\n' '  make test-native-pi-search    Test staged Pi/GraphAgent and its owned CPU transport offline'
 	@printf '%s\n' '  make test-isolated-retirement    Test exact retirement and snapshot lifetime offline'
 
 UI_DRIVER := --locked -p u-forge --features ui-driver --bin ui-driver
@@ -135,7 +132,7 @@ UI_RUNNERS := ui-driver ui-driver-live test-ui-driver test-ui-wayland test-ui-av
 
 # Cargo publishes the cdylib beside executables only as an explicit root.
 # --workspace rejects external -p specs; the quoted glob selects all members.
-ifeq ($(shell uname -s),Linux)
+ifeq ($(shell uname -sm),Linux x86_64)
 WORKSPACE_ROOTS := -p '*' -p rpi-codemode
 $(UI_RUNNERS): pi-plugin
 else
@@ -190,7 +187,7 @@ test-author-mcp:
 		env -i PATH=/usr/bin:/bin node scripts/scratch-pi.mjs "$$PI_SDK" "$$server"
 
 release:
-	$(call run_silent,u-forge release build,env -u UFORGE_SKIP_EMBEDDED_LEMONADE -u UFORGE_LEMOND_PATH UFORGE_REQUIRE_EMBEDDED_LEMONADE=1 $(CARGO) build --locked --release -p u-forge -p u-forge-js-worker -p rpi-codemode)
+	$(call run_silent,u-forge release build,env -u UFORGE_SKIP_EMBEDDED_LEMONADE -u UFORGE_LEMOND_PATH UFORGE_REQUIRE_EMBEDDED_LEMONADE=1 $(CARGO) build --locked --release -p u-forge -p rpi-codemode)
 	$(call run_silent,u-forge AppImage package,bash ./scripts/package-appimage.sh)
 
 clean:
@@ -212,17 +209,10 @@ test:
 	$(call run_silent,workspace test build,env -u UFORGE_SKIP_EMBEDDED_LEMONADE -u UFORGE_LEMOND_PATH UFORGE_REQUIRE_EMBEDDED_LEMONADE=1 $(CARGO) test --workspace --no-run)
 	@env -u UFORGE_LEMOND_PATH $(CARGO) run --quiet -p u-forge-core --example with_embedded_lemonade -- --prepare-speech $(MAKE) --no-print-directory _test-with-embedded-lemonade
 
-.PHONY: test-js-worker lint-js-worker test-appdir
+.PHONY: test-appdir
 test-appdir:
 	@[[ "$$(uname -sm)" == "Linux x86_64" ]] || { echo 'test-appdir requires Linux x86_64' >&2; exit 1; }
 	$(call run_tests,AppDir Pi staging,$(CI_OFFLINE_ENV) bash scripts/test-pi-appdir.sh $(CARGO) build --offline --locked -p u-forge-agent -p rpi-codemode --lib --test pi_appdir)
-	$(call run_tests,AppDir worker staging,$(CI_OFFLINE_ENV) $(CARGO) test --offline --locked -p u-forge-js-worker --test appdir)
-
-test-js-worker:
-	$(call run_tests,native JS worker,$(CI_OFFLINE_ENV) $(CARGO) test --offline --locked -p u-forge-js-worker)
-
-lint-js-worker:
-	$(call run_silent,native JS worker lint,$(CI_OFFLINE_ENV) $(CARGO) clippy --offline --locked -p u-forge-js-worker --all-targets --no-deps -- -D warnings)
 
 .PHONY: test-documents
 test-documents:
@@ -381,7 +371,7 @@ test-native-cpu-turn-seam:
 PI_PLUGIN = $(CARGO) test --locked -p u-forge-agent --lib --no-run --message-format=json-render-diagnostics | jq -ser 'first(.[] | select(.target.name == "rpi_codemode") | .filenames[] | select(endswith(".so")))'
 .PHONY: test-pi-code-mode test-owned-pi test-owned-pi-asterion test-owned-pi-search
 test-owned-pi-search:
-	$(call run_tests,private owned Pi search,bash scripts/test-desktop-cpu-chat.sh $(CARGO) test --offline --locked -p u-forge-agent --lib pi::staged::private_cached_pi_search -- --exact --ignored --nocapture)
+	$(call run_tests,private owned Pi search,bash scripts/test-desktop-cpu-chat.sh $(CARGO) test --offline --locked -p u-forge-agent --lib native_search::tests::private_cached_pi_search -- --exact --ignored --nocapture)
 
 test-owned-pi: PI_CASE = embedded_read_via_provider_factory
 test-owned-pi-asterion: PI_CASE = asterion_via_provider_factory
@@ -390,17 +380,11 @@ test-owned-pi test-owned-pi-asterion:
 	$(call run_tests,owned Pi $(PI_CASE),set -o pipefail; plugin="$$($(PI_PLUGIN))" && env -u UFORGE_LEMOND_PATH UFORGE_TEST_PI_PLUGIN="$$plugin" $(CARGO) run -q --locked -p u-forge-core --example with_embedded_lemonade -- $(CARGO) test --locked -p u-forge-agent --lib pi::live::$(PI_CASE) -- --exact --ignored --nocapture)
 
 test-pi-code-mode:
-	$(call run_tests,embedded Pi Code Mode,set -o pipefail; plugin="$$($(PI_PLUGIN))" && $(CI_OFFLINE_ENV) UFORGE_TEST_PI_PLUGIN="$$plugin" $(CARGO) test --locked -p u-forge-agent --lib pi::tests:: -- --include-ignored --test-threads=1)
+	$(call run_tests,embedded Pi Code Mode,set -o pipefail; plugin="$$($(PI_PLUGIN))" && $(CI_OFFLINE_ENV) UFORGE_TEST_PI_PLUGIN="$$plugin" $(CARGO) test --locked -p u-forge-agent --lib -- pi::tests:: pi::transport::tests:: --include-ignored --test-threads=1)
 
-.PHONY: test-native-rig-search test-owned-rig-search test-rig-code-mode
-test-rig-code-mode:
-	$(call run_tests,isolated Rig graph turns,set -o pipefail; helper="$$($(CI_OFFLINE_ENV) $(CARGO) build --offline --locked -p u-forge-js-worker --message-format=json-render-diagnostics | jq -ser 'first(.[] | select(.target.name == "u-forge-js-worker" and .executable) | .executable)')" && $(CI_OFFLINE_ENV) UFORGE_TEST_JS_WORKER="$$helper" $(CARGO) test --offline --locked -p u-forge-agent --lib tests::ordinary::code_mode:: -- --ignored --test-threads=1)
-
-test-native-rig-search: test-rig-code-mode
-	$(call run_tests,staged native Rig search,$(CI_OFFLINE_ENV) $(CARGO) test --offline --locked -p u-forge-agent)
-
-test-owned-rig-search:
-	$(call run_tests,private owned Rig search,bash scripts/test-desktop-cpu-chat.sh $(CARGO) test --offline --locked -p u-forge-agent --lib native_search::tests::private_cached_native_rig_search -- --exact --ignored)
+.PHONY: test-native-pi-search
+test-native-pi-search:
+	$(call run_tests,staged native Pi search,$(CI_OFFLINE_ENV) $(CARGO) test --offline --locked -p u-forge-agent --lib native_search::tests::)
 
 .PHONY: test-isolated-retirement
 test-isolated-retirement:

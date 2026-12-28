@@ -1,14 +1,12 @@
 use std::sync::Arc;
 
-use rig::{AgentBuilder, providers::openai::OpenAIConfig};
 use u_forge_core::queue::InferenceQueue;
 use u_forge_core::{AssistantMode, EffectiveAgentBudget, KnowledgeGraph};
 
 use crate::budget::{self, TokenEstimate};
-use crate::stream::{AgentTools, http::AgentHttp};
+use crate::stream::AgentTools;
 use crate::tools::{
-    FtsSearchTool, HybridSearchTool, SemanticSearchTool, UpsertEdgeTool, UpsertNodeTool,
-    ViewpointTool, validation,
+    HybridSearchTool, SemanticSearchTool, UpsertEdgeTool, UpsertNodeTool, validation,
 };
 
 /// A single prior conversation turn for context injection.
@@ -94,20 +92,15 @@ impl Default for AgentParams {
 
 /// A configured agent backed by the graph tools.
 ///
-/// Wraps a rig `CompletionsClient` pointed at Lemonade's OpenAI-compatible
-/// endpoint. Each cancellable streaming operation builds a fresh Rig agent and
-/// runs the multi-turn search and mutation tool loop.
-///
-/// `Clone` is cheap — the inner client and Arc handles are reference-counted.
+/// Each send builds a fresh embedded Pi loop. Forge owns the graph,
+/// conversation settings, admission and the selected Lemonade transport.
 #[derive(Clone)]
 pub struct GraphAgent {
-    pub(crate) connection: Arc<u_forge_core::lemonade::LemonadeConnection>,
+    pub(crate) connection: Option<Arc<u_forge_core::lemonade::LemonadeConnection>>,
     pub(crate) graph: Arc<KnowledgeGraph>,
     pub(crate) macros: Arc<[crate::ScriptMacro]>,
     #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
     pub(crate) asterion_reads: Option<crate::tests::ordinary::asterion::Reads>,
-    #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
-    pub(crate) macro_plugin: Option<Arc<dyn rpi_agent::AgentTool>>,
     #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
     pub(crate) pause_write: Option<(
         u64,
@@ -118,8 +111,6 @@ pub struct GraphAgent {
     base_prompt: String,
     tool_guidance: String,
     tool_definition_tokens: TokenEstimate,
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-    pub(crate) worker: Option<std::path::PathBuf>,
 }
 
 impl GraphAgent {
@@ -145,8 +136,33 @@ impl GraphAgent {
         hq_queue: Option<Arc<InferenceQueue>>,
         system_prompt: impl Into<String>,
     ) -> anyhow::Result<Self> {
-        let base_prompt: String = system_prompt.into();
+        Self::configured(
+            Some(connection),
+            graph,
+            queue,
+            hq_queue,
+            system_prompt.into(),
+        )
+    }
 
+    /// Local saved programs need graph authority, not an answer model or endpoint.
+    pub fn graph_only(graph: Arc<KnowledgeGraph>) -> anyhow::Result<Self> {
+        Self::configured(
+            None,
+            graph,
+            Arc::new(u_forge_core::queue::InferenceQueueBuilder::new().build()),
+            None,
+            String::new(),
+        )
+    }
+
+    fn configured(
+        connection: Option<Arc<u_forge_core::lemonade::LemonadeConnection>>,
+        graph: Arc<KnowledgeGraph>,
+        queue: Arc<InferenceQueue>,
+        hq_queue: Option<Arc<InferenceQueue>>,
+        base_prompt: String,
+    ) -> anyhow::Result<Self> {
         let tool_guidance = "\
 ## Tool-use guidelines
 
@@ -165,8 +181,6 @@ Public does not mean learned. Distinguish personal facts and connections from at
             #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
             asterion_reads: None,
             #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
-            macro_plugin: None,
-            #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
             pause_write: None,
             connection,
             graph,
@@ -174,19 +188,11 @@ Public does not mean learned. Distinguish personal facts and connections from at
             hq_queue,
             base_prompt,
             tool_guidance,
-            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-            worker: std::env::current_exe()
-                .ok()
-                .map(|exe| exe.with_file_name("u-forge-js-worker")),
             tool_definition_tokens: budget::estimate_tool_definitions(&tool_definitions),
         })
     }
 
-    /// Compute Rig's flattened `additional_params` JSON from sampling knobs.
-    ///
-    /// Rig's OpenAI provider flattens this into the request body, so keys like
-    /// `frequency_penalty`, `top_p`, `seed`, etc. end up as top-level fields
-    /// in the OpenAI-compatible `/chat/completions` request.
+    #[cfg(test)]
     pub(crate) fn build_additional_params(params: &AgentParams) -> Option<serde_json::Value> {
         let value =
             Self::build_request_additional_params(params, u_forge_core::ReasoningPolicy::Default);
@@ -270,7 +276,7 @@ Public does not mean learned. Distinguish personal facts and connections from at
         (nodes, edges)
     }
 
-    fn generation_tools(
+    pub(crate) fn generation_tools(
         &self,
         tools: &AgentTools,
     ) -> (
@@ -285,73 +291,5 @@ Public does not mean learned. Distinguish personal facts and connections from at
         let semantic = SemanticSearchTool::new(self.graph.clone(), self.queue.clone())
             .with_hq_queue(self.hq_queue.clone());
         (nodes, edges, hybrid, semantic)
-    }
-
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-    pub(crate) fn code_host(
-        &self,
-        path: &std::path::Path,
-        tools: &AgentTools,
-    ) -> crate::tools::code_mode::CodeMode {
-        let (nodes, edges, hybrid, semantic) = self.generation_tools(tools);
-        crate::tools::code_mode::CodeMode {
-            path: path.into(),
-            graph: self.graph.clone(),
-            tools: tools.clone(),
-            macros: self.macros.clone(),
-            hybrid: hybrid.for_script(),
-            semantic: semantic.for_script(),
-            nodes,
-            edges,
-        }
-    }
-
-    pub(crate) fn build_agent_with_params(
-        &self,
-        model_id: &str,
-        reasoning: u_forge_core::ReasoningPolicy,
-        params: &AgentParams,
-        tools: &AgentTools,
-        budget: budget::ContextHook,
-        chat: u_forge_core::lemonade::chat::AgentChat,
-    ) -> rig::agent::Agent {
-        // Only the bound chat can reach the network. No provider credentials here.
-        let model = OpenAIConfig::new("unused")
-            .connect(AgentHttp(chat, budget.clone()))
-            .chat(model_id);
-        let mut builder = AgentBuilder::new(model)
-            .preamble(budget.base_preamble())
-            .add_hook(budget);
-        if let Some(temp) = params.temperature {
-            builder = builder.temperature(temp);
-        }
-
-        if let Some(max_tokens) = params.max_tokens {
-            builder = builder.max_tokens(max_tokens);
-        }
-        let additional = Self::build_request_additional_params(params, reasoning);
-        if !additional.as_object().is_none_or(serde_json::Map::is_empty) {
-            builder = builder.additional_params(additional);
-        }
-
-        let (nodes, edges, hybrid, semantic) = self.generation_tools(tools);
-        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-        if let Some(path) = &tools.worker {
-            builder = builder.tool(self.code_host(path, tools));
-        }
-        if params.assistant_mode == AssistantMode::Code {
-            return builder.build();
-        }
-        builder
-            .tool(hybrid.during_generation(tools.cancellation.clone()))
-            .tool(FtsSearchTool::new(self.graph.clone()))
-            .tool(semantic.during_generation(tools.cancellation.clone()))
-            .tool(nodes)
-            .tool(edges)
-            .tool(ViewpointTool::new(
-                self.graph.clone(),
-                tools.cancellation.clone(),
-            ))
-            .build()
     }
 }

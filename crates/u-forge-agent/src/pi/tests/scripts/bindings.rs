@@ -16,8 +16,8 @@ fn rank_actors(params: Value) -> crate::ScriptMacro {
     .unwrap()
 }
 
-#[tokio::test]
-#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
 async fn preflight_requests_one_compatible_mapping_per_concept() -> anyhow::Result<()> {
     let dir = TempDir::new()?;
     let graph = Arc::new(discovery::world(dir.path())?);
@@ -55,8 +55,8 @@ async fn preflight_requests_one_compatible_mapping_per_concept() -> anyhow::Resu
     Ok(())
 }
 
-#[tokio::test]
-#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
 async fn saved_bindings_transfer_the_same_unseeded_top_five() -> anyhow::Result<()> {
     let original = json!([
         {"issue":"Blackout","status":"live"},
@@ -129,8 +129,8 @@ async fn saved_bindings_transfer_the_same_unseeded_top_five() -> anyhow::Result<
     Ok(())
 }
 
-#[tokio::test]
-#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
 async fn saved_ranking_counts_only_matching_incidents_and_other_ids() -> anyhow::Result<()> {
     let dir = TempDir::new()?;
     let graph = Arc::new(discovery::world(dir.path())?);
@@ -169,8 +169,8 @@ async fn saved_ranking_counts_only_matching_incidents_and_other_ids() -> anyhow:
     Ok(())
 }
 
-#[tokio::test]
-#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
 async fn saved_ranking_deduplicates_neighbors_across_pages() -> anyhow::Result<()> {
     let dir = TempDir::new()?;
     let graph = Arc::new(discovery::world(dir.path())?);
@@ -216,8 +216,8 @@ fn actor_schema(graph: &KnowledgeGraph, namespace: &str, collection: &str) -> an
     Ok(())
 }
 
-#[tokio::test]
-#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
 async fn preflight_uses_encountered_bindings_and_checks_the_default_without_actors()
 -> anyhow::Result<()> {
     let dir = TempDir::new()?;
@@ -250,8 +250,8 @@ async fn preflight_uses_encountered_bindings_and_checks_the_default_without_acto
     Ok(())
 }
 
-#[tokio::test]
-#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
 async fn inherited_constructor_is_not_a_recorded_collection() -> anyhow::Result<()> {
     let dir = TempDir::new()?;
     let graph = Arc::new(KnowledgeGraph::new(dir.path())?);
@@ -270,8 +270,8 @@ async fn inherited_constructor_is_not_a_recorded_collection() -> anyhow::Result<
     Ok(())
 }
 
-#[tokio::test]
-#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
 async fn missing_state_is_not_a_live_or_empty_collection() -> anyhow::Result<()> {
     let dir = TempDir::new()?;
     let graph = Arc::new(discovery::with_pressures(
@@ -287,8 +287,8 @@ async fn missing_state_is_not_a_live_or_empty_collection() -> anyhow::Result<()>
     Ok(())
 }
 
-#[tokio::test]
-#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
 async fn interrupted_admiral_tail_retains_finished_scores_but_no_top_five() -> anyhow::Result<()> {
     let dir = TempDir::new()?;
     let graph = Arc::new(discovery::world(dir.path())?);
@@ -330,8 +330,8 @@ async fn interrupted_admiral_tail_retains_finished_scores_but_no_top_five() -> a
     Ok(())
 }
 
-#[tokio::test]
-#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
 async fn interrupted_ranking_withholds_winners_and_identifies_the_read() -> anyhow::Result<()> {
     let dir = TempDir::new()?;
     let graph = Arc::new(discovery::world(dir.path())?);
