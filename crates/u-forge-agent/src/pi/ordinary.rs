@@ -5,11 +5,24 @@ use rpi_agent::{AgentError, AgentToolResult, LiveToolExposure, ToolResultPartial
 use rpi_ai::Tool;
 use tokio_util::sync::CancellationToken;
 
+// Direct-only Tool (also Hybrid without a plugin), Hybrid or Code with
+// native bindings, and standalone scripts without a generation grant.
+#[derive(Clone, Copy)]
+pub(crate) enum Invocation {
+    Tool,
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    Assistant {
+        direct: bool,
+    },
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    Saved,
+}
+
 struct Ordinary {
     schema: Tool,
     agent: GraphAgent,
     tools: AgentTools,
-    direct: bool,
+    invocation: Invocation,
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     nested: Option<Arc<dyn AgentTool>>,
 }
@@ -18,7 +31,7 @@ pub(crate) fn install(
     target: &mut Vec<Arc<dyn AgentTool>>,
     agent: &GraphAgent,
     tools: &AgentTools,
-    direct: bool,
+    invocation: Invocation,
 ) {
     let documents = agent
         .documents
@@ -39,7 +52,7 @@ pub(crate) fn install(
             schema,
             agent: agent.clone(),
             tools: tools.clone(),
-            direct,
+            invocation,
             #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
             nested,
         }));
@@ -56,7 +69,19 @@ impl Ordinary {
         match self.schema.name.as_str() {
             validation::LIST_DOCUMENTS | validation::SEARCH_DOCUMENTS => {
                 let library = agent.documents.as_ref().expect("installed with library");
-                crate::tools::documents::dispatch(library, &self.schema.name, args, &token).await
+                use crate::tools::documents::{Caller, dispatch};
+                let caller = match self.invocation {
+                    Invocation::Tool => Caller::Direct,
+                    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+                    Invocation::Assistant { .. } => Caller::Script,
+                    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+                    Invocation::Saved => Caller::Saved(&agent.queue),
+                };
+                #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+                let stop = crate::tools::code_mode::Stop(token.child_token());
+                #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+                let token = stop.0.clone();
+                dispatch(library, &self.schema.name, args, caller, &token).await
             }
             validation::FTS_NAME => {
                 let search = crate::FtsSearchTool::new(agent.graph.clone());
@@ -96,10 +121,18 @@ impl AgentTool for Ordinary {
         &self.schema.name
     }
     fn exposure(&self) -> LiveToolExposure {
-        if self.direct {
-            LiveToolExposure::Direct
-        } else {
-            LiveToolExposure::CodeMode
+        match self.invocation {
+            Invocation::Tool => LiveToolExposure::Direct,
+            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+            Invocation::Assistant { direct: true }
+                if !validation::DOCUMENT_TOOLS
+                    .iter()
+                    .any(|s| s.name == self.schema.name) =>
+            {
+                LiveToolExposure::Direct
+            }
+            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+            _ => LiveToolExposure::CodeMode,
         }
     }
     async fn execute(

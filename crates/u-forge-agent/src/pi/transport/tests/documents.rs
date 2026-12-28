@@ -3,6 +3,9 @@ use u_forge_documents::{
     Bounds, CancelToken, Header, Import, Library, Passage, Region, Retrieval, Source, TableRow,
 };
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod scripts;
+
 fn book(library: &mut Library, title: &str, action: &str) -> Result<Source> {
     let source = library.stage(title, title.as_bytes())?;
     let table = TableRow {

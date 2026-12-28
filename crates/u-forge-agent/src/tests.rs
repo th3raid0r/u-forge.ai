@@ -241,7 +241,12 @@ async fn tool_catalog_matches_validation_budget_and_pi_registration() {
         CancellationToken::new(),
     );
     let mut registered = Vec::new();
-    crate::pi::ordinary::install(&mut registered, &graph_agent, &tools, true);
+    crate::pi::ordinary::install(
+        &mut registered,
+        &graph_agent,
+        &tools,
+        crate::pi::ordinary::Invocation::Tool,
+    );
     assert_eq!(registered.len(), definitions.len());
     for (actual, expected) in registered.iter().zip(definitions) {
         assert_eq!(actual.schema().name, expected.name.as_str());

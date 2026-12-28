@@ -103,11 +103,13 @@ pub struct GraphAgent {
     #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
     pub(crate) asterion_reads: Option<crate::tests::ordinary::asterion::Reads>,
     #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+    pub(crate) script_cost: Option<crate::pi::saved::ScriptCost>,
+    #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
     pub(crate) pause_write: Option<(
         u64,
         tokio::sync::mpsc::Sender<tokio_util::sync::CancellationToken>,
     )>,
-    queue: Arc<InferenceQueue>,
+    pub(crate) queue: Arc<InferenceQueue>,
     hq_queue: Option<Arc<InferenceQueue>>,
     base_prompt: String,
     tool_guidance: String,
@@ -189,6 +191,8 @@ Public does not mean learned. Distinguish personal facts and connections from at
             documents: None,
             #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
             asterion_reads: None,
+            #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+            script_cost: None,
             #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
             pause_write: None,
             connection,

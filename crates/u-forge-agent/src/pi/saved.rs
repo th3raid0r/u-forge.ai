@@ -1,6 +1,8 @@
 //! Native Forge bindings shared by provider-issued Code and saved programs.
 //! Only saved programs resume a local tool call instead of opening a provider.
 mod refusals;
+#[cfg(test)]
+pub(crate) use refusals::ScriptCost;
 
 use super::*;
 use crate::{
@@ -13,6 +15,7 @@ use crate::{
         validation,
     },
 };
+use ordinary::Invocation;
 use rpi_agent::{AgentError, AgentToolResult, LiveToolExposure, ToolResultPartial};
 use rpi_agent::{run_agent_loop_from_assistant, stream_fn};
 use rpi_ai::Tool;
@@ -229,13 +232,6 @@ fn program() -> String {
     )
 }
 
-// Both a saved run and forced Code hide direct tools, but only an
-// Assistant turn owns generation admission (including nested macros).
-enum Invocation {
-    Saved,
-    Assistant { direct: bool },
-}
-
 fn bindings(
     agent: &GraphAgent,
     tools: &AgentTools,
@@ -244,6 +240,9 @@ fn bindings(
 ) -> (Vec<Arc<dyn AgentTool>>, Arc<Writes>) {
     // Fetch source as data in one start. Neither the helper code nor the
     // rest of the library reduces the 64 KiB available to a saved body.
+    if agent.documents.is_some() {
+        source.lock().unwrap()["documents"] = json!(true);
+    }
     let snapshot = Binding {
         schema: Tool {
             name: "saved_script".into(),
@@ -306,8 +305,7 @@ fn bindings(
             operation: Operation::Write(writes.clone()),
         }));
     }
-    let direct = matches!(invocation, Invocation::Assistant { direct: true });
-    ordinary::install(&mut bindings, agent, tools, direct);
+    ordinary::install(&mut bindings, agent, tools, invocation);
     (bindings, writes)
 }
 

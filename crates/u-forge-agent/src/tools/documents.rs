@@ -34,10 +34,17 @@ fn failure(error: LibraryError) -> ToolError {
     })
 }
 
+pub(crate) enum Caller<'a> {
+    Direct,
+    Script,
+    Saved(&'a u_forge_core::queue::InferenceQueue),
+}
+
 pub(crate) async fn dispatch(
     library: &Retrieval,
     name: &str,
     args: Value,
+    caller: Caller<'_>,
     token: &CancellationToken,
 ) -> Result<String, ToolError> {
     if name == validation::LIST_DOCUMENTS {
@@ -51,9 +58,17 @@ pub(crate) async fn dispatch(
         .map(|id| id.parse())
         .transpose()
         .map_err(|_| ToolError::Input("Use the document_id UUID from list_documents.".into()))?;
+    if !matches!(caller, Caller::Direct) && document.is_none() {
+        return Err(ToolError::Input(
+            "Pass a document_id from documents.list().".into(),
+        ));
+    }
     let route = match search.mode {
         Mode::Fts => PassageSearch::Words,
-        Mode::Semantic => PassageSearch::SemanticDuringGeneration,
+        Mode::Semantic => match caller {
+            Caller::Saved(queue) => PassageSearch::Semantic(Some(queue)),
+            _ => PassageSearch::SemanticDuringGeneration,
+        },
     };
     let evidence = library
         .search(
@@ -65,7 +80,10 @@ pub(crate) async fn dispatch(
         )
         .await
         .map_err(failure)?;
-    Ok(ordinary(&evidence).to_string())
+    match caller {
+        Caller::Direct => Ok(ordinary(&evidence).to_string()),
+        _ => serde_json::to_string(&evidence).map_err(|e| ToolError::Diagnostic(e.to_string())),
+    }
 }
 
 // Pi pairs the Tool result with its query. Don't introduce a fresh query UUID

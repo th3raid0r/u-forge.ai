@@ -32,6 +32,20 @@ async fn configured_exchange(
 ) -> Result<Exchange> {
     let (graph, _dir, guardian, ..) = crate::tests::graph_with_edge_contract();
     graph.add_text_chunk(guardian, "Coral reef".into(), ChunkType::UserNote)?;
+    let params = AgentParams {
+        assistant_mode: mode,
+        ..Default::default()
+    };
+    exchange_on(graph, params, "Search.", responses, configure).await
+}
+
+async fn exchange_on(
+    graph: Arc<u_forge_core::KnowledgeGraph>,
+    params: AgentParams,
+    prompt: &str,
+    responses: &[String],
+    configure: impl FnOnce(GraphAgent) -> GraphAgent,
+) -> Result<Exchange> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let url = format!("http://{}/v1", listener.local_addr()?);
     let binding = graph.begin_mutation_run(None, true)?;
@@ -44,13 +58,10 @@ async fn configured_exchange(
     )?));
     let request = AgentRunRequest {
         model_id: "model".into(),
-        prompt: "Search.".into(),
+        prompt: prompt.into(),
         history: vec![],
         reasoning: ReasoningPolicy::Default,
-        params: AgentParams {
-            assistant_mode: mode,
-            ..Default::default()
-        },
+        params,
         context: ChatRunContext {
             profile: None,
             cancellation: Default::default(),
