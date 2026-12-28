@@ -89,21 +89,26 @@ impl Retrieval {
     }
 }
 
+#[cfg(test)]
+mod tests;
+
 #[derive(PartialEq)]
 struct Inputs {
     source: Source,
     binding: Option<String>,
+    generation: Option<String>,
     passages: Vec<(i64, String)>,
 }
 
 impl Inputs {
     fn read(db: &Connection, source: Source, cancel: &CancellationToken) -> Result<Self> {
-        let binding = db
+        let (binding, generation) = db
             .query_row(
-                "SELECT s.space FROM editions e LEFT JOIN semantic_editions s USING (revision)
-             WHERE e.document_id = ?1 AND e.revision = ?2 AND e.state = 'current'",
+                "SELECT s.space, s.generation FROM editions e
+                 LEFT JOIN semantic_editions s USING (revision)
+                 WHERE e.document_id = ?1 AND e.revision = ?2 AND e.state = 'current'",
                 params![source.document_id.to_string(), source.revision],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?
             .ok_or(LibraryError::SourceMismatch)?;
@@ -122,6 +127,7 @@ impl Inputs {
         Ok(Self {
             source,
             binding,
+            generation,
             passages,
         })
     }
@@ -134,8 +140,8 @@ impl Inputs {
         cancel: &CancellationToken,
     ) -> Result<usize> {
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        // Row IDs alone can survive a partial retry. Recheck the text and
-        // previous space too, after taking the SQLite writer reservation.
+        // Row IDs can survive a partial retry; even identical inputs and
+        // space can have been republished. Recheck under the writer lock.
         if Self::read(&tx, self.source.clone(), cancel)? != self {
             return Err(LibraryError::IndexChanged);
         }
@@ -144,9 +150,14 @@ impl Inputs {
             return Err(LibraryError::InvalidEmbedding);
         }
         tx.execute(
-            "INSERT INTO semantic_editions (revision, space) VALUES (?1, ?2)
-             ON CONFLICT(revision) DO UPDATE SET space = excluded.space",
-            params![self.source.revision, serde_json::to_string(space)?],
+            "INSERT INTO semantic_editions (revision, space, generation) VALUES (?1, ?2, ?3)
+             ON CONFLICT(revision) DO UPDATE SET space = excluded.space,
+                                                 generation = excluded.generation",
+            params![
+                self.source.revision,
+                serde_json::to_string(space)?,
+                uuid::Uuid::new_v4().to_string()
+            ],
         )?;
         {
             let mut write = tx.prepare(

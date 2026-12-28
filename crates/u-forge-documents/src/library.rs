@@ -31,7 +31,7 @@ pub enum LibraryError {
     EmptyQuery,
     #[error("embedding queue has no verified space")]
     NoEmbeddingSpace,
-    #[error("passages or embedding space changed while indexing")]
+    #[error("passages or semantic index changed while indexing")]
     IndexChanged,
     #[error("invalid embedding batch, width or cosine vector")]
     InvalidEmbedding,
@@ -104,6 +104,8 @@ impl Library {
             M::up(include_str!("words.sql")),
             M::up(include_str!("snapshots.sql")),
             M::up(include_str!("semantic.sql")),
+            // Existing indexes have no generation until their next publication.
+            M::up("ALTER TABLE semantic_editions ADD COLUMN generation TEXT;"),
         ])
         .to_latest(&mut db)?;
         Ok(Self(db))

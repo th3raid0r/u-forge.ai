@@ -65,7 +65,7 @@ fn retry_and_retirement_invalidate_vectors_but_not_historical_evidence() -> anyh
     let salt = library.stage("Salt", b"Salt")?;
     let seed = |library: &Library| -> anyhow::Result<()> {
         library.0.execute(
-            "INSERT INTO semantic_editions VALUES (?1, 'fixture')",
+            "INSERT INTO semantic_editions (revision, space) VALUES (?1, 'fixture')",
             params![salt.revision],
         )?;
         library.0.execute(
