@@ -124,7 +124,7 @@ impl Fixture {
 
     async fn first(&self, run: &ChatRunHandle) -> Http {
         let mut first = tokio::select! {
-            outcome = run.completion.clone() => panic!("Rig ended before the first turn: {outcome:?}"),
+            outcome = run.completion.clone() => panic!("Pi ended before the first turn: {outcome:?}"),
             wire = async {
                 self.health(4096, false).await;
                 self.next("POST /v1/chat/completions HTTP/1.1").await
@@ -320,7 +320,7 @@ async fn actual_agent_keeps_bulk_pending_through_both_framed_turns_and_its_child
         internal_id, name, ..
     }) = watch(run.events.recv()).await
     else {
-        panic!("missing Rig tool call")
+        panic!("missing Pi tool call")
     };
     assert_eq!(name, "search_hybrid");
     assert!(!internal_id.is_empty());
@@ -333,7 +333,7 @@ async fn actual_agent_keeps_bulk_pending_through_both_framed_turns_and_its_child
         content,
     }) = watch(run.events.recv()).await
     else {
-        panic!("missing Rig tool result")
+        panic!("missing Pi tool result")
     };
     assert_eq!(result_id, internal_id);
     assert!(content.contains(LOCATION));
@@ -1057,7 +1057,7 @@ async fn desktop_route_ambiguous_answer_fences_the_shared_gate_without_replay() 
 
 #[tokio::test]
 #[ignore = "requires the private cached CPU desktop fixture"]
-async fn private_cached_native_rig_search() {
+async fn private_cached_pi_search() {
     let (stage, launcher) = NativeSearchFixture::launch_cached().await.unwrap();
     let (_dir, graph) = graph();
     let params = AgentParams {
@@ -1083,10 +1083,10 @@ async fn private_cached_native_rig_search() {
     NativeSearchFixture::retire_cached(&launcher).await.unwrap();
     let (outcome, tool, text) = result.unwrap();
     assert!(
-        matches!(outcome, Ok(Some(answer)) if answer.contains(LOCATION)),
+        matches!(outcome, Ok(Some(answer)) if answer.contains(LOCATION) && answer == text),
         "expected exact graph-derived location; tool={tool:?}, answer={text:?}"
     );
     assert!(
-        tool.contains(LOCATION) && tool.contains("standard semantic:") && text.contains(LOCATION)
+        tool.contains(LOCATION) && tool.contains("standard semantic:") && tool.contains("[FTS]")
     );
 }

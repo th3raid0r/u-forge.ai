@@ -1,16 +1,10 @@
 use std::sync::Arc;
 
-#[cfg(test)]
-use crate::tools::{FtsSearchTool, ViewpointTool};
-#[cfg(test)]
-use rig::{AgentBuilder, providers::openai::OpenAIConfig};
 use u_forge_core::queue::InferenceQueue;
 use u_forge_core::{AssistantMode, EffectiveAgentBudget, KnowledgeGraph};
 
 use crate::budget::{self, TokenEstimate};
 use crate::stream::AgentTools;
-#[cfg(test)]
-use crate::stream::http::AgentHttp;
 use crate::tools::{
     HybridSearchTool, SemanticSearchTool, UpsertEdgeTool, UpsertNodeTool, validation,
 };
@@ -204,11 +198,7 @@ Public does not mean learned. Distinguish personal facts and connections from at
         })
     }
 
-    /// Compute Rig's flattened `additional_params` JSON from sampling knobs.
-    ///
-    /// Rig's OpenAI provider flattens this into the request body, so keys like
-    /// `frequency_penalty`, `top_p`, `seed`, etc. end up as top-level fields
-    /// in the OpenAI-compatible `/chat/completions` request.
+    #[cfg(test)]
     pub(crate) fn build_additional_params(params: &AgentParams) -> Option<serde_json::Value> {
         let value =
             Self::build_request_additional_params(params, u_forge_core::ReasoningPolicy::Default);
@@ -318,55 +308,5 @@ Public does not mean learned. Distinguish personal facts and connections from at
             nodes,
             edges,
         }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn build_agent_with_params(
-        &self,
-        model_id: &str,
-        reasoning: u_forge_core::ReasoningPolicy,
-        params: &AgentParams,
-        tools: &AgentTools,
-        budget: budget::ContextHook,
-        chat: u_forge_core::lemonade::chat::AgentChat,
-    ) -> rig::agent::Agent {
-        // Only the bound chat can reach the network. No provider credentials here.
-        let model = OpenAIConfig::new("unused")
-            .connect(AgentHttp(chat, budget.clone()))
-            .chat(model_id);
-        let mut builder = AgentBuilder::new(model)
-            .preamble(budget.base_preamble())
-            .add_hook(budget);
-        if let Some(temp) = params.temperature {
-            builder = builder.temperature(temp);
-        }
-
-        if let Some(max_tokens) = params.max_tokens {
-            builder = builder.max_tokens(max_tokens);
-        }
-        let additional = Self::build_request_additional_params(params, reasoning);
-        if !additional.as_object().is_none_or(serde_json::Map::is_empty) {
-            builder = builder.additional_params(additional);
-        }
-
-        let (nodes, edges, hybrid, semantic) = self.generation_tools(tools);
-        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-        if let Some(path) = &tools.worker {
-            builder = builder.tool(self.code_host(path, tools));
-        }
-        if params.assistant_mode == AssistantMode::Code {
-            return builder.build();
-        }
-        builder
-            .tool(hybrid.during_generation(tools.cancellation.clone()))
-            .tool(FtsSearchTool::new(self.graph.clone()))
-            .tool(semantic.during_generation(tools.cancellation.clone()))
-            .tool(nodes)
-            .tool(edges)
-            .tool(ViewpointTool::new(
-                self.graph.clone(),
-                tools.cancellation.clone(),
-            ))
-            .build()
     }
 }

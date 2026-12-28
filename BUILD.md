@@ -64,9 +64,8 @@ Never replay a partially executed script as fallback. See
 [Assistant scripts](ARCHITECTURE.md#assistant-scripts) for usage.
 
 `make test-rig-code-mode` builds the real helper and uses Cargo's artifact path
-(via `jq`) only in offline tests. `make test-native-rig-search` includes that
-target. The Linux agent now builds Rig's Code Mode bridge, including its
-transitive Bevy ECS dependencies, even when the helper isn't installed.
+(via `jq`) only in offline tests. The staged CPU search checks below do not
+require the helper.
 
 `make test-appdir` needs cached Cargo dependencies and an executable temporary
 filesystem. It stages a disposable AppDir with desktop and runtime stand-ins,
@@ -154,8 +153,8 @@ server is needed.
   checks Settings, first send, drain and rollback. Add `UFORGE_CPU_EMBEDDING_GGUF`
   for `make test-desktop-cpu-embedding`.
 - With the chat inputs, `make test-desktop-cpu-search` and
-  `make test-owned-rig-search` exercise the staged keyword-only tool route,
-  not a UI feature. `make test-native-cpu-turn-seam`, `make test-native-rig-search`
+  `make test-owned-pi-search` exercise the staged keyword-only tool route,
+  not a UI feature. `make test-native-cpu-turn-seam`, `make test-native-pi-search`
   and `make test-isolated-retirement` use offline fixtures.
 - `make test-owned-chat` and `make test-owned-embedding` instead take the
   original Ubuntu x64 archives (`lemonade-embeddable-2026.51.5-ubuntu-x64.tar.gz`
