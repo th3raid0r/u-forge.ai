@@ -11,6 +11,16 @@ use super::vector_space::{EmbeddingLaneAccess, RechunkAccess};
 use crate::queue::CancellationToken;
 use crate::{ChunkId, EmbeddingSpace, EmbeddingTarget, ObjectId};
 
+/// Read the spelling in the same statement as the text and lane score.
+/// Only the graph pipeline needs it; raw chunk APIs keep their tuple format.
+type CitedChunk<S> = (ChunkId, ObjectId, String, S, String);
+
+fn raw_chunks<S>(rows: Vec<CitedChunk<S>>) -> Vec<(ChunkId, ObjectId, String, S)> {
+    rows.into_iter()
+        .map(|(chunk, node, text, score, _)| (chunk, node, text, score))
+        .collect()
+}
+
 /// Raw metadata is a compare-and-swap fence, never evidence of compatibility.
 /// An unknown legacy identity requires full re-embedding, never relabeling.
 #[derive(PartialEq, Eq)]
@@ -208,11 +218,16 @@ impl KnowledgeGraphStorage {
         query: &str,
         limit: usize,
     ) -> Result<Vec<(ChunkId, ObjectId, String, f64)>> {
+        self.cited_fts(query, limit).map(raw_chunks)
+    }
+
+    pub(crate) fn cited_fts(&self, query: &str, limit: usize) -> Result<Vec<CitedChunk<f64>>> {
         let conn = self.conn.lock();
         let mut stmt = conn.prepare(
-            "SELECT c.id, c.object_id, c.content, chunks_fts.rank
+            "SELECT c.id, c.object_id, c.content, chunks_fts.rank, h.handle
              FROM chunks_fts
              JOIN chunks c ON c.rowid = chunks_fts.rowid
+             JOIN citation_handles h ON h.node_id = c.object_id
              WHERE chunks_fts MATCH ?1
              ORDER BY chunks_fts.rank, c.id
              LIMIT ?2",
@@ -223,12 +238,13 @@ impl KnowledgeGraphStorage {
                 row.get::<_, String>(1)?,
                 row.get::<_, String>(2)?,
                 row.get::<_, f64>(3)?,
+                row.get::<_, String>(4)?,
             ))
         })?;
 
         let mut results = Vec::new();
         for row in rows {
-            let (chunk_id_s, obj_id_s, content, score) = row?;
+            let (chunk_id_s, obj_id_s, content, score, handle) = row?;
             results.push((
                 ChunkId::parse_str(&chunk_id_s)
                     .with_context(|| format!("Invalid chunk UUID in FTS result: '{chunk_id_s}'"))?,
@@ -236,6 +252,7 @@ impl KnowledgeGraphStorage {
                     .with_context(|| format!("Invalid object UUID in FTS result: '{obj_id_s}'"))?,
                 content,
                 score,
+                handle,
             ));
         }
         Ok(results)
@@ -498,6 +515,16 @@ impl KnowledgeGraphStorage {
         query_embedding: &[f32],
         limit: usize,
     ) -> Result<Vec<(ChunkId, ObjectId, String, f32)>> {
+        self.cited_embedding_lane(access, query_embedding, limit)
+            .map(raw_chunks)
+    }
+
+    pub(crate) fn cited_embedding_lane(
+        &self,
+        access: &EmbeddingLaneAccess,
+        query_embedding: &[f32],
+        limit: usize,
+    ) -> Result<Vec<CitedChunk<f32>>> {
         let lane = access.lane;
         let descriptor = self.vector_lane(lane);
         if query_embedding.len() != access.space.dimensions {
@@ -526,8 +553,9 @@ impl KnowledgeGraphStorage {
         loop {
             let mut missing = false;
             let mut stmt = conn.prepare(&format!(
-                "SELECT c.id, c.object_id, c.content, v.distance, {eligible}
+                "SELECT c.id, c.object_id, c.content, v.distance, {eligible}, h.handle
              FROM chunks c
+             JOIN citation_handles h ON h.node_id = c.object_id
              INNER JOIN (
                  SELECT rowid, distance
                  FROM   {}
@@ -545,12 +573,13 @@ impl KnowledgeGraphStorage {
                     row.get::<_, String>(2)?,
                     row.get::<_, f64>(3)? as f32,
                     row.get::<_, bool>(4)?,
+                    row.get::<_, String>(5)?,
                 ))
             })?;
 
             let mut results = Vec::new();
             for row in rows {
-                let (chunk_id, object_id, content, distance, eligible) = row?;
+                let (chunk_id, object_id, content, distance, eligible, handle) = row?;
                 if !eligible {
                     missing = true;
                     break;
@@ -570,6 +599,7 @@ impl KnowledgeGraphStorage {
                     })?,
                     content,
                     distance,
+                    handle,
                 ));
             }
             if !missing {

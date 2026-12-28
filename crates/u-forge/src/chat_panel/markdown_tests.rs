@@ -1102,7 +1102,7 @@ fn interrupted_fence_never_contains_the_diagnostic(cx: &mut TestAppContext) {
             assert_eq!(row.answer_source(), Some(prefix));
             let stored = row.to_stored();
             assert!(stored.text.len() > prefix.len());
-            let reopened = cx.new(|cx| ChatMessageView::from_stored(stored, cx));
+            let reopened = cx.new(|cx| ChatMessageView::from_stored(stored, None, cx));
             assert_eq!(reopened.read(cx).answer_source(), Some(prefix));
         });
     }

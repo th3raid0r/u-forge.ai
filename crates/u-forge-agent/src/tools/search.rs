@@ -14,7 +14,16 @@ use u_forge_core::{
     types::ChunkId,
 };
 
-use super::{ToolError, validation};
+use super::{ReadFormat, ToolError, validation};
+
+impl ReadFormat {
+    fn citation(self, handle: &str) -> String {
+        match self {
+            Self::Ordinary => format!(" [cite: {handle}]"),
+            Self::Script => String::new(),
+        }
+    }
+}
 
 /// Include the existing binding so the model can choose the corresponding
 /// rules when the same object label appears in several namespaces.
@@ -25,14 +34,15 @@ fn append_binding(output: &mut String, binding: Option<&str>) {
 }
 
 /// Format a single [`NodeSearchResult`] into LLM-readable text.
-fn format_node_result(result: &NodeSearchResult, index: usize) -> String {
+fn format_node_result(result: &NodeSearchResult, index: usize, format: ReadFormat) -> String {
     let mut s = String::new();
     s.push_str(&format!(
-        "[{}] {} ({}) [id: {}] — score: {:.4} {}\n",
+        "[{}] {} ({}) [id: {}]{} — score: {:.4} {}\n",
         index + 1,
         result.node.name,
         result.node.object_type,
         result.node.id,
+        format.citation(&result.handle),
         result.score,
         result.sources.label()
     ));
@@ -81,11 +91,21 @@ pub struct FtsSearchArgs {
 #[derive(Clone)]
 pub struct FtsSearchTool {
     graph: Arc<KnowledgeGraph>,
+    format: ReadFormat,
 }
 
 impl FtsSearchTool {
     pub fn new(graph: Arc<KnowledgeGraph>) -> Self {
-        Self { graph }
+        Self {
+            graph,
+            format: ReadFormat::Ordinary,
+        }
+    }
+
+    #[cfg(any(test, all(target_os = "linux", target_arch = "x86_64")))]
+    pub(crate) fn for_script(mut self) -> Self {
+        self.format = ReadFormat::Script;
+        self
     }
 
     /// The same validated keyword read as the ordinary tool, before display.
@@ -141,7 +161,7 @@ impl FtsSearchTool {
             return Err(ToolError::Diagnostic("FTS search failed".to_string()));
         }
         let query = &response.query;
-        let count = response.coverage.nodes.count;
+        let count = response.hits.len();
         if count == 0 {
             return Ok(format!("FTS search found no results for \"{query}\"."));
         }
@@ -149,8 +169,12 @@ impl FtsSearchTool {
         let mut output = format!("FTS search results for \"{query}\" ({count} nodes):\n\n");
         for hit in response.hits {
             output.push_str(&format!(
-                "[{}] {} ({}) [id: {}]\n",
-                hit.rank, hit.name, hit.object_type, hit.id
+                "[{}] {} ({}) [id: {}]{}\n",
+                hit.rank,
+                hit.name,
+                hit.object_type,
+                hit.id,
+                self.format.citation(&hit.handle)
             ));
             append_binding(&mut output, hit.schema_name.as_deref());
             if let Some(chunk) = hit.matched_chunks.first() {
@@ -293,13 +317,19 @@ impl RankedSearchRequest<'_> {
             .into_evidence(requested, self.context.generation_reserved))
     }
 
-    async fn execute(self) -> Result<String, ToolError> {
+    async fn execute(self, format: ReadFormat) -> Result<String, ToolError> {
         let label = self.label();
         let response = self.retrieve().await.map_err(|error| {
             tracing::error!(tool = self.mode.tool_name(), %error, "ranked search tool failed");
             ToolError::Diagnostic(format!("{label} search failed: {error:#}"))
         })?;
-        format_search_response(label, &response.query, response.results, &response.outcomes)
+        format_search_response(
+            label,
+            &response.query,
+            response.results,
+            &response.outcomes,
+            format,
+        )
     }
 }
 
@@ -322,13 +352,21 @@ pub struct SemanticSearchArgs {
 #[derive(Clone)]
 pub struct SemanticSearchTool {
     context: RankedSearchContext,
+    format: ReadFormat,
 }
 
 impl SemanticSearchTool {
     pub fn new(graph: Arc<KnowledgeGraph>, queue: Arc<InferenceQueue>) -> Self {
         Self {
             context: RankedSearchContext::new(graph, queue),
+            format: ReadFormat::Ordinary,
         }
+    }
+
+    #[cfg(any(test, all(target_os = "linux", target_arch = "x86_64")))]
+    pub(crate) fn for_script(mut self) -> Self {
+        self.format = ReadFormat::Script;
+        self
     }
 
     pub fn with_hq_queue(mut self, hq_queue: Option<Arc<InferenceQueue>>) -> Self {
@@ -388,7 +426,7 @@ impl Tool for SemanticSearchTool {
         _context: &mut ToolContext,
         raw: Self::Args,
     ) -> Result<Self::Output, Self::Error> {
-        self.request(raw)?.execute().await
+        self.request(raw)?.execute(self.format).await
     }
 }
 
@@ -414,13 +452,21 @@ pub struct HybridSearchArgs {
 #[derive(Clone)]
 pub struct HybridSearchTool {
     context: RankedSearchContext,
+    format: ReadFormat,
 }
 
 impl HybridSearchTool {
     pub fn new(graph: Arc<KnowledgeGraph>, queue: Arc<InferenceQueue>) -> Self {
         Self {
             context: RankedSearchContext::new(graph, queue),
+            format: ReadFormat::Ordinary,
         }
+    }
+
+    #[cfg(any(test, all(target_os = "linux", target_arch = "x86_64")))]
+    pub(crate) fn for_script(mut self) -> Self {
+        self.format = ReadFormat::Script;
+        self
     }
 
     pub fn with_hq_queue(mut self, hq_queue: Option<Arc<InferenceQueue>>) -> Self {
@@ -482,7 +528,7 @@ impl Tool for HybridSearchTool {
         _context: &mut ToolContext,
         raw: Self::Args,
     ) -> Result<Self::Output, Self::Error> {
-        self.request(raw)?.execute().await
+        self.request(raw)?.execute(self.format).await
     }
 }
 
@@ -517,6 +563,7 @@ pub(crate) fn format_search_response(
     query: &str,
     results: Vec<NodeSearchResult>,
     outcomes: &SearchStageOutcomes,
+    format: ReadFormat,
 ) -> Result<String, ToolError> {
     let diagnostics = search_stage_diagnostics(outcomes);
     let semantic_applied = outcomes.standard_semantic.status == SearchStageStatus::Applied
@@ -547,7 +594,7 @@ pub(crate) fn format_search_response(
         results.len()
     );
     for (index, result) in results.iter().enumerate() {
-        output.push_str(&format_node_result(result, index));
+        output.push_str(&format_node_result(result, index, format));
         output.push('\n');
     }
     if !diagnostics.is_empty() {
@@ -574,6 +621,59 @@ mod tests {
     };
 
     #[tokio::test]
+    async fn ordinary_hits_keep_each_echo_with_its_own_handle_and_cue() -> anyhow::Result<()> {
+        let dir = TempDir::new()?;
+        let graph = Arc::new(KnowledgeGraph::new(dir.path())?);
+        let mut expected = Vec::new();
+        for (cue, suffix) in [("Iron gate", ""), ("Salt pier", "-2")] {
+            let id = ObjectBuilder::custom("place".into(), "Echo [North]".into())
+                .with_description(cue.into())
+                .add_to_graph(&graph)?;
+            expected.push((format!("[id: {id}] [cite: place:echo-north{suffix}]"), cue));
+        }
+        graph.refresh_search(&CancellationToken::new())?;
+        let queue = Arc::new(InferenceQueueBuilder::new().build());
+        let fts = FtsSearchTool::new(graph.clone());
+        let hybrid = HybridSearchTool::new(graph.clone(), queue.clone());
+        let semantic =
+            SemanticSearchTool::new(graph, queue).during_generation(CancellationToken::new());
+        let args = json!({"query":"Echo\n\nNorth"});
+        let mut ctx = ToolContext::new();
+        for text in [
+            fts.call(&mut ctx, args.clone()).await?,
+            hybrid.call(&mut ctx, args.clone()).await?,
+            semantic.call(&mut ctx, args.clone()).await?,
+        ] {
+            assert!(
+                text.contains(" search results for \"Echo\n\nNorth\" (2 nodes):\n\n"),
+                "{text}"
+            );
+            for (header, cue) in &expected {
+                assert!(
+                    text.split("\n\n")
+                        .any(|block| block.contains(header) && block.contains(cue)),
+                    "{text}"
+                );
+            }
+        }
+        for text in [
+            fts.for_script().call(&mut ctx, args.clone()).await?,
+            hybrid.for_script().call(&mut ctx, args.clone()).await?,
+            semantic.for_script().call(&mut ctx, args).await?,
+        ] {
+            assert!(
+                text.contains(" search results for \"Echo\n\nNorth\" (2 nodes):\n\n"),
+                "{text}"
+            );
+            assert!(
+                text.contains("[id: ") && !text.contains("[cite: "),
+                "{text}"
+            );
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn keyword_evidence_distinguishes_limits_empty_and_query_errors() -> anyhow::Result<()> {
         let tmp = TempDir::new()?;
         let graph = Arc::new(KnowledgeGraph::new(tmp.path())?);
@@ -593,8 +693,8 @@ mod tests {
         assert_eq!(
             tool.call(&mut ToolContext::new(), args).await?,
             format!(
-                "FTS search results for \"pier?\" (1 nodes):\n\n[1] Echo [North] (location) [id: {}]\n  Chunk: {}\n  Matched content: {}\n\n",
-                hit.id, chunk.id, chunk.content
+                "FTS search results for \"pier?\" (1 nodes):\n\n[1] Echo [North] (location) [id: {}] [cite: {}]\n  Chunk: {}\n  Matched content: {}\n\n",
+                hit.id, hit.handle, chunk.id, chunk.content
             )
         );
         let empty = tool.evidence(json!({"query":"absent"}))?;
@@ -676,7 +776,7 @@ mod tests {
             "FTS (keyword-only fallback: chat holds the serving slot; semantic and rerank not run)"
         ));
         assert!(display.contains(&format!(
-            "Echo [North] (location) [id: {node}] — score: 0.0167 [FTS]"
+            "Echo [North] (location) [id: {node}] [cite: location:echo-north] — score: 0.0167 [FTS]"
         )));
         token.cancel();
         let error = hybrid.evidence(args).await.unwrap_err();
