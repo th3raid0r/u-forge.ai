@@ -72,7 +72,8 @@ endif
 
 help:
 	@printf '%s\n' 'u-forge.ai development targets'
-	@printf '%s\n' '  make build      Build the workspace'
+	@printf '%s\n' '  make build      Build the workspace and stage native Pi Code Mode on Linux'
+	@printf '%s\n' '  make pi-plugin  Refresh the native Code Mode library for debug binaries'
 	@printf '%s\n' '  make author-mcp                Build the world authoring server and print its path'
 	@printf '%s\n' '  make test-author-mcp           Run the offline Pi smoke with PI_SDK=/path/to/pi-coding-agent'
 	@printf '%s\n' '  make ui-driver                 Drive the headless desktop over stdin'
@@ -129,7 +130,21 @@ help:
 	@printf '%s\n' '  make test-isolated-retirement    Test exact retirement and snapshot lifetime offline'
 
 UI_DRIVER := --locked -p u-forge --features ui-driver --bin ui-driver
-.PHONY: ui-driver ui-driver-live test-ui-driver test-ui-wayland test-ui-avatar test-ui-viewpoint test-ui-saved-chat test-ui-streaming-chat lint-ui-driver
+UI_RUNNERS := ui-driver ui-driver-live test-ui-driver test-ui-wayland test-ui-avatar test-ui-viewpoint test-ui-saved-chat test-ui-streaming-chat
+.PHONY: $(UI_RUNNERS) lint-ui-driver pi-plugin
+
+# Cargo publishes the cdylib beside executables only as an explicit root.
+# --workspace rejects external -p specs; the quoted glob selects all members.
+ifeq ($(shell uname -s),Linux)
+WORKSPACE_ROOTS := -p '*' -p rpi-codemode
+$(UI_RUNNERS): pi-plugin
+else
+WORKSPACE_ROOTS := --workspace
+endif
+
+pi-plugin:
+	@$(CARGO) build --quiet --locked -p rpi-codemode
+
 ui-driver:
 	@$(CI_OFFLINE_ENV) $(CARGO) run -q $(UI_DRIVER)
 
@@ -161,7 +176,7 @@ lint-ui-driver:
 	$(call run_silent,UI driver lint,$(CI_OFFLINE_ENV) $(CARGO) clippy $(UI_DRIVER) --no-deps -- -D warnings)
 
 build:
-	$(call run_silent,workspace build,$(CARGO) build --workspace)
+	$(call run_silent,workspace build,$(CARGO) build --locked $(WORKSPACE_ROOTS))
 
 # Reserve stdout for the executable path, including with a custom Cargo target directory.
 .PHONY: author-mcp test-author-mcp
@@ -175,7 +190,7 @@ test-author-mcp:
 		env -i PATH=/usr/bin:/bin node scripts/scratch-pi.mjs "$$PI_SDK" "$$server"
 
 release:
-	$(call run_silent,u-forge release build,env -u UFORGE_SKIP_EMBEDDED_LEMONADE -u UFORGE_LEMOND_PATH UFORGE_REQUIRE_EMBEDDED_LEMONADE=1 $(CARGO) build --locked --release -p u-forge -p u-forge-js-worker)
+	$(call run_silent,u-forge release build,env -u UFORGE_SKIP_EMBEDDED_LEMONADE -u UFORGE_LEMOND_PATH UFORGE_REQUIRE_EMBEDDED_LEMONADE=1 $(CARGO) build --locked --release -p u-forge -p u-forge-js-worker -p rpi-codemode)
 	$(call run_silent,u-forge AppImage package,bash ./scripts/package-appimage.sh)
 
 clean:
