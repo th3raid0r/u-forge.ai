@@ -25,9 +25,9 @@ Open **File → Settings…** with `Ctrl+,`. Under **Assistant**, choose a mode:
 - **Tool** lets the model call individual graph tools without scripts.
   It has the smallest startup prompt on the example world.
 - **Hybrid** (default) also lets it write short JavaScript programs when
-  the [Linux x86_64 helper](../BUILD.md#isolated-code-mode-helper-linux-x86_64) is ready.
+  the [native Pi plugin](../BUILD.md#native-pi-code-mode-linux-x86_64) is ready.
 - **Code** requires a successful script for every answer. If the model
-  skips the call or the helper can’t run, you’ll get an error instead.
+  skips the call or the plugin can’t run, you’ll get an error instead.
 
 For this walkthrough, select **Code** and save. Changes apply to your next
 message or retry, not a turn that’s already queued or running.

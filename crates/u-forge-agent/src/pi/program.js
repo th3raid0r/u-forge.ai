@@ -1,4 +1,4 @@
-// Shared async script environment. Both hosts supply text-returning tools.
+// Shared async graph environment for saved and provider-issued scripts.
 (async (source, tools, console, makeHelp, bindings, fitsSource, trackGraph) => {
     "use strict";
     const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;

@@ -7165,15 +7165,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
-name = "relative-path"
-version = "2.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "efd67dfe9799ae99114bb9b722150079d2b907a178d66492f4402df6b84f4d68"
-dependencies = [
- "serde_core",
-]
-
-[[package]]
 name = "renderdoc-sys"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7530,7 +7521,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b0631117bd27fd2b3c1141002001f69520cd351a100fd74e78e5abde657d3d6c"
 dependencies = [
  "rpi-plugin-sdk 0.31.0",
- "rquickjs 0.8.1",
+ "rquickjs",
  "serde_json",
 ]
 
@@ -7567,7 +7558,7 @@ version = "0.31.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b35b3739064c10c9ae982542b842a789805c5ddb70444fa4701fa01d09146638"
 dependencies = [
- "rquickjs 0.8.1",
+ "rquickjs",
  "serde_json",
 ]
 
@@ -7598,16 +7589,7 @@ version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d16661bff09e9ed8e01094a188b463de45ec0693ade55b92ed54027d7ba7c40c"
 dependencies = [
- "rquickjs-core 0.8.1",
-]
-
-[[package]]
-name = "rquickjs"
-version = "0.15.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7a4dcc7db1e888829a16605ecec1c3a9a77aced8f768f2edd8206aabfeeef5eb"
-dependencies = [
- "rquickjs-core 0.15.0",
+ "rquickjs-core",
 ]
 
 [[package]]
@@ -7616,18 +7598,7 @@ version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6c8db6379e204ef84c0811e90e7cc3e3e4d7688701db68a00d14a6db6849087b"
 dependencies = [
- "rquickjs-sys 0.8.1",
-]
-
-[[package]]
-name = "rquickjs-core"
-version = "0.15.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4e1d41096cc0f517c0549e590c4aeca7ddde905b5e8db4a30b184210378f5bc5"
-dependencies = [
- "hashbrown 0.17.1",
- "relative-path",
- "rquickjs-sys 0.15.0",
+ "rquickjs-sys",
 ]
 
 [[package]]
@@ -7635,15 +7606,6 @@ name = "rquickjs-sys"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4bc352c6b663604c3c186c000cfcc6c271f4b50bc135a285dd6d4f2a42f9790a"
-dependencies = [
- "cc",
-]
-
-[[package]]
-name = "rquickjs-sys"
-version = "0.15.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a0204d8d85764c3e52c58764a91cfcd962d4f3eeb7cba6f37f570e86d4c3a940"
 dependencies = [
  "cc",
 ]
@@ -8008,15 +7970,6 @@ name = "seahash"
 version = "4.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1c107b6f4780854c8b126e228ea8869f4d7b71260f962fefb57b996b8959ba6b"
-
-[[package]]
-name = "seccompiler"
-version = "0.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a4ae55de56877481d112a559bbc12667635fdaf5e005712fd4e2b2fa50ffc884"
-dependencies = [
- "libc",
-]
 
 [[package]]
 name = "secrecy"
@@ -9497,21 +9450,6 @@ dependencies = [
  "tempfile",
  "tracing",
  "u-forge-core",
-]
-
-[[package]]
-name = "u-forge-js-worker"
-version = "0.2.0-rc.1"
-dependencies = [
- "anyhow",
- "async-channel",
- "futures-lite",
- "libc",
- "rquickjs 0.15.0",
- "seccompiler",
- "serde",
- "serde_json",
- "thiserror 2.0.24",
 ]
 
 [[package]]

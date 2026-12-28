@@ -38,39 +38,38 @@ commands. This doesn't remove an already staged runtime or prevent Cargo
 fetches. For cached dependencies set `CARGO_NET_OFFLINE=true`. See [runtime
 selection and paths](.rulesdir/environment-config.mdc).
 
-### Isolated Code Mode helper (Linux x86_64)
+### Native Pi Code Mode (Linux x86_64)
 
-On native Linux x86_64, `cargo run -p u-forge` builds and stages the
-debug helper automatically. Stable Cargo doesn't build dependency binaries,
-so the desktop build script builds the worker separately under `OUT_DIR`.
-For release or cross builds, build both packages explicitly with the same
-profile and target:
+`make build` selects the pinned `rpi-codemode` package alongside every
+workspace member. Cargo then publishes `librpi_codemode.so` beside `u-forge`.
+Keep the two files together when relocating the application. The native
+loader looks beside the running executable, not in the working directory.
+
+A plain `cargo run --locked -p u-forge` from a clean target builds dependencies
+but doesn't install their shared libraries beside the binary. Run `make build`
+first, or `make pi-plugin` to stage or refresh just the debug library, using
+**the same `CARGO_TARGET_DIR`** for both commands. Repeat after changing the
+plugin pin. The Make UI driver targets stage the library automatically.
+`make release` selects the plugin in the release build and packages it in
+`usr/bin/` next to the desktop.
+
+For manual Linux x86_64 builds, select the desktop and plugin explicitly
+with the same profile and target:
 
 ```bash
-cargo build --locked --release -p u-forge -p u-forge-js-worker
+cargo build --locked --release -p u-forge -p rpi-codemode
 ```
 
-The [worker](crates/u-forge-js-worker/README.md) and `u-forge` are siblings
-in Cargo's profile directory (normally `target/debug/`) or the AppImage's
-`usr/bin/`. Keep both binaries and their loader in a trusted installation.
-The host must use only `std::env::current_exe()?.with_file_name("u-forge-js-worker")`
-as an absolute path. No working-directory or `PATH` search, configuration
-override, shell or substitute interpreter. **Tool** mode skips the worker.
-**Hybrid** and **Code** probe isolation before advertising `run_js`.
-If the worker is absent, fails startup or can't isolate (requires seccomp
-filters and Linux 5.11+ `close_range(CLOEXEC)`), Hybrid keeps the ordinary
-tools and Code reports an error.
-Never replay a partially executed script as fallback. See
-[Assistant scripts](ARCHITECTURE.md#assistant-scripts) for usage.
+**Tool** skips the plugin. If it is missing or cannot load, **Hybrid** keeps
+the ordinary tools and **Code** reports an error. See [Assistant scripts](ARCHITECTURE.md#assistant-scripts)
+for usage and limits.
 
-`make test-pi-code-mode` uses Cargo’s exact native plugin artifact (via `jq`)
-for offline Pi Assistant and saved program tests.
-
-`make test-appdir` needs cached Cargo dependencies and an executable temporary
-filesystem. It stages a disposable AppDir with desktop and runtime stand-ins,
-checks that a missing helper fails staging, then launches the real installed
-helper through its controller for a fixed `ready` → `exec` → `done` exchange.
-It doesn't build, mount or smoke-test the final AppImage.
+`make test-pi-code-mode` uses Cargo’s exact plugin artifact (via `jq`) for
+offline Assistant and saved program tests. `make test-appdir` also needs cached
+Cargo dependencies and an executable temporary filesystem. It checks that
+a missing plugin fails staging, then loads the real plugin through a test
+executable in a relocated AppDir using `AppRun`. It doesn't start Lemonade
+or build the final AppImage.
 
 ## Verification
 
@@ -167,8 +166,8 @@ server is needed.
 
 Install `desktop-file-utils` and `patchelf`. Run `make release` with Cargo's
 normal `target/release` directory or set `CARGO_TARGET_DIR` to relocate
-`target`. Packaging requires the desktop, helper and embedded runtime,
-checks the pinned `linuxdeploy` download and writes the AppImage and SHA-256
+`target`. Packaging requires the desktop, native Pi plugin and embedded
+runtime, checks the pinned `linuxdeploy` download and writes the AppImage and SHA-256
 file to `dist/`. The filename uses the desktop crate version by default;
 `RELEASE_VERSION` can override it. For a release, keep the crate version,
 artifact version and tag in sync.

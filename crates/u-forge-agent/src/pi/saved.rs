@@ -221,8 +221,8 @@ impl AgentTool for Binding {
 fn program() -> String {
     format!(
         "const run = {};\nconst makeHelp = {};\n{}",
-        include_str!("../../../u-forge-js-worker/src/program.js"),
-        include_str!("../../../u-forge-js-worker/src/help.js"),
+        include_str!("program.js"),
+        include_str!("help.js"),
         include_str!("saved.js")
     )
 }
