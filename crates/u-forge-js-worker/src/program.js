@@ -32,8 +32,27 @@
         return id;
     };
     const node = ref => read({op: "node", id: identity(ref)});
+    // Endpoints are canonical, but callers can also supply simple, braced
+    // and urn:uuid: spellings. Filter after paging: even an empty filtered
+    // page may have a continuation for this owner.
+    const relative = (id, page, {edge_type, direction} = {}) => {
+        if (!page) return null;
+        const owner = id.toLowerCase().replace("urn:uuid:", "").replace("{", "").replace("}", "").replaceAll("-", "");
+        for (const edge of page.items) {
+            const outgoing = edge.from.replaceAll("-", "") === owner;
+            edge.direction = edge.from === edge.to ? "self" : outgoing ? "out" : "in";
+            edge.other = outgoing ? edge.to : edge.from;
+        }
+        if (edge_type !== undefined || direction !== undefined) {
+            page.items = page.items.filter(edge =>
+                (edge_type === undefined || edge.edge_type === edge_type) &&
+                (direction === undefined || edge.direction === direction));
+        }
+        return page;
+    };
     globalThis.graph = {
         read, node,
+        nodes: (refs, properties = []) => read({op: "nodes", ids: refs.map(identity), properties}),
         inventory: cursor => read({op: "inventory", cursor}),
         viewpoint: structured(tools.viewpoint),
         upsert_node: structured(tools.upsert_node),
@@ -58,17 +77,15 @@
         },
         async related(ref, offset = 0) {
             const id = identity(ref);
-            const page = await read({op: "edges", id, offset});
-            if (!page) return null;
-            // The host accepts simple, hyphenated, braced and URN UUIDs,
-            // but serializes endpoints as lowercase hyphenated UUIDs.
-            const owner = id.toLowerCase().replace(/^urn:uuid:|[{}-]/g, "");
-            for (const edge of page.items) {
-                const outgoing = edge.from.replaceAll("-", "") === owner;
-                edge.direction = edge.from === edge.to ? "self" : outgoing ? "out" : "in";
-                edge.other = outgoing ? edge.to : edge.from;
+            return relative(id, await read({op: "edges", id, offset}));
+        },
+        async relatedMany(refs, filters) {
+            const inputs = refs.map(ref => ({id: identity(ref), offset: ref.offset ?? 0}));
+            const rows = await read({op: "edges_many", inputs});
+            for (const row of rows) {
+                if (row.value) relative(row.id, row.value, filters);
             }
-            return page;
+            return rows;
         }
     };
     const {macros = [], params} = decode(bindings) ?? {};

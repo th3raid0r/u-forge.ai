@@ -99,6 +99,75 @@ async fn oversized_selected_property_does_not_lose_siblings() -> anyhow::Result<
     Ok(())
 }
 
+#[tokio::test]
+#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+async fn batch_helpers_keep_direction_both_anchors_and_other() {
+    let (graph, _dir, from, to) = precise::world();
+    let rows = inventory::saved(&graph, &format!(r#"
+        const ids = ['{from}'.replaceAll('-','').toUpperCase(), 'urn:uuid:{to}', '{from}'];
+        const nodes = await graph.nodes(ids, ['objectives','absent']);
+        const edges = await graph.relatedMany(ids);
+        for (const [i,id] of ids.entries()) {{
+          const node = await graph.node(id);
+          if (nodes[i].id !== node.id ||
+              JSON.stringify(nodes[i].value.properties) !== JSON.stringify(node.properties) ||
+              JSON.stringify(edges[i].value) !== JSON.stringify(await graph.related(id))) throw Error('mismatch');
+        }}
+        return edges;
+    "#)).await;
+    assert_eq!(rows[0], rows[2]);
+    for (i, direction, other) in [(0, "out", to), (1, "in", from)] {
+        let items = rows[i]["value"]["items"].as_array().unwrap();
+        assert_eq!(items.len(), 3);
+        for edge in items {
+            assert_eq!(edge["direction"], direction);
+            assert_eq!(edge["other"], json!(other));
+            assert_eq!(edge["edge_type"], "depends_on");
+            assert_eq!(edge["from_anchor"]["collection"], "objectives");
+            assert_eq!(edge["to_anchor"]["collection"], "objectives");
+        }
+    }
+}
+
+#[tokio::test]
+#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+async fn filtered_batch_pages_keep_offsets_and_gm_scope() -> anyhow::Result<()> {
+    let dir = TempDir::new()?;
+    let graph = Arc::new(discovery::world(dir.path())?);
+    let result = inventory::saved(&graph, r#"
+        const a = await graph.resolve('Lantern A'), hub = await graph.resolve('Admiral');
+        const hidden = await graph.resolve('Hidden isolate');
+        const [gm] = await graph.nodes([hidden]);
+        const view = await graph.viewpoint({viewpoint_id:a.id,subject_id:hidden.id});
+        const filters = {edge_type:'stance_toward',direction:'self'};
+        const [first,self] = await graph.relatedMany([hub,a],filters);
+        const [last] = await graph.relatedMany([{id:hub.id,offset:first.value.next_offset}],filters);
+        const [shared] = await graph.relatedMany([a],{edge_type:'shared_with',direction:'out'});
+        return {first:first.value, last:last.value, self:self.value.items.map(e => [e.direction,e.other === a.id]),
+          keys:shared.value.items.map(e => e.from_anchor.key).sort(), name:gm.value.name,view:view.records};
+    "#).await;
+    assert_eq!(
+        result,
+        json!({
+            "first":{"items":[],"next_offset":32},"last":{"items":[],"next_offset":null},
+            "self":[["self",true]],"keys":["one","two"],"name":"Hidden isolate","view":[]
+        })
+    );
+    for helper in ["nodes", "relatedMany"] {
+        let doc = inventory::saved(&graph, &format!("return help('graph.{helper}');")).await;
+        let sample = inventory::saved(&graph, doc["example"].as_str().unwrap()).await;
+        assert_eq!(sample.as_array().unwrap().len(), 3);
+        assert!(
+            sample
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|row| row.get("error").is_none())
+        );
+    }
+    Ok(())
+}
+
 // Measure actual UTF-8 reply text (before the pipe envelope), not re-encoded
 // JS numbers or derived edge fields. Replay via public helpers without counters
 // to estimate only the final result with its receipts, never intermediate rows.
