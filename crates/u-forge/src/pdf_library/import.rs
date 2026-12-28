@@ -88,7 +88,7 @@ pub(super) fn run(
 pub(super) fn message(error: &anyhow::Error) -> String {
     match error.downcast_ref::<ImportError>() {
         Some(ImportError::MissingLayout(path)) => format!(
-            "Missing Docling layout model. Lookup: {path}. Put layout_heron_int8.onnx in .models beside the app and Retry, or set DOCLING_LAYOUT_ONNX to the file and restart."
+            "Missing Docling layout model. Lookup: {path}. Reinstall or repair the app, then Retry."
         ),
         Some(ImportError::Cancelled) => "Import cancelled.".into(),
         _ if matches!(

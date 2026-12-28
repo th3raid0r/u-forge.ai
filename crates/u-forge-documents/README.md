@@ -9,13 +9,12 @@ blocking worker; conversion runs outside the database transaction.
 
 ## Check a source on the desktop
 
-In a development build open **File → PDF Library**. Browse or paste a PDF
-path and click **Import PDF**. Conversion needs the [Docling layout
-model](#exercise-the-converter-and-library), not a Lemonade model. Put
-`layout_heron_int8.onnx` in `.models` next to the executable or set
-`DOCLING_LAYOUT_ONNX` before launching. Use **Retry** on the saved copy
-after a failed or cancelled conversion. Closing the dialog during import
-requests cancellation too. It may take a page to stop.
+Open **File → PDF Library**. Browse or paste a PDF path and click **Import
+PDF**. Conversion uses the bundled [Docling layout model](#exercise-the-converter-and-library),
+not a Lemonade model. If the model is missing, reinstall or repair the app,
+then use **Retry** on the saved copy. Retry also works after a failed or
+cancelled conversion. Closing the dialog during import requests cancellation
+too. It may take a page to stop.
 
 Use **Words** on a book or **Words · All books**. Type `Roll d100 73` and
 press Enter. **Show p. 2** displays the matched revision's stored PDF page.
@@ -41,11 +40,12 @@ tries Words. **Search Words** runs the same text independently. Prefer
 Words for exact rolls; semantic ranking can miss the relevant row. After
 replacing or re-extracting a book, index its new passages again.
 
-To exercise these controls with temporary data and the real layout asset
-from the repository root (deterministic embeddings, not a live model):
+To exercise these controls with temporary data and the staged build asset
+from the repository root (deterministic embeddings, not a live model), run
+`make build` first, then:
 
 ```sh
-DOCLING_RS_PDF_WORKERS=1 DOCLING_LAYOUT_ONNX="$PWD/target/layout_heron_int8.onnx" \
+DOCLING_RS_PDF_WORKERS=1 DOCLING_LAYOUT_ONNX="$PWD/target/debug/.models/layout_heron_int8.onnx" \
   make test-backend-settings TEST_FILTER='desktop_pdf_corpus --ignored' V=1
 ```
 
@@ -136,24 +136,24 @@ error, not an empty result or a request to fall back.
 
 `make test-documents` runs model-free tests and Clippy. For real digital PDFs,
 use the CPU [Docling layout model](https://github.com/docling-project/docling.rs/blob/v2.127.1/docs/MODELS.md).
-The Rust build downloads ONNX Runtime via `ort-sys`; PDFium, OCR, TableFormer,
-a tokenizer and a running server are not needed. The layout model is a separate
-runtime asset. For example, from the checkout root:
+The desktop build stages the pinned model beside the executable; the AppImage
+ships it there too. The Rust build downloads ONNX Runtime via `ort-sys`;
+PDFium, OCR, TableFormer, a tokenizer and a running server are not needed.
+From the checkout root:
 
 ```sh
-export DOCLING_LAYOUT_ONNX="$PWD/target/layout_heron_int8.onnx"
-mkdir -p target
-curl -fL https://github.com/docling-project/docling.rs/releases/download/models-v1/layout_heron_int8.onnx \
-  -o "$DOCLING_LAYOUT_ONNX"
 make test-document-pdfs
-make inspect-pdf DOCUMENT_ID=67d7747f-eab0-47c6-8beb-52727d6eb1aa \
+make build
+DOCLING_LAYOUT_ONNX="$PWD/target/debug/.models/layout_heron_int8.onnx" \
+  make inspect-pdf DOCUMENT_ID=67d7747f-eab0-47c6-8beb-52727d6eb1aa \
   PDF=benchmarks/documents/Salt.pdf | jq 'select(.table.cells[0] == "73")'
 ```
 
-`test-document-pdfs` needs `jq` and an executable temporary directory. It runs
-from an unrelated working directory, first without the asset and then with
-`.models/layout_heron_int8.onnx` beside the staged binary and no environment
-override. This exercises Docling's own lookup, not AppImage distribution.
+`test-document-pdfs` needs `jq` and an executable temporary directory. It
+exercises real AppDir staging and Docling's lookup without a
+`DOCLING_LAYOUT_ONNX` override. Separate developer tools can explicitly set
+`DOCLING_LAYOUT_ONNX` to the staged model as above; adjust the path for a
+custom `CARGO_TARGET_DIR` or release build.
 It also checks scoped and combined Words after reopen: Salt and Iron disagree
 on roll 73, Broken replaces Salt with an ambiguous continuation, and the
 original Salt citation still resolves. A deterministic queue also checks
@@ -162,7 +162,7 @@ extractions, not model quality. `inspect-pdf` only converts in memory.
 
 ### Compare real embeddings with Words on Linux
 
-With the layout path above and an already cached Standard EmbeddingGemma
+With `DOCLING_LAYOUT_ONNX` set to the staged layout path above and an already cached Standard EmbeddingGemma
 GGUF Q8_0 and llama.cpp CPU backend:
 
 - `make check-owned-document-pdfs` compiles and lists the exact comparison

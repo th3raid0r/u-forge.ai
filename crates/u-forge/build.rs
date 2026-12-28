@@ -7,6 +7,10 @@ use std::{
     process::Command,
 };
 
+// Pin an immutable snapshot: the rolling models-v1 release re-exports the weights.
+const DOCLING_RELEASE: &str =
+    "https://github.com/docling-project/docling.rs/releases/download/models-v1-4bf6ab59c6bf";
+const DOCLING_CHECKSUMS: &str = "../../packaging/docling-layout.sha256";
 const LEMONADE_VERSION: &str = "2026.51.5";
 const INSTALL_REVISION: &str = "ubuntu-x64-minimal-v1";
 const PATCH_REVISION: &str = "curated-chat-gemma4-reasoning-stock-backends-v2";
@@ -35,6 +39,10 @@ fn main() {
         panic!("failed to stage u-forge defaults: {error}");
     }
 
+    if ensure_supported_target().is_ok() {
+        stage_docling_layout().expect("failed to stage the Docling PDF layout model");
+    }
+
     if env_flag(SKIP_ENV) {
         println!("cargo:warning=skipping Embeddable Lemonade bootstrap ({SKIP_ENV} is set)");
         return;
@@ -49,6 +57,21 @@ fn main() {
             "cargo:warning=Embeddable Lemonade is unavailable; u-forge will remain graph-only: {error}"
         );
     }
+}
+
+fn stage_docling_layout() -> Result<(), Box<dyn Error>> {
+    println!("cargo:rerun-if-changed={DOCLING_CHECKSUMS}");
+    let models = profile_dir()?.join(".models");
+    fs::create_dir_all(&models)?;
+    for line in fs::read_to_string(DOCLING_CHECKSUMS)?.lines() {
+        let (digest, name) = line
+            .split_once("  ")
+            .ok_or("invalid Docling checksum line")?;
+        let path = models.join(name);
+        println!("cargo:rerun-if-changed={}", path.display());
+        ensure_download(&path, &format!("{DOCLING_RELEASE}/{name}"), digest)?;
+    }
+    Ok(())
 }
 
 fn bootstrap() -> Result<(), Box<dyn Error>> {
@@ -103,7 +126,10 @@ fn bootstrap() -> Result<(), Box<dyn Error>> {
     let cache_dir = target_root.join("lemonade-cache");
     fs::create_dir_all(&cache_dir)?;
     let archive = cache_dir.join(&asset_name);
-    ensure_archive(&archive, &asset_name, &expected_checksum)?;
+    let url = format!(
+        "https://github.com/lemonade-sdk/lemonade/releases/download/v{LEMONADE_VERSION}/{asset_name}"
+    );
+    ensure_download(&archive, &url, &expected_checksum)?;
 
     let staging = profile_dir.join(format!(".lemonade-bootstrap-{}", std::process::id()));
     remove_staging_dir(&staging)?;
@@ -229,20 +255,17 @@ fn artifact_is_current(
         && (!PIN_LLAMACPP_11_5_1_BACKENDS || verify_llamacpp_11_5_1_pins(backend_versions).is_ok())
 }
 
-fn ensure_archive(
-    archive: &Path,
-    asset_name: &str,
+fn ensure_download(
+    destination: &Path,
+    url: &str,
     expected_checksum: &str,
 ) -> Result<(), Box<dyn Error>> {
-    if archive.is_file() && sha256(archive)? == expected_checksum {
+    if destination.is_file() && sha256(destination)? == expected_checksum {
         return Ok(());
     }
 
-    let temporary = archive.with_extension(format!("download-{}", std::process::id()));
+    let temporary = destination.with_extension(format!("download-{}", std::process::id()));
     let _ = fs::remove_file(&temporary);
-    let url = format!(
-        "https://github.com/lemonade-sdk/lemonade/releases/download/v{LEMONADE_VERSION}/{asset_name}"
-    );
     let status = Command::new("curl")
         .args([
             "--fail",
@@ -269,11 +292,11 @@ fn ensure_archive(
     if actual != expected_checksum {
         let _ = fs::remove_file(&temporary);
         return Err(format!(
-            "downloaded Lemonade checksum mismatch: expected {expected_checksum}, got {actual}"
+            "checksum mismatch for {url}: expected {expected_checksum}, got {actual}"
         )
         .into());
     }
-    fs::rename(&temporary, archive)?;
+    fs::rename(&temporary, destination)?;
     Ok(())
 }
 

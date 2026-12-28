@@ -31,11 +31,16 @@ cargo run --locked -p u-forge
 The [desktop build](crates/u-forge/build.rs) stages defaults beside the
 executable. On the packaged target it also provisions the [pinned runtime](packaging/lemonade-embeddable.sha256),
 marks supported Gemma 4 GGUF entries as reasoning-capable and keeps the
-upstream backend manifest. Other targets don't get automatic provisioning.
+upstream backend manifest. On Linux x86_64 GNU the build also downloads the
+[pinned Docling layout model and notices](packaging/docling-layout.sha256)
+into `.models/` beside the executable. Subsequent builds reuse the verified
+files. The AppImage includes them in `usr/bin/.models/`, so PDF import works
+offline. Other targets don't get automatic provisioning.
 
-To skip provisioning, set `UFORGE_SKIP_EMBEDDED_LEMONADE=1` for **both**
-commands. This doesn't remove an already staged runtime or prevent Cargo
-fetches. For cached dependencies set `CARGO_NET_OFFLINE=true`. See [runtime
+To skip Lemonade provisioning, set `UFORGE_SKIP_EMBEDDED_LEMONADE=1` for **both**
+commands. This doesn't skip Docling model staging, remove an already staged
+runtime or prevent Cargo fetches. For cached Cargo dependencies set
+`CARGO_NET_OFFLINE=true`. See [runtime
 selection and paths](.rulesdir/environment-config.mdc).
 
 ### Native Pi Code Mode (Linux x86_64)
@@ -65,11 +70,11 @@ the ordinary tools and **Code** reports an error. See [Assistant scripts](ARCHIT
 for usage and limits.
 
 `make test-pi-code-mode` uses Cargo’s exact plugin artifact (via `jq`) for
-offline Assistant and saved program tests. `make test-appdir` also needs cached
-Cargo dependencies and an executable temporary filesystem. It checks that
-a missing plugin fails staging, then loads the real plugin through a test
-executable in a relocated AppDir using `AppRun`. It doesn't start Lemonade
-or build the final AppImage.
+offline Assistant and saved program tests. `make test-appdir` needs `jq` and
+an executable temporary filesystem. It checks that staging rejects a missing
+plugin or layout model, then loads the real plugin and imports PDFs through
+`AppRun` in a relocated AppDir. It doesn't start Lemonade or build the final
+AppImage.
 
 ## Verification
 
@@ -166,9 +171,10 @@ server is needed.
 
 Install `desktop-file-utils` and `patchelf`. Run `make release` with Cargo's
 normal `target/release` directory or set `CARGO_TARGET_DIR` to relocate
-`target`. Packaging requires the desktop, native Pi plugin and embedded
-runtime, checks the pinned `linuxdeploy` download and writes the AppImage and SHA-256
-file to `dist/`. The filename uses the desktop crate version by default;
+`target`. Packaging requires the desktop, native Pi plugin, Docling layout
+model and embedded runtime. It checks the pinned `linuxdeploy` download
+and writes the AppImage and SHA-256 file to `dist/`. The filename uses the
+desktop crate version by default;
 `RELEASE_VERSION` can override it. For a release, keep the crate version,
 artifact version and tag in sync.
 

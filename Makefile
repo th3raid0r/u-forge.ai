@@ -86,7 +86,7 @@ help:
 	@printf '%s\n' '  make test-ui-streaming-chat    Capture Assistant selection during streaming'
 	@printf '%s\n' '  make lint-ui-driver            Lint the development driver'
 	@printf '%s\n' '  make release    Build the x86_64 AppImage and checksum in dist/'
-	@printf '%s\n' '  make test-appdir  Load native Pi Code Mode from a relocated Linux x86_64 AppDir'
+	@printf '%s\n' '  make test-appdir  Load native Pi Code Mode and import PDFs from a relocated Linux x86_64 AppDir'
 	@printf '%s\n' '  make clean      Remove workspace build outputs'
 	@printf '%s\n' '  make check      Check required targets and run workspace clippy'
 	@printf '%s\n' '  make test       Test in parallel with one pinned embedded Lemonade server'
@@ -96,7 +96,7 @@ help:
 	@printf '%s\n' '  make test-canvas  Test graph view and desktop canvas offline'
 	@printf '%s\n' '  make test-ci    Test in parallel without provisioning or Lemonade tests'
 	@printf '%s\n' '  make test-documents  Check PDF passage extraction and lint without models'
-	@printf '%s\n' '  make test-document-pdfs  Exercise staged Docling lookup with DOCLING_LAYOUT_ONNX'
+	@printf '%s\n' '  make test-document-pdfs  Exercise bundled Docling import via the AppDir check'
 	@printf '%s\n' '  make test-owned-document-pdfs  Compare Standard and held-generation Words (Linux; see documents README)'
 	@printf '%s\n' '  make inspect-pdf DOCUMENT_ID=uuid PDF=path  Print cited passages as JSON Lines'
 	@printf '%s\n' '  make test-model-policy  Run offline catalog, routing and recorded chat fixtures'
@@ -209,37 +209,24 @@ test:
 	$(call run_silent,workspace test build,env -u UFORGE_SKIP_EMBEDDED_LEMONADE -u UFORGE_LEMOND_PATH UFORGE_REQUIRE_EMBEDDED_LEMONADE=1 $(CARGO) test --workspace --no-run)
 	@env -u UFORGE_LEMOND_PATH $(CARGO) run --quiet -p u-forge-core --example with_embedded_lemonade -- --prepare-speech $(MAKE) --no-print-directory _test-with-embedded-lemonade
 
-.PHONY: test-appdir
+.PHONY: test-appdir test-document-pdfs
+test-document-pdfs: test-appdir
+
 test-appdir:
 	@[[ "$$(uname -sm)" == "Linux x86_64" ]] || { echo 'test-appdir requires Linux x86_64' >&2; exit 1; }
-	$(call run_tests,AppDir Pi staging,$(CI_OFFLINE_ENV) bash scripts/test-pi-appdir.sh $(CARGO) build --offline --locked -p u-forge-agent -p rpi-codemode --lib --test pi_appdir)
+	$(call run_tests,AppDir Pi and PDF staging,$(CI_OFFLINE_ENV) bash scripts/test-appdir.sh $(CARGO) build --locked -p u-forge -p u-forge-agent -p u-forge-documents -p rpi-codemode --lib --test pi_appdir --test corpus)
 
 .PHONY: test-documents
 test-documents:
 	$(call run_tests,document passages,$(CI_OFFLINE_ENV) $(CARGO) test --locked -p u-forge-documents)
 	$(call run_silent,document lint,$(CI_OFFLINE_ENV) $(CARGO) clippy --locked -p u-forge-documents --all-targets --no-deps -- -D warnings)
 
-.PHONY: inspect-pdf test-document-pdfs
+.PHONY: inspect-pdf
 inspect-pdf: override export PDF := $(value PDF)
 inspect-pdf: override export DOCUMENT_ID := $(value DOCUMENT_ID)
 inspect-pdf:
 	@$(CI_OFFLINE_ENV) $(CARGO) run --locked --quiet -p u-forge-documents --example inspect_pdf -- \
 		"$${DOCUMENT_ID:?set DOCUMENT_ID to a library UUID}" "$${PDF:?set PDF to a PDF path}"
-
-test-document-pdfs:
-	@set -euo pipefail; : "$${DOCLING_LAYOUT_ONNX:?set DOCLING_LAYOUT_ONNX to layout_heron_int8.onnx}"; \
-		bin="$$($(CI_OFFLINE_ENV) $(CARGO) test --locked --quiet -p u-forge-documents --test corpus --no-run --message-format=json-render-diagnostics | \
-			jq -ser 'first(.[] | select(.target.name == "corpus" and .executable) | .executable)')"; \
-		stage="$$(mktemp -d)"; trap 'rm -rf "$$stage"' EXIT; \
-		mkdir -p "$$stage/bin/.models" "$$stage/work"; cp "$$bin" "$$stage/bin/corpus"; \
-		run_case() ( \
-			cd "$$stage/work"; \
-			env -i DOCLING_RS_PDF_WORKERS=1 ../bin/corpus --ignored --exact "$$1" --nocapture | tee result; \
-			grep -Fxq "test $$1 ... ok" result || { echo "Expected staged test $$1 to pass" >&2; exit 1; }; \
-		); \
-		run_case missing_layout; \
-		cp "$$DOCLING_LAYOUT_ONNX" "$$stage/bin/.models/layout_heron_int8.onnx"; \
-		run_case packaged_import
 
 # The asset-dependent comparison stays ignored in ordinary workspace runs.
 # Require an exact listing *and* the completed comparison, not just Cargo exit 0.
