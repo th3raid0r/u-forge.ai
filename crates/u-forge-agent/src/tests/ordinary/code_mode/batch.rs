@@ -199,10 +199,31 @@ async fn filtered_batch_pages_keep_offsets_and_gm_scope() -> anyhow::Result<()> 
 #[tokio::test]
 #[ignore = "make test-rig-code-mode builds the trusted sibling"]
 async fn large_batch_keeps_small_siblings() -> anyhow::Result<()> {
-    let (graph, _dir, _, sanctum, _) = graph_with_edge_contract();
+    check_large_batch('x', "Intruder").await
+}
+
+#[tokio::test]
+#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+async fn large_batch_with_wide_selections_keeps_small_siblings() -> anyhow::Result<()> {
+    check_large_batch('—', "Intruder").await
+}
+
+#[tokio::test]
+#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+async fn large_batch_with_only_a_wide_final_sibling_keeps_it() -> anyhow::Result<()> {
+    check_large_batch('x', "Intruder—").await
+}
+
+async fn check_large_batch(first: char, last: &str) -> anyhow::Result<()> {
+    let (graph, _dir, _, sanctum, intruder) = graph_with_edge_contract();
     let mut edit = graph.begin_patch(sanctum)?;
-    edit.node
-        .set_property("description".into(), "x".repeat(256 * 1024));
+    edit.node.set_property(
+        "description".into(),
+        format!("{first}{}", "x".repeat(262143)),
+    );
+    graph.commit_edit(&edit, &CancellationToken::new())?;
+    let mut edit = graph.begin_patch(intruder)?;
+    edit.node.name = last.into();
     graph.commit_edit(&edit, &CancellationToken::new())?;
 
     let summary = inventory::saved(
@@ -210,14 +231,17 @@ async fn large_batch_keeps_small_siblings() -> anyhow::Result<()> {
         r#"
         const a = (await graph.resolve('Guardian')).id;
         const b = (await graph.resolve('Sanctum')).id;
-        const c = (await graph.resolve('Intruder')).id;
+        const c = (await graph.inventory()).items.find(row => row.name.startsWith('Intruder')).id;
         const ids = [a, ...Array(30).fill(b), c];
-        const size = node => node.properties.description?.length ?? node.name;
+        function sample(node) {
+          const text = node.properties.description;
+          return text ? [text[0],text.length] : node.name;
+        }
         const singles = [];
-        for (const id of ids) singles.push(size(await graph.node(id)));
+        for (const id of ids) singles.push(sample(await graph.node(id)));
         const rows = await graph.nodes(ids, ['description']);
         return {singles, batch:rows.map(({id,value,error},i) =>
-          id !== ids[i] ? 'wrong ID' : error ?? size(value))};
+          id !== ids[i] ? 'wrong ID' : error ?? sample(value))};
     "#,
     )
     .await;
@@ -226,20 +250,23 @@ async fn large_batch_keeps_small_siblings() -> anyhow::Result<()> {
     assert_eq!(singles.len(), 32);
     assert_eq!(batch.len(), 32);
     assert_eq!(batch[0], "Guardian");
-    assert_eq!(batch[31], "Intruder");
+    assert_eq!(batch[31], last);
+    let expected = json!([first, 262144]);
     let accepted = batch[1..31]
         .iter()
-        .take_while(|size| **size == 262144)
+        .take_while(|sample| **sample == expected)
         .count();
     assert!((1..30).contains(&accepted));
     assert_eq!(batch[1..=accepted], singles[1..=accepted]);
-    assert!(singles[1..31].iter().all(|size| size == 262144));
+    assert!(singles[1..31].iter().all(|sample| *sample == expected));
     assert!(
         batch[1 + accepted..31]
             .iter()
             .all(|error| error == "Batch full; read this input separately")
     );
-    eprintln!("30 x 256 KiB: {accepted} large selections fit, both small siblings retained");
+    eprintln!(
+        "first={first} last={last}: {accepted}/30 large selections fit, both small siblings retained"
+    );
     Ok(())
 }
 
