@@ -14,8 +14,10 @@ use u_forge_core::{
 };
 
 mod feedback;
+mod recovery;
 
 struct Provider {
+    prompt: String,
     listener: TcpListener,
     agent: Arc<GraphAgent>,
     schema: Value,
@@ -34,6 +36,7 @@ impl Provider {
         let mut code = native()?.schema().clone();
         code.description = transport::GRAPH_CODE.into();
         Ok(Self {
+            prompt: "Record the disclosure.".into(),
             listener,
             embeddings,
             agent: Arc::new(agent),
@@ -52,7 +55,7 @@ impl Provider {
                 model_id: request.model,
                 params,
                 reasoning: request.reasoning,
-                prompt: "Record the disclosure.".into(),
+                prompt: self.prompt.clone(),
                 history: vec![],
                 context: ChatRunContext {
                     profile: Some((
@@ -86,7 +89,7 @@ impl Provider {
         );
         *previous = reserve;
         let messages = request["messages"].as_array().unwrap();
-        assert_eq!(messages[1]["content"], "Record the disclosure.");
+        assert_eq!(messages[1]["content"], self.prompt);
         assert_eq!(messages.len(), 2 + index * 2);
         if index == 0 {
             assert_eq!(request["tool_choice"], "required");

@@ -95,9 +95,10 @@ do {
   const page = await graph.related(actor, offset);
   if (!page) return null;
   for (const e of page.items) {
-    if (e.edge_type !== 'shared_with' || e.to !== recipient.id || !e.from_anchor) continue;
+    if (e.direction !== 'out' || e.edge_type !== 'shared_with' || e.to !== recipient.id || !e.from_anchor) continue;
     const item = items.find(i => i.id === e.from && i.anchor.collection === e.from_anchor.collection && i.anchor.key === e.from_anchor.key);
-    if (item) matches.push({actor:e.from, key:item.anchor.key, title:item.value.title, target:e.to});
+    if (item) matches.push({actor:e.from, key:item.anchor.key, title:item.value.title,
+      fact:item.value.fact, target:e.to, message:e.metadata.message});
   }
   offset = page.next_offset;
 } while (offset !== null);
@@ -151,8 +152,9 @@ return rows.map(({id,value,error}) => value
             task: "Projected evidence: personal knowledge, speech and relationships",
             args: "{viewpoint_id, subject_id?, offset?, limit?}",
             returns: "One object with UUIDs, offset starts at 0, positive limit. {records:[{kind,cue,...}],next_offset}; identity, property, relationship or speech (message, when). Empty if no visible evidence. Follow next_offset until null. Do not supplement with GM facts.",
-            example: `const h = await graph.resolve('Bren Kada');
-return h.id ? await graph.viewpoint({viewpoint_id:h.id}) : h;`
+            example: `const sender = await graph.resolve('Rhea Olos'), viewer = await graph.resolve('Bren Kada');
+if (!sender.id || !viewer.id) return {sender, viewer};
+return await graph.viewpoint({viewpoint_id:viewer.id, subject_id:sender.id});`
         },
         upsert_node: {
             task: "Edit: create or update a node",
