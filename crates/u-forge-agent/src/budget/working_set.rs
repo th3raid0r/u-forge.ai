@@ -2,8 +2,6 @@
 //! changing Pi's transcript or the raw result used to detect repeats.
 
 use super::*;
-#[cfg(test)]
-use rig::completion::message::ToolResultContent;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
@@ -35,42 +33,6 @@ impl NativeResults {
         {
             self.searches.entry(name.into()).or_default().insert(raw);
         }
-    }
-
-    #[cfg(test)]
-    fn project(&self, calls: &Message, results: &Message) -> Option<Message> {
-        let Message::User { content } = results else {
-            return None;
-        };
-        // Never repair or synthesize receipts. Project only a complete batch.
-        rig::conversation::pairing::validate(&[calls, results]).ok()?;
-        let mut projected = content.clone();
-        let mut changed = false;
-        for item in projected.iter_mut() {
-            let UserContent::ToolResult(result) = item else {
-                return None;
-            };
-            let name = result.name.as_str();
-            // In a mixed batch, retain failed calls and writes verbatim.
-            let Some(raw) = result.content.first()?.as_text() else {
-                continue;
-            };
-            if result.is_error
-                || result.content.len() != 1
-                || !self
-                    .searches
-                    .get(name)
-                    .is_some_and(|values| values.contains(raw))
-            {
-                continue;
-            }
-            let Some(text) = search_projection(raw) else {
-                continue;
-            };
-            changed = true;
-            result.content = vec![ToolResultContent::text(text)];
-        }
-        changed.then_some(Message::User { content: projected })
     }
 }
 
@@ -104,23 +66,7 @@ pub(super) trait ArchiveMessage: Clone + serde::Serialize + std::fmt::Debug {
     fn starts_turn(&self) -> bool;
     fn disposable(&self) -> bool;
     fn is_result(&self) -> bool;
-    fn project(&self, previous: &Self, results: &NativeResults) -> Option<Self>;
-}
-
-#[cfg(test)]
-impl ArchiveMessage for Message {
-    fn starts_turn(&self) -> bool {
-        user_turn(self)
-    }
-    fn disposable(&self) -> bool {
-        archived_text(self)
-    }
-    fn is_result(&self) -> bool {
-        matches!(self, Message::User { content } if content.iter().any(|item| matches!(item, UserContent::ToolResult(_))))
-    }
-    fn project(&self, previous: &Self, results: &NativeResults) -> Option<Self> {
-        results.project(previous, self)
-    }
+    fn project(&self, results: &NativeResults) -> Option<Self>;
 }
 
 impl ArchiveMessage for serde_json::Value {
@@ -137,7 +83,7 @@ impl ArchiveMessage for serde_json::Value {
     fn is_result(&self) -> bool {
         self["role"] == "tool"
     }
-    fn project(&self, _: &Self, results: &NativeResults) -> Option<Self> {
+    fn project(&self, results: &NativeResults) -> Option<Self> {
         if !self.is_result() {
             return None;
         }
@@ -155,29 +101,6 @@ pub(super) struct Fit<M> {
     pub preamble: String,
     pub history: Option<Vec<M>>,
     pub estimate: TokenEstimate,
-}
-
-#[cfg(test)]
-fn user_turn(message: &Message) -> bool {
-    matches!(message, Message::User { content } if content.iter().all(|part| matches!(part, UserContent::Text(_))))
-}
-
-/// Only plain conversation can be removed. Never cut across system messages,
-/// tool calls, receipts, or mixed content. Preserve explicit references and
-/// decisions even when they occur outside the newest turn.
-#[cfg(test)]
-fn archived_text(message: &Message) -> bool {
-    use u_forge_core::lemonade::chat::disposable_history_text as disposable;
-    match message {
-        Message::User { content } => content
-            .iter()
-            .all(|part| matches!(part, UserContent::Text(t) if disposable(&t.text))),
-        Message::Assistant(turn) => turn
-            .content
-            .iter()
-            .all(|part| matches!(part, AssistantContent::Text(t) if disposable(&t.text))),
-        _ => false,
-    }
 }
 
 impl ContextHook {
@@ -207,69 +130,6 @@ impl ContextHook {
         // Never send zero to mean unlimited. Admission rejects a request
         // without space for even one generated token.
         desired.min(context.saturating_sub(input).max(1))
-    }
-
-    /// Diagnose a rejected continuation only. Keep the generated calls, host
-    /// receipts, failures and sibling results; never dispatch this probe.
-    #[cfg(test)]
-    pub(super) fn fits_without_script_values(
-        &self,
-        prompt: &Message,
-        history: &[impl std::borrow::Borrow<Message>],
-        context: usize,
-    ) -> bool {
-        let Message::User { content } = prompt else {
-            return false;
-        };
-        if user_turn(prompt) {
-            return false;
-        }
-        let mut content = content.clone();
-        let mut changed = false;
-        for part in &mut content {
-            if let UserContent::ToolResult(result) = part
-                && result.name.as_str() == "run_js"
-                && !result.is_error
-                && let [ToolResultContent::Json { value }] = result.content.as_mut_slice()
-                && value.get("error").is_none()
-                && let Some(serde_json::Value::String(raw)) = value.get_mut("value")
-                && !raw.is_empty()
-            {
-                raw.clear();
-                changed = true;
-            }
-        }
-        if !changed {
-            return false;
-        }
-        let citing = self.lock().citing_before_batch;
-        let input = self
-            .fit_with_citations(&Message::User { content }, history, context, citing)
-            .estimate
-            .tokens;
-        fits_context(input, self.generation_reserve(context, input), context)
-    }
-
-    #[cfg(test)]
-    pub(super) fn fit(
-        &self,
-        prompt: &Message,
-        history: &[impl std::borrow::Borrow<Message>],
-        context: usize,
-    ) -> Fit<Message> {
-        let citing = self.has_script_sources();
-        self.fit_with_citations(prompt, history, context, citing)
-    }
-
-    #[cfg(test)]
-    fn fit_with_citations(
-        &self,
-        prompt: &Message,
-        history: &[impl std::borrow::Borrow<Message>],
-        context: usize,
-        citing: bool,
-    ) -> Fit<Message> {
-        self.fit_serialized::<Message>(serialize_message(prompt), history, context, citing)
     }
 
     pub(super) fn fit_serialized<M: ArchiveMessage>(
@@ -406,9 +266,7 @@ impl ContextHook {
                     if input.plus(overhead).tokens <= target {
                         break;
                     }
-                    let Some(projected) = history[index]
-                        .borrow()
-                        .project(history[index - 1].borrow(), &self.lock().results)
+                    let Some(projected) = history[index].borrow().project(&self.lock().results)
                     else {
                         continue;
                     };

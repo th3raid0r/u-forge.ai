@@ -7658,52 +7658,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "rig"
-version = "0.48.0-rc.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2f28f7a9c4e20c537e963ad5cdcf0539484bbb0d80080fda4bc3c9dc3da0fee8"
-dependencies = [
- "rig-agent",
- "rig-cassette",
- "rig-core",
-]
-
-[[package]]
-name = "rig-agent"
-version = "0.48.0-rc.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "642aec2ae151e365887b148b2aaf986b4e6dd21008d97d30072629227b41bd05"
-dependencies = [
- "async-stream",
- "futures",
- "http",
- "indexmap 2.14.0",
- "rig-core",
- "rig-memory",
- "schemars 1.2.2",
- "serde",
- "serde_json",
- "thiserror 2.0.24",
- "tracing",
- "tracing-futures",
-]
-
-[[package]]
-name = "rig-cassette"
-version = "0.48.0-rc.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3a6a8c70edee83daac9627c7a188df6a7204b8fd305617048ebcd2cc7075e485"
-dependencies = [
- "base64 0.23.1",
- "futures",
- "memchr",
- "rig-agent",
- "rig-core",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "rig-core"
 version = "0.48.0-rc.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9707,18 +9661,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "tracing-futures"
-version = "0.2.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "97d095ae15e245a057c8e8451bab9b3ee1e1f68e9ba2b4fbc18d0ac5237835f2"
-dependencies = [
- "futures",
- "futures-task",
- "pin-project",
- "tracing",
-]
-
-[[package]]
 name = "tracing-log"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9844,7 +9786,6 @@ dependencies = [
  "bytes",
  "futures",
  "jsonschema 0.66.1",
- "rig",
  "rig-js-codemode",
  "rpi-agent",
  "rpi-ai",

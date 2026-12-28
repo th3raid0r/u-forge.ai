@@ -29,7 +29,6 @@ u-forge-js-worker = { path = "../u-forge-js-worker" }
 rpi-codemode = "=0.1.23"
 
 [dev-dependencies]
-rig = { version = "=0.48.0-rc.2", default-features = false, features = ["agent"] }
 tempfile = "3.27.0"
 
 [target.'cfg(all(target_os = "linux", target_arch = "x86_64"))'.dev-dependencies]
