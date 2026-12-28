@@ -131,6 +131,89 @@ fn words_search_returns_a_local_object_without_managed_demand(cx: &mut gpui::Tes
 }
 
 #[gpui::test]
+fn words_distinguishes_duplicate_names_before_keyboard_and_pointer_activation(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (_dir, panel, cx) = search_window(cx);
+    let graph = panel.read_with(cx, |p, _| p.graph.clone());
+    let records = ["Iron gate", "Salt pier"].map(|description| {
+        let id = u_forge_core::ObjectBuilder::location("Echo [North]".into())
+            .with_description(description.into())
+            .add_to_graph(&graph)
+            .unwrap();
+        (description, id)
+    });
+    graph.refresh_search(&CancellationToken::new()).unwrap();
+    cx.simulate_resize(gpui::size(px(220.), px(480.)));
+    cx.run_until_parked();
+    let words = control(cx, "Words");
+    cx.simulate_click(words.bounds().center(), Default::default());
+    let state = panel.read_with(cx, |p, cx| p.query_field.read(cx).line());
+    let position = state.read_with(cx, |s, _| s.input_bounds().center());
+    cx.simulate_click(position, Default::default());
+    cx.simulate_input("Echo [North]");
+    activate(cx, "enter");
+    let selected = |cx: &mut gpui::VisualTestContext| {
+        panel.read_with(cx, |p, cx| p.selection.read(cx).selected_node_id)
+    };
+    let mut rows = records.map(|(description, id)| {
+        let label = format!("Echo [North] — {description}");
+        let row = control(cx, &label);
+        assert!(row.visible() && row.bounds().right() <= px(220.));
+        (row.bounds().center(), id)
+    });
+    rows.sort_by_key(|row| row.0.y);
+    let focused = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|window, cx| {
+            panel
+                .read(cx)
+                .results
+                .iter()
+                .find(|row| row.focus.is_focused(window))
+                .map(|row| row.node_id)
+        })
+    };
+    cx.simulate_keystrokes("tab tab");
+    assert_eq!(focused(cx), Some(rows[0].1));
+    cx.simulate_keystrokes("down");
+    assert_eq!(focused(cx), Some(rows[1].1));
+    assert_eq!(selected(cx), None);
+    activate(cx, "enter");
+    assert_eq!(selected(cx), Some(rows[1].1));
+    cx.simulate_keystrokes("up");
+    activate(cx, "space");
+    assert_eq!(selected(cx), Some(rows[0].1));
+    for (point, id) in rows.into_iter().rev() {
+        cx.simulate_click(point, Default::default());
+        assert_eq!(selected(cx), Some(id));
+    }
+}
+
+#[gpui::test]
+fn identical_descriptions_use_handles_and_unique_names_stay_compact(cx: &mut gpui::TestAppContext) {
+    let (_dir, panel, cx) = search_window(cx);
+    let graph = panel.read_with(cx, |p, _| p.graph.clone());
+    for name in ["Echo", "Echo", "Echo Tower"] {
+        u_forge_core::ObjectBuilder::location(name.into())
+            .with_description("Same shore".into())
+            .add_to_graph(&graph)
+            .unwrap();
+    }
+    graph.refresh_search(&CancellationToken::new()).unwrap();
+    panel.update(cx, |p, cx| {
+        p.submit_test_query_in_mode("Echo", SearchMode::Fts5, cx);
+    });
+    cx.run_until_parked();
+    for label in [
+        "Echo — location:echo",
+        "Echo — location:echo-2",
+        "Echo Tower",
+    ] {
+        assert!(control(cx, label).visible());
+    }
+}
+
+#[gpui::test]
 fn result_hover_and_copy_do_not_select_but_left_press_focuses_and_selects(
     cx: &mut gpui::TestAppContext,
 ) {
@@ -145,6 +228,8 @@ fn result_hover_and_copy_do_not_select_but_left_press_focuses_and_selects(
             name: name.into(),
             node_id: id,
             object_type: "Character".into(),
+            cue: None,
+            focus: cx.focus_handle().tab_stop(true),
             evidence: Some(SearchEvidence::new(id, chunk, content, "Vault")),
         });
         panel.results_list.reset(1);
@@ -183,7 +268,8 @@ fn result_hover_and_copy_do_not_select_but_left_press_focuses_and_selects(
     cx.run_until_parked();
     cx.update(|window, cx| {
         let p = panel.read(cx);
-        assert!(p.focus.is_focused(window));
+        assert!(p.focus.contains_focused(window, cx));
+        assert!(p.results[0].focus.is_focused(window));
         assert_eq!(p.selection.read(cx).selected_node_id, Some(id));
     });
     assert_eq!(control(cx, name).selected(), Some(true));
