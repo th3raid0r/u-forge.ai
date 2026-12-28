@@ -118,11 +118,21 @@ impl ChatPanel {
             );
             script.params = params;
             let binding = graph.begin_mutation_run(selection.read(cx).selected_node_id, true)?;
+            // Reuse connected retrieval tools when available. Never install a
+            // graph-only runner as the Assistant's chat provider.
+            let agent = if let Some(agent) = &self.agent {
+                agent.clone()
+            } else {
+                let _entered = self.tokio_rt.enter();
+                let mut agent = GraphAgent::graph_only(graph.clone())?;
+                agent.set_macros(self.macros.clone());
+                Arc::new(agent)
+            };
             self.macro_page = None;
             self.send_turn(
                 title,
                 Ok(Some(binding)),
-                Some(script),
+                Some((agent, script)),
                 Default::default(),
                 cx,
             );
@@ -287,24 +297,87 @@ impl ChatPanel {
 }
 
 #[cfg(test)]
-#[gpui::test]
-fn macro_editor_saves_64_kib_utf8_but_not_one_byte_more(cx: &mut gpui::TestAppContext) {
+fn macro_panel(
+    cx: &mut gpui::TestAppContext,
+    path: &Path,
+    graph: &Arc<KnowledgeGraph>,
+) -> Entity<ChatPanel> {
     cx.update(UiTheme::init);
-    let dir = tempfile::tempdir().unwrap();
-    let graph = Arc::new(KnowledgeGraph::new(dir.path()).unwrap());
-    let snapshot = u_forge_graph_view::build_snapshot(&graph).unwrap();
+    let snapshot = u_forge_graph_view::build_snapshot(graph).unwrap();
     let selection = cx.new(|_| SelectionModel::new(Arc::new(parking_lot::RwLock::new(snapshot))));
     let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
-    let panel = cx.new(|cx| {
+    cx.new(|cx| {
         ChatPanel::for_workspace(
             "system".into(),
-            dir.path(),
+            path,
             rt,
             false,
             Some((graph.clone(), selection)),
             cx,
         )
+    })
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn saved_macro_starts_without_model_readiness(cx: &mut gpui::TestAppContext) {
+    for connected in [false, true] {
+        check_macro_start(cx, connected);
+    }
+}
+
+#[cfg(test)]
+fn check_macro_start(cx: &mut gpui::TestAppContext, connected: bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let graph = Arc::new(KnowledgeGraph::new(dir.path()).unwrap());
+    let panel = macro_panel(cx, dir.path(), &graph);
+    panel.update(cx, |panel, cx| {
+        panel.managed_demand = true;
+        if connected {
+            panel.set_agent(
+                GraphAgent::new(
+                    "http://127.0.0.1:1/v1",
+                    graph.clone(),
+                    Arc::new(u_forge_core::queue::InferenceQueueBuilder::new().build()),
+                    None,
+                    "system",
+                )
+                .unwrap(),
+            );
+            panel.begin_capability_initialization();
+        }
+        panel.edit_macro(Some(0), panel.macros[0].clone(), cx);
+        panel.apply_macro(true, cx).unwrap();
+        assert_eq!(panel.has_provider(), connected);
+        assert!(panel.queued_send.is_none());
+        assert!(panel.stream_report.is_some());
+        let stored = ChatHistoryStore::open(dir.path())
+            .unwrap()
+            .load_messages(panel.current_session_id.as_ref().unwrap())
+            .unwrap();
+        assert_eq!(stored[0].role, crate::chat_history::StoredRole::Macro);
+        let binding = stored[0].mutation_run.as_ref().unwrap();
+        assert_eq!(binding.world_id(), graph.world_id().unwrap());
+        panel.stop_stream(cx);
+        assert!(panel.stream_cancellation.as_ref().unwrap().is_cancelled());
+        let _ = panel
+            .tokio_rt
+            .block_on(panel.stream_completion.clone().unwrap());
     });
+    cx.run_until_parked();
+    panel.read_with(cx, |panel, cx| {
+        assert!(!panel.has_active_run());
+        assert_eq!(panel.messages[1].read(cx).text(), "[Cancelled]");
+        assert!(panel.messages[2].read(cx).text().contains("No writes"));
+    });
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn macro_editor_saves_64_kib_utf8_but_not_one_byte_more(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let graph = Arc::new(KnowledgeGraph::new(dir.path()).unwrap());
+    let panel = macro_panel(cx, dir.path(), &graph);
     let (_, cx) =
         cx.add_window_view(|window, cx| gpui::component::Root::new(panel.clone(), window, cx));
     cx.simulate_resize(gpui::size(px(900.), px(720.)));
