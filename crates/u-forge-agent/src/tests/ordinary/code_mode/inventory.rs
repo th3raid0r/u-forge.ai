@@ -1,0 +1,171 @@
+use super::*;
+
+// Exercise the saved-program entry point, with no model, search or supplied IDs.
+async fn saved(graph: &Arc<KnowledgeGraph>, code: &str) -> Value {
+    let agent = script_agent("http://127.0.0.1:1/v1", graph.clone());
+    let mut run = agent.start_macro(
+        ChatRunContext {
+            profile: None,
+            cancellation: Default::default(),
+        },
+        graph.begin_mutation_run(None, false).unwrap(),
+        crate::ScriptMacro {
+            name: "discover".into(),
+            description: String::new(),
+            params: Default::default(),
+            code: code.into(),
+        },
+    );
+    assert!(matches!(
+        run.events.recv().await,
+        Some(ChatEvent::ToolCallStart { .. })
+    ));
+    let Some(ChatEvent::ToolResult { content, .. }) = run.events.recv().await else {
+        panic!("missing scan result")
+    };
+    assert_eq!(run.completion.await.unwrap(), None);
+    let result: Value = serde_json::from_str(&content).unwrap();
+    assert_eq!(result["refused"], json!([]), "{result}");
+    serde_json::from_str(
+        result["value"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{content}")),
+    )
+    .unwrap()
+}
+
+#[tokio::test]
+#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+async fn inventory_discovers_every_gm_identity_without_seeds_or_changing_viewpoint()
+-> anyhow::Result<()> {
+    let dir = TempDir::new()?;
+    let graph = Arc::new(discovery::world(dir.path())?);
+    assert_eq!(graph.get_all_edges()?.len(), 40);
+    let mut expected = graph.get_all_objects()?;
+    assert_eq!(expected.len(), 41);
+    expected.sort_by_key(|row| row.id.0);
+    let found = saved(
+        &graph,
+        r#"
+        const first = await graph.inventory();
+        const last = await graph.read({op:'inventory', cursor:first.next_cursor});
+        const rows = [...first.items, ...last.items];
+        const viewer = rows.find(r => r.name === 'Lantern A');
+        const hidden = rows.find(r => r.name === 'Hidden isolate');
+        const view = await graph.viewpoint({viewpoint_id:viewer.id, subject_id:hidden.id});
+        return {rows, sizes:[first.items.length,last.items.length], end:last.next_cursor, view};
+    "#,
+    )
+    .await;
+    assert_eq!(found["sizes"], json!([32, 9]));
+    assert_eq!(found["end"], Value::Null);
+    assert_eq!(found["view"]["records"], json!([]));
+    let rows: Vec<_> = expected
+        .iter()
+        .map(|n| json!({"id":n.id,"name":n.name,"object_type":n.object_type}))
+        .collect();
+    assert_eq!(found["rows"], json!(rows));
+    let help = saved(&graph, "return help('graph.inventory');").await;
+    let sample = saved(&graph, help["example"].as_str().unwrap()).await;
+    assert_eq!(sample, json!({"sample":rows[..3].to_vec(),"more":true}));
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+async fn coverage_example_separates_enumeration_reads_and_complete_scores() -> anyhow::Result<()> {
+    let dir = TempDir::new()?;
+    let graph = Arc::new(discovery::world(dir.path())?);
+    let example = saved(&graph, "return help('example.coverage');").await;
+    let code = example["example"].as_str().unwrap();
+    let report = saved(&graph, code).await;
+    // The five Lantern links contribute 9 incidences (the self-link only
+    // once), and the separate Admiral component contributes 70.
+    assert_eq!(
+        report,
+        json!({
+            "scope":"GM: all nodes; score actors", "enumerated":41, "read":41, "eligible":40,
+            "scored":40, "incidentTotal":79, "exhaustive":true, "complete":true,
+            "omitted":{"missing":0,"readFailed":0,"notActor":1,"linksIncomplete":0}
+        })
+    );
+
+    // Simulate a vanished isolate and an interrupted second neighborhood
+    // page. Keep the other 38 complete scores, not 32 partial Admiral links.
+    let partial = saved(
+        &graph,
+        &format!(
+            r#"
+        const nodeRead = graph.node, edges = graph.related;
+        graph.node = row => row.name === 'Hidden isolate' ? null : nodeRead(row);
+        graph.related = (node, offset) => {{
+          if (offset) throw new Error('interrupted');
+          return edges(node, offset);
+        }};
+        {code}
+    "#
+        ),
+    )
+    .await;
+    assert_eq!(partial["enumerated"], 41);
+    assert_eq!(partial["read"], 40);
+    assert_eq!(partial["eligible"], 39);
+    assert_eq!(partial["scored"], 38);
+    assert_eq!(partial["incidentTotal"], 44);
+    assert_eq!(partial["omitted"]["missing"], 1);
+    assert_eq!(partial["omitted"]["linksIncomplete"], 1);
+    assert_eq!(partial["exhaustive"], true);
+    assert_eq!(partial["complete"], false);
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+async fn coverage_example_requires_restart_on_interruption_or_edit() -> anyhow::Result<()> {
+    let dir = TempDir::new()?;
+    let graph = Arc::new(discovery::world(dir.path())?);
+    let example = saved(&graph, "return help('example.coverage');").await;
+    let code = example["example"].as_str().unwrap();
+    let interrupted = saved(
+        &graph,
+        &format!(
+            r#"
+        const fetch = graph.inventory;
+        graph.inventory = cursor => {{
+          if (cursor) throw new Error('interrupted');
+          return fetch(cursor);
+        }};
+        {code}
+    "#
+        ),
+    )
+    .await;
+    assert_eq!(interrupted["enumerated"], 32);
+    assert_eq!(interrupted["exhaustive"], false);
+    assert_eq!(interrupted["complete"], false);
+    assert!(interrupted["restart"].is_string());
+
+    // Commit an actual edit between pages. The host refuses the stale
+    // continuation; the example must not turn the refusal into exhaustion.
+    let binding = graph.begin_mutation_run(None, true)?;
+    let result = turn(
+        &graph,
+        &binding,
+        &format!(
+            r#"
+        const fetch = graph.inventory;
+        graph.inventory = async cursor => {{
+          if (cursor) await graph.upsert_node({{name:'Arrival',object_type:'actor'}});
+          return fetch(cursor);
+        }};
+        {code}
+    "#
+        ),
+    )
+    .await;
+    assert_eq!(result["committed"].as_array().unwrap().len(), 1, "{result}");
+    assert_eq!(result["refused"].as_array().unwrap().len(), 1, "{result}");
+    let changed: Value = serde_json::from_str(result["value"].as_str().unwrap())?;
+    assert_eq!(changed, interrupted);
+    Ok(())
+}
