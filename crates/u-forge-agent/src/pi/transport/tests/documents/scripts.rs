@@ -162,6 +162,29 @@ async fn assistant_program_requires_scope_and_reports_words_only() -> Result<()>
     Ok(())
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
+async fn pdf_example_retains_zero_page_hit_but_reports_incomplete_coverage() -> Result<()> {
+    let profile = tempfile::tempdir()?;
+    let mut library = Library::open_in(profile.path())?;
+    let source = book(&mut library, "Salt", "Open the floodgate", 0)?;
+    let editions = library.editions()?;
+    let coverage = editions[0].coverage.as_ref().unwrap();
+    assert!(!coverage.is_complete());
+    assert_eq!(coverage.passage_count, 1);
+    assert!(coverage.issues.is_empty());
+    let (_dir, graph) = crate::pi::world()?;
+    let agent = Arc::new(GraphAgent::graph_only(graph)?.with_documents(library.into()));
+    let docs = saved(&agent, "return help('example.pdf');").await?;
+    let report = saved(&agent, docs["example"].as_str().unwrap()).await?;
+    assert_eq!(report["hits"][0]["source"], json!(source));
+    assert_eq!(
+        report["incomplete"],
+        json!([{"title":"Salt","source":source}])
+    );
+    Ok(())
+}
+
 fn stock() -> Result<(tempfile::TempDir, Arc<KnowledgeGraph>)> {
     let dir = tempfile::tempdir()?;
     let graph = Arc::new(KnowledgeGraph::new(dir.path())?);

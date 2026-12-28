@@ -6,7 +6,7 @@ use u_forge_documents::{
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod scripts;
 
-fn book(library: &mut Library, title: &str, action: &str) -> Result<Source> {
+fn book(library: &mut Library, title: &str, action: &str, pages: usize) -> Result<Source> {
     let source = library.stage(title, title.as_bytes())?;
     let table = TableRow {
         row: 23,
@@ -16,8 +16,8 @@ fn book(library: &mut Library, title: &str, action: &str) -> Result<Source> {
     library.publish(
         &Import {
             source: source.clone(),
-            pages_done: 2,
-            pages_selected: 2,
+            pages_done: pages,
+            pages_selected: pages,
             issues: vec![],
             passages: vec![Passage {
                 source: source.clone(),
@@ -46,8 +46,8 @@ fn book(library: &mut Library, title: &str, action: &str) -> Result<Source> {
 fn corpus() -> Result<(tempfile::TempDir, Retrieval, Source, Source)> {
     let profile = tempfile::tempdir()?;
     let mut library = Library::open_in(profile.path())?;
-    let salt = book(&mut library, "Salt", "Open the floodgate")?;
-    let iron = book(&mut library, "Iron", "Seal the vault")?;
+    let salt = book(&mut library, "Salt", "Open the floodgate", 2)?;
+    let iron = book(&mut library, "Iron", "Seal the vault", 2)?;
     Ok((profile, library.into(), salt, iron))
 }
 
