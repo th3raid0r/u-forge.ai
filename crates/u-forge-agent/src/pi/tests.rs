@@ -212,6 +212,13 @@ async fn nested_read_reaches_sqlite_and_hybrid_keeps_direct_search() -> Result<(
 #[cfg(target_arch = "x86_64")]
 mod macros;
 
+#[cfg(target_arch = "x86_64")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
+async fn asterion_scripted_comparison() -> Result<()> {
+    super::live::ASTERION.scripted().await
+}
+
 fn native() -> Result<Arc<dyn AgentTool>> {
     plugin(Path::new(&std::env::var("UFORGE_TEST_PI_PLUGIN")?))
 }

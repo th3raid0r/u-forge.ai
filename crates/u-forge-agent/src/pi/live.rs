@@ -19,6 +19,20 @@ use u_forge_core::{
 
 const MODEL: &str = "Gemma-4-E4B-it-GGUF";
 
+#[cfg(target_arch = "x86_64")]
+pub(super) const ASTERION: crate::tests::ordinary::asterion::Host =
+    crate::tests::ordinary::asterion::Host {
+        start: crate::GraphAgent::start_pi_code_reported,
+        history: false,
+    };
+
+#[cfg(target_arch = "x86_64")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "make test-owned-pi-asterion starts the private Lemonade fixture"]
+async fn asterion_via_provider_factory() -> Result<()> {
+    ASTERION.owned().await
+}
+
 enum Pause {
     FirstDelta(oneshot::Sender<()>),
     Nested(mpsc::Sender<tokio_util::sync::CancellationToken>),
