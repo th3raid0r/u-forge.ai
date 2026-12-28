@@ -6,21 +6,17 @@ use u_forge_core::{
     KnowledgeGraph, SchemaIngestion,
     ingest::pipeline,
     lemonade::{ChatEvent, ChatRunContext},
-    queue::InferenceQueueBuilder,
 };
 
 fn embedded(graph: Arc<KnowledgeGraph>) -> Result<GraphAgent> {
-    embedded_with_queue(graph, Arc::new(InferenceQueueBuilder::new().build()))
+    GraphAgent::graph_only(graph)
 }
 
 fn embedded_with_queue(
     graph: Arc<KnowledgeGraph>,
     queue: Arc<u_forge_core::queue::InferenceQueue>,
 ) -> Result<GraphAgent> {
-    let mut agent = GraphAgent::new("http://127.0.0.1:1/v1", graph, queue, None, "")?;
-    agent.worker = None;
-    agent.macro_plugin = Some(native()?);
-    Ok(agent)
+    GraphAgent::new("http://127.0.0.1:1/v1", graph, queue, None, "")
 }
 
 async fn saved(agent: &Arc<GraphAgent>, script: &ScriptMacro) -> Result<Value> {
@@ -277,7 +273,7 @@ async fn saved_debug_keeps_the_native_console_local() -> Result<()> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "make test-pi-code-mode builds the native plugin"]
-async fn saved_non_json_values_keep_the_worker_text_contract() -> Result<()> {
+async fn saved_non_json_values_keep_the_text_contract() -> Result<()> {
     let (_dir, graph) = world()?;
     let agent = Arc::new(embedded(graph)?);
     let mut script = agent.macros[0].clone();

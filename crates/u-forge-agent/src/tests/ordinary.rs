@@ -1,10 +1,8 @@
-//! Ordinary GraphAgent through Rig's real HTTP, hooks and tools. No CPU pilot.
+//! Ordinary GraphAgent through Pi, Forge HTTP and real graph tools.
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub(crate) mod asterion;
 mod backfill;
 mod cassette;
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-mod code_mode;
 mod remote;
 mod viewpoint;
 use super::*;
@@ -27,7 +25,7 @@ use u_forge_core::{
     queue::InferenceError,
 };
 
-const WAIT: Duration = Duration::from_secs(10);
+pub(crate) const WAIT: Duration = Duration::from_secs(10);
 pub(crate) const WARM: &str = r#"{"status":"ok","all_models_loaded":[{"model_name":"model","recipe":"llamacpp","device":"gpu","recipe_options":{"llamacpp_backend":"vulkan"}}]}"#;
 
 pub(crate) fn profile() -> LemonadeRuntimeProfile {
@@ -182,9 +180,7 @@ async fn loaded_window_caps_generation_before_and_after_tool_calls() {
                 health(&listener, if unknown { WARM } else { &warm }).await;
                 let (mut socket, request) = receive(&listener, "/v1/chat/completions").await;
                 assert_graph_tools(&request, false);
-                let prompt = request["messages"][0]["content"][0]["text"]
-                    .as_str()
-                    .unwrap();
+                let prompt = request["messages"][0]["content"].as_str().unwrap();
                 assert!(prompt.contains("[cite: place:port-2]") && prompt.contains("never guess"));
                 let reserve = request["max_tokens"].as_u64().unwrap();
                 if unknown {
@@ -213,7 +209,7 @@ async fn loaded_window_caps_generation_before_and_after_tool_calls() {
 }
 
 #[tokio::test]
-async fn rig_sampling_overrides_follow_each_request_through_tool_continuation() {
+async fn pi_sampling_overrides_follow_each_request_through_tool_continuation() {
     let (graph, _temp, ..) = graph_with_edge_contract();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/v1", listener.local_addr().unwrap());
@@ -279,6 +275,74 @@ async fn rig_sampling_overrides_follow_each_request_through_tool_continuation() 
         .await
         .unwrap();
     }
+}
+
+#[tokio::test]
+async fn pi_preserves_raw_search_arguments_and_stops_valid_repeats() {
+    timeout(WAIT, async {
+        let (graph, _temp, ..) = graph_with_edge_contract();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/v1", listener.local_addr().unwrap());
+        let queue = Arc::new(InferenceQueueBuilder::new().build());
+        let agent = Arc::new(GraphAgent::new(&url, graph, queue, None, "").unwrap());
+        let mut params = AgentParams {
+            assistant_mode: u_forge_core::AssistantMode::Tool,
+            ..Default::default()
+        };
+        params.budget.repeated_call_limit = 0;
+        let run = agent.start_run(AgentRunRequest {
+            model_id: "model".into(),
+            prompt: "Look up 123.".into(),
+            history: vec![],
+            reasoning: ReasoningPolicy::Default,
+            params,
+            context: ChatRunContext {
+                profile: None,
+                cancellation: Default::default(),
+            },
+        });
+        for (index, query) in [json!(123), json!("123"), json!("123")]
+            .into_iter()
+            .enumerate()
+        {
+            let (mut socket, body) = receive(&listener, "/v1/chat/completions").await;
+            let tool = body["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|t| t["function"]["name"] == "search_fts")
+                .unwrap();
+            assert_eq!(
+                tool["function"]["parameters"]["properties"]["query"]["type"],
+                "string"
+            );
+            if index > 0 {
+                let result = body["messages"].as_array().unwrap().last().unwrap();
+                let text = result["content"].as_str().unwrap();
+                if index == 1 {
+                    assert!(
+                        text.contains("Tool args invalid for search_fts")
+                            && text.contains("/query"),
+                        "{text}"
+                    );
+                } else {
+                    assert!(text.contains("FTS search found no results"), "{text}");
+                }
+            }
+            let mut tool = call(0, "search_fts", json!({"query":query}));
+            tool["id"] = json!(format!("lookup-{index}"));
+            let data = delta(json!({"role":"assistant","tool_calls":[tool]}), Value::Null)
+                + &delta(json!({}), json!("tool_calls"))
+                + "data: [DONE]\n\n";
+            reply(&mut socket, "text/event-stream", &data, 0).await;
+        }
+        assert!(matches!(
+            run.completion.await,
+            Err(ChatRunError::RepeatStop { .. })
+        ));
+    })
+    .await
+    .unwrap();
 }
 
 #[tokio::test]
@@ -402,7 +466,7 @@ async fn tool_turns_count_model_calls_including_the_final_answer() {
 }
 
 #[tokio::test]
-async fn per_run_prompt_and_tool_limits_stay_with_rig_continuations() {
+async fn per_run_prompt_and_tool_limits_stay_with_pi_continuations() {
     timeout(WAIT, async {
         let (graph, _temp, _, _, _) = graph_with_edge_contract();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -502,7 +566,7 @@ async fn per_run_prompt_and_tool_limits_stay_with_rig_continuations() {
     .unwrap();
 }
 
-fn assert_graph_tools(request: &Value, with_script: bool) {
+pub(crate) fn assert_graph_tools(request: &Value, with_script: bool) {
     let mut names: Vec<_> = request["tools"]
         .as_array()
         .unwrap()
@@ -519,7 +583,7 @@ fn assert_graph_tools(request: &Value, with_script: bool) {
         "viewpoint",
     ];
     if with_script {
-        assert_eq!(names.remove(0), "run_js");
+        assert_eq!(names.remove(0), "codemode");
     }
     assert_eq!(names, ordinary);
     assert_ne!(request["tool_choice"], "required");
@@ -528,7 +592,7 @@ fn assert_graph_tools(request: &Value, with_script: bool) {
 fn assert_system_prompt(request: &Value, expected_prefix: &str) {
     let message = &request["messages"][0];
     assert_eq!(message["role"], "system");
-    let content = message["content"][0]["text"].as_str().unwrap();
+    let content = message["content"].as_str().unwrap();
     assert!(
         content.starts_with(expected_prefix),
         "expected preamble starting with {expected_prefix:?}, got {:?}",
@@ -536,7 +600,7 @@ fn assert_system_prompt(request: &Value, expected_prefix: &str) {
     );
 }
 
-async fn reply_search(socket: &mut TcpStream, round: usize, query: &str) {
+pub(crate) async fn reply_search(socket: &mut TcpStream, round: usize, query: &str) {
     let mut tool = call(0, "search_fts", json!({"query":query}));
     tool["id"] = json!(format!("search-{round}"));
     let body = delta(json!({"role":"assistant","tool_calls":[tool]}), Value::Null)
@@ -546,7 +610,7 @@ async fn reply_search(socket: &mut TcpStream, round: usize, query: &str) {
 }
 
 #[tokio::test]
-async fn lost_rig_delivery_replays_after_restart_with_new_provider_correlation() {
+async fn lost_pi_delivery_replays_after_restart_with_new_provider_correlation() {
     timeout(WAIT, async {
         let (graph, dir, guardian, _, _) = graph_with_edge_contract();
         let mut edit = graph.begin_patch(guardian).unwrap();
@@ -731,7 +795,7 @@ async fn interrupted_answer_after_partial_write_replays_only_the_committed_slot(
 }
 
 #[tokio::test]
-async fn rig_creates_nodes_and_links_them_with_metadata_in_one_write() {
+async fn pi_creates_nodes_and_links_them_with_metadata_in_one_write() {
     timeout(WAIT, async {
         let (graph, _temp, ..) = graph_with_edge_contract();
         graph
@@ -818,7 +882,7 @@ async fn rig_creates_nodes_and_links_them_with_metadata_in_one_write() {
 }
 
 #[tokio::test]
-async fn rig_retains_the_slot_across_tools_and_revalidates_before_resuming() {
+async fn pi_retains_the_slot_across_tools_and_revalidates_before_resuming() {
     timeout(WAIT, async {
         let (graph, _temp, guardian, sanctum, _) = graph_with_edge_contract();
         let (queue, calls) = embedding_queue(EmbeddingBehavior::Slow);
@@ -876,7 +940,7 @@ async fn rig_retains_the_slot_across_tools_and_revalidates_before_resuming() {
         assert_eq!(body["model_name"], "model");
         assert_eq!(body["llamacpp_backend"], "vulkan");
         reply(&mut load,"application/json",r#"{"status":"success","model_name":"model"}"#,0).await;
-        // Acknowledgement alone is not permission to resume Rig.
+        // Acknowledgement alone is not permission to resume Pi.
         health(&listener, WARM).await;
         let (mut answer, request) = receive(&listener, "/v1/chat/completions").await;
         assert!(request["messages"].to_string().contains("keyword-only fallback"));
@@ -890,7 +954,7 @@ async fn rig_retains_the_slot_across_tools_and_revalidates_before_resuming() {
         let Some(ChatEvent::ToolResult {content,..}) = run.events.recv().await else {
             panic!("expected follow-up FTS result");
         };
-        eprintln!("Rig link batch: return {returned:?}, next-turn FTS {:?}", start.elapsed());
+        eprintln!("Pi link batch: return {returned:?}, next-turn FTS {:?}", start.elapsed());
         assert!(content.contains(&guardian.to_string()) && content.contains(&sanctum.to_string()), "{content}");
         assert_eq!(calls.load(Ordering::SeqCst), 0);
         health(&listener, WARM).await;
@@ -912,7 +976,7 @@ async fn rig_retains_the_slot_across_tools_and_revalidates_before_resuming() {
 }
 
 #[tokio::test]
-async fn rig_rejects_replacement_after_tool_reconciliation_before_resending_history() {
+async fn pi_rejects_replacement_after_tool_reconciliation_before_resending_history() {
     timeout(WAIT, async {
         let (graph, _temp, ..) = graph_with_edge_contract();
         let (queue, _) = counting_embedding_queue();
@@ -927,7 +991,7 @@ async fn rig_rejects_replacement_after_tool_reconciliation_before_resending_hist
         reply(&mut socket,"text/event-stream",&tools,0).await;
         while !matches!(run.events.recv().await.unwrap(), ChatEvent::ToolResult { .. }) {}
         // The profile still looked local at reconciliation. Only a new
-        // preflight at the Rig send sees this subsequent replacement.
+        // preflight at the Pi send sees this subsequent replacement.
         health(&listener, WARM).await;
         let (mut metadata, _) = receive(&listener, "/v1/models/user.model").await;
         reply(&mut metadata, "application/json", r#"{"id":"model","downloaded":true,"recipe":"cloud","labels":["chat"],"checkpoint":"weights"}"#, 0).await;
@@ -939,8 +1003,8 @@ async fn rig_rejects_replacement_after_tool_reconciliation_before_resending_hist
 }
 
 #[tokio::test]
-async fn interrupted_rig_batch_never_lends_admission_or_resumes() {
-    for drop_receiver in [false, true] {
+async fn interrupted_pi_batch_never_lends_admission_or_resumes() {
+    for (drop_receiver, supersede) in [(false, false), (false, true), (true, false)] {
         timeout(WAIT, async {
             let (graph, _temp, ..) = graph_with_edge_contract();
             let (queue, calls) = counting_embedding_queue();
@@ -950,7 +1014,7 @@ async fn interrupted_rig_batch_never_lends_admission_or_resumes() {
             health(&listener, WARM).await;
             let (mut socket, _) = receive(&listener, "/v1/chat/completions").await;
             // Fill the bounded event channel through the first tool result.
-            // Rig cannot poll into resume while the second result is blocked.
+            // Pi cannot poll into resume while the second result is blocked.
             let prefix = run.events.max_capacity() - 3;
             let body = delta(json!({"content":"x"}), Value::Null).repeat(prefix)
                 + &delta(
@@ -981,11 +1045,19 @@ async fn interrupted_rig_batch_never_lends_admission_or_resumes() {
                 ));
                 assert!(run.cancellation.is_cancelled());
             } else {
-                run.cancellation.cancel();
-                assert!(matches!(
-                    run.completion.await,
-                    Err(ChatRunError::Interrupted(InferenceError::Cancelled))
-                ));
+                if supersede {
+                    run.cancellation.supersede();
+                    assert!(matches!(
+                        run.completion.await,
+                        Err(ChatRunError::Interrupted(InferenceError::Superseded))
+                    ));
+                } else {
+                    run.cancellation.cancel();
+                    assert!(matches!(
+                        run.completion.await,
+                        Err(ChatRunError::Interrupted(InferenceError::Cancelled))
+                    ));
+                }
                 for _ in 0..prefix {
                     assert!(matches!(
                         run.events.recv().await,

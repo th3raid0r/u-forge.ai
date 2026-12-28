@@ -1,16 +1,37 @@
-//! make test-rig-code-mode passes Cargo's exact helper artifact to this test only.
+//! Scripted SSE through the production Pi Assistant and graph-only saved programs.
 mod authoring;
 mod batch;
 mod bindings;
 mod execution;
 mod inventory;
 mod precise;
-use super::*;
-use crate::{WriteAttempt, WriteOperation, WriteStatus};
-use u_forge_core::{AssistantMode, MutationRun};
+mod receipt_overflow;
+use crate::{
+    AgentParams, AgentRunRequest, GraphAgent, WriteAttempt, WriteOperation, WriteStatus,
+    tests::{
+        discovery, graph_with_edge_contract,
+        ordinary::{
+            WAIT, WARM, assert_graph_tools, call, delta, health, profile, receive, reply,
+            reply_search,
+        },
+    },
+};
+use serde_json::{Value, json};
+use std::sync::Arc;
+use tempfile::TempDir;
+use tokio::{
+    net::{TcpListener, TcpStream},
+    time::timeout,
+};
+use u_forge_core::{
+    AssistantMode, KnowledgeGraph, MutationRun, ObjectId, ObjectMetadata, PropertySchema,
+    ReasoningPolicy,
+    lemonade::{ChatEvent, ChatRunContext, ChatRunError, ChatRunHandle, LemonadeRuntime},
+    queue::{CancellationToken, InferenceError, InferenceQueueBuilder},
+};
 
 fn script_agent(url: &str, graph: Arc<KnowledgeGraph>) -> Arc<GraphAgent> {
-    let mut agent = GraphAgent::new(
+    let agent = GraphAgent::new(
         url,
         graph,
         Arc::new(InferenceQueueBuilder::new().build()),
@@ -18,23 +39,11 @@ fn script_agent(url: &str, graph: Arc<KnowledgeGraph>) -> Arc<GraphAgent> {
         "system",
     )
     .unwrap();
-    let sibling = agent.worker.take().unwrap();
-    assert_eq!(
-        sibling,
-        std::env::current_exe()
-            .unwrap()
-            .with_file_name("u-forge-js-worker")
-    );
-    agent.worker = Some(
-        std::env::var_os("UFORGE_TEST_JS_WORKER")
-            .expect("run make test-rig-code-mode")
-            .into(),
-    );
     Arc::new(agent)
 }
 
-#[tokio::test]
-#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
 async fn macro_report_ignores_script_claims_and_keeps_caught_refusals() {
     let (graph, _dir, ..) = graph_with_edge_contract();
     let binding = graph.begin_mutation_run(None, true).unwrap();
@@ -59,9 +68,9 @@ async fn macro_report_ignores_script_claims_and_keeps_caught_refusals() {
     ] if reason.contains("source")));
 }
 
-#[tokio::test]
-#[ignore = "make test-rig-code-mode builds the trusted sibling"]
-async fn tool_mode_keeps_only_graph_tools_even_with_a_ready_worker() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
+async fn tool_mode_keeps_only_graph_tools_even_with_a_ready_plugin() {
     timeout(WAIT, async {
         let (graph, _dir, ..) = graph_with_edge_contract();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -126,7 +135,9 @@ async fn begin_with_params(
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/v1", listener.local_addr().unwrap());
     let agent = script_agent(&url, graph);
-    let runtime = Arc::new(LemonadeRuntime::from_connection(agent.connection.clone()));
+    let runtime = Arc::new(LemonadeRuntime::from_connection(
+        agent.connection.clone().unwrap(),
+    ));
     let mode = params.assistant_mode;
     let (mut run, report) = agent.start_bound_reported(
         AgentRunRequest {
@@ -154,32 +165,21 @@ async fn begin_with_params(
     }
     let script = tools
         .iter()
-        .find(|t| t["function"]["name"] == "run_js")
+        .find(|t| t["function"]["name"] == "codemode")
         .unwrap();
-    assert_eq!(
-        script["function"]["parameters"]["additionalProperties"],
-        false
-    );
-    for op in [
-        "inventory",
-        "exact",
-        "node",
-        "edges",
-        "object_schema",
-        "edge_schema",
-        "upsert_node",
-        "upsert_edge",
-        "edit",
+    let description = script["function"]["description"].as_str().unwrap();
+    for operation in [
+        "help(",
+        "graph.read",
+        "graph.related",
+        "graph.edit",
+        "graph.viewpoint",
+        "macro(",
     ] {
-        assert!(
-            script["function"]["description"]
-                .as_str()
-                .unwrap()
-                .contains(op)
-        );
+        assert!(description.contains(operation), "{description}");
     }
     let response = delta(
-        json!({"role":"assistant","tool_calls":[call(0,"run_js",json!({"code":code}))]}),
+        json!({"role":"assistant","tool_calls":[call(0,"codemode",json!({"action":"execute","code":code,"timeoutMs":5000}))]}),
         Value::Null,
     ) + &delta(json!({}), json!("tool_calls"))
         + "data: [DONE]\n\n";
@@ -232,8 +232,8 @@ async fn reported_with_params(
     .unwrap()
 }
 
-#[tokio::test]
-#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
 async fn hybrid_ordinary_citation_precedes_the_appended_script_sources() {
     timeout(WAIT, async {
         let (graph, _dir) = authoring::world();
@@ -295,9 +295,9 @@ async fn hybrid_ordinary_citation_precedes_the_appended_script_sources() {
     .unwrap();
 }
 
-#[tokio::test]
-#[ignore = "make test-rig-code-mode builds the trusted sibling"]
-async fn forced_turn_requires_only_run_js_then_can_answer_from_search() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
+async fn forced_turn_requires_only_codemode_then_can_answer_from_search() {
     timeout(WAIT, async {
         let (graph, _dir) = authoring::world();
         let guardian = graph
@@ -322,7 +322,7 @@ async fn forced_turn_requires_only_run_js_then_can_answer_from_search() {
             panic!("missing script result")
         };
         assert!(content.contains(&guardian.to_string()), "{content}");
-        let preamble = first["messages"][0]["content"][0]["text"].as_str().unwrap();
+        let preamble = first["messages"][0]["content"].as_str().unwrap();
         assert!(preamble.contains(include_str!("../../code_mode.md").trim()));
         assert!(!preamble.contains("use Details for item selectors"));
         assert!(preamble.contains("actor.secrets[] → actor"));
@@ -337,7 +337,7 @@ async fn forced_turn_requires_only_run_js_then_can_answer_from_search() {
         assert_ne!(continuation["tool_choice"], "required");
         let tools = continuation["tools"].as_array().unwrap();
         assert_eq!(tools.len(), 1);
-        assert_eq!(tools[0]["function"]["name"], "run_js");
+        assert_eq!(tools[0]["function"]["name"], "codemode");
         assert_eq!(
             continuation["messages"].as_array().unwrap().last().unwrap()["content"],
             content
@@ -357,8 +357,8 @@ async fn forced_turn_requires_only_run_js_then_can_answer_from_search() {
 
 const CREATE: &str = "const made = JSON.parse(await tools.upsert_node({name:'Port',object_type:'location',properties:{description:'Harbor'}}));";
 
-#[tokio::test]
-#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
 async fn one_script_joins_edits_and_replays_without_publication() {
     let (graph, _dir, guardian, sanctum, _) = graph_with_edge_contract();
     let mut edit = graph.begin_patch(sanctum).unwrap();
@@ -408,8 +408,8 @@ async fn one_script_joins_edits_and_replays_without_publication() {
     }
 }
 
-#[tokio::test]
-#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
 async fn failures_cannot_hide_commits_or_create_authority() {
     let (graph, _dir, ..) = graph_with_edge_contract();
     let denied = graph.begin_mutation_run(None, false).unwrap();
@@ -427,7 +427,8 @@ async fn failures_cannot_hide_commits_or_create_authority() {
     .await;
     assert!(result["error"].is_string());
     assert_eq!(result["committed"].as_array().unwrap().len(), 1);
-    assert_eq!(result["refused"], json!([2]));
+    // No host call is started for an unavailable JavaScript method.
+    assert_eq!(result["refused"], json!([]));
     assert!(Arc::ptr_eq(&ontology, &graph.ontology()));
     assert_eq!(graph.find_by_name_only("Port").unwrap().len(), 1);
     let result = turn(&graph, &binding, "await tools.read({op:'schema_write'})").await;
@@ -436,8 +437,8 @@ async fn failures_cannot_hide_commits_or_create_authority() {
     assert!(result["error"].is_string());
 }
 
-#[tokio::test]
-#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
 async fn large_read_and_return_reach_the_model_intact() {
     let (graph, _dir, _, sanctum, _) = graph_with_edge_contract();
     let description = "Harbor bells. ".repeat(16_000);
@@ -464,8 +465,8 @@ fn partial_write(result: &str) -> String {
     )
 }
 
-#[tokio::test]
-#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
 async fn unknown_window_counts_escaping_and_keeps_write_outcomes() {
     let (graph, _dir, ..) = graph_with_edge_contract();
     let binding = graph.begin_mutation_run(None, true).unwrap();
@@ -503,8 +504,8 @@ fn known_window(context_tokens: usize) -> AgentParams {
     params
 }
 
-#[tokio::test]
-#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
 async fn large_known_window_sends_the_whole_escaped_result() {
     let (graph, _dir, ..) = graph_with_edge_contract();
     let binding = graph.begin_mutation_run(None, true).unwrap();
@@ -515,8 +516,8 @@ async fn large_known_window_sends_the_whole_escaped_result() {
     assert_partial_write(&graph, &result, &report);
 }
 
-#[tokio::test]
-#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
 async fn script_overflow_stops_before_continuation_and_preserves_write_outcomes() {
     timeout(WAIT, async {
         let (graph, _dir, ..) = graph_with_edge_contract();
@@ -549,8 +550,8 @@ async fn script_overflow_stops_before_continuation_and_preserves_write_outcomes(
     .unwrap()
 }
 
-#[tokio::test]
-#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
 async fn direct_macro_returns_large_results_without_a_model_window() {
     let (graph, _dir, ..) = graph_with_edge_contract();
     let binding = graph.begin_mutation_run(None, false).unwrap();
@@ -580,8 +581,8 @@ async fn direct_macro_returns_large_results_without_a_model_window() {
     assert_eq!(run.completion.await.unwrap(), None);
 }
 
-#[tokio::test]
-#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
 async fn ambiguous_names_and_caught_refusals_remain_visible() {
     let (graph, _dir, _, sanctum, _) = graph_with_edge_contract();
     graph
@@ -600,25 +601,27 @@ async fn ambiguous_names_and_caught_refusals_remain_visible() {
         const place = found.candidates.items.find(n=>n.object_type==='location');
         try { await tools.read({op:'node',id:place.id}); } catch {}
         try { await tools.upsert_node({name:'X',object_type:'location',writable:true}); } catch {}
-        try { await tools.apply_schema({}); } catch {}
+        let unknown = false;
+        try { await tools.apply_schema({}); } catch { unknown = true; }
+        if (!unknown) throw Error("unexpected schema method");
         try { await tools.upsert_edge({source:'Guardian',target:'Sanctum',edge_type:'protects'}); } catch {}
         return found.outcome;
     "#,
     )
     .await;
     assert_eq!(result["value"], "ambiguous");
-    assert_eq!(result["refused"], json!([2, 3, 4, 5]));
+    assert_eq!(result["refused"], json!([2, 3, 4]));
     assert!(matches!(report.as_slice(), [
         WriteAttempt { script_call: Some(3), operation: WriteOperation::UpsertNode, status: WriteStatus::Refused(_) },
-        WriteAttempt { script_call: Some(5), operation: WriteOperation::UpsertEdge, status: WriteStatus::Refused(reason) },
+        WriteAttempt { script_call: Some(4), operation: WriteOperation::UpsertEdge, status: WriteStatus::Refused(reason) },
     ] if reason.contains("target")));
     assert!(graph.get_all_edges().unwrap().is_empty());
     assert_eq!(result["committed"], json!([]));
     assert!(graph.find_by_name_only("X").unwrap().is_empty());
 }
 
-#[tokio::test]
-#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
 async fn cancellation_after_publication_preserves_the_receipt() {
     timeout(WAIT, async {
         let (graph, _dir, ..) = graph_with_edge_contract();

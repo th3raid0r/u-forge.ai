@@ -1,6 +1,6 @@
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[path = "../../u-forge-core/tests/support/discovery.rs"]
-mod discovery;
+pub(crate) mod discovery;
 #[path = "../../u-forge-core/tests/support/location_world.rs"]
 mod location_world;
 mod mutations;
@@ -52,9 +52,7 @@ async fn assistant_cites_renamed_location_not_the_title() -> anyhow::Result<()> 
     let graph = Arc::new(KnowledgeGraph::new(temp.path())?);
     graph.refresh_search(&CancellationToken::new())?;
     let tool = super::tools::FtsSearchTool::new(graph);
-    let hits = tool
-        .call(&mut ToolContext::new(), json!({"query":"Chroniclevault"}))
-        .await?;
+    let hits = tool.call(json!({"query":"Chroniclevault"})).await?;
     assert!(
         hits.contains("Chunk:")
             && hits.contains(&format!("/relationships/located_in/{id}/{}", vault.id))
@@ -62,9 +60,7 @@ async fn assistant_cites_renamed_location_not_the_title() -> anyhow::Result<()> 
         "{hits}"
     );
     assert!(!hits.contains(&format!("/relationships/located_in/{id}/{}", before.to)));
-    let title = tool
-        .call(&mut ToolContext::new(), json!({"query":"Windport"}))
-        .await?;
+    let title = tool.call(json!({"query":"Windport"})).await?;
     assert!(
         title.contains("Warden of Windport")
             && !title.contains("Warden Mira Reed located_in Windport"),
@@ -109,7 +105,6 @@ async fn offline_assistant_cites_oath_and_rejects_stale_bell_link() -> anyhow::R
     );
     let queue = Arc::new(InferenceQueueBuilder::new().build());
     let tool = super::UpsertEdgeTool::new(graph.clone(), queue.clone(), None);
-    let mut ctx = ToolContext::new();
     for (from, to, ok) in [
         (oath, door, false),
         (seal, bell, false),
@@ -120,24 +115,18 @@ async fn offline_assistant_cites_oath_and_rejects_stale_bell_link() -> anyhow::R
         let result = tool
             .clone()
             .with_delivery(delivery(&graph))
-            .call(
-                &mut ctx,
-                json!({"source":from.to_string(),"target":to.to_string(),"edge_type":"binds"}),
-            )
+            .call(json!({"source":from.to_string(),"target":to.to_string(),"edge_type":"binds"}))
             .await;
         assert_eq!(result.is_ok(), ok, "{result:?}");
     }
     super::UpsertNodeTool::new(graph.clone(), queue, None)
         .with_delivery(delivery(&graph))
-        .call(
-            &mut ctx,
-            json!({"node_id":bell.to_string(),"name":"Nightfall","object_type":"Bell"}),
-        )
+        .call(json!({"node_id":bell.to_string(),"name":"Nightfall","object_type":"Bell"}))
         .await?;
     let search = super::tools::FtsSearchTool::new(graph.clone());
     let edge = format!("/relationships/binds/{oath}/{bell}: Vow binds Nightfall");
-    let hits = search.call(&mut ctx, json!({"query":"Nightfall"})).await?;
-    let nested = search.call(&mut ctx, json!({"query":"Moondawn"})).await?;
+    let hits = search.call(json!({"query":"Nightfall"})).await?;
+    let nested = search.call(json!({"query":"Moondawn"})).await?;
     for (output, id) in [(&hits, oath), (&hits, bell), (&nested, oath)] {
         let chunk = graph.get_text_chunks(id)?[0].id;
         let block = output
@@ -173,13 +162,11 @@ async fn offline_assistant_cites_oath_and_rejects_stale_bell_link() -> anyhow::R
 
     // The second Bell is legal now, but only a fresh call can bind it.
     let link = json!({"source":oath,"target":second,"edge_type":"binds"});
-    let error = stale.call(&mut ctx, link.clone()).await.unwrap_err();
+    let error = stale.call(link.clone()).await.unwrap_err();
     assert!(error.to_string().contains("ontology changed"), "{error}");
     assert!(graph.get_relationships(second)?.is_empty());
     assert_eq!(graph.get_relationships(oath)?[0].to, bell);
-    tool.with_delivery(delivery(&graph))
-        .call(&mut ctx, link)
-        .await?;
+    tool.with_delivery(delivery(&graph)).call(link).await?;
     assert_eq!(graph.get_relationships(second)?[0].from, oath);
     Ok(())
 }
@@ -190,7 +177,7 @@ use super::tools::{
     resolve_node,
 };
 use super::{AgentParams, GraphAgent};
-use rig::tool::{Tool, ToolContext};
+
 use serde_json::json;
 use std::collections::HashSet;
 use std::sync::{
@@ -209,7 +196,7 @@ use u_forge_core::{
 };
 
 #[tokio::test]
-async fn tool_catalog_matches_validation_budget_and_rig_registration() {
+async fn tool_catalog_matches_validation_budget_and_pi_registration() {
     let expected_names = [
         "search_hybrid",
         "search_fts",
@@ -248,32 +235,18 @@ async fn tool_catalog_matches_validation_budget_and_rig_registration() {
     let graph_agent =
         GraphAgent::new("http://127.0.0.1:13305/api/v1", graph, queue, None, "test").unwrap();
     let budget = graph_agent.prepare_budget("test", &params);
-    let run = u_forge_core::lemonade::ChatRunContext {
-        profile: None,
-        cancellation: CancellationToken::new(),
+    let tools = super::stream::AgentTools::new(
+        graph_agent.graph.begin_mutation_run(None, true).unwrap(),
+        budget.ontology.clone(),
+        CancellationToken::new(),
+    );
+    let mut registered = Vec::new();
+    crate::pi::ordinary::install(&mut registered, &graph_agent, &tools, true);
+    assert_eq!(registered.len(), definitions.len());
+    for (actual, expected) in registered.iter().zip(definitions) {
+        assert_eq!(actual.schema().name, expected.name.as_str());
+        assert_eq!(actual.schema().description, expected.description);
     }
-    .start(move |mut sink| async move {
-        let chat = sink
-            .agent_chat(graph_agent.connection.clone(), "test-model")
-            .await
-            .unwrap();
-        let rig_agent = graph_agent.build_agent_with_params(
-            "test-model",
-            u_forge_core::ReasoningPolicy::Default,
-            &params,
-            &super::stream::AgentTools::new(
-                graph_agent.graph.begin_mutation_run(None, true).unwrap(),
-                budget.ontology.clone(),
-                CancellationToken::new(),
-            ),
-            budget,
-            chat,
-        );
-        let registered = rig_agent.tool_definitions(None).await.unwrap();
-        assert!(registered.iter().map(Arc::as_ref).eq(&definitions));
-        Ok(None)
-    });
-    run.completion.await.unwrap();
 }
 
 enum EmbeddingBehavior {
@@ -367,7 +340,8 @@ fn embedding_queue(behavior: EmbeddingBehavior) -> (Arc<InferenceQueue>, Arc<Ato
     (Arc::new(queue), calls)
 }
 
-fn graph_with_edge_contract() -> (Arc<KnowledgeGraph>, TempDir, ObjectId, ObjectId, ObjectId) {
+pub(crate) fn graph_with_edge_contract()
+-> (Arc<KnowledgeGraph>, TempDir, ObjectId, ObjectId, ObjectId) {
     let temp = TempDir::new().unwrap();
     let graph = Arc::new(KnowledgeGraph::new(temp.path()).unwrap());
     let mut schema = SchemaDefinition::new(
@@ -550,10 +524,7 @@ async fn keyword_tool_returns_the_best_node_and_its_best_chunk_first() {
     let tool = FtsSearchTool::new(graph);
     for limit in [1, 2] {
         let output = tool
-            .call(
-                &mut ToolContext::new(),
-                json!({"query": "Vault?", "limit": limit}),
-            )
+            .call(json!({"query": "Vault?", "limit": limit}))
             .await
             .unwrap();
         let best = format!(
@@ -792,19 +763,12 @@ async fn stale_run_cannot_write_even_when_new_rules_still_allow_both_tools() {
         .during_generation(run.clone());
     let link =
         super::UpsertEdgeTool::new(graph.clone(), queue, None).during_generation(run.clone());
-    let mut ctx = ToolContext::new();
     for result in [
         create
-            .call(
-                &mut ctx,
-                json!({"object_type":"location","name":"Moonhaven"}),
-            )
+            .call(json!({"object_type":"location","name":"Moonhaven"}))
             .await,
-        link.call(
-            &mut ctx,
-            json!({"source":"Guardian","target":"Sanctum","edge_type":"protects"}),
-        )
-        .await,
+        link.call(json!({"source":"Guardian","target":"Sanctum","edge_type":"protects"}))
+            .await,
     ] {
         assert!(result.unwrap_err().to_string().contains("ontology changed"));
     }
@@ -825,7 +789,7 @@ async fn offline_assistant_cites_nested_evidence_without_bookkeeping() {
     graph.refresh_search(&CancellationToken::new()).unwrap();
     let chunk = graph.get_text_chunks(id).unwrap()[0].id;
     let output = super::tools::FtsSearchTool::new(graph)
-        .call(&mut ToolContext::new(), json!({"query":"Moondawn"}))
+        .call(json!({"query":"Moondawn"}))
         .await
         .unwrap();
     assert!(output.contains(&id.to_string()));
@@ -848,20 +812,13 @@ async fn offline_create_and_link_are_searchable_in_the_same_run() {
         .during_generation(tools.clone());
     let link = super::UpsertEdgeTool::new(graph.clone(), queue, None).during_generation(tools);
     let search = super::tools::FtsSearchTool::new(graph.clone());
-    let mut ctx = ToolContext::new();
     let start = std::time::Instant::now();
     let saved = create
-        .call(
-            &mut ctx,
-            json!({"object_type":"location","name":"Moonhaven"}),
-        )
+        .call(json!({"object_type":"location","name":"Moonhaven"}))
         .await
         .unwrap();
     let returned = start.elapsed();
-    let hits = search
-        .call(&mut ctx, json!({"query":"Moonhaven"}))
-        .await
-        .unwrap();
+    let hits = search.call(json!({"query":"Moonhaven"})).await.unwrap();
     eprintln!(
         "offline create: return {returned:?}, FTS {:?}",
         start.elapsed()
@@ -878,17 +835,11 @@ async fn offline_create_and_link_are_searchable_in_the_same_run() {
 
     let start = std::time::Instant::now();
     let linked = link
-        .call(
-            &mut ctx,
-            json!({"source":"Guardian","target":"Moonhaven","edge_type":"protects"}),
-        )
+        .call(json!({"source":"Guardian","target":"Moonhaven","edge_type":"protects"}))
         .await
         .unwrap();
     let returned = start.elapsed();
-    let hits = search
-        .call(&mut ctx, json!({"query":"protects"}))
-        .await
-        .unwrap();
+    let hits = search.call(json!({"query":"protects"})).await.unwrap();
     eprintln!(
         "offline link: return {returned:?}, FTS {:?}",
         start.elapsed()
@@ -918,12 +869,8 @@ async fn failed_embedding_retains_create_receipt_and_only_indexing_needs_retry()
     let (queue, calls) = embedding_queue(EmbeddingBehavior::Fail);
     let create =
         super::UpsertNodeTool::new(graph.clone(), queue, None).with_delivery(delivery(&graph));
-    let mut ctx = ToolContext::new();
     let saved = create
-        .call(
-            &mut ctx,
-            json!({"object_type":"character","name":"Silverwind"}),
-        )
+        .call(json!({"object_type":"character","name":"Silverwind"}))
         .await
         .unwrap();
     let id = resolve_node(&graph, "Silverwind").unwrap();
@@ -937,7 +884,7 @@ async fn failed_embedding_retains_create_receipt_and_only_indexing_needs_retry()
         "{saved}"
     );
     let hits = super::tools::FtsSearchTool::new(graph.clone())
-        .call(&mut ctx, json!({"query":"Silverwind"}))
+        .call(json!({"query":"Silverwind"}))
         .await
         .unwrap();
     assert!(hits.contains(&id.to_string()), "{hits}");
@@ -959,12 +906,8 @@ async fn cancelled_embedding_retains_link_receipt_and_both_search_hits() {
     let link = super::UpsertEdgeTool::new(graph.clone(), queue, None)
         .with_delivery(delivery(&graph))
         .with_cancellation(token.clone());
-    let mut ctx = ToolContext::new();
     let saved = link
-        .call(
-            &mut ctx,
-            json!({"source":"Guardian","target":"Sanctum","edge_type":"protects"}),
-        )
+        .call(json!({"source":"Guardian","target":"Sanctum","edge_type":"protects"}))
         .await
         .unwrap();
     assert!(token.is_cancelled());
@@ -975,7 +918,7 @@ async fn cancelled_embedding_retains_link_receipt_and_both_search_hits() {
     assert_eq!(graph.get_relationships(guardian).unwrap().len(), 1);
     assert_eq!(graph.get_stats().unwrap().embedded_count, 0);
     let hits = super::tools::FtsSearchTool::new(graph)
-        .call(&mut ctx, json!({"query":"protects"}))
+        .call(json!({"query":"protects"}))
         .await
         .unwrap();
     for id in [guardian, sanctum] {
@@ -993,20 +936,13 @@ async fn direct_create_waits_for_slow_embedding_before_same_run_search() {
     let create =
         super::UpsertNodeTool::new(graph.clone(), queue, None).with_delivery(delivery(&graph));
     let search = super::tools::FtsSearchTool::new(graph.clone());
-    let mut ctx = ToolContext::new();
     let start = std::time::Instant::now();
     let saved = create
-        .call(
-            &mut ctx,
-            json!({"object_type":"location","name":"Starfall"}),
-        )
+        .call(json!({"object_type":"location","name":"Starfall"}))
         .await
         .unwrap();
     let returned = start.elapsed();
-    let hits = search
-        .call(&mut ctx, json!({"query":"Starfall"}))
-        .await
-        .unwrap();
+    let hits = search.call(json!({"query":"Starfall"})).await.unwrap();
     eprintln!(
         "slow create: return {returned:?}, FTS {:?}",
         start.elapsed()
@@ -1035,10 +971,7 @@ async fn rejected_create_has_no_write_or_deferred_work() {
     let create =
         super::UpsertNodeTool::new(graph.clone(), queue, None).during_generation(tools.clone());
     let error = create
-        .call(
-            &mut ToolContext::new(),
-            json!({"object_type":"invented","name":"Starfall"}),
-        )
+        .call(json!({"object_type":"invented","name":"Starfall"}))
         .await
         .unwrap_err()
         .to_string();
@@ -1072,7 +1005,6 @@ async fn large_offline_rename_reports_pending_then_refreshes_without_repeating_t
         .during_generation(tools.clone());
     let saved = rename
         .call(
-            &mut ToolContext::new(),
             json!({"node_id": guardian.to_string(), "object_type":"character","name":"Silverwind"}),
         )
         .await
@@ -1108,12 +1040,9 @@ async fn offline_tool_rename_refreshes_destination_and_relationship_before_retur
     let tool =
         super::UpsertNodeTool::new(graph.clone(), queue, None).with_delivery(delivery(&graph));
     let output = tool
-        .call(
-            &mut ToolContext::new(),
-            json!({
-                "node_id": sanctum.to_string(), "object_type":"location", "name":"Westhaven"
-            }),
-        )
+        .call(json!({
+            "node_id": sanctum.to_string(), "object_type":"location", "name":"Westhaven"
+        }))
         .await
         .unwrap();
     assert!(output.contains("Keyword search current"), "{output}");
@@ -1137,17 +1066,13 @@ async fn upsert_edge_persists_and_reembeds_both_endpoints() {
     let (queue, calls) = counting_embedding_queue();
     let tool =
         super::UpsertEdgeTool::new(graph.clone(), queue, None).with_delivery(delivery(&graph));
-    let mut context = ToolContext::new();
 
     let output = tool
-        .call(
-            &mut context,
-            json!({
-                "source": guardian.to_string(),
-                "target": sanctum.to_string(),
-                "edge_type": "protects"
-            }),
-        )
+        .call(json!({
+            "source": guardian.to_string(),
+            "target": sanctum.to_string(),
+            "edge_type": "protects"
+        }))
         .await
         .unwrap();
 
@@ -1165,16 +1090,12 @@ async fn upsert_self_edge_reembeds_endpoint_once() {
     let (queue, calls) = counting_embedding_queue();
     let tool =
         super::UpsertEdgeTool::new(graph.clone(), queue, None).with_delivery(delivery(&graph));
-    let mut context = ToolContext::new();
 
-    tool.call(
-        &mut context,
-        json!({
-            "source": guardian.to_string(),
-            "target": guardian.to_string(),
-            "edge_type": "knows"
-        }),
-    )
+    tool.call(json!({
+        "source": guardian.to_string(),
+        "target": guardian.to_string(),
+        "edge_type": "knows"
+    }))
     .await
     .unwrap();
 
@@ -1191,17 +1112,13 @@ async fn upsert_edge_cancellation_before_persistence_prevents_write() {
     let tool = super::UpsertEdgeTool::new(graph.clone(), queue, None)
         .with_delivery(delivery(&graph))
         .with_cancellation(cancellation);
-    let mut context = ToolContext::new();
 
     let error = tool
-        .call(
-            &mut context,
-            json!({
-                "source": guardian.to_string(),
-                "target": sanctum.to_string(),
-                "edge_type": "protects"
-            }),
-        )
+        .call(json!({
+            "source": guardian.to_string(),
+            "target": sanctum.to_string(),
+            "edge_type": "protects"
+        }))
         .await
         .unwrap_err()
         .to_string();

@@ -1,6 +1,6 @@
 use std::sync::{LazyLock, OnceLock};
 
-use rig::completion::ToolDefinition;
+use rpi_ai::Tool as ToolDefinition;
 use schemars::schema_for;
 use serde::de::DeserializeOwned;
 
@@ -37,7 +37,7 @@ pub(crate) struct ToolSpec {
 
 impl ToolSpec {
     pub(crate) fn parameters(&self) -> serde_json::Value {
-        // Rig already supplies the tool name and description. Keep the
+        // Pi already supplies the tool name and description. Keep the
         // argument constraints, not the schema generator's document metadata.
         let mut parameters = (self.schema)().clone();
         if let Some(schema) = parameters.as_object_mut() {
@@ -52,11 +52,12 @@ impl ToolSpec {
     }
 
     pub(crate) fn definition(&self) -> ToolDefinition {
-        ToolDefinition::new(
-            rig::completion::message::ToolName::new(self.name).expect("registered tool name"),
-            self.description,
-            self.parameters(),
-        )
+        ToolDefinition {
+            name: self.name.into(),
+            description: self.description.into(),
+            parameters: rpi_ai::Schema::new(self.parameters()),
+            constrained_sampling: None,
+        }
     }
 }
 
@@ -90,8 +91,6 @@ schema_accessors!(upsert_edge_schema, upsert_edge_validator, UpsertEdgeArgs);
 schema_accessors!(viewpoint_schema, viewpoint_validator, ViewpointArgs);
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-schema_accessors!(code_schema, code_validator, super::code_mode::Program);
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 schema_accessors!(read_schema, read_validator, super::code_mode::Read);
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 schema_accessors!(
@@ -107,16 +106,6 @@ pub(super) fn decode_edit(value: serde_json::Value) -> Option<super::mutation::p
     }
     serde_json::from_value(value).ok()
 }
-
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-pub(crate) static CODE_MODE: ToolSpec = ToolSpec {
-    name: rig_js_codemode::RUN_JS,
-    description: super::code_mode::DESCRIPTION,
-    // Reads alone are not progress. A commit changes the outcome (operation ID).
-    mutates_graph: false,
-    schema: code_schema,
-    validator: code_validator,
-};
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub(super) fn decode_read(value: serde_json::Value) -> Option<super::code_mode::Read> {
@@ -176,10 +165,6 @@ pub(crate) fn catalog() -> &'static [ToolSpec] {
 }
 
 pub(crate) fn find(tool_name: &str) -> Option<&'static ToolSpec> {
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-    if tool_name == CODE_MODE.name {
-        return Some(&CODE_MODE);
-    }
     catalog().iter().find(|spec| spec.name == tool_name)
 }
 

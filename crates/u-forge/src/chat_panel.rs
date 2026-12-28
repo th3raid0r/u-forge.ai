@@ -96,7 +96,6 @@ struct QueuedSend {
     thinking_requested: bool,
     assistant_mode: AssistantMode,
     request_config: Option<Arc<AppConfig>>,
-    script: Option<ScriptMacro>,
     binding: Option<MutationRun>,
     expected: Option<ChatProfile>,
     remote: Option<u_forge_core::lemonade::catalog::RemoteRoute>,
@@ -186,7 +185,7 @@ pub(crate) struct ChatPanel {
     /// Exact registration, independent of whether its weights are ready.
     pub(crate) demand_target: Option<ChatProfile>,
     composer_notice: Option<ComposerNotice>,
-    /// Rig agent with graph search tools (None until Lemonade + graph are wired up).
+    /// Assistant agent with graph tools (None until Lemonade + graph are wired up).
     /// When present, messages are routed through the agent loop instead of direct streaming.
     agent: Option<Arc<GraphAgent>>,
     pub(crate) assistant_mode: AssistantMode,
@@ -1164,7 +1163,7 @@ impl ChatPanel {
         &mut self,
         text: String,
         binding: anyhow::Result<Option<MutationRun>>,
-        script: Option<ScriptMacro>,
+        script: Option<(Arc<GraphAgent>, ScriptMacro)>,
         earlier: citations::RetryHistory,
         cx: &mut Context<Self>,
     ) {
@@ -1182,20 +1181,11 @@ impl ChatPanel {
         self.run_reducer.begin();
         let cancellation = CancellationToken::new();
         self.stream_cancellation = Some(cancellation.clone());
-        let remote = self
-            .chat_provider
-            .as_ref()
-            .and_then(|p| p.remote_route())
-            .cloned();
-        self.stream_is_remote = remote.is_some();
-
-        // Capture prior history before inserting the current turn, then update
-        // the UI synchronously. Model/profile acquisition happens afterwards.
-        let history = self.turn_history(cx);
-        let role = if script.is_some() {
-            ChatMessageRole::Macro
+        // Only a model turn needs the conversation preceding the new row.
+        let (role, history) = if script.is_some() {
+            (ChatMessageRole::Macro, Vec::new())
         } else {
-            ChatMessageRole::User
+            (ChatMessageRole::User, self.turn_history(cx))
         };
         let user = self.push_text_message(role, text.clone(), cx);
         for (report, citations) in self.run_reducer.evidence.retry(earlier) {
@@ -1221,7 +1211,7 @@ impl ChatPanel {
         if let Some(run) = &binding {
             self.run_reducer.turn_world = Some(run.world_id());
             user.update(cx, |message, _| message.mutation_run = Some(run.clone()));
-            // Persist the retry key before Rig can commit, not after delivery.
+            // Persist the retry key before a tool can commit, not after delivery.
             if !self.save_current_session(cx) {
                 self.apply_run_event(
                     ChatRunEvent::Terminal(ChatRunTerminal::AgentFailure(
@@ -1237,12 +1227,42 @@ impl ChatPanel {
         self.streaming = true;
         cx.notify();
 
+        // A saved program uses the bound world, never the answer-model queue.
+        if let Some((agent, script)) = script {
+            let Some(run) = binding else {
+                self.apply_run_event(
+                    ChatRunEvent::Terminal(ChatRunTerminal::AgentFailure(
+                        "Cannot run a macro without a world binding.".into(),
+                    )),
+                    cx,
+                );
+                return;
+            };
+            let entered = self.tokio_rt.enter();
+            let (handle, report) = agent.start_macro_reported(
+                ChatRunContext {
+                    profile: None,
+                    cancellation,
+                },
+                run,
+                script,
+            );
+            drop(entered);
+            self.observe_run(handle, Some(report), cx);
+            return;
+        }
+        let remote = self
+            .chat_provider
+            .as_ref()
+            .and_then(|p| p.remote_route())
+            .cloned();
+        self.stream_is_remote = remote.is_some();
+
         // A settings save during discovery applies to the next send or retry.
         let send = QueuedSend {
             thinking_requested: self.reasoning_enabled,
             assistant_mode: self.assistant_mode,
             request_config: self.request_config.clone(),
-            script,
             binding,
             expected: self.demand_target.clone(),
             remote,
@@ -1250,9 +1270,7 @@ impl ChatPanel {
             history,
             cancellation,
         };
-        if self.capabilities_loading
-            || (self.managed_demand && (send.script.is_none() || self.agent.is_none()))
-        {
+        if self.capabilities_loading || self.managed_demand {
             if self.managed_demand && !self.capabilities_loading {
                 cx.emit(ChatDemand);
             }
@@ -1272,32 +1290,8 @@ impl ChatPanel {
             history,
             cancellation,
             binding,
-            script,
             ..
         } = send;
-        if let Some(script) = script {
-            let (Some(agent), Some(run)) = (&self.agent, binding) else {
-                self.apply_run_event(
-                    ChatRunEvent::Terminal(ChatRunTerminal::AgentFailure(
-                        "Connect a Code Mode Assistant to run macros.".into(),
-                    )),
-                    cx,
-                );
-                return;
-            };
-            let runtime = self.tokio_rt.clone();
-            let _entered = runtime.enter();
-            let (handle, report) = agent.clone().start_macro_reported(
-                ChatRunContext {
-                    profile: None,
-                    cancellation,
-                },
-                run,
-                script,
-            );
-            self.observe_run(handle, Some(report), cx);
-            return;
-        }
         if self.code_mode_unavailable(assistant_mode) {
             self.apply_run_event(
                 ChatRunEvent::Terminal(ChatRunTerminal::AgentFailure(

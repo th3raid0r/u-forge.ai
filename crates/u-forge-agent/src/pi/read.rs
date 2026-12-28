@@ -1,20 +1,23 @@
+#[cfg(test)]
 use super::*;
-use crate::{FtsSearchTool, ToolError, tools::validation};
+use crate::tools::validation;
+#[cfg(test)]
+use crate::{FtsSearchTool, ToolError};
+#[cfg(test)]
 use rpi_agent::{AgentError, AgentToolResult, LiveToolExposure, ToolResultPartial};
 use rpi_ai::Tool;
+#[cfg(test)]
 use tokio_util::sync::CancellationToken;
+#[cfg(test)]
 use u_forge_core::{KnowledgeGraph, queue};
 
 pub(super) fn schema(name: &str) -> Tool {
-    let spec = validation::find(name).expect("registered Forge tool");
-    Tool {
-        name: spec.name.into(),
-        description: spec.description.into(),
-        parameters: rpi_ai::Schema::new(spec.parameters()),
-        constrained_sampling: None,
-    }
+    validation::find(name)
+        .expect("registered Forge tool")
+        .definition()
 }
 
+#[cfg(test)]
 pub(super) struct Search {
     schema: Tool,
     tool: FtsSearchTool,
@@ -24,6 +27,7 @@ pub(super) struct Search {
     pub(super) pause: Option<tokio::sync::mpsc::Sender<CancellationToken>>,
 }
 
+#[cfg(test)]
 impl Search {
     pub(super) fn new(
         graph: Arc<KnowledgeGraph>,
@@ -40,6 +44,7 @@ impl Search {
     }
 }
 
+#[cfg(test)]
 #[async_trait::async_trait]
 impl AgentTool for Search {
     fn schema(&self) -> &Tool {
@@ -65,7 +70,11 @@ impl AgentTool for Search {
         if signal.is_cancelled() || self.parent.is_cancelled() {
             return Err(AgentError::Abort);
         }
-        let search = self.tool.clone();
+        let search = if rpi_agent::tool_program_observation::current_observation().is_some() {
+            self.tool.clone().for_script()
+        } else {
+            self.tool.clone()
+        };
         let result = tokio::task::spawn_blocking(move || search.search(args))
             .await
             .map_err(|_| AgentError::Tool("Search worker failed".into()))?;

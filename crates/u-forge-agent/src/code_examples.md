@@ -1,0 +1,3 @@
+Use node.name, not properties.name. Page ambiguous candidates via graph.resolve(name, offset). For faction members follow incoming member_of to graph.node(e.from); check metadata.role on links, properties.role on actors and properties.agenda on factions. Membership alone proves neither leadership nor motive. Report progress as value/threshold.
+
+Write, link and verify in one script. For existing nodes supply node_id to add properties; patch only replaces existing values. Use graph.upsert_edge for plain links with optional weight and complete string metadata. For anchors use graph.edit with edge.from and edge.to (return help('graph.edit')). Verify speech via the recipient's viewpoint with sender as subject. Return verified totals and discrepancies.

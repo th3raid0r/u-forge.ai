@@ -1712,12 +1712,12 @@ fn done(model: &str) -> String {
         + "data: [DONE]\n\n"
 }
 
-fn assistant_save_fixture(path: &std::path::Path, rig: bool) -> FakeLemonade {
+fn assistant_save_fixture(path: &std::path::Path, tool_calling: bool) -> FakeLemonade {
     use serde_json::json;
 
     std::fs::write(path, "[lemonade]\nhardware_profile_initialized=true\n[chat]\npreferred_device='cpu'\nsystem_prompt='Original fixture prompt'\nmax_tool_turns=3\n[chat.agent]\nrepeated_call_limit=2\n[chat.cpu]\nmodel='Chat-GGUF'\n").unwrap();
     let server = FakeLemonade::configured();
-    let labels = if rig {
+    let labels = if tool_calling {
         vec!["chat", "tool-calling"]
     } else {
         vec!["chat"]
@@ -1754,13 +1754,13 @@ fn assistant_application_save_keeps_running_limits_and_updates_next_tool_run(
         let turn = turns
             .recv_timeout(Duration::from_secs(3))
             .unwrap_or_else(|error| {
-                panic!("Rig request: {error}; completion: {:?}", completion.peek());
+                panic!("Pi request: {error}; completion: {:?}", completion.peek());
             });
         assert_eq!(turn.request["model"], "Chat-GGUF");
         assert!(turn.request["tools"].is_array());
         let system = &turn.request["messages"][0];
         assert_eq!(system["role"], "system");
-        let content = system["content"][0]["text"].as_str().unwrap();
+        let content = system["content"].as_str().expect("Pi system prompt string");
         assert!(
             content.starts_with(prompt),
             "expected {prompt:?}, got {content:?}"

@@ -11,7 +11,6 @@ app="$root/u-forge.AppDir"
 mkdir -p "$profile/lemonade" "$profile/defaults/config"
 touch "$profile/defaults/config/u-forge.toml"
 install -m 0755 /bin/true "$profile/lemonade/lemond"
-install -m 0755 /bin/true "$profile/u-forge-js-worker"
 
 "$@" --message-format=json-render-diagnostics >"$root/artifacts"
 probe=$(jq -ser 'first(.[] | select(.target.name == "pi_appdir" and .executable) | .executable)' "$root/artifacts")
