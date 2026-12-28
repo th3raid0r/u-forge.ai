@@ -7,6 +7,7 @@ use std::{
     hash::{Hash, Hasher},
     sync::{Arc, Mutex},
 };
+use u_forge_core::{ObjectId, types::ChunkId};
 
 #[derive(Clone, Default)]
 pub(crate) struct Progress(Arc<Mutex<State>>);
@@ -64,6 +65,45 @@ impl Progress {
         }
     }
 
+    // The same fact may arrive via ordinary search or a structured Pi child.
+    // Count the node and each delivered chunk once, independently of rank.
+    pub(crate) fn search_hit(
+        &self,
+        id: ObjectId,
+        name: &str,
+        object_type: &str,
+        schema: Option<&str>,
+        chunks: impl IntoIterator<Item = (ChunkId, impl AsRef<str>)>,
+    ) {
+        self.fact((id, name, object_type, schema));
+        for (chunk, text) in chunks {
+            self.fact((id, chunk, text.as_ref()));
+        }
+    }
+
+    fn structured_hit(&self, hit: &Value) {
+        let Some(id) = hit["id"].as_str().and_then(|s| ObjectId::parse_str(s).ok()) else {
+            return;
+        };
+        let chunks = hit["matched_chunks"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|chunk| {
+                Some((
+                    ChunkId::parse_str(chunk["id"].as_str()?).ok()?,
+                    chunk["content"].as_str()?,
+                ))
+            });
+        self.search_hit(
+            id,
+            hit["name"].as_str().unwrap_or_default(),
+            hit["object_type"].as_str().unwrap_or_default(),
+            hit["schema_name"].as_str(),
+            chunks,
+        );
+    }
+
     pub(crate) fn host_result(
         &self,
         name: &str,
@@ -77,13 +117,17 @@ impl Progress {
         if error {
             let tool = match name {
                 "read" => "read",
+                "search" => "search",
                 "edit" => "edit",
                 _ => validation::find(name).map_or("tool", |spec| spec.name),
             };
             self.0.lock().unwrap().refusal = Some(tool);
             return;
         }
-        if !matches!(name, "read" | validation::VIEWPOINT_NAME) {
+        if !matches!(
+            name,
+            "read" | "search" | "list_documents" | "search_documents" | validation::VIEWPOINT_NAME
+        ) {
             return;
         }
         let [rpi_agent::TextContentOrImage::Text(text)] = result.content.as_slice() else {
@@ -92,7 +136,11 @@ impl Progress {
         let Ok(value) = serde_json::from_str::<Value>(&text.text) else {
             return;
         };
-        let op = args["op"].as_str().unwrap_or(name);
+        let op = if name == "read" {
+            args["op"].as_str().unwrap_or(name)
+        } else {
+            name
+        };
         let record = |value: &Value| self.fact((op, value));
         let rows = |items: &Value| {
             if let Some(items) = items.as_array() {
@@ -100,6 +148,19 @@ impl Progress {
             }
         };
         match op {
+            "search" => {
+                for hit in value["hits"].as_array().into_iter().flatten() {
+                    self.structured_hit(hit);
+                }
+            }
+            "list_documents" => rows(&value),
+            "search_documents" => {
+                for hit in value["hits"].as_array().into_iter().flatten() {
+                    if let Some(passage) = hit.get("passage") {
+                        record(passage);
+                    }
+                }
+            }
             "inventory" | "edges" => rows(&value["items"]),
             "exact" => rows(&value["candidates"]["items"]),
             validation::VIEWPOINT_NAME => rows(&value["records"]),
@@ -179,6 +240,49 @@ mod tests {
                 }
             }
             assert!(progress.finish("codemode", false, 2).is_none());
+        }
+    }
+
+    #[test]
+    fn native_search_counts_new_evidence_not_query_ids_scores_or_ranks() {
+        let (graph, _dir, ..) = crate::tests::graph_with_edge_contract();
+        let tool = crate::FtsSearchTool::new(graph);
+        let progress = Progress::default();
+        let args = json!({"query":"Guardian"});
+        tool.search_for_turn(args.clone(), Some(&progress)).unwrap();
+        assert!(progress.finish("search_fts", false, 1).is_none());
+        for (query, seen) in [("Guardian", true), ("Sanctum", false), ("Sanctum", true)] {
+            let args = json!({"query":query});
+            let evidence = tool.evidence(args.clone()).unwrap();
+            assert_eq!(evidence.hits.len(), 1);
+            let mut value = serde_json::to_value(evidence).unwrap();
+            value["hits"][0]["rank"] = json!(if seen { 3 } else { 1 });
+            value["hits"][0]["rrf_score"] = json!(if seen { 0.1 } else { 0.3 });
+            progress.host_result(
+                "search",
+                &args,
+                &rpi_agent::AgentToolResult::text(value.to_string()),
+                false,
+            );
+            assert_eq!(progress.finish("search", false, 1).is_some(), seen);
+        }
+    }
+
+    #[test]
+    fn passage_identity_includes_its_source_not_the_query() {
+        let progress = Progress::default();
+        for (rank, source) in ["first", "second", "first"].into_iter().enumerate() {
+            let value = json!({"hits":[{"rank":rank, "query_id":rank, "passage":{"source":source, "text":"Port"}}]});
+            progress.host_result(
+                "search_documents",
+                &json!({}),
+                &rpi_agent::AgentToolResult::text(value.to_string()),
+                false,
+            );
+            assert_eq!(
+                progress.finish("search_documents", false, 1).is_some(),
+                rank == 2
+            );
         }
     }
 

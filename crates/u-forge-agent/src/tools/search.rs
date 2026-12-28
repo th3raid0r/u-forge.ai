@@ -151,15 +151,15 @@ impl FtsSearchTool {
         let mut output = format!("FTS search results for \"{query}\" ({count} nodes):\n\n");
         for hit in response.hits {
             if let Some(progress) = progress {
-                progress.fact((
+                progress.search_hit(
                     hit.id,
                     &hit.name,
                     &hit.object_type,
-                    &hit.schema_name,
+                    hit.schema_name.as_deref(),
                     hit.matched_chunks
                         .first()
                         .map(|chunk| (chunk.id, &chunk.content)),
-                ));
+                );
             }
             output.push_str(&format!(
                 "[{}] {} ({}) [id: {}]{}\n",
@@ -326,18 +326,24 @@ impl RankedSearchRequest<'_> {
                     .first()
                     .map(|chunk| (chunk.id, &chunk.content))
                     .or_else(|| hit.chunks.first().map(|chunk| (chunk.id, &chunk.content)));
-                progress.fact((
+                progress.search_hit(
                     node.id,
                     &node.name,
                     &node.object_type,
-                    &node.schema_name,
+                    node.schema_name.as_deref(),
                     chunk,
-                ));
-                progress.fact((
-                    node.id,
-                    node.get_property("description"),
-                    node.get_json_property("tags").map(ToString::to_string),
-                ));
+                );
+                if let Some(description) = node.get_property("description") {
+                    progress.fact((node.id, "description", description));
+                }
+                if let Some(tags) = node
+                    .get_json_property("tags")
+                    .and_then(|value| value.as_array())
+                {
+                    for tag in tags.iter().filter_map(|value| value.as_str()) {
+                        progress.fact((node.id, "tag", tag));
+                    }
+                }
             }
         }
         format_search_response(
