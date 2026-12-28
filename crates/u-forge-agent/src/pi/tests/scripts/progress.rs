@@ -1,5 +1,6 @@
 //! Scripted completions through the real Pi loop, host graph and native plugin.
 mod feedback;
+mod membership;
 
 use super::*;
 use std::time::Duration;

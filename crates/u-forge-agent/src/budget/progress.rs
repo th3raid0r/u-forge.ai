@@ -3,7 +3,7 @@
 use super::validation;
 use serde_json::Value;
 use std::{
-    collections::{HashSet, hash_map::DefaultHasher},
+    collections::{BTreeMap, HashMap, HashSet, hash_map::DefaultHasher},
     hash::{Hash, Hasher},
     sync::{Arc, Mutex},
 };
@@ -15,11 +15,37 @@ pub(crate) struct Progress(Arc<Mutex<State>>);
 #[derive(Default)]
 struct State {
     seen: HashSet<u64>,
+    pages: HashMap<Membership, Prefix>,
     advanced: bool,
     observed_fact: bool,
     refusal: Option<&'static str>,
     feedback: HashSet<Stall>,
     spent: usize,
+}
+
+impl State {
+    fn observe(&mut self, hash: u64) {
+        self.observed_fact = true;
+        self.advanced |= self.seen.insert(hash);
+    }
+}
+
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+enum Membership {
+    Neighborhood(ObjectId),
+    Viewpoint(ObjectId, Option<ObjectId>),
+}
+
+#[derive(Default)]
+struct Prefix {
+    next: u64,
+    occurrences: BTreeMap<u64, usize>,
+}
+
+fn digest(fact: impl Hash) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    fact.hash(&mut hasher);
+    hasher.finish()
 }
 
 // Only host-defined classes. Neither changing a query, source, exception or
@@ -60,13 +86,8 @@ impl Progress {
     /// separately so permutations, overlapping batches and rank changes don't
     /// count as discovery. Compute outside the lock (Promise.all is allowed).
     pub(crate) fn fact(&self, fact: impl Hash) {
-        let mut hasher = DefaultHasher::new();
-        fact.hash(&mut hasher);
-        let mut state = self.0.lock().unwrap();
-        state.observed_fact = true;
-        if state.seen.insert(hasher.finish()) {
-            state.advanced = true;
-        }
+        let hash = digest(fact);
+        self.0.lock().unwrap().observe(hash);
     }
 
     // The same fact may arrive via ordinary search or a structured Pi child.
@@ -108,19 +129,44 @@ impl Progress {
         );
     }
 
-    fn neighborhood(&self, input: &Value, page: &Value) {
-        let Some(edges) = page["items"].as_array() else {
+    // Only a scan from zero through actual host continuations can prove
+    // exhaustion or count equal rows across pages. Never hash page boundaries
+    // or private selectors: use the multiset of delivered records.
+    fn membership(&self, scope: Membership, input: &Value, page: &Value, rows: &Value) {
+        let Some(rows) = rows.as_array() else {
             return; // missing owner or a refused batch row
         };
-        if edges.is_empty()
-            && page["next_offset"].is_null()
-            && input.get("offset").is_none_or(|offset| offset == 0)
-            && let Some(owner) = object_id(&input["id"])
-        {
-            self.fact(("isolated", owner));
+        let offset = input["offset"].as_u64().unwrap_or(0);
+        let hashes = rows.iter().map(digest).collect::<Vec<_>>();
+        let mut state = self.0.lock().unwrap();
+        let mut scan = state.pages.remove(&scope).unwrap_or_default();
+        if offset == 0 {
+            scan = Prefix::default();
+        } else if scan.next != offset {
+            // An overlapping or skipped page breaks this scan. It may still
+            // teach a new fact, but cannot establish another occurrence.
+            for hash in hashes {
+                state.observe(digest((scope, hash, 1usize)));
+            }
+            return;
         }
-        for edge in edges {
-            self.fact(("edge", edge));
+        for hash in hashes {
+            let count = scan.occurrences.entry(hash).or_default();
+            *count += 1;
+            state.observe(digest((scope, hash, *count)));
+        }
+        if let Some(next) = page["next_offset"].as_u64() {
+            scan.next = next;
+            state.pages.insert(scope, scan);
+        } else {
+            drop(state);
+            self.fact(("complete", scope, scan.occurrences));
+        }
+    }
+
+    fn neighborhood(&self, input: &Value, page: &Value) {
+        if let Some(owner) = object_id(&input["id"]) {
+            self.membership(Membership::Neighborhood(owner), input, page, &page["items"]);
         }
     }
 
@@ -199,9 +245,14 @@ impl Progress {
             "inventory" => rows(&value["items"]),
             "exact" => rows(&value["candidates"]["items"]),
             validation::VIEWPOINT_NAME => {
-                let viewer = object_id(&args["viewpoint_id"]);
-                for row in value["records"].as_array().into_iter().flatten() {
-                    self.fact((op, viewer, row));
+                if let Some(viewer) = object_id(&args["viewpoint_id"]) {
+                    let subject = object_id(&args["subject_id"]);
+                    self.membership(
+                        Membership::Viewpoint(viewer, subject),
+                        args,
+                        &value,
+                        &value["records"],
+                    );
                 }
             }
             "edges" => self.neighborhood(args, &value),
@@ -346,16 +397,39 @@ mod tests {
     }
 
     #[test]
+    fn complete_membership_ignores_order_and_page_boundaries_but_counts_occurrences() {
+        let progress = Progress::default();
+        let viewer = ObjectId::new_v4();
+        let observe = |offset: usize, next: Option<usize>, rows: Value| {
+            let reply = json!({"records":rows, "next_offset":next});
+            progress.host_result(
+                "viewpoint",
+                &json!({"viewpoint_id":viewer, "offset":offset}),
+                &rpi_agent::AgentToolResult::text(reply.to_string()),
+                false,
+            );
+            progress.finish("viewpoint", false, 1).is_some()
+        };
+        assert!(!observe(0, Some(1), json!(["same"])));
+        assert!(!observe(1, Some(2), json!(["same"])));
+        assert!(!observe(2, None, json!(["other"])));
+        assert!(observe(0, None, json!(["same", "other", "same"])));
+        assert!(observe(0, Some(2), json!(["other", "same"])));
+        assert!(observe(2, None, json!(["same"])));
+    }
+
+    #[test]
     fn pages_count_new_records_not_offsets_or_overlapping_results() {
         let progress = Progress::default();
+        let viewer = ObjectId::new_v4();
         for (index, page) in [json!([1, 2]), json!([2, 3]), json!([3, 2])]
             .into_iter()
             .enumerate()
         {
-            let reply = json!({"records":page, "next_offset":index + 1});
+            let reply = json!({"records":page, "next_offset":index + 2});
             progress.host_result(
                 "viewpoint",
-                &json!({"offset":index}),
+                &json!({"viewpoint_id":viewer, "offset":index}),
                 &rpi_agent::AgentToolResult::text(reply.to_string()),
                 false,
             );
