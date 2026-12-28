@@ -1,3 +1,4 @@
+#[cfg(test)]
 pub(crate) mod http;
 #[cfg(test)]
 mod tests;
@@ -5,20 +6,27 @@ mod tests;
 use std::collections::HashSet;
 use std::sync::Arc;
 
+#[cfg(test)]
 use futures::StreamExt;
+#[cfg(test)]
 use rig::agent::{MultiTurnStreamItem, StreamingResult};
+#[cfg(test)]
 use rig::completion::PromptError;
+#[cfg(test)]
 use rig::streaming::{Item, StreamEvent};
 #[cfg(test)]
 use u_forge_core::AssistantMode;
 use u_forge_core::lemonade::{
     ChatEvent, ChatEventSink, ChatRunContext, ChatRunError, ChatRunHandle, ChatRunOutcome,
-    ChatUsage,
 };
 use u_forge_core::{MutationRun, ReasoningPolicy};
 
 use crate::agent::{AgentParams, GraphAgent, HistoryMessage};
-use crate::budget::{BudgetTermination, ContextHook};
+#[cfg(test)]
+use crate::budget::BudgetTermination;
+use crate::budget::ContextHook;
+#[cfg(test)]
+use u_forge_core::lemonade::ChatUsage;
 
 /// Mutations commit through the normal tools. Their optional embedding work
 /// cannot recursively queue behind its own chat, so coalesce changed IDs and
@@ -28,8 +36,6 @@ pub(crate) struct AgentTools {
     pub(crate) writes: crate::report::WriteLog,
     next_mutation: Arc<std::sync::Mutex<MutationDelivery>>,
     pub(crate) ontology: Arc<u_forge_core::EffectiveOntology>,
-    #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
-    pub(crate) worker: Option<std::path::PathBuf>,
     pub(crate) cancellation: u_forge_core::queue::CancellationToken,
     pending: Arc<std::sync::Mutex<DeferredEmbeddings>>,
 }
@@ -67,8 +73,6 @@ impl AgentTools {
         Self {
             next_mutation: Arc::new(std::sync::Mutex::new(MutationDelivery { run, slot: 0 })),
             ontology,
-            #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
-            worker: None,
             cancellation,
             writes: Default::default(),
             pending: Default::default(),
@@ -167,18 +171,7 @@ impl GraphAgent {
     }
 }
 
-pub(crate) fn rig_history(history: &[HistoryMessage]) -> Vec<rig::completion::message::Message> {
-    use rig::completion::message::Message;
-    history
-        .iter()
-        .map(|m| match m.role.as_str() {
-            "assistant" => Message::assistant(&m.content),
-            "system" => Message::system(&m.content),
-            _ => Message::user(&m.content),
-        })
-        .collect()
-}
-
+#[cfg(test)]
 fn agent_error(
     error: PromptError,
     stop: Option<BudgetTermination>,
@@ -280,6 +273,7 @@ impl ContextHook {
     }
 }
 
+#[cfg(test)]
 pub(crate) async fn drive_turns(
     mut stream: StreamingResult,
     sink: &ChatEventSink,

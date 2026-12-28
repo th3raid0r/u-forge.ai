@@ -1,10 +1,11 @@
-//! Per-request token accounting, bounded schema selection, and Rig hook guards.
+//! Per-request token accounting, bounded schema selection and repeat detection.
 
 mod working_set;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, LazyLock, Mutex};
 
+#[cfg(test)]
 use rig::agent::{
     AgentHook, CompletionCallAction, CompletionCallEvent, DispatchAction, DispatchEvent,
     HookContext, OutcomeAction, OutcomeEvent, RequestPatch, StepEventKind,
@@ -546,7 +547,6 @@ struct TrackedCall {
 
 struct BudgetState {
     limits: EffectiveAgentBudget,
-    fitted_input: usize,
     diagnostics: AgentBudgetDiagnostics,
     termination: Option<BudgetTermination>,
     tracked_call: Option<TrackedCall>,
@@ -574,7 +574,6 @@ fn admit_completion(
     }
     // The next batch can replace or clear sources before the continuation is fitted.
     state.citing_before_batch = !state.script_sources.is_empty();
-    state.fitted_input = request_tokens;
     state.diagnostics.model_calls += 1;
     state.diagnostics.request_tokens = state
         .diagnostics
@@ -644,7 +643,6 @@ impl ContextHook {
         Self {
             inner: Arc::new(Mutex::new(BudgetState {
                 limits: params.budget.clone(),
-                fitted_input: 0,
                 diagnostics: AgentBudgetDiagnostics::default(),
                 termination: None,
                 tracked_call: None,
@@ -749,11 +747,6 @@ impl ContextHook {
             *messages = retained;
         }
         Ok((fit.preamble, input, reserve))
-    }
-
-    #[cfg(test)]
-    pub(crate) fn fitted_input(&self) -> usize {
-        self.lock().fitted_input
     }
 
     pub(crate) fn has_script_sources(&self) -> bool {
@@ -934,6 +927,7 @@ fn record_fingerprint_result(
         && tracked.unchanged_repeats >= repeated_call_limit
 }
 
+#[cfg(test)]
 impl ContextHook {
     fn completion_call(
         &self,
@@ -1088,6 +1082,7 @@ impl ContextHook {
     }
 }
 
+#[cfg(test)]
 impl AgentHook for ContextHook {
     async fn on_completion_call(
         &self,
@@ -1665,7 +1660,6 @@ mod tests {
     #[test]
     fn valid_model_calls_are_not_stopped_by_a_cumulative_cap() {
         let mut state = BudgetState {
-            fitted_input: 0,
             limits: EffectiveAgentBudget {
                 context_tokens: 200,
                 repeated_call_limit: 1,

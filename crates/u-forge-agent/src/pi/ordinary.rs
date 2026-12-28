@@ -14,7 +14,7 @@ struct Ordinary {
     nested: Option<Arc<dyn AgentTool>>,
 }
 
-pub(super) fn install(
+pub(crate) fn install(
     target: &mut Vec<Arc<dyn AgentTool>>,
     agent: &GraphAgent,
     tools: &AgentTools,

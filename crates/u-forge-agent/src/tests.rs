@@ -209,7 +209,7 @@ use u_forge_core::{
 };
 
 #[tokio::test]
-async fn tool_catalog_matches_validation_budget_and_rig_registration() {
+async fn tool_catalog_matches_validation_budget_and_pi_registration() {
     let expected_names = [
         "search_hybrid",
         "search_fts",
@@ -248,32 +248,18 @@ async fn tool_catalog_matches_validation_budget_and_rig_registration() {
     let graph_agent =
         GraphAgent::new("http://127.0.0.1:13305/api/v1", graph, queue, None, "test").unwrap();
     let budget = graph_agent.prepare_budget("test", &params);
-    let run = u_forge_core::lemonade::ChatRunContext {
-        profile: None,
-        cancellation: CancellationToken::new(),
+    let tools = super::stream::AgentTools::new(
+        graph_agent.graph.begin_mutation_run(None, true).unwrap(),
+        budget.ontology.clone(),
+        CancellationToken::new(),
+    );
+    let mut registered = Vec::new();
+    crate::pi::ordinary::install(&mut registered, &graph_agent, &tools, true);
+    assert_eq!(registered.len(), definitions.len());
+    for (actual, expected) in registered.iter().zip(definitions) {
+        assert_eq!(actual.schema().name, expected.name.as_str());
+        assert_eq!(actual.schema().description, expected.description);
     }
-    .start(move |mut sink| async move {
-        let chat = sink
-            .agent_chat(graph_agent.connection.clone().unwrap(), "test-model")
-            .await
-            .unwrap();
-        let rig_agent = graph_agent.build_agent_with_params(
-            "test-model",
-            u_forge_core::ReasoningPolicy::Default,
-            &params,
-            &super::stream::AgentTools::new(
-                graph_agent.graph.begin_mutation_run(None, true).unwrap(),
-                budget.ontology.clone(),
-                CancellationToken::new(),
-            ),
-            budget,
-            chat,
-        );
-        let registered = rig_agent.tool_definitions(None).await.unwrap();
-        assert!(registered.iter().map(Arc::as_ref).eq(&definitions));
-        Ok(None)
-    });
-    run.completion.await.unwrap();
 }
 
 enum EmbeddingBehavior {
@@ -367,7 +353,8 @@ fn embedding_queue(behavior: EmbeddingBehavior) -> (Arc<InferenceQueue>, Arc<Ato
     (Arc::new(queue), calls)
 }
 
-pub(crate) fn graph_with_edge_contract() -> (Arc<KnowledgeGraph>, TempDir, ObjectId, ObjectId, ObjectId) {
+pub(crate) fn graph_with_edge_contract()
+-> (Arc<KnowledgeGraph>, TempDir, ObjectId, ObjectId, ObjectId) {
     let temp = TempDir::new().unwrap();
     let graph = Arc::new(KnowledgeGraph::new(temp.path()).unwrap());
     let mut schema = SchemaDefinition::new(

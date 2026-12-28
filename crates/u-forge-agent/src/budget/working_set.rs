@@ -206,6 +206,7 @@ impl ContextHook {
 
     /// Diagnose a rejected continuation only. Keep the generated calls, host
     /// receipts, failures and sibling results; never dispatch this probe.
+    #[cfg(test)]
     pub(super) fn fits_without_script_values(
         &self,
         prompt: &Message,
@@ -244,6 +245,7 @@ impl ContextHook {
         fits_context(input, self.generation_reserve(context, input), context)
     }
 
+    #[cfg(test)]
     pub(super) fn fit(
         &self,
         prompt: &Message,
@@ -254,6 +256,7 @@ impl ContextHook {
         self.fit_with_citations(prompt, history, context, citing)
     }
 
+    #[cfg(test)]
     fn fit_with_citations(
         &self,
         prompt: &Message,

@@ -124,8 +124,7 @@ help:
 	@printf '%s\n' '  make test-owned-pi-asterion   Run native Pi Asterion turns on the owned Lemonade fixture'
 	@printf '%s\n' '  make test-owned-pi-search     Run Pi through the private staged CPU search fixture'
 	@printf '%s\n' '  make test-rig-code-mode       Test isolated Assistant scripts and real graph writes offline'
-	@printf '%s\n' '  make test-native-rig-search    Test the staged Rig/GraphAgent and its owned transport offline'
-	@printf '%s\n' '  make test-owned-rig-search     Run the private cached CPU Rig proof (see BUILD.md)'
+	@printf '%s\n' '  make test-native-pi-search    Test staged Pi/GraphAgent and its owned CPU transport offline'
 	@printf '%s\n' '  make test-isolated-retirement    Test exact retirement and snapshot lifetime offline'
 
 UI_DRIVER := --locked -p u-forge --features ui-driver --bin ui-driver
@@ -365,7 +364,7 @@ test-native-cpu-turn-seam:
 PI_PLUGIN = $(CARGO) test --locked -p u-forge-agent --lib --no-run --message-format=json-render-diagnostics | jq -ser 'first(.[] | select(.target.name == "rpi_codemode") | .filenames[] | select(endswith(".so")))'
 .PHONY: test-pi-code-mode test-owned-pi test-owned-pi-asterion test-owned-pi-search
 test-owned-pi-search:
-	$(call run_tests,private owned Pi search,bash scripts/test-desktop-cpu-chat.sh $(CARGO) test --offline --locked -p u-forge-agent --lib pi::staged::private_cached_pi_search -- --exact --ignored --nocapture)
+	$(call run_tests,private owned Pi search,bash scripts/test-desktop-cpu-chat.sh $(CARGO) test --offline --locked -p u-forge-agent --lib native_search::tests::private_cached_pi_search -- --exact --ignored --nocapture)
 
 test-owned-pi: PI_CASE = embedded_read_via_provider_factory
 test-owned-pi-asterion: PI_CASE = asterion_via_provider_factory
@@ -376,15 +375,13 @@ test-owned-pi test-owned-pi-asterion:
 test-pi-code-mode:
 	$(call run_tests,embedded Pi Code Mode,set -o pipefail; plugin="$$($(PI_PLUGIN))" && $(CI_OFFLINE_ENV) UFORGE_TEST_PI_PLUGIN="$$plugin" $(CARGO) test --locked -p u-forge-agent --lib pi::tests:: -- --include-ignored --test-threads=1)
 
-.PHONY: test-native-rig-search test-owned-rig-search test-rig-code-mode
+.PHONY: test-rig-code-mode
 test-rig-code-mode:
 	$(call run_tests,isolated Rig graph turns,set -o pipefail; helper="$$($(CI_OFFLINE_ENV) $(CARGO) build --offline --locked -p u-forge-js-worker --message-format=json-render-diagnostics | jq -ser 'first(.[] | select(.target.name == "u-forge-js-worker" and .executable) | .executable)')" && $(CI_OFFLINE_ENV) UFORGE_TEST_JS_WORKER="$$helper" $(CARGO) test --offline --locked -p u-forge-agent --lib tests::ordinary::code_mode:: -- --ignored --test-threads=1)
 
-test-native-rig-search: test-rig-code-mode
-	$(call run_tests,staged native Rig search,$(CI_OFFLINE_ENV) $(CARGO) test --offline --locked -p u-forge-agent)
-
-test-owned-rig-search:
-	$(call run_tests,private owned Rig search,bash scripts/test-desktop-cpu-chat.sh $(CARGO) test --offline --locked -p u-forge-agent --lib native_search::tests::private_cached_native_rig_search -- --exact --ignored)
+.PHONY: test-native-pi-search
+test-native-pi-search:
+	$(call run_tests,staged native Pi search,$(CI_OFFLINE_ENV) $(CARGO) test --offline --locked -p u-forge-agent --lib native_search::tests::)
 
 .PHONY: test-isolated-retirement
 test-isolated-retirement:

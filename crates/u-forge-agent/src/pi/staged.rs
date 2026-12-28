@@ -1,22 +1,46 @@
 //! The qualified CPU path offers exactly one ordinary search, not Code Mode.
 //! Its owner, not the extension, issues the move-only search and answer rights.
 use super::{
-    transport::{Route, Snapshot, drive},
+    transport::{Route, Snapshot},
     *,
 };
-use crate::{AgentParams, native_search, tools::validation};
+use crate::{budget::ContextHook, tools::validation};
 use rpi_agent::{AgentError, AgentToolResult, ToolResultPartial};
 use rpi_ai::{AssistantMessage, Content, DoneReason, Tool};
 use serde_json::json;
 use std::sync::Mutex;
-use u_forge_core::{
-    ReasoningPolicy,
-    lemonade::{
-        ChatEvent, ChatRunError, ChatUsage, NativeAnswer, NativeCall, NativeSearchFixture,
-        NativeSearchPolicy, NativeSearchRun,
-    },
-    queue::CancellationToken,
+use u_forge_core::lemonade::{
+    ChatEventSink, ChatRunError, ChatRunOutcome, ChatUsage, NativeAnswer, NativeCall,
+    NativeSearchRun,
 };
+
+pub(crate) async fn drive_search(
+    run: NativeSearchRun,
+    sink: ChatEventSink,
+    snapshot: Snapshot,
+    budget: ContextHook,
+) -> ChatRunOutcome {
+    let stage = Arc::new(Staged {
+        run,
+        phase: Mutex::new(Phase::Start),
+        schema: read::schema(validation::HYBRID_NAME),
+    });
+    let result = transport::drive_with(
+        snapshot,
+        Route::Staged(stage.clone()),
+        &sink,
+        &budget,
+        None,
+        |turn| turn.context.tools.push(stage),
+    )
+    .await;
+    match transport::finish(result, &budget, &sink).await {
+        Err(ChatRunError::TurnLimit { max_turns }) => Err(ChatRunError::Agent(format!(
+            "Native search reached its turn limit ({max_turns})."
+        ))),
+        other => other,
+    }
+}
 
 enum Phase {
     Start,
@@ -39,14 +63,14 @@ impl Staged {
     pub(super) async fn turn(
         &self,
         body: Value,
-        prompt: &str,
+        snapshot: &Snapshot,
         reply: &mut AssistantMessage,
     ) -> Result<(DoneReason, Option<ChatUsage>)> {
         let turn = match self.take() {
             Phase::Start => {
-                self.run
-                    .first(body, vec![json!({"role":"user","content":prompt})])
-                    .await?
+                let mut original = snapshot.history.clone();
+                original.push(json!({"role":"user","content":snapshot.prompt}));
+                self.run.first(body, original).await?
             }
             Phase::Answer(answer) => answer.complete(&self.run, body).await?,
             _ => anyhow::bail!("unexpected staged turn"),
@@ -98,72 +122,4 @@ impl AgentTool for Staged {
         *self.phase.lock().unwrap() = Phase::Answer(answer);
         Ok(AgentToolResult::text(result))
     }
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "make test-owned-pi-search uses private cached CPU inputs"]
-async fn private_cached_pi_search() -> Result<()> {
-    let (_dir, graph) = world()?;
-    let (route, launcher) = NativeSearchFixture::launch_cached().await?;
-    let mut snapshot = Snapshot {
-        history: vec![],
-        model: route.model().into(),
-        ontology: graph.ontology(),
-        prompt: "Use search_hybrid with the query coral. Then answer only with the location name you found.".into(),
-        params: AgentParams {
-            assistant_mode: AssistantMode::Tool,
-            max_tokens: Some(96),
-            temperature: Some(0.),
-            system_prompt: Some("Use search_hybrid once to look up relevant facts, then answer from the result.".into()),
-            ..Default::default()
-        },
-        reasoning: ReasoningPolicy::Disabled,
-    };
-    snapshot.params.budget.context_tokens = route.context_tokens();
-    let policy = NativeSearchPolicy {
-        validate: native_search::validate,
-        present: native_search::present,
-    };
-    let mut run = route.start(
-        graph,
-        policy,
-        CancellationToken::new(),
-        move |owner, sink| async move {
-            let stage = Arc::new(Staged {
-                run: owner,
-                phase: Mutex::new(Phase::Start),
-                schema: read::schema(validation::HYBRID_NAME),
-            });
-            drive(snapshot, Route::Staged(stage.clone()), sink, stage)
-                .await
-                .map(Some)
-                .map_err(|e| ChatRunError::Agent(format!("{e:#}")))
-        },
-    );
-    let result = tokio::time::timeout(std::time::Duration::from_secs(90), async {
-        let mut tool = String::new();
-        let mut answer = String::new();
-        while let Some(event) = run.events.recv().await {
-            eprintln!("{event:?}");
-            match event {
-                ChatEvent::ToolResult { content, .. } => tool = content,
-                ChatEvent::TextDelta(text) => answer.push_str(&text),
-                _ => (),
-            }
-        }
-        (run.completion.await, tool, answer)
-    })
-    .await;
-    run.cancellation.cancel();
-    NativeSearchFixture::retire_cached(&launcher).await?;
-    let (outcome, tool, streamed) = result?;
-    ensure!(
-        tool.contains(LOCATION) && tool.contains("[FTS]"),
-        "{tool:?}"
-    );
-    ensure!(
-        matches!(&outcome, Ok(Some(answer)) if answer.contains(LOCATION) && answer == &streamed),
-        "{outcome:?}"
-    );
-    Ok(())
 }

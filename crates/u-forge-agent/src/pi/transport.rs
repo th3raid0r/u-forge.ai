@@ -22,7 +22,7 @@ use u_forge_core::{
 #[cfg(test)]
 use u_forge_core::schema::EffectiveOntology;
 
-pub(super) struct Snapshot {
+pub(crate) struct Snapshot {
     pub model: String,
     pub history: Vec<Value>,
     pub params: AgentParams,
@@ -68,7 +68,7 @@ impl Snapshot {
     }
 
     #[cfg(test)]
-    fn budget(&self) -> ContextHook {
+    pub(super) fn budget(&self) -> ContextHook {
         ContextHook::new(
             &self.params,
             self.ontology.clone(),
@@ -127,8 +127,8 @@ impl Snapshot {
 }
 
 pub(super) enum Route {
-    Ordinary(AgentChat, Option<tokio::sync::oneshot::Sender<()>>),
-    #[cfg(all(test, target_os = "linux"))]
+    Ordinary(Box<AgentChat>, Option<tokio::sync::oneshot::Sender<()>>),
+    #[cfg(target_os = "linux")]
     Staged(Arc<super::staged::Staged>),
 }
 
@@ -236,7 +236,7 @@ impl GraphAgent {
             };
             let result = drive_with(
                 snapshot,
-                Route::Ordinary(chat, None),
+                Route::Ordinary(Box::new(chat), None),
                 &sink,
                 &budget,
                 plugin,
@@ -257,7 +257,7 @@ impl GraphAgent {
     }
 }
 
-pub(super) fn wire_history(history: &[crate::HistoryMessage]) -> Vec<Value> {
+pub(crate) fn wire_history(history: &[crate::HistoryMessage]) -> Vec<Value> {
     history
         .iter()
         .map(|item| {
@@ -465,9 +465,12 @@ pub(super) async fn drive_with(
                 })
                 .await;
             let reason = match &mut route {
-                #[cfg(all(test, target_os = "linux"))]
+                #[cfg(target_os = "linux")]
                 Route::Staged(stage) => {
-                    let (reason, usage) = stage.turn(body, &snapshot.prompt, &mut reply).await?;
+                    let (reason, usage) = stage
+                        .turn(body, &snapshot, &mut reply)
+                        .await
+                        .map_err(|e| Failure::Provider(format!("{e:#}")))?;
                     if let Some(usage) = usage {
                         record_usage(sink, &mut reply, usage).await?;
                     }

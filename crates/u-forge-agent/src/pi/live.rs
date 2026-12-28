@@ -80,7 +80,7 @@ fn start(
             .map_err(|e| ChatRunError::Runtime(format!("{e:#}")))?;
         drive(
             snapshot,
-            Route::Ordinary(chat.with_provider(&selected), first_delta),
+            Route::Ordinary(Box::new(chat.with_provider(&selected)), first_delta),
             sink,
             Arc::new(tool),
         )
