@@ -60,11 +60,13 @@ async fn preflight_requests_one_compatible_mapping_per_concept() -> anyhow::Resu
 async fn saved_bindings_transfer_the_same_unseeded_top_five() -> anyhow::Result<()> {
     let original = json!([
         {"issue":"Blackout","status":"live"},
-        {"issue":"Old alarm","status":"retired"}
+        {"issue":"Old alarm","status":"retired"},
+        {"issue":"Past outage","status":"retired"}
     ]);
     let renamed = json!([
         {"subject":"Blackout","state":"open"},
-        {"subject":"Old alarm","state":"closed"}
+        {"subject":"Old alarm","state":"closed"},
+        {"subject":"Past outage","state":"closed"}
     ]);
     let mut script = rank_actors(defaults());
     for (renamed, pressures, params) in [(false, original, SITUATIONS), (true, renamed, THREADS)] {
