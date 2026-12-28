@@ -7,7 +7,7 @@ use crate::{
     GraphAgent, ScriptMacro, ToolError,
     stream::AgentTools,
     tools::{
-        ViewpointTool,
+        ScriptSearch, ViewpointTool,
         code_mode::{Read, Stop, graph_read, script_reply, script_write},
         mutation::MutationOutcome,
         validation,
@@ -80,7 +80,7 @@ enum Operation {
         Arc<EffectiveOntology>,
         u_forge_core::queue::CancellationToken,
     ),
-    Search(crate::FtsSearchTool),
+    Search(Box<ScriptSearch>),
     Viewpoint(ViewpointTool),
     Snapshot(Arc<Mutex<Value>>),
     Write(Arc<Writes>),
@@ -175,22 +175,7 @@ impl AgentTool for Binding {
                     .map_err(|e| AgentError::Tool(e.to_string()))?
                     .map_err(|e| AgentError::Tool(e.into()))
                 }
-                Operation::Search(tool) => {
-                    let mut raw = args;
-                    let mode = raw.as_object_mut().and_then(|args| args.remove("mode"));
-                    if mode.as_ref().and_then(Value::as_str) != Some("fts") {
-                        return Err(AgentError::Tool("Expected search mode 'fts'".into()));
-                    }
-                    let tool = tool.clone();
-                    tokio::task::spawn_blocking(move || {
-                        let evidence = tool.evidence(raw)?;
-                        serde_json::to_string(&evidence)
-                            .map_err(|e| ToolError::Diagnostic(e.to_string()))
-                    })
-                    .await
-                    .map_err(|e| AgentError::Tool(e.to_string()))?
-                    .map_err(AgentError::from)
-                }
+                Operation::Search(tool) => tool.call(args).await,
                 Operation::Viewpoint(tool) => tool
                     .call(args)
                     .await
@@ -244,11 +229,18 @@ fn program() -> String {
     )
 }
 
+// Both a saved run and forced Code hide direct tools, but only an
+// Assistant turn owns generation admission (including nested macros).
+enum Invocation {
+    Saved,
+    Assistant { direct: bool },
+}
+
 fn bindings(
     agent: &GraphAgent,
     tools: &AgentTools,
     source: Arc<Mutex<Value>>,
-    direct: bool,
+    invocation: Invocation,
 ) -> (Vec<Arc<dyn AgentTool>>, Arc<Writes>) {
     // Fetch source as data in one start. Neither the helper code nor the
     // rest of the library reduces the 64 KiB available to a saved body.
@@ -269,7 +261,11 @@ fn bindings(
             parameters: rpi_ai::Schema::new(json!({"type":"object"})),
             constrained_sampling: None,
         },
-        operation: Operation::Search(crate::FtsSearchTool::new(agent.graph.clone())),
+        operation: Operation::Search(Box::new(ScriptSearch::new(
+            agent,
+            tools.cancellation.clone(),
+            matches!(invocation, Invocation::Assistant { .. }),
+        ))),
     };
     let viewpoint = Binding {
         schema: read::schema(validation::VIEWPOINT_NAME),
@@ -310,6 +306,7 @@ fn bindings(
             operation: Operation::Write(writes.clone()),
         }));
     }
+    let direct = matches!(invocation, Invocation::Assistant { direct: true });
     ordinary::install(&mut bindings, agent, tools, direct);
     (bindings, writes)
 }
@@ -338,7 +335,14 @@ pub(super) fn install(
 ) {
     use rpi_agent::{AfterToolCallResult, BeforeToolCallResult, TextContentOrImage};
     let source = Arc::new(Mutex::new(json!({"macros":&*agent.macros})));
-    let (bindings, writes) = bindings(agent, tools, source.clone(), !budget.force_code_mode);
+    let (bindings, writes) = bindings(
+        agent,
+        tools,
+        source.clone(),
+        Invocation::Assistant {
+            direct: !budget.force_code_mode,
+        },
+    );
     turn.context.tools.extend(bindings);
     let calls = Arc::new(refusals::Calls::for_agent(agent));
     turn.emitter = calls.clone();
@@ -430,7 +434,7 @@ pub(crate) async fn run(
     let source = Arc::new(Mutex::new(
         json!({"code":script.code,"params":script.params,"macros":&*agent.macros}),
     ));
-    let (bindings, writes) = bindings(agent, tools, source, false);
+    let (bindings, writes) = bindings(agent, tools, source, Invocation::Saved);
     let write_refusals = tools.writes.script_refusals();
     let code = program();
     let (result, refused) = execute(plugin, bindings, code)

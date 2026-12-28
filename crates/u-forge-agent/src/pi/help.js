@@ -169,9 +169,9 @@ const i = n?.properties.objectives?.findIndex(o => o.id === 'repair');
 if (i >= 0) return await graph.edit({op:'patch',id:n.id,version:n.version,path:'/objectives/'+i+'/progress',value:1});`
         },
         search: {
-            task: "GM structured search: FTS keywords, ranked hits and matched chunks",
-            args: "{mode:'fts', query, limit?}",
-            returns: "{query_id,query,requested,outcomes,coverage,hits}. Each hit has id, name, object_type, query_id, rank (1-based) and matched_chunks. Check outcomes.fts.status and coverage.nodes.end before interpreting empty or limited results. Pass a hit directly to graph.node(hit).",
+            task: "GM structured search: FTS keywords, semantic concepts or hybrid; ranked hits and matched chunks",
+            args: "{mode:'fts'|'semantic'|'hybrid', query, limit?, alpha? (hybrid only), rerank? (hybrid only)}",
+            returns: "{query_id,query,requested,outcomes,coverage,hits}. Each hit has id, name, object_type, query_id, rank (1-based) and matched_chunks. Check outcomes for applied, intentionally_skipped, unavailable or failed stages; coverage reports windows. Assistant semantic/hybrid requests use keyword fallback (generation_slot_fallback:true). Standalone macros can use configured retrieval. Pass a hit directly to graph.node(hit).",
             example: `return await graph.search({mode:'fts',query:'Rhea Olos'});`
         },
         search_fts: {task: "GM text search: keyword or phrase", args: "{query, limit?}", returns: search},
