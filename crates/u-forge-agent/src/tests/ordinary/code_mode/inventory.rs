@@ -1,7 +1,11 @@
 use super::*;
 
 // Exercise the saved-program entry point, with no model, search or supplied IDs.
-async fn saved(graph: &Arc<KnowledgeGraph>, code: &str) -> Value {
+pub(super) async fn saved(graph: &Arc<KnowledgeGraph>, code: &str) -> Value {
+    saved_result(graph, code).await.0
+}
+
+pub(super) async fn saved_result(graph: &Arc<KnowledgeGraph>, code: &str) -> (Value, String) {
     let agent = script_agent("http://127.0.0.1:1/v1", graph.clone());
     let mut run = agent.start_macro(
         ChatRunContext {
@@ -26,12 +30,10 @@ async fn saved(graph: &Arc<KnowledgeGraph>, code: &str) -> Value {
     assert_eq!(run.completion.await.unwrap(), None);
     let result: Value = serde_json::from_str(&content).unwrap();
     assert_eq!(result["refused"], json!([]), "{result}");
-    serde_json::from_str(
-        result["value"]
-            .as_str()
-            .unwrap_or_else(|| panic!("{content}")),
-    )
-    .unwrap()
+    let value = result["value"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{content}"));
+    (serde_json::from_str(value).unwrap(), content)
 }
 
 #[tokio::test]
