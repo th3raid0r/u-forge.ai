@@ -134,7 +134,7 @@ impl Library {
     }
 
     /// Stage an import or explicit replacement, rolling back any pending
-    /// edition change if cancellation arrives while waiting for the writer.
+    /// edition change if cancellation arrives while waiting for database locks.
     pub fn stage_with_cancellation(
         &mut self,
         replace: Option<Uuid>,
@@ -144,9 +144,11 @@ impl Library {
     ) -> Result<Source> {
         check_cancelled(cancel)?;
         let source = Source::new(replace.unwrap_or_else(Uuid::new_v4), pdf);
+        // In rollback-journal mode IMMEDIATE can still wait for readers at
+        // COMMIT, after the last cancellation check. Wait before staging instead.
         let tx = self
             .0
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            .transaction_with_behavior(TransactionBehavior::Exclusive)?;
         check_cancelled(cancel)?;
         // Explicitly choosing the current bytes also supersedes a different
         // pending import. Ordinary duplicate staging never changes that choice.
