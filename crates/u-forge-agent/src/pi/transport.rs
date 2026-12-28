@@ -627,16 +627,16 @@ async fn stream(
                 let call = calls
                     .entry(part["index"].as_u64().context("tool call index")?)
                     .or_default();
-                // Some providers repeat the identity on each argument delta;
-                // others split it across deltas. Arguments are always fragments.
+                // A continuing name distinguishes equal ID fragments ("1" +
+                // "1") from a repeated identity. Arguments always accumulate.
+                let name = part["function"]["name"].as_str().unwrap_or_default();
+                let continues_name = !call.name.is_empty() && !name.is_empty() && call.name != name;
                 if let Some(id) = part["id"].as_str()
-                    && call.id != id
+                    && (call.id != id || continues_name)
                 {
                     call.id.push_str(id);
                 }
-                if let Some(name) = part["function"]["name"].as_str()
-                    && call.name != name
-                {
+                if call.name != name {
                     call.name.push_str(name);
                 }
                 call.args

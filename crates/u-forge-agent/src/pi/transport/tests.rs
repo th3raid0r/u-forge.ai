@@ -281,6 +281,47 @@ async fn repeated_or_fragmented_metadata_delivers_one_search() -> Result<()> {
 }
 
 #[tokio::test]
+async fn equal_id_fragments_keep_sibling_results_distinct() -> Result<()> {
+    let mut first = call(0, "search_fts", json!({"query":"coral"}));
+    first["id"] = json!("1");
+    let part = |name, args| json!({"index":1,"id":"1","type":"function","function":{"name":name,"arguments":args}});
+    let start = part("search_", r#"{"query":"sanc"#);
+    let end = part("fts", r#"tum"}"#);
+    let body = delta(json!({"tool_calls":[first, start]}), Value::Null)
+        + &delta(json!({"tool_calls":[end]}), json!("tool_calls"));
+    let answer = delta(json!({"content":"Done."}), json!("stop"));
+    let (requests, events, _) = run(AssistantMode::Tool, &[body, answer]).await?;
+    let messages = requests[1]["messages"].as_array().unwrap();
+    let (previous, results) = messages.split_at(messages.len() - 2);
+    let calls = &previous.last().unwrap()["tool_calls"];
+    for (i, (id, query, hit)) in [("1", "coral", "Guardian"), ("11", "sanctum", "Sanctum")]
+        .into_iter()
+        .enumerate()
+    {
+        assert_eq!(calls[i]["id"], id);
+        assert_eq!(results[i]["tool_call_id"], id);
+        let content = results[i]["content"].as_str().unwrap();
+        assert!(content.contains(hit), "{content}");
+        assert_eq!(
+            events[i],
+            ChatEvent::ToolCallStart {
+                internal_id: id.into(),
+                name: "search_fts".into(),
+                args_display: json!({"query":query}).to_string(),
+            }
+        );
+        assert_eq!(
+            events[2 + i],
+            ChatEvent::ToolResult {
+                internal_id: id.into(),
+                content: content.into(),
+            }
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn usage_is_the_latest_report_once_or_absent() -> Result<()> {
     let usage = json!({"prompt_tokens":7,"completion_tokens":3,"total_tokens":10});
     let expected = ChatUsage {
