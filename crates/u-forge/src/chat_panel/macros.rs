@@ -118,11 +118,21 @@ impl ChatPanel {
             );
             script.params = params;
             let binding = graph.begin_mutation_run(selection.read(cx).selected_node_id, true)?;
+            // Reuse connected retrieval tools when available. Never install a
+            // graph-only runner as the Assistant's chat provider.
+            let agent = if let Some(agent) = &self.agent {
+                agent.clone()
+            } else {
+                let _entered = self.tokio_rt.enter();
+                let mut agent = GraphAgent::graph_only(graph.clone())?;
+                agent.set_macros(self.macros.clone());
+                Arc::new(agent)
+            };
             self.macro_page = None;
             self.send_turn(
                 title,
                 Ok(Some(binding)),
-                Some(script),
+                Some((agent, script)),
                 Default::default(),
                 cx,
             );
@@ -310,31 +320,42 @@ fn macro_panel(
 
 #[cfg(test)]
 #[gpui::test]
-fn saved_macro_starts_during_model_discovery(cx: &mut gpui::TestAppContext) {
+fn saved_macro_starts_without_model_readiness(cx: &mut gpui::TestAppContext) {
+    for connected in [false, true] {
+        check_macro_start(cx, connected);
+    }
+}
+
+#[cfg(test)]
+fn check_macro_start(cx: &mut gpui::TestAppContext, connected: bool) {
     let dir = tempfile::tempdir().unwrap();
     let graph = Arc::new(KnowledgeGraph::new(dir.path()).unwrap());
     let panel = macro_panel(cx, dir.path(), &graph);
     panel.update(cx, |panel, cx| {
-        panel.set_agent(
-            GraphAgent::new(
-                "http://127.0.0.1:1/v1",
-                graph.clone(),
-                Arc::new(u_forge_core::queue::InferenceQueueBuilder::new().build()),
-                None,
-                "system",
-            )
-            .unwrap(),
-        );
         panel.managed_demand = true;
-        panel.begin_capability_initialization();
+        if connected {
+            panel.set_agent(
+                GraphAgent::new(
+                    "http://127.0.0.1:1/v1",
+                    graph.clone(),
+                    Arc::new(u_forge_core::queue::InferenceQueueBuilder::new().build()),
+                    None,
+                    "system",
+                )
+                .unwrap(),
+            );
+            panel.begin_capability_initialization();
+        }
         panel.edit_macro(Some(0), panel.macros[0].clone(), cx);
         panel.apply_macro(true, cx).unwrap();
+        assert_eq!(panel.has_provider(), connected);
         assert!(panel.queued_send.is_none());
         assert!(panel.stream_report.is_some());
         let stored = ChatHistoryStore::open(dir.path())
             .unwrap()
             .load_messages(panel.current_session_id.as_ref().unwrap())
             .unwrap();
+        assert_eq!(stored[0].role, crate::chat_history::StoredRole::Macro);
         let binding = stored[0].mutation_run.as_ref().unwrap();
         assert_eq!(binding.world_id(), graph.world_id().unwrap());
         panel.stop_stream(cx);
