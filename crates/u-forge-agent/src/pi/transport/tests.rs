@@ -10,6 +10,7 @@ use u_forge_core::{
     queue::InferenceQueueBuilder,
 };
 
+mod awaited;
 mod documents;
 
 struct Exchange {
