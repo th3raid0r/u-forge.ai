@@ -51,6 +51,34 @@ async fn raw_batches_keep_each_input_and_its_own_continuation() -> anyhow::Resul
 
 #[tokio::test]
 #[ignore = "make test-rig-code-mode builds the trusted sibling"]
+async fn empty_uuid_only_fails_its_own_batch_row() {
+    let (graph, _dir, guardian, sanctum, _) = graph_with_edge_contract();
+    let result = inventory::saved(
+        &graph,
+        r#"
+        const a = await graph.resolve('Guardian'), b = await graph.resolve('Sanctum');
+        const results = {};
+        for (const helper of ['nodes', 'relatedMany']) {
+          try { results[helper] = await graph[helper]([a.id, '', b, {id:''}, a]); }
+          catch (error) { results[helper] = error.message; }
+        }
+        return results;
+    "#,
+    )
+    .await;
+    for helper in ["nodes", "relatedMany"] {
+        let rows = &result[helper];
+        assert_eq!(rows[0]["id"], json!(guardian), "{result}");
+        assert_eq!(rows[1], json!({"id":null,"error":"invalid UUID"}));
+        assert_eq!(rows[2]["id"], json!(sanctum));
+        assert!(rows[0]["value"].is_object() && rows[2]["value"].is_object());
+        assert_eq!(rows[3], rows[1]);
+        assert_eq!(rows[4], rows[0]);
+    }
+}
+
+#[tokio::test]
+#[ignore = "make test-rig-code-mode builds the trusted sibling"]
 async fn raw_batches_fit_an_inventory_page_or_refuse_before_returning_rows() {
     let (graph, _dir, ..) = graph_with_edge_contract();
     let binding = graph.begin_mutation_run(None, false).unwrap();

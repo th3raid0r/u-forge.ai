@@ -26,9 +26,10 @@
     // decode operations whose successful replies are always JSON.
     const structured = call => async args => decode(await call(args));
     const read = structured(tools.read);
-    const identity = ref => {
+    const identity = (ref, batch = false) => {
         const id = typeof ref === "string" ? ref : ref?.id;
-        if (!id) throw new Error("Expected a UUID, record, candidate or unique match");
+        // Let the host report malformed strings per row, including "".
+        if (!id && !(batch && id === "")) throw new Error("Expected a UUID, record, candidate or unique match");
         return id;
     };
     const node = ref => read({op: "node", id: identity(ref)});
@@ -52,7 +53,7 @@
     };
     globalThis.graph = {
         read, node,
-        nodes: (refs, properties = []) => read({op: "nodes", ids: refs.map(identity), properties}),
+        nodes: (refs, properties = []) => read({op: "nodes", ids: refs.map(ref => identity(ref, true)), properties}),
         inventory: cursor => read({op: "inventory", cursor}),
         viewpoint: structured(tools.viewpoint),
         upsert_node: structured(tools.upsert_node),
@@ -80,7 +81,7 @@
             return relative(id, await read({op: "edges", id, offset}));
         },
         async relatedMany(refs, filters) {
-            const inputs = refs.map(ref => ({id: identity(ref), offset: ref.offset ?? 0}));
+            const inputs = refs.map(ref => ({id: identity(ref, true), offset: ref.offset ?? 0}));
             const rows = await read({op: "edges_many", inputs});
             for (const row of rows) {
                 if (row.value) relative(row.id, row.value, filters);
