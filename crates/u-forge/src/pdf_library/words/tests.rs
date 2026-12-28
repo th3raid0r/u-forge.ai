@@ -9,12 +9,16 @@ use gpui::{
 use u_forge_documents::{Bounds, Import, Region, Source};
 
 impl Search {
+    fn words<'a>(&self, cx: &'a gpui::App) -> &'a Words {
+        self.results.as_ref().unwrap().read(cx)
+    }
+
     pub(in crate::pdf_library) fn busy(&self) -> bool {
         self.job.is_some() || self.preview.as_ref().is_some_and(|p| p.task.is_some())
     }
 }
 
-fn publish(library: &mut Library, source: Source) {
+fn publish(library: &mut Library, source: Source, text: &str, pages_done: usize) {
     let passage = Passage {
         source: source.clone(),
         item_ref: "#/texts/0".into(),
@@ -30,14 +34,14 @@ fn publish(library: &mut Library, source: Source) {
             charspan: [0, 2],
         }],
         headings: vec![],
-        text: "73".into(),
+        text: text.into(),
         table: None,
     };
-    library
+    let coverage = library
         .publish(
             &Import {
                 source,
-                pages_done: 2,
+                pages_done,
                 pages_selected: 2,
                 issues: vec![],
                 passages: vec![passage],
@@ -45,6 +49,7 @@ fn publish(library: &mut Library, source: Source) {
             &CancelToken::new(),
         )
         .unwrap();
+    assert_eq!(coverage.is_complete(), pages_done == 2);
 }
 
 fn book(name: &str) -> Vec<u8> {
@@ -57,6 +62,7 @@ fn book(name: &str) -> Vec<u8> {
 
 fn submitted_words(
     cx: &mut TestAppContext,
+    pages_done: usize,
     test: impl FnOnce(&Entity<LibraryDialog>, &mut Library, &mut VisualTestContext),
 ) {
     cx.background_executor.allow_parking();
@@ -64,7 +70,7 @@ fn submitted_words(
     let profile = tempfile::tempdir().unwrap();
     let mut library = Library::open_in(profile.path()).unwrap();
     let salt = library.stage("Salt", &book("Salt")).unwrap();
-    publish(&mut library, salt);
+    publish(&mut library, salt, "73", pages_done);
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let dialog = cx.new(|cx| {
         LibraryDialog::new(
@@ -86,7 +92,24 @@ fn submitted_words(
 
 #[gpui::test]
 fn displayed_show_cannot_open_a_replacement_before_repaint(cx: &mut TestAppContext) {
-    submitted_words(cx, |dialog, library, cx| {
+    check_obsolete_show(cx, 2, |library, salt| {
+        library
+            .stage_replacement(salt.document_id, "Iron", &book("Iron"))
+            .unwrap()
+    });
+}
+
+#[gpui::test]
+fn displayed_show_cannot_open_changed_evidence_on_retry(cx: &mut TestAppContext) {
+    check_obsolete_show(cx, 1, |_, salt| salt.clone());
+}
+
+fn check_obsolete_show(
+    cx: &mut TestAppContext,
+    pages_done: usize,
+    next: impl FnOnce(&mut Library, &Source) -> Source,
+) {
+    submitted_words(cx, pages_done, |dialog, library, cx| {
         let position = cx.update(|window, _| {
             gpui::base::test_support::snapshots(window)
                 .into_iter()
@@ -97,21 +120,23 @@ fn displayed_show_cannot_open_a_replacement_before_repaint(cx: &mut TestAppConte
         });
         cx.simulate_mouse_down(position, MouseButton::Left, Default::default());
         let salt = library.editions().unwrap()[0].source.clone();
-        let iron = library
-            .stage_replacement(salt.document_id, "Iron", &book("Iron"))
-            .unwrap();
-        publish(library, iron.clone());
+        let source = next(library, &salt);
+        publish(library, source.clone(), "73 corrected", 2);
         let refreshed = library
             .words("73", None, 25, &CancellationToken::new())
             .unwrap();
-        assert_eq!(refreshed.hits[0].passage.source, iron);
+        assert_eq!(refreshed.hits[0].passage.source, source);
+        assert_eq!(refreshed.hits[0].passage.text, "73 corrected");
         // Deliver the new snapshot and release against the last painted Salt
         // button in the same update, without a frame in between.
         cx.update(|window, cx| {
             dialog.update(cx, |d, cx| {
                 let results = &mut d.search.as_mut().unwrap().results;
-                assert_eq!(results.as_ref().unwrap().hits[0].passage.source, salt);
-                *results = Some(refreshed);
+                let old = &results.as_ref().unwrap().read(cx).hits[0].passage;
+                assert_eq!(old.source, salt);
+                assert_eq!(old.text, "73");
+                assert_eq!(library.resolve(old).unwrap().is_some(), source != salt);
+                *results = Some(cx.new(|_| refreshed));
                 cx.notify();
             });
             window.dispatch_event(
@@ -129,16 +154,13 @@ fn displayed_show_cannot_open_a_replacement_before_repaint(cx: &mut TestAppConte
         assert!(dialog.read_with(cx, |d, _| d.search.as_ref().unwrap().preview.is_none()));
         click_control(cx, "Show p. 2");
         settle(dialog, cx);
-        dialog.read_with(cx, |d, _| {
+        dialog.read_with(cx, |d, cx| {
             let search = d.search.as_ref().unwrap();
             let preview = search.preview.as_ref().unwrap();
             assert!(preview.image.is_some());
-            assert_eq!(
-                search.results.as_ref().unwrap().hits[preview.hit]
-                    .passage
-                    .source,
-                iron
-            );
+            let shown = &search.words(cx).hits[preview.hit].passage;
+            assert_eq!(shown.source, source);
+            assert_eq!(shown.text, "73 corrected");
         });
     });
 }
@@ -154,7 +176,7 @@ fn back_does_not_submit_marked_text(cx: &mut TestAppContext) {
 }
 
 fn check_marked_text(cx: &mut TestAppContext, back: bool) {
-    submitted_words(cx, |dialog, _, cx| {
+    submitted_words(cx, 2, |dialog, _, cx| {
         let field = dialog.read_with(cx, |d, cx| d.search.as_ref().unwrap().query.read(cx).line());
         field.update_in(cx, |s, window, cx| {
             s.replace_and_mark_text_in_range(Some(0..2), "74", Some(2..2), window, cx);
@@ -174,8 +196,8 @@ fn check_marked_text(cx: &mut TestAppContext, back: bool) {
             assert_eq!(s.is_composing(), !back);
             assert_eq!(s.value(), if back { "73" } else { "74" });
         });
-        dialog.read_with(cx, |d, _| {
-            let hits = &d.search.as_ref().unwrap().results.as_ref().unwrap().hits;
+        dialog.read_with(cx, |d, cx| {
+            let hits = &d.search.as_ref().unwrap().words(cx).hits;
             assert_eq!(hits.len(), 1);
             assert_eq!(hits[0].passage.text, "73");
         });
@@ -220,9 +242,9 @@ fn words_query_failure_is_not_an_empty_result(cx: &mut TestAppContext) {
     cx.simulate_input("73");
     cx.simulate_keystrokes("enter");
     settle(&dialog, cx);
-    dialog.read_with(cx, |d, _| {
+    dialog.read_with(cx, |d, cx| {
         let search = d.search.as_ref().unwrap();
-        assert!(search.results.as_ref().unwrap().hits.is_empty());
+        assert!(search.words(cx).hits.is_empty());
         assert_eq!(search.status, "No matching indexed passages");
     });
 }
@@ -327,8 +349,8 @@ fn desktop_pdf_corpus(cx: &mut TestAppContext) {
     cx.simulate_input("Roll d100 73");
     cx.simulate_keystrokes("enter");
     settle(&dialog, cx);
-    dialog.read_with(cx, |d, _| {
-        let words = d.search.as_ref().unwrap().results.as_ref().unwrap();
+    dialog.read_with(cx, |d, cx| {
+        let words = d.search.as_ref().unwrap().words(cx);
         assert_eq!(words.hits.len(), 2);
         for hit in &words.hits {
             let p = &hit.passage;
@@ -349,9 +371,9 @@ fn desktop_pdf_corpus(cx: &mut TestAppContext) {
     settle(&dialog, cx);
     click_control(cx, "Show p. 2");
     settle(&dialog, cx);
-    dialog.read_with(cx, |d, _| {
+    dialog.read_with(cx, |d, cx| {
         let search = d.search.as_ref().unwrap();
-        let hits = &search.results.as_ref().unwrap().hits;
+        let hits = &search.words(cx).hits;
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].passage.source, salt.source);
         assert!(search.preview.as_ref().unwrap().image.is_some());
@@ -368,8 +390,8 @@ fn desktop_pdf_corpus(cx: &mut TestAppContext) {
     cx.simulate_input("73");
     cx.simulate_keystrokes("enter");
     settle(&dialog, cx);
-    dialog.read_with(cx, |d, _| {
-        let hits = &d.search.as_ref().unwrap().results.as_ref().unwrap().hits;
+    dialog.read_with(cx, |d, cx| {
+        let hits = &d.search.as_ref().unwrap().words(cx).hits;
         assert_eq!(hits.len(), 2);
         let p = &hits
             .iter()

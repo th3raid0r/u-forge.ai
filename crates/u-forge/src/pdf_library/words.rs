@@ -15,7 +15,8 @@ pub(super) struct Search {
     _edit: Subscription,
     job: Option<SearchJob>,
     status: String,
-    results: Option<Words>,
+    // Each publication gets a fresh identity, even for a retry at the same locator.
+    results: Option<Entity<Words>>,
     preview: Option<Preview>,
 }
 
@@ -132,7 +133,7 @@ impl LibraryDialog {
                                 format!("Edition changed from {}. {}", label(scope), search.status);
                             search.scope = Some(current.clone());
                         }
-                        search.results = Some(words);
+                        search.results = Some(cx.new(|_| words));
                     }
                     Err(error) => search.status = format!("Words search failed: {error}"),
                 }
@@ -147,17 +148,26 @@ impl LibraryDialog {
         cx.notify();
     }
 
-    fn show_page(&mut self, hit: usize, page_no: usize, displayed: &str, cx: &mut Context<Self>) {
+    fn show_page(
+        &mut self,
+        hit: usize,
+        page_no: usize,
+        displayed: gpui::EntityId,
+        cx: &mut Context<Self>,
+    ) {
         let Some(search) = &mut self.search else {
             return;
         };
-        let Some(found) = search.results.as_ref().and_then(|w| w.hits.get(hit)) else {
+        // Mouse-up can reach the last painted frame after a new snapshot arrives.
+        let Some(results) = &search.results else {
             return;
         };
-        // A mouse-up can still reach the previous frame after a refresh.
-        if page_action(&found.passage, page_no) != displayed {
+        if results.entity_id() != displayed {
             return;
         }
+        let Some(found) = results.read(cx).hits.get(hit) else {
+            return;
+        };
         let citation = found.passage.clone();
         let data_dir = self.data_dir.clone();
         let worker = self
@@ -226,18 +236,6 @@ impl LibraryDialog {
     }
 }
 
-// Keep GPUI's pressed state and the listener bound to the same citation.
-fn page_action(p: &Passage, page: usize) -> SharedString {
-    format!(
-        "library-page-{}-{}-{page}-{:?}-{}",
-        p.source.document_id,
-        p.source.revision,
-        p.table.as_ref().map(|row| row.row),
-        p.item_ref
-    )
-    .into()
-}
-
 fn summary(words: &Words) -> String {
     let count = words.hits.len();
     let mut text = if words.truncated {
@@ -298,6 +296,7 @@ impl Search {
 
     pub(super) fn body(&self, cx: &mut Context<LibraryDialog>) -> gpui::AnyElement {
         if let (Some(preview), Some(words)) = (&self.preview, &self.results) {
+            let words = words.read(cx);
             let p = &words.hits[preview.hit].passage;
             return div()
                 .flex()
@@ -368,7 +367,9 @@ impl Search {
             .when(!self.status.is_empty(), |d| {
                 d.child(div().text_sm().child(self.status.clone()))
             })
-            .when_some(self.results.as_ref(), |d, words| {
+            .when_some(self.results.as_ref(), |d, results| {
+                let snapshot = results.entity_id();
+                let words = results.read(cx);
                 d.children(words.hits.iter().enumerate().map(|(i, hit)| {
                     let p = &hit.passage;
                     let mut pages = p.regions.iter().map(|r| r.page_no).collect::<Vec<_>>();
@@ -379,11 +380,10 @@ impl Search {
                         .flex_wrap()
                         .gap_2()
                         .children(pages.into_iter().map(|page| {
-                            let action = page_action(p, page);
-                            Button::new(action.clone())
+                            Button::new(format!("library-page-{snapshot}-{i}-{page}"))
                                 .label(format!("Show p. {page}"))
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.show_page(i, page, &action, cx)
+                                    this.show_page(i, page, snapshot, cx)
                                 }))
                         }));
                     div()
