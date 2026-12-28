@@ -195,11 +195,12 @@ impl GraphAgent {
         if let Some(id) = binding.selection() {
             budget.bind_selection(id);
         }
-        let tools = crate::stream::AgentTools::new(
+        let mut tools = crate::stream::AgentTools::new(
             binding,
             budget.ontology.clone(),
             request.context.cancellation.clone(),
         );
+        tools.progress = Some(budget.progress.clone());
         let report = tools.writes.handle(self.graph.clone());
         let snapshot = Snapshot {
             model: request.model_id,
@@ -339,7 +340,9 @@ fn observe_calls(turn: &mut Turn, budget: &ContextHook) {
     turn.config.after_tool_call = Some(Arc::new(move |call, token| {
         let nested = rpi_agent::tool_program_observation::current_observation().is_some();
         let name = call.tool_call.name.clone();
-        let args = call.tool_call.arguments.to_string();
+        observe
+            .progress
+            .host_result(&name, &call.tool_call.arguments, call.result, call.is_error);
         let raw = call.result.clone();
         let error = call.is_error;
         let update = after.as_ref().map(|hook| hook(call, token));
@@ -359,7 +362,7 @@ fn observe_calls(turn: &mut Turn, budget: &ContextHook) {
                     .as_ref()
                     .and_then(|update| update.is_error)
                     .unwrap_or(error);
-                if let Some(rewrite) = budget.observe_tool(&name, &args, text, !error) {
+                if let Some(rewrite) = budget.observe_tool(&name, text, !error) {
                     let update = result.get_or_insert_with(Default::default);
                     update.content = Some(vec![rpi_agent::TextContentOrImage::text(rewrite)]);
                 }
@@ -444,22 +447,14 @@ pub(super) async fn drive_with(
             // Each dispatch refits its own wire schema, but the script's sources
             // belong to the accepted turn. Read them without consuming the suffix.
             sink.check_open().map_err(|e| anyhow::anyhow!("{e:?}"))?;
-            let failure = batch.last().and_then(|message| match message {
-                Message::ToolResult(last)
-                    if batch.iter().all(|m| {
-                        matches!(m, Message::ToolResult(r)
-                        if r.is_error && crate::tools::validation::find(&r.tool_name).is_some())
-                    }) =>
-                {
-                    Some(last.tool_name.as_str())
-                }
-                _ => None,
-            });
-            budget.finish_batch(failure);
             ensure!(budget.termination().is_none(), "agent stopped");
             let limit = snapshot.params.max_tool_turns;
             if budget.diagnostics().model_calls >= limit {
                 return Err(Failure::Limit(limit).into());
+            }
+            if let Some(Message::ToolResult(last)) = batch.last() {
+                budget.finish_batch(&last.tool_name, last.is_error);
+                ensure!(budget.termination().is_none(), "agent stopped");
             }
             for tool in &mut context.tools {
                 if let Some(spec) = crate::tools::validation::find(&tool.name) {

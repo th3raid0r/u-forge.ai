@@ -1,8 +1,8 @@
 //! Per-request token accounting, bounded schema selection and repeat detection.
 
+mod progress;
 mod working_set;
-use std::collections::hash_map::DefaultHasher;
-use std::hash::{Hash, Hasher};
+pub(crate) use progress::Progress;
 use std::sync::{Arc, LazyLock, Mutex};
 
 use tiktoken_rs::CoreBPE;
@@ -522,6 +522,7 @@ pub(crate) enum BudgetTermination {
 #[derive(Clone)]
 pub(crate) struct ContextHook {
     inner: Arc<Mutex<BudgetState>>,
+    pub(crate) progress: Progress,
     pub(crate) ontology: Arc<EffectiveOntology>,
     preamble: String,
     script_guidance: String,
@@ -531,19 +532,11 @@ pub(crate) struct ContextHook {
     generation_ceiling: usize,
 }
 
-#[derive(Debug, Clone)]
-struct TrackedCall {
-    fingerprint: String,
-    result_hash: Option<u64>,
-    unchanged_repeats: usize,
-}
-
 struct BudgetState {
     limits: EffectiveAgentBudget,
     diagnostics: AgentBudgetDiagnostics,
     termination: Option<BudgetTermination>,
-    tracked_call: Option<TrackedCall>,
-    failed_batches: usize,
+    last_call: Option<String>,
     results: working_set::NativeResults,
     script_sources: String,
     citing_before_batch: bool,
@@ -625,12 +618,12 @@ impl ContextHook {
         definitions: TokenEstimate,
     ) -> Self {
         Self {
+            progress: Progress::default(),
             inner: Arc::new(Mutex::new(BudgetState {
                 limits: params.budget.clone(),
                 diagnostics: AgentBudgetDiagnostics::default(),
                 termination: None,
-                tracked_call: None,
-                failed_batches: 0,
+                last_call: None,
                 results: Default::default(),
                 script_sources: String::new(),
                 citing_before_batch: false,
@@ -822,61 +815,6 @@ fn script_fallback(mut reply: serde_json::Value) -> Option<(String, TokenEstimat
     (estimate.tokens <= UNKNOWN_WINDOW_SCRIPT_TOKENS).then_some((text, estimate))
 }
 
-fn stable_hash(value: &str) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    value.hash(&mut hasher);
-    hasher.finish()
-}
-
-fn admit_fingerprint(
-    tracked_call: &mut Option<TrackedCall>,
-    call_fingerprint: String,
-    repeated_call_limit: usize,
-) -> bool {
-    if let Some(tracked) = tracked_call.as_ref()
-        && tracked.fingerprint == call_fingerprint
-        && tracked.result_hash.is_some()
-        && tracked.unchanged_repeats >= repeated_call_limit
-    {
-        return false;
-    }
-    if tracked_call
-        .as_ref()
-        .is_none_or(|tracked| tracked.fingerprint != call_fingerprint)
-    {
-        *tracked_call = Some(TrackedCall {
-            fingerprint: call_fingerprint,
-            result_hash: None,
-            unchanged_repeats: 0,
-        });
-    }
-    true
-}
-
-fn record_fingerprint_result(
-    tracked_call: &mut Option<TrackedCall>,
-    call_fingerprint: &str,
-    result_hash: u64,
-    mutation_progress: bool,
-    repeated_call_limit: usize,
-) -> bool {
-    let Some(tracked) = tracked_call
-        .as_mut()
-        .filter(|tracked| tracked.fingerprint == call_fingerprint)
-    else {
-        return false;
-    };
-    if mutation_progress || tracked.result_hash.is_some_and(|hash| hash != result_hash) {
-        tracked.unchanged_repeats = 0;
-    } else if tracked.result_hash == Some(result_hash) {
-        tracked.unchanged_repeats = tracked.unchanged_repeats.saturating_add(1);
-    }
-    tracked.result_hash = Some(result_hash);
-    !mutation_progress
-        && tracked.unchanged_repeats > 0
-        && tracked.unchanged_repeats >= repeated_call_limit
-}
-
 impl ContextHook {
     pub(crate) fn admit_tool(&self, name: &str, args: &str) -> bool {
         if self.termination().is_some() {
@@ -890,41 +828,28 @@ impl ContextHook {
             .saturating_add(estimate.tokens);
         state.diagnostics.estimation_fallback |= estimate.used_fallback;
 
-        let Some(call_fingerprint) = fingerprint(name, args) else {
-            return true;
-        };
-        let repeated_call_limit = state.limits.repeated_call_limit;
-        if !admit_fingerprint(
-            &mut state.tracked_call,
-            call_fingerprint,
-            repeated_call_limit,
-        ) {
-            let reason = format!(
-                "Agent stopped unchanged `{}` calls after {} allowed repeat(s). \
-                 Change the arguments or continue with a different approach.",
-                name, state.limits.repeated_call_limit
-            );
-            Self::set_termination(&mut state, BudgetTermination::Repeat(reason.clone()));
-            return false;
+        // A deliberate zero forbids even retrying an identical valid call.
+        // Otherwise execute the read: the world may have changed.
+        if state.limits.repeated_call_limit == 0 {
+            let next = fingerprint(name, args);
+            if next.is_some() && next == state.last_call {
+                let reason = format!(
+                    "Repeated `{name}` call. Repeats are disabled. Review the last result and change the arguments."
+                );
+                Self::set_termination(&mut state, BudgetTermination::Repeat(reason));
+                return false;
+            }
+            state.last_call = next;
         }
         true
     }
 
-    /// Only a new model call can act on feedback. Charge a whole batch
-    /// once, after publishing every result, even when validation rejected
-    /// the arguments before a canonical fingerprint could be made.
-    pub(crate) fn finish_batch(&self, failure: Option<&str>) {
+    pub(crate) fn finish_batch(&self, name: &str, error: bool) {
         let mut state = self.lock();
-        let Some(name) = failure else {
-            state.failed_batches = 0;
-            return;
-        };
-        state.failed_batches = state.failed_batches.saturating_add(1);
-        if state.failed_batches > state.limits.repeated_call_limit.max(1) {
-            let reason = format!(
-                "Repeated `{name}` failures. Check the tool result and correct the arguments \
-                 against the world rules. Review saved changes before continuing."
-            );
+        if let Some(reason) = self
+            .progress
+            .finish(name, error, state.limits.repeated_call_limit)
+        {
             Self::set_termination(&mut state, BudgetTermination::Repeat(reason));
         }
     }
@@ -942,13 +867,10 @@ impl ContextHook {
     pub(crate) fn observe_tool(
         &self,
         name: &str,
-        args: &str,
         mut raw_text: String,
         success: bool,
     ) -> Option<String> {
         let mut estimate = estimate_tokens(&raw_text);
-        let call_fingerprint = fingerprint(name, args);
-        let mutation_progress = validation::is_mutation(name) && success;
         let mut state = self.lock();
         let mut rewrite = None;
         if name == "codemode"
@@ -967,29 +889,6 @@ impl ContextHook {
                 Self::set_termination(&mut state, BudgetTermination::Budget(reason.into()));
             }
         }
-        // As before, fingerprint the complete delivered reply (including a
-        // fallback error), not a request-local projection.
-        let raw_hash = stable_hash(&raw_text);
-        let repeated_call_limit = state.limits.repeated_call_limit;
-        let repeated_without_progress = call_fingerprint.as_deref().is_some_and(|fingerprint| {
-            record_fingerprint_result(
-                &mut state.tracked_call,
-                fingerprint,
-                raw_hash,
-                mutation_progress,
-                repeated_call_limit,
-            )
-        });
-
-        if repeated_without_progress {
-            let reason = format!(
-                "Agent stopped after `{}` returned the same result for {} allowed repeat(s). \
-                 Change the arguments or continue with a different approach.",
-                name, state.limits.repeated_call_limit
-            );
-            Self::set_termination(&mut state, BudgetTermination::Repeat(reason));
-        }
-
         state.diagnostics.tool_output_tokens = state
             .diagnostics
             .tool_output_tokens
@@ -1399,89 +1298,20 @@ mod tests {
             let args = serde_json::json!({"viewpoint_id":id, "offset":offset});
             fingerprint(name, &args.to_string()).unwrap()
         };
-        let mut tracked = None;
-        let first = page(0);
-        assert!(admit_fingerprint(&mut tracked, first.clone(), 0));
-        record_fingerprint_result(&mut tracked, &first, stable_hash("page"), false, 0);
-        assert!(!admit_fingerprint(&mut tracked, page(0), 0));
-        assert!(admit_fingerprint(&mut tracked, page(16), 0));
-    }
-
-    #[test]
-    fn repeat_state_allows_correction_and_detects_unchanged_reads() {
-        let first = fingerprint("search_fts", r#"{"query":"x","limit":2}"#).unwrap();
-        let corrected = fingerprint("search_fts", r#"{"query":"y","limit":2}"#).unwrap();
-        let mut tracked = None;
-        assert!(admit_fingerprint(&mut tracked, first.clone(), 1));
-        assert!(!record_fingerprint_result(
-            &mut tracked,
-            &first,
-            stable_hash("validation error"),
-            false,
-            1,
-        ));
-
-        // A changed argument fingerprint is progress and replaces the repeat chain.
-        assert!(admit_fingerprint(&mut tracked, corrected.clone(), 1));
-        assert!(!record_fingerprint_result(
-            &mut tracked,
-            &corrected,
-            stable_hash("result A"),
-            false,
-            1,
-        ));
-        assert!(admit_fingerprint(&mut tracked, corrected.clone(), 1));
-        assert!(record_fingerprint_result(
-            &mut tracked,
-            &corrected,
-            stable_hash("result A"),
-            false,
-            1,
-        ));
-        assert!(!admit_fingerprint(&mut tracked, corrected, 1));
-    }
-
-    #[test]
-    fn changing_results_and_mutations_are_progress() {
-        let call = fingerprint("search_fts", r#"{"query":"x"}"#).unwrap();
-        let mut tracked = None;
-        assert!(admit_fingerprint(&mut tracked, call.clone(), 1));
-        assert!(!record_fingerprint_result(
-            &mut tracked,
-            &call,
-            stable_hash("first"),
-            false,
-            1,
-        ));
-        assert!(!record_fingerprint_result(
-            &mut tracked,
-            &call,
-            stable_hash("changed"),
-            false,
-            1,
-        ));
-        assert!(!record_fingerprint_result(
-            &mut tracked,
-            &call,
-            stable_hash("changed"),
-            true,
-            1,
-        ));
+        assert_ne!(page(0), page(16));
     }
 
     #[test]
     fn zero_repeat_allowance_stops_before_second_execution() {
-        let call = fingerprint("search_fts", r#"{"query":"x"}"#).unwrap();
-        let mut tracked = None;
-        assert!(admit_fingerprint(&mut tracked, call.clone(), 0));
-        assert!(!record_fingerprint_result(
-            &mut tracked,
-            &call,
-            stable_hash("same"),
-            false,
-            0,
+        let hook = controller(None, 4096);
+        hook.lock().limits.repeated_call_limit = 0;
+        let args = r#"{"query":"x"}"#;
+        assert!(hook.admit_tool("search_fts", args));
+        assert!(!hook.admit_tool("search_fts", args));
+        assert!(matches!(
+            hook.termination(),
+            Some(BudgetTermination::Repeat(_))
         ));
-        assert!(!admit_fingerprint(&mut tracked, call, 0));
     }
 
     #[test]
@@ -1493,8 +1323,7 @@ mod tests {
             },
             diagnostics: AgentBudgetDiagnostics::default(),
             termination: None,
-            tracked_call: None,
-            failed_batches: 0,
+            last_call: None,
             results: Default::default(),
             script_sources: String::new(),
             citing_before_batch: false,
@@ -1984,12 +1813,12 @@ mod tests {
             result("retry", "current result"),
         ];
         let failed = controller(None, 400);
-        failed.observe_tool("search_fts", &args.to_string(), raw.clone(), false);
+        failed.observe_tool("search_fts", raw.clone(), false);
         assert!(fit(&failed, &mut original.to_vec()).is_err());
 
         let budget = controller(None, 4096);
         assert!(budget.admit_tool("search_fts", &args.to_string()));
-        budget.observe_tool("search_fts", &args.to_string(), raw.clone(), true);
+        budget.observe_tool("search_fts", raw.clone(), true);
         let mut messages = original.to_vec();
         fit(&budget, &mut messages).unwrap();
         assert_eq!(messages, original);
@@ -2006,10 +1835,7 @@ mod tests {
         }
         assert!(!visible.contains("detail detail"));
         assert_eq!(original[2], result("read", &raw));
-        assert_eq!(
-            budget.lock().tracked_call.as_ref().unwrap().result_hash,
-            Some(stable_hash(&raw))
-        );
+        assert!(budget.termination().is_none());
         let mut current = original[..3].to_vec();
         assert!(fit(&budget, &mut current).is_err());
         assert_eq!(current, original[..3]);
@@ -2040,7 +1866,7 @@ mod tests {
             result("retry", "verified"),
         ];
         let budget = controller(None, 500);
-        budget.observe_tool("search_fts", &args.to_string(), raw, true);
+        budget.observe_tool("search_fts", raw, true);
         let mut messages = original.to_vec();
         let (_, input, _) = fit(&budget, &mut messages).unwrap();
         assert!(input <= 500);

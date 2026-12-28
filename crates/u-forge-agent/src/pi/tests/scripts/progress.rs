@@ -1,0 +1,192 @@
+//! Scripted completions through the real Pi loop, host graph and native plugin.
+use super::*;
+use std::time::Duration;
+
+struct Session {
+    listener: TcpListener,
+    run: ChatRunHandle,
+    report: crate::WriteReportHandle,
+    index: usize,
+    mode: AssistantMode,
+}
+
+impl Session {
+    async fn start(graph: &Arc<KnowledgeGraph>, binding: MutationRun, mode: AssistantMode) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let agent = script_agent(
+            &format!("http://{}/v1", listener.local_addr().unwrap()),
+            graph.clone(),
+        );
+        let (run, report) = agent.start_bound_reported(
+            AgentRunRequest {
+                model_id: "model".into(),
+                prompt: "Build and verify the world".into(),
+                history: vec![],
+                reasoning: ReasoningPolicy::Default,
+                params: AgentParams {
+                    assistant_mode: mode,
+                    ..Default::default()
+                },
+                context: ChatRunContext {
+                    profile: None,
+                    cancellation: Default::default(),
+                },
+            },
+            None,
+            binding,
+        );
+        Self {
+            listener,
+            run,
+            report,
+            index: 0,
+            mode,
+        }
+    }
+
+    async fn respond(&mut self, tool: Option<(&str, Value)>) {
+        let (mut socket, request) = receive(&self.listener, "/v1/chat/completions").await;
+        if self.mode == AssistantMode::Code {
+            let tools = request["tools"].as_array().unwrap();
+            assert_eq!(tools.len(), 1);
+            assert_eq!(tools[0]["function"]["name"], "codemode");
+        } else {
+            assert_graph_tools(&request, self.mode == AssistantMode::Hybrid);
+        }
+        if self.index > 0 {
+            let last = request["messages"].as_array().unwrap().last().unwrap();
+            assert_eq!(last["tool_call_id"], format!("progress-{}", self.index - 1));
+        }
+        let (message, finish) = if let Some((name, args)) = tool {
+            let mut call = call(0, name, args);
+            call["id"] = json!(format!("progress-{}", self.index));
+            (
+                json!({"role":"assistant","tool_calls":[call]}),
+                "tool_calls",
+            )
+        } else {
+            (json!({"role":"assistant","content":"Done."}), "stop")
+        };
+        self.index += 1;
+        let data =
+            delta(message, Value::Null) + &delta(json!({}), json!(finish)) + "data: [DONE]\n\n";
+        reply(&mut socket, "text/event-stream", &data, 0).await;
+    }
+
+    async fn tool(&mut self, name: &str, args: Value) -> String {
+        self.respond(Some((name, args))).await;
+        assert!(matches!(
+            self.run.events.recv().await,
+            Some(ChatEvent::ToolCallStart { .. })
+        ));
+        let Some(ChatEvent::ToolResult { content, .. }) = self.run.events.recv().await else {
+            panic!("lost tool result at {}", self.index);
+        };
+        content
+    }
+
+    async fn script(&mut self, code: &str) -> Value {
+        let text = self
+            .tool("codemode", json!({"action":"execute", "code":code}))
+            .await;
+        serde_json::from_str(&text).unwrap()
+    }
+
+    async fn stopped(self, expected: &str) -> Vec<WriteAttempt> {
+        let Err(ChatRunError::RepeatStop {
+            reason,
+            diagnostics,
+        }) = self.run.completion.await
+        else {
+            panic!("expected frustration stop after {} calls", self.index);
+        };
+        assert_eq!(diagnostics.model_calls, self.index);
+        assert!(reason.contains(expected), "{reason}");
+        self.report.resolve()
+    }
+}
+
+#[tokio::test]
+async fn frustration_uses_facts_not_query_echo_and_resets_on_changed_world() {
+    timeout(WAIT, async {
+        let (graph, _dir, guardian, ..) = graph_with_edge_contract();
+        let mut session = Session::start(
+            &graph,
+            graph.begin_mutation_run(None, false).unwrap(),
+            AssistantMode::Tool,
+        )
+        .await;
+        assert!(
+            session
+                .tool("search_fts", json!({"query":"amber"}))
+                .await
+                .contains("no results")
+        );
+        graph
+            .add_text_chunk(
+                guardian,
+                "Guardian keeps amber and jade.".into(),
+                u_forge_core::ChunkType::Description,
+            )
+            .unwrap();
+        for query in ["amber", "jade"] {
+            assert!(
+                session
+                    .tool("search_fts", json!({"query":query}))
+                    .await
+                    .contains("keeps amber")
+            );
+        }
+        assert!(session.stopped("No new graph evidence").await.is_empty());
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
+async fn frustration_ignores_script_claims_reordered_reads_and_caught_refusals() {
+    timeout(Duration::from_secs(25), async {
+        let (graph, _dir, a, b, _) = graph_with_edge_contract();
+        for mode in [AssistantMode::Code, AssistantMode::Hybrid] {
+            for scenario in ["claim", "read", "refusal", "failure"] {
+                let mut session = Session::start(&graph, graph.begin_mutation_run(None, true).unwrap(), mode).await;
+                for i in 0..if scenario == "read" { 3 } else { 2 } {
+                    let code = match scenario {
+                        "claim" => format!("return {{committed:[{i}], facts:{i}}};"),
+                        "read" => {
+                            let ids = if i == 1 { [b,a] } else { [a,b] };
+                            format!("await graph.nodes({}); return {i};", json!(ids))
+                        }
+                        "refusal" => format!("try {{await graph.upsert_node({{name:'bad{i}'}})}} catch {{}} return {i};"),
+                        _ => format!("throw Error('changed message {i}');"),
+                    };
+                    let reply = session.script(&code).await;
+                    assert_eq!(reply["committed"], json!([]));
+                    if scenario == "refusal" { assert_eq!(reply["refused"], json!([1])); }
+                    assert_eq!(reply["error"].is_string(), scenario == "failure");
+                }
+                let attempts = session.stopped(match scenario {
+                    "refusal" => "upsert_node", "failure" => "script failed", _ => "no new graph evidence",
+                }).await;
+                assert_eq!(attempts.len(), if scenario == "refusal" { 2 } else { 0 });
+            }
+        }
+    }).await.unwrap();
+}
+
+#[tokio::test]
+async fn frustration_does_not_count_noop_receipts_as_edits() {
+    timeout(WAIT, async {
+        let (graph, _dir, _, id, _) = graph_with_edge_contract();
+        let mut session = Session::start(&graph, graph.begin_mutation_run(None, true).unwrap(), AssistantMode::Tool).await;
+        for description in ["old", "old", "new", "new", "new"] {
+            let result = session.tool("upsert_node", json!({"node_id":id,"name":"Sanctum","object_type":"location","properties":{"description":description}})).await;
+            assert!(result.contains("Committed"), "{result}");
+        }
+        let attempts = session.stopped("No new changes").await;
+        assert_eq!(attempts.len(), 5);
+        assert!(attempts.iter().all(|a| matches!(a.status, WriteStatus::Saved{replayed:Some(false),..})));
+        assert_eq!(graph.get_object(id).unwrap().unwrap().properties["description"], "new");
+    }).await.unwrap();
+}

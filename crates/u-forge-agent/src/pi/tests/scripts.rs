@@ -5,6 +5,7 @@ mod bindings;
 mod execution;
 mod inventory;
 mod precise;
+mod progress;
 mod receipt_overflow;
 use crate::{
     AgentParams, AgentRunRequest, GraphAgent, WriteAttempt, WriteOperation, WriteStatus,

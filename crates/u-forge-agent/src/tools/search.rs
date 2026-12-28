@@ -14,6 +14,7 @@ use u_forge_core::{
 };
 
 use super::{ReadFormat, ToolError, validation};
+use crate::budget::Progress;
 
 impl ReadFormat {
     fn citation(self, handle: &str) -> String {
@@ -129,6 +130,14 @@ impl FtsSearchTool {
 
 impl FtsSearchTool {
     pub(crate) fn search(&self, raw: serde_json::Value) -> Result<String, ToolError> {
+        self.search_for_turn(raw, None)
+    }
+
+    pub(crate) fn search_for_turn(
+        &self,
+        raw: serde_json::Value,
+        progress: Option<&Progress>,
+    ) -> Result<String, ToolError> {
         let response = self.evidence(raw)?;
         if response.outcomes.fts.status == SearchStageStatus::Failed {
             return Err(ToolError::Diagnostic("FTS search failed".to_string()));
@@ -141,6 +150,17 @@ impl FtsSearchTool {
 
         let mut output = format!("FTS search results for \"{query}\" ({count} nodes):\n\n");
         for hit in response.hits {
+            if let Some(progress) = progress {
+                progress.fact((
+                    hit.id,
+                    &hit.name,
+                    &hit.object_type,
+                    &hit.schema_name,
+                    hit.matched_chunks
+                        .first()
+                        .map(|chunk| (chunk.id, &chunk.content)),
+                ));
+            }
             output.push_str(&format!(
                 "[{}] {} ({}) [id: {}]{}\n",
                 hit.rank,
@@ -169,6 +189,7 @@ struct RankedSearchContext {
     hq_queue: Option<Arc<InferenceQueue>>,
     cancellation: CancellationToken,
     generation_reserved: bool,
+    progress: Option<Progress>,
 }
 
 impl RankedSearchContext {
@@ -179,6 +200,7 @@ impl RankedSearchContext {
             hq_queue: None,
             cancellation: CancellationToken::new(),
             generation_reserved: false,
+            progress: None,
         }
     }
 
@@ -296,6 +318,28 @@ impl RankedSearchRequest<'_> {
             tracing::error!(tool = self.mode.tool_name(), %error, "ranked search tool failed");
             ToolError::Diagnostic(format!("{label} search failed: {error:#}"))
         })?;
+        if let Some(progress) = &self.context.progress {
+            for hit in &response.results {
+                let node = &hit.node;
+                let chunk = hit
+                    .matched_chunks
+                    .first()
+                    .map(|chunk| (chunk.id, &chunk.content))
+                    .or_else(|| hit.chunks.first().map(|chunk| (chunk.id, &chunk.content)));
+                progress.fact((
+                    node.id,
+                    &node.name,
+                    &node.object_type,
+                    &node.schema_name,
+                    chunk,
+                ));
+                progress.fact((
+                    node.id,
+                    node.get_property("description"),
+                    node.get_json_property("tags").map(ToString::to_string),
+                ));
+            }
+        }
         format_search_response(
             label,
             &response.query,
@@ -329,6 +373,11 @@ pub struct SemanticSearchTool {
 }
 
 impl SemanticSearchTool {
+    pub(crate) fn observe(mut self, progress: Option<Progress>) -> Self {
+        self.context.progress = progress;
+        self
+    }
+
     pub fn new(graph: Arc<KnowledgeGraph>, queue: Arc<InferenceQueue>) -> Self {
         Self {
             context: RankedSearchContext::new(graph, queue),
@@ -403,6 +452,11 @@ pub struct HybridSearchTool {
 }
 
 impl HybridSearchTool {
+    pub(crate) fn observe(mut self, progress: Option<Progress>) -> Self {
+        self.context.progress = progress;
+        self
+    }
+
     pub fn new(graph: Arc<KnowledgeGraph>, queue: Arc<InferenceQueue>) -> Self {
         Self {
             context: RankedSearchContext::new(graph, queue),

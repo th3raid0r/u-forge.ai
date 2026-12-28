@@ -18,6 +18,7 @@ use crate::budget::ContextHook;
 #[derive(Clone)]
 pub(crate) struct AgentTools {
     pub(crate) writes: crate::report::WriteLog,
+    pub(crate) progress: Option<crate::budget::Progress>,
     next_mutation: Arc<std::sync::Mutex<MutationDelivery>>,
     pub(crate) ontology: Arc<u_forge_core::EffectiveOntology>,
     pub(crate) cancellation: u_forge_core::queue::CancellationToken,
@@ -59,6 +60,7 @@ impl AgentTools {
             ontology,
             cancellation,
             writes: Default::default(),
+            progress: None,
             pending: Default::default(),
         }
     }
