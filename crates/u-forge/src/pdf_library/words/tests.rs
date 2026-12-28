@@ -3,12 +3,183 @@ use crate::{
     pdf_library::tests::settle,
     ui::{click_control, theme::UiTheme},
 };
-use gpui::TestAppContext;
+use gpui::{
+    EntityInputHandler, InputEvent, MouseButton, MouseUpEvent, TestAppContext, VisualTestContext,
+};
+use u_forge_documents::{Bounds, Import, Region, Source};
 
 impl Search {
     pub(in crate::pdf_library) fn busy(&self) -> bool {
         self.job.is_some() || self.preview.as_ref().is_some_and(|p| p.task.is_some())
     }
+}
+
+fn publish(library: &mut Library, source: Source) {
+    let passage = Passage {
+        source: source.clone(),
+        item_ref: "#/texts/0".into(),
+        regions: vec![Region {
+            page_no: 2,
+            bbox: Bounds {
+                l: 10.,
+                t: 60.,
+                r: 90.,
+                b: 50.,
+                coord_origin: "BOTTOMLEFT".into(),
+            },
+            charspan: [0, 2],
+        }],
+        headings: vec![],
+        text: "73".into(),
+        table: None,
+    };
+    library
+        .publish(
+            &Import {
+                source,
+                pages_done: 2,
+                pages_selected: 2,
+                issues: vec![],
+                passages: vec![passage],
+            },
+            &CancelToken::new(),
+        )
+        .unwrap();
+}
+
+fn book(name: &str) -> Vec<u8> {
+    std::fs::read(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("../../benchmarks/documents/{name}.pdf")),
+    )
+    .unwrap()
+}
+
+fn submitted_words(
+    cx: &mut TestAppContext,
+    test: impl FnOnce(&Entity<LibraryDialog>, &mut Library, &mut VisualTestContext),
+) {
+    cx.background_executor.allow_parking();
+    cx.update(UiTheme::init);
+    let profile = tempfile::tempdir().unwrap();
+    let mut library = Library::open_in(profile.path()).unwrap();
+    let salt = library.stage("Salt", &book("Salt")).unwrap();
+    publish(&mut library, salt);
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let dialog = cx.new(|cx| {
+        LibraryDialog::new(
+            profile.path().into(),
+            runtime.handle().clone(),
+            cx.focus_handle(),
+            cx,
+        )
+    });
+    let (_, cx) = cx.add_window_view(|w, cx| gpui::base::Root::new(dialog.clone(), w, cx));
+    cx.update(|window, _| window.refresh());
+    settle(&dialog, cx);
+    click_control(cx, "Words · All books");
+    cx.simulate_input("73");
+    cx.simulate_keystrokes("enter");
+    settle(&dialog, cx);
+    test(&dialog, &mut library, cx);
+}
+
+#[gpui::test]
+fn displayed_show_cannot_open_a_replacement_before_repaint(cx: &mut TestAppContext) {
+    submitted_words(cx, |dialog, library, cx| {
+        let position = cx.update(|window, _| {
+            gpui::base::test_support::snapshots(window)
+                .into_iter()
+                .find(|el| el.label() == Some("Show p. 2"))
+                .unwrap()
+                .bounds()
+                .center()
+        });
+        cx.simulate_mouse_down(position, MouseButton::Left, Default::default());
+        let salt = library.editions().unwrap()[0].source.clone();
+        let iron = library
+            .stage_replacement(salt.document_id, "Iron", &book("Iron"))
+            .unwrap();
+        publish(library, iron.clone());
+        let refreshed = library
+            .words("73", None, 25, &CancellationToken::new())
+            .unwrap();
+        assert_eq!(refreshed.hits[0].passage.source, iron);
+        // Deliver the new snapshot and release against the last painted Salt
+        // button in the same update, without a frame in between.
+        cx.update(|window, cx| {
+            dialog.update(cx, |d, cx| {
+                let results = &mut d.search.as_mut().unwrap().results;
+                assert_eq!(results.as_ref().unwrap().hits[0].passage.source, salt);
+                *results = Some(refreshed);
+                cx.notify();
+            });
+            window.dispatch_event(
+                MouseUpEvent {
+                    button: MouseButton::Left,
+                    position,
+                    modifiers: Default::default(),
+                    click_count: 1,
+                }
+                .to_platform_input(),
+                cx,
+            );
+        });
+        settle(dialog, cx);
+        assert!(dialog.read_with(cx, |d, _| d.search.as_ref().unwrap().preview.is_none()));
+        click_control(cx, "Show p. 2");
+        settle(dialog, cx);
+        dialog.read_with(cx, |d, _| {
+            let search = d.search.as_ref().unwrap();
+            let preview = search.preview.as_ref().unwrap();
+            assert!(preview.image.is_some());
+            assert_eq!(
+                search.results.as_ref().unwrap().hits[preview.hit]
+                    .passage
+                    .source,
+                iron
+            );
+        });
+    });
+}
+
+#[gpui::test]
+fn refresh_does_not_submit_marked_text(cx: &mut TestAppContext) {
+    check_marked_text(cx, false);
+}
+
+#[gpui::test]
+fn back_does_not_submit_marked_text(cx: &mut TestAppContext) {
+    check_marked_text(cx, true);
+}
+
+fn check_marked_text(cx: &mut TestAppContext, back: bool) {
+    submitted_words(cx, |dialog, _, cx| {
+        let field = dialog.read_with(cx, |d, cx| d.search.as_ref().unwrap().query.read(cx).line());
+        field.update_in(cx, |s, window, cx| {
+            s.replace_and_mark_text_in_range(Some(0..2), "74", Some(2..2), window, cx);
+            assert_eq!(s.marked_text_range(window, cx), Some(0..2));
+        });
+        cx.run_until_parked();
+        assert_eq!(field.read_with(cx, |s, _| s.value().to_string()), "74");
+        if back {
+            click_control(cx, "Show p. 2");
+            settle(dialog, cx);
+            click_control(cx, "Back to results");
+        } else {
+            dialog.update(cx, |d, cx| d.refresh_words(cx));
+        }
+        settle(dialog, cx);
+        field.read_with(cx, |s, _| {
+            assert_eq!(s.is_composing(), !back);
+            assert_eq!(s.value(), if back { "73" } else { "74" });
+        });
+        dialog.read_with(cx, |d, _| {
+            let hits = &d.search.as_ref().unwrap().results.as_ref().unwrap().hits;
+            assert_eq!(hits.len(), 1);
+            assert_eq!(hits[0].passage.text, "73");
+        });
+    });
 }
 
 #[gpui::test]

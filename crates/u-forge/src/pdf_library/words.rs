@@ -2,7 +2,7 @@ use super::*;
 #[cfg(test)]
 mod tests;
 use crate::editable::{TextChanged, TextSubmit};
-use gpui::{Image, ImageFormat, Subscription, img};
+use gpui::{Image, ImageFormat, SharedString, Subscription, img};
 use std::sync::Arc;
 use u_forge_core::queue::CancellationToken;
 use u_forge_documents::{Header, Passage, Words};
@@ -10,6 +10,7 @@ use u_forge_documents::{Header, Passage, Words};
 pub(super) struct Search {
     scope: Option<Edition>,
     query: Entity<TextFieldView>,
+    submitted: SharedString,
     _submit: Subscription,
     _edit: Subscription,
     job: Option<SearchJob>,
@@ -47,7 +48,7 @@ impl LibraryDialog {
     ) {
         self.browse.invalidate();
         let query = cx.new(|cx| TextFieldView::new(false, "Find words in PDF passages", cx));
-        let submit = cx.subscribe(&query, |this, _, _: &TextSubmit, cx| this.search_words(cx));
+        let submit = cx.subscribe(&query, |this, _, _: &TextSubmit, cx| this.submit_words(cx));
         let edit = cx.subscribe(&query, |this, _, _: &TextChanged, cx| {
             // An edit is not a submission. Drop the task (and cancel its
             // worker) before any import refresh can pick up the draft.
@@ -62,6 +63,7 @@ impl LibraryDialog {
         self.search = Some(Search {
             scope,
             query,
+            submitted: SharedString::default(),
             _submit: submit,
             _edit: edit,
             job: None,
@@ -83,11 +85,20 @@ impl LibraryDialog {
         }
     }
 
+    fn submit_words(&mut self, cx: &mut Context<Self>) {
+        if let Some(search) = &mut self.search {
+            // IME preedit changes the live value without emitting TextChanged.
+            // Only Enter and Search may replace the query used by refresh/Back.
+            search.submitted = search.query.read(cx).value(cx);
+            self.search_words(cx);
+        }
+    }
+
     fn search_words(&mut self, cx: &mut Context<Self>) {
         let Some(search) = &mut self.search else {
             return;
         };
-        let query = search.query.read(cx).value(cx).to_string();
+        let query = search.submitted.clone();
         let scope = search.scope.as_ref().map(|e| e.source.document_id);
         search.results = None;
         search.preview = None;
@@ -136,13 +147,17 @@ impl LibraryDialog {
         cx.notify();
     }
 
-    fn show_page(&mut self, hit: usize, page_no: usize, cx: &mut Context<Self>) {
+    fn show_page(&mut self, hit: usize, page_no: usize, displayed: &str, cx: &mut Context<Self>) {
         let Some(search) = &mut self.search else {
             return;
         };
         let Some(found) = search.results.as_ref().and_then(|w| w.hits.get(hit)) else {
             return;
         };
+        // A mouse-up can still reach the previous frame after a refresh.
+        if page_action(&found.passage, page_no) != displayed {
+            return;
+        }
         let citation = found.passage.clone();
         let data_dir = self.data_dir.clone();
         let worker = self
@@ -194,6 +209,13 @@ impl LibraryDialog {
         if let Some(search) = &mut self.search
             && search.preview.take().is_some()
         {
+            // Leaving the results ends composition. Restore the submitted
+            // text before refocusing so IME teardown cannot clear the query.
+            if search.query.read(cx).is_composing(cx) {
+                search
+                    .query
+                    .update(cx, |field, cx| field.set_content(&search.submitted, cx));
+            }
             search.query.focus_handle(cx).focus(window, cx);
             self.search_words(cx);
         } else {
@@ -202,6 +224,18 @@ impl LibraryDialog {
             cx.notify();
         }
     }
+}
+
+// Keep GPUI's pressed state and the listener bound to the same citation.
+fn page_action(p: &Passage, page: usize) -> SharedString {
+    format!(
+        "library-page-{}-{}-{page}-{:?}-{}",
+        p.source.document_id,
+        p.source.revision,
+        p.table.as_ref().map(|row| row.row),
+        p.item_ref
+    )
+    .into()
 }
 
 fn summary(words: &Words) -> String {
@@ -309,7 +343,7 @@ impl Search {
                 Button::new("library-search")
                     .label("Search")
                     .primary()
-                    .on_click(cx.listener(|this, _, _, cx| this.search_words(cx))),
+                    .on_click(cx.listener(|this, _, _, cx| this.submit_words(cx))),
             )
             .when(self.job.is_some(), |d| {
                 d.child(
@@ -345,11 +379,12 @@ impl Search {
                         .flex_wrap()
                         .gap_2()
                         .children(pages.into_iter().map(|page| {
-                            Button::new(format!("library-page-{i}-{page}"))
+                            let action = page_action(p, page);
+                            Button::new(action.clone())
                                 .label(format!("Show p. {page}"))
-                                .on_click(
-                                    cx.listener(move |this, _, _, cx| this.show_page(i, page, cx)),
-                                )
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.show_page(i, page, &action, cx)
+                                }))
                         }));
                     div()
                         .flex()
