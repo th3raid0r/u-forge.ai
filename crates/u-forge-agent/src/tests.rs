@@ -1,3 +1,6 @@
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[path = "../../u-forge-core/tests/support/discovery.rs"]
+mod discovery;
 #[path = "../../u-forge-core/tests/support/location_world.rs"]
 mod location_world;
 mod mutations;

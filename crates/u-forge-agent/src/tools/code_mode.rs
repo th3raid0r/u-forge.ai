@@ -52,7 +52,7 @@ For multi-step questions resolve names AND fetch, page, join and filter facts in
 For citations return {facts, sourceIds:{name:hit.id}}. The app adds the IDs automatically; answer with facts and item keys only. \
 Discover inside run_js: return help() to list, help('relationship') to search, help('graph.related') for a signature and runnable example. \
 Discover saved macros with help('macro'); await macro(name, params) returns a composable JS value. \
-Await graph.* for JS values (exact names, node facts, edges, active object_schema and edge_schema via graph.read); tools.* returns text. \
+Await graph.* for JS values (graph.inventory() for query-free GM discovery, exact names, node facts, edges, active object_schema and edge_schema via graph.read); tools.* returns text. \
 For personal knowledge use only graph.viewpoint for evidence, never GM reads or search. \
 Only when asked to write: inspect graph.upsert_node, graph.upsert_edge or graph.edit first. No schema edits. Refusals throw and are reported by call number even if caught. Commits survive failure; never retry writes. \
 Return only the facts needed for the answer. Script, result and receipts must fit the model context. Intermediate reads and logs stay local. \
@@ -68,6 +68,9 @@ pub(super) struct Program {
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Read {
     Stats,
+    Inventory {
+        cursor: Option<String>,
+    },
     Exact {
         name: String,
         #[serde(default)]
@@ -461,6 +464,11 @@ pub(crate) fn graph_read(
             let stats = graph.get_stats().map_err(|_| "world report failed")?;
             encode(&json!({"nodes":stats.node_count,"relationships":stats.edge_count}))
         }
+        Read::Inventory { cursor } => encode(
+            &graph
+                .inventory(cursor.as_deref())
+                .map_err(|_| "Inventory read failed or changed; restart with graph.inventory()")?,
+        ),
         Read::Exact { name, offset } => encode(
             &graph
                 .find_exact(&name, offset)

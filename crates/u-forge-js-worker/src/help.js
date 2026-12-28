@@ -5,6 +5,13 @@
     const receipt = "One object per call → {operation_id,node_id,edges,replayed}. Refusals throw.";
     const search = "GM plain text results or no-match text, not JSON. query: string, limit: optional count.";
     const docs = {
+        inventory: {
+            task: "GM read: discover the world, list all nodes without a query, including isolates",
+            args: "cursor?",
+            returns: "{items:[{id,name,object_type}],next_cursor,revision}. UUID order, 32 per page. Start without a cursor, pass next_cursor unchanged until null. Restart on error or revision change. Not viewpoint evidence. See help('example.coverage') for a full scan.",
+            example: `const page = await graph.inventory();
+return {sample: page.items.slice(0, 3), more: page.items.length > 3 || page.next_cursor !== null};`
+        },
         resolve: {
             task: "GM read: resolve exact name before a lookup or relationship join",
             args: "name, offset = 0",
@@ -67,7 +74,7 @@ return matches;`
         read: {
             task: "GM read: active world schema definitions or raw graph records",
             args: "args",
-            returns: `{op:'stats'} → {nodes,relationships}. {op:'object_schema',name,schema?} (type and optional schema_name) or {op:'edge_schema',name} → definition or null. {op:'exact',name,offset?} → resolve result without top-level id. {op:'node',id} → node or null. {op:'edges',id,offset?} → related page without direction/other or null. id: UUID. ${page}`,
+            returns: `{op:'stats'} → {nodes,relationships}. {op:'inventory',cursor?} → graph.inventory page (next_cursor, not an offset). {op:'object_schema',name,schema?} (type and optional schema_name) or {op:'edge_schema',name} → definition or null. {op:'exact',name,offset?} → resolve result without top-level id. {op:'node',id} → node or null. {op:'edges',id,offset?} → related page without direction/other or null. id: UUID. ${page}`,
             example: `return await graph.read({op:'edge_schema', name:'targets'});`
         },
         viewpoint: {
@@ -129,6 +136,50 @@ if (i >= 0) return await graph.edit({op:'patch',id:n.id,version:n.version,path:'
             });
         }
     }
+    entries.set("example.coverage", {
+        task: "GM inventory: scan all nodes, report coverage and incomplete actor scores",
+        example: `// GM scan. Example score: incident link count per actor.
+const omitted = {missing:0, readFailed:0, notActor:0, linksIncomplete:0};
+const report = {scope:'GM: all nodes; score actors', enumerated:0, read:0,
+  eligible:0, scored:0, incidentTotal:0, omitted, exhaustive:false, complete:false};
+let cursor, revision;
+try {
+  do {
+    const page = await graph.inventory(cursor);
+    revision ??= page.revision;
+    if (page.revision !== revision) throw new Error('changed');
+    for (const row of page.items) {
+      report.enumerated++;
+      let node;
+      try { node = await graph.node(row); }
+      catch { omitted.readFailed++; continue; }
+      if (!node) { omitted.missing++; continue; }
+      report.read++;
+      if (node.object_type !== 'actor') { omitted.notActor++; continue; }
+      report.eligible++;
+      let count = 0, offset = 0;
+      try {
+        do {
+          const links = await graph.related(node, offset);
+          if (!links) throw new Error('missing');
+          count += links.items.length;
+          offset = links.next_offset;
+        } while (offset !== null);
+      } catch { omitted.linksIncomplete++; continue; }
+      report.scored++;
+      report.incidentTotal += count;
+    }
+    cursor = page.next_cursor;
+  } while (cursor !== null);
+  // Also catch changes during scoring on the final page.
+  if ((await graph.inventory()).revision !== revision) throw new Error('changed');
+  report.exhaustive = true;
+  report.complete = report.read === report.enumerated && report.scored === report.eligible;
+} catch {
+  report.restart = 'Inventory interrupted or changed; discard partial totals and restart';
+}
+return report;`
+    });
     entries.set("example.join", {
         task: "Join keyed objectives to target edges and include retired items",
         example: `const actor = await graph.resolve('Mara'), place = await graph.resolve('Harbor');

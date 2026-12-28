@@ -1085,7 +1085,7 @@ impl Render for SettingsView {
                         |settings, routing| settings.child(routing),
                     )
                     .when_some(self.service.as_ref(), |s, service| {
-                        s.child(service.read(cx).header(service, &theme))
+                        s.child(service.read(cx).header(service, &theme, window))
                     })
                     .child(self.chat_profile_section(&theme, cx))
                     .child(self.workload_controls(cx))

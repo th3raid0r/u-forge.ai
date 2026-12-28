@@ -1,6 +1,7 @@
 //! make test-rig-code-mode passes Cargo's exact helper artifact to this test only.
 mod authoring;
 mod execution;
+mod inventory;
 mod precise;
 use super::*;
 use crate::{WriteAttempt, WriteOperation, WriteStatus};
@@ -158,6 +159,7 @@ async fn begin_with_params(
         false
     );
     for op in [
+        "inventory",
         "exact",
         "node",
         "edges",

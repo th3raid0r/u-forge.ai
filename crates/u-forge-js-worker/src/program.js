@@ -16,6 +16,7 @@
     const node = ref => read({op: "node", id: identity(ref)});
     globalThis.graph = {
         read, node,
+        inventory: cursor => read({op: "inventory", cursor}),
         viewpoint: structured(tools.viewpoint),
         async resolve(name, offset = 0) {
             const hit = await read({op: "exact", name, offset});
