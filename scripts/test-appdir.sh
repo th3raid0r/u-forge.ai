@@ -14,9 +14,10 @@ install -m 0755 /bin/true "$profile/lemonade/lemond"
 
 "$@" --message-format=json-render-diagnostics >"$root/artifacts"
 probe=$(jq -ser 'first(.[] | select(.target.name == "pi_appdir" and .executable) | .executable)' "$root/artifacts")
-plugin=$(jq -ser 'first(.[] | select(.target.name == "rpi_codemode") | .filenames[] | select(endswith(".so")))' "$root/artifacts")
 corpus=$(jq -ser 'first(.[] | select(.target.name == "corpus" and .executable) | .executable)' "$root/artifacts")
 desktop=$(jq -ser 'first(.[] | select(.target.name == "u_forge") | .filenames[] | select(endswith("/libu_forge.rlib")))' "$root/artifacts")
+# Exercise desktop staging, not the dependency artifact or a Make prerequisite.
+plugin="$(dirname "$desktop")/librpi_codemode.so"
 install -m 0755 "$probe" "$profile/u-forge"
 
 if bash scripts/stage-appdir.sh "$profile" "$app" 2>"$root/error"; then

@@ -169,7 +169,7 @@ async fn embedded_read_via_provider_factory() -> Result<()> {
                     name, args_display, ..
                 } => {
                     ensure!(
-                        name == "codemode" && script_timeout.is_none(),
+                        name == "run_js" && script_timeout.is_none(),
                         "expected one native execution"
                     );
                     let args: Value = serde_json::from_str(&args_display)?;
@@ -240,7 +240,7 @@ async fn answer(mut run: ChatRunHandle) -> Result<()> {
             ChatEvent::ToolCallStart {
                 internal_id, name, ..
             } => {
-                ensure!(name == "codemode");
+                ensure!(name == "run_js");
                 call_id = Some(internal_id);
             }
             ChatEvent::ToolResult {

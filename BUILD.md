@@ -24,8 +24,7 @@ a new build. The desktop opens and can migrate its configured graph before
 showing the window. From the checkout root:
 
 ```bash
-make build
-cargo run --locked -p u-forge
+cargo run -p u-forge
 ```
 
 The [desktop build](crates/u-forge/build.rs) stages defaults beside the
@@ -37,40 +36,32 @@ into `.models/` beside the executable. Subsequent builds reuse the verified
 files. The AppImage includes them in `usr/bin/.models/`, so PDF import works
 offline. Other targets don't get automatic provisioning.
 
-To skip Lemonade provisioning, set `UFORGE_SKIP_EMBEDDED_LEMONADE=1` for **both**
-commands. This doesn't skip Docling model staging, remove an already staged
-runtime or prevent Cargo fetches. For cached Cargo dependencies set
-`CARGO_NET_OFFLINE=true`. See [runtime
-selection and paths](.rulesdir/environment-config.mdc).
+To skip Lemonade provisioning, set `UFORGE_SKIP_EMBEDDED_LEMONADE=1`.
+This doesn't skip Pi or Docling staging, remove an already staged runtime
+or prevent Cargo fetches. Leave `CARGO_NET_OFFLINE` unset for a clean build:
+[`ort-sys` needs ONNX Runtime](crates/u-forge-documents/README.md#exercise-the-converter-and-library)
+even if the Rust crates are cached. See [runtime selection and paths](.rulesdir/environment-config.mdc).
 
 ### Native Pi Code Mode (Linux x86_64)
 
-`make build` selects the pinned `rpi-codemode` package alongside every
-workspace member. Cargo then publishes `librpi_codemode.so` beside `u-forge`.
-Keep the two files together when relocating the application. The native
-loader looks beside the running executable, not in the working directory.
+The desktop build stages `librpi_codemode.so` beside the executable, including
+for `cargo run -p u-forge` and the UI driver. No separate Make step is needed.
+The build script uses a frozen Cargo build of the pinned `rpi-codemode` package
+in the profile's `pi-build/` directory. Removing the staged library or changing
+the lockfile triggers staging again.
 
-A plain `cargo run --locked -p u-forge` from a clean target builds dependencies
-but doesn't install their shared libraries beside the binary. Run `make build`
-first, or `make pi-plugin` to stage or refresh just the debug library, using
-**the same `CARGO_TARGET_DIR`** for both commands. Repeat after changing the
-plugin pin. The Make UI driver targets stage the library automatically.
-`make release` selects the plugin in the release build and packages it in
-`usr/bin/` next to the desktop.
-
-For manual Linux x86_64 builds, select the desktop and plugin explicitly
-with the same profile and target:
-
-```bash
-cargo build --locked --release -p u-forge -p rpi-codemode
-```
+Keep the library beside the executable when relocating the application.
+The loader doesn't search the working directory. `make release` packages both
+in `usr/bin/`.
 
 **Tool** skips the plugin. If it is missing or cannot load, **Hybrid** keeps
 the ordinary tools and **Code** reports an error. See [Assistant scripts](ARCHITECTURE.md#assistant-scripts)
 for usage and limits.
 
 `make test-pi-code-mode` uses Cargo’s exact plugin artifact (via `jq`) for
-offline Assistant and saved program tests. `make test-appdir` needs `jq` and
+offline Assistant and saved program tests. `make test-owned-pi` runs a live
+Code turn with the library staged by a desktop-only Cargo build.
+`make test-appdir` needs `jq` and
 an executable temporary filesystem. It checks that staging rejects a missing
 plugin or layout model, then loads the real plugin and imports PDFs through
 `AppRun` in a relocated AppDir. It doesn't start Lemonade or build the final
