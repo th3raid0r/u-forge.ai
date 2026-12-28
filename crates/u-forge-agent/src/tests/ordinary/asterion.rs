@@ -1,6 +1,8 @@
 //! Portable to the RC with its own start_bound_reported and worker.
 //! Only the host entry point and support for prior history differ.
+mod reads;
 mod scripted;
+pub(crate) use reads::Reads;
 
 use crate::{
     AgentParams, AgentRunRequest, GraphAgent, HistoryMessage, WriteAttempt, WriteOperation,
@@ -14,7 +16,7 @@ use std::{
     time::{Duration, Instant},
 };
 use u_forge_core::{
-    AgentBudgetConfig, AssistantMode, EdgeAnchor, EdgeKey, KnowledgeGraph, MutationRun,
+    AgentBudgetConfig, AssistantMode, Edge, EdgeAnchor, EdgeKey, KnowledgeGraph, MutationRun,
     ReasoningPolicy, SchemaIngestion,
     ingest::pipeline,
     lemonade::{
@@ -28,7 +30,7 @@ use u_forge_core::{
 const MODEL: &str = "Gemma-4-E4B-it-GGUF";
 const WINDOW: usize = 131_072;
 const LOOKUP: &str = "Look up Rhea Olos's shared_with disclosure to Bren Kada anchored to secrets/pocketed-bug. Check Bren's viewpoint of Rhea. Quote only the exact message she told him, not the private source fact. Do not edit.";
-const EDIT: &str = "Read Rhea Olos's existing shared_with disclosure to Bren Kada anchored to secrets/pocketed-bug. Update only that link's message to 'Switch to the spare channel.' Keep its when, weight and anchors unchanged. In a second script read back the link and check Bren's viewpoint of Rhea. Quote the saved message and when. Do not change or quote the private source.";
+const EDIT: &str = "Read Rhea Olos's existing shared_with disclosure to Bren Kada anchored to secrets/pocketed-bug. Update only that link's message to 'Switch to the spare channel.' Keep its when, weight and anchors unchanged. Read back the saved link and check Bren's viewpoint of Rhea. Do the edit and verification in one script. Quote the saved message and when. Do not change or quote the private source.";
 const FOLLOW_UP: &str = "Read back what she told him in the disclosure we just edited. Quote the message from his viewpoint, not the private source.";
 const BEFORE: &str = "Someone is listening.";
 const AFTER: &str = "Switch to the spare channel.";
@@ -43,6 +45,7 @@ pub(crate) struct Host {
 
 struct Session {
     host: Host,
+    scripted: bool,
     runtime: Arc<LemonadeRuntime>,
     profile: LemonadeRuntimeProfile,
 }
@@ -77,6 +80,7 @@ impl Host {
         );
         let session = Session {
             host: self,
+            scripted: false,
             runtime: provider.runtime,
             profile: provider.profile,
         };
@@ -84,7 +88,7 @@ impl Host {
     }
 }
 
-fn check_projection(graph: &KnowledgeGraph, key: &EdgeKey, message: &str) -> Result<()> {
+fn check_projection(graph: &KnowledgeGraph, key: &EdgeKey, message: &str) -> Result<Value> {
     let page = json!(graph.viewpoint(Some(key.to), Some(key.from), 0, 16)?);
     let speech = page["records"]
         .as_array()
@@ -101,7 +105,7 @@ fn check_projection(graph: &KnowledgeGraph, key: &EdgeKey, message: &str) -> Res
         !page.to_string().contains("pocketed-bug")
             && !page.to_string().contains("Meridian listening device")
     );
-    Ok(())
+    Ok(page)
 }
 
 impl Session {
@@ -180,8 +184,6 @@ impl Session {
             target.weight == 1. && json!(target.metadata) == json!({"message":BEFORE,"when":WHEN})
         );
         check_projection(&graph, &key, BEFORE)?;
-        target.metadata.insert("message".into(), AFTER.into());
-
         let (queue, _) = super::counting_embedding_queue();
         let agent = Arc::new(GraphAgent::new_with_connection(
             self.runtime.connection().clone(),
@@ -190,8 +192,9 @@ impl Session {
             None,
             "",
         )?);
-        let lookup = self.turn(&agent, LOOKUP, vec![], false).await;
-        let edit = self.turn(&agent, EDIT, vec![], false).await;
+        let lookup = self.turn(&agent, target, LOOKUP, vec![], false).await;
+        target.metadata.insert("message".into(), AFTER.into());
+        let edit = self.turn(&agent, target, EDIT, vec![], false).await;
         // Keep the RC-only follow-up out of both matched fresh measurements.
         let follow = if self.host.history
             && let Ok(answer) = &edit
@@ -199,6 +202,7 @@ impl Session {
             Some(
                 self.turn(
                     &agent,
+                    target,
                     FOLLOW_UP,
                     vec![
                         HistoryMessage {
@@ -218,7 +222,7 @@ impl Session {
             eprintln!("history follow-up not run (not a continuation)");
             None
         };
-        let stop = self.turn(&agent, LOOKUP, vec![], true).await;
+        let stop = self.turn(&agent, target, LOOKUP, vec![], true).await;
         drop(agent);
         drop(graph);
         let reopened = KnowledgeGraph::new(dir.path())?;
@@ -245,17 +249,18 @@ impl Session {
 
     async fn turn(
         &self,
-        agent: &Arc<GraphAgent>,
+        agent: &GraphAgent,
+        target: &Edge,
         prompt: &str,
         history: Vec<HistoryMessage>,
         stop: bool,
     ) -> Result<String> {
         let editing = prompt == EDIT;
-        let expected = if prompt == LOOKUP && !stop {
-            BEFORE
-        } else {
-            AFTER
-        };
+        let expected = target.metadata["message"].as_str();
+        let reads = Reads::default();
+        let mut agent = agent.clone();
+        agent.asterion_reads = Some(reads.clone());
+        let agent = Arc::new(agent);
         let params = AgentParams {
             assistant_mode: AssistantMode::Code,
             temperature: Some(0.),
@@ -393,15 +398,24 @@ impl Session {
                 .any(|s| visible.contains(s)),
             "private source in stream: {streamed}"
         );
-        ensure!(
-            results
-                .iter()
-                .any(|v| v["value"].as_str().is_some_and(|s| s.contains(expected))),
-            "no tool evidence"
-        );
+        let page = check_projection(&agent.graph, &EdgeKey::from(target), expected)?;
+        reads.check(target, &page, prompt != FOLLOW_UP)?;
+        if self.scripted {
+            // Only the scripted provider promises this exact return shape.
+            // Live scripts may return compact summaries; claims aren't reads.
+            let result: Value = serde_json::from_str(
+                results.last().context("missing script")?["value"]
+                    .as_str()
+                    .context("missing scripted readback")?,
+            )?;
+            ensure!(
+                result == json!({"metadata":target.metadata, "page":page}),
+                "incorrect scripted readback"
+            );
+        }
         if editing {
             ensure!(answer.contains(WHEN));
-            check_edit(&attempts, &results, &agent.graph)?;
+            check_edit(&attempts, &results, target)?;
         } else {
             ensure!(attempts.is_empty());
         }
@@ -409,7 +423,7 @@ impl Session {
     }
 }
 
-fn check_edit(attempts: &[WriteAttempt], results: &[Value], graph: &KnowledgeGraph) -> Result<()> {
+fn check_edit(attempts: &[WriteAttempt], results: &[Value], target: &Edge) -> Result<()> {
     let saved = attempts
         .iter()
         .filter(|a| matches!(a.status, WriteStatus::Saved { .. }))
@@ -433,25 +447,12 @@ fn check_edit(attempts: &[WriteAttempt], results: &[Value], graph: &KnowledgeGra
     let [key] = edges.as_slice() else {
         anyhow::bail!("expected a keyed receipt")
     };
-    ensure!(
-        *node == key.from
-            && graph
-                .get_all_edges()?
-                .iter()
-                .any(|e| EdgeKey::from(e) == *key
-                    && e.metadata.get("message").is_some_and(|s| s == AFTER))
-    );
+    ensure!(*node == target.from && *key == EdgeKey::from(target));
     let receipt =
         json!({"operation_id":operation_id,"node_id":node,"edges":edges,"replayed":false});
-    let commit = results
-        .iter()
-        .position(|r| r["committed"] == json!([receipt]))
-        .context("missing delivered receipt")?;
     ensure!(
-        results[commit + 1..].iter().any(|v| v["value"]
-            .as_str()
-            .is_some_and(|s| s.contains(AFTER) && s.contains(WHEN))),
-        "no separate readback"
+        results.iter().any(|r| r["committed"] == json!([receipt])),
+        "missing delivered receipt"
     );
     Ok(())
 }

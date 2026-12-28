@@ -287,7 +287,7 @@ pub(super) fn install(
     let source = Arc::new(Mutex::new(json!({"macros":&*agent.macros})));
     let (bindings, writes) = bindings(agent, tools, source.clone());
     turn.context.tools.extend(bindings);
-    let calls = Arc::new(refusals::Calls::default());
+    let calls = Arc::new(refusals::Calls::for_agent(agent));
     turn.emitter = calls.clone();
 
     // Sequential dispatch shares mutation slots across scripts, not script

@@ -14,7 +14,10 @@ use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
 #[derive(Clone, Default)]
-pub(super) struct Calls(Arc<Mutex<Starts>>);
+pub(super) struct Calls(
+    Arc<Mutex<Starts>>,
+    Option<crate::tests::ordinary::asterion::Reads>,
+);
 
 #[derive(Default)]
 struct Starts {
@@ -23,6 +26,10 @@ struct Starts {
 }
 
 impl Calls {
+    pub(super) fn for_agent(agent: &crate::GraphAgent) -> Self {
+        Self(Default::default(), agent.asterion_reads.clone())
+    }
+
     pub(super) fn take_refused(&self) -> Vec<u64> {
         std::mem::take(&mut *self.0.lock().unwrap())
             .refused
@@ -52,13 +59,14 @@ struct Call {
     id: String,
     number: u64,
     calls: Calls,
+    read: Option<(String, Value)>,
 }
 
 impl ToolProgramObserver for Calls {
     fn begin<'a>(
         &'a self,
         child: ToolProgramChild,
-        _: &'a Value,
+        args: &'a Value,
         _: CancellationToken,
     ) -> BoxFuture<'a, Result<Arc<dyn ToolProgramObservation>, String>> {
         let mut starts = self.0.lock().unwrap();
@@ -71,6 +79,8 @@ impl ToolProgramObserver for Calls {
             id: number.to_string(),
             number,
             calls: self.clone(),
+            read: (self.1.is_some() && matches!(child.name.as_str(), "read" | "viewpoint"))
+                .then(|| (child.name, args.clone())),
         });
         Box::pin(async move { Ok(call) })
     }
@@ -83,10 +93,21 @@ impl ToolProgramObservation for Call {
 
     fn finish<'a>(
         &'a self,
-        _: &'a AgentToolResult,
+        result: &'a AgentToolResult,
         is_error: bool,
-        _: bool,
+        cancelled: bool,
     ) -> BoxFuture<'a, Result<(), String>> {
+        if !is_error
+            && !cancelled
+            && let Some((name, args)) = &self.read
+            && let [rpi_agent::TextContentOrImage::Text(child)] = &result.content[..]
+        {
+            self.calls
+                .1
+                .as_ref()
+                .unwrap()
+                .observe(name, args, &child.text);
+        }
         if is_error && self.number != 0 {
             self.calls.0.lock().unwrap().refused.insert(self.number);
         }

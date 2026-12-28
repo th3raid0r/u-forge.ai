@@ -105,6 +105,8 @@ pub struct GraphAgent {
     pub(crate) graph: Arc<KnowledgeGraph>,
     pub(crate) macros: Arc<[crate::ScriptMacro]>,
     #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+    pub(crate) asterion_reads: Option<crate::tests::ordinary::asterion::Reads>,
+    #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
     pub(crate) macro_plugin: Option<Arc<dyn rpi_agent::AgentTool>>,
     #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
     pub(crate) pause_write: Option<(
@@ -160,6 +162,8 @@ Public does not mean learned. Distinguish personal facts and connections from at
 
         Ok(Self {
             macros: crate::ScriptMacro::examples().into(),
+            #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+            asterion_reads: None,
             #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
             macro_plugin: None,
             #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]

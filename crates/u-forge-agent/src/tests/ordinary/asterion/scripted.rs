@@ -12,13 +12,17 @@ const VIEW: &str = r#"
 return {metadata:link.metadata, page:await graph.viewpoint({viewpoint_id:b.id,subject_id:a.id})};
 "#;
 const UPDATE: &str = r#"
-return await graph.edit({op:"update", version:link.version, edge:{
+const receipt = await graph.edit({op:"update", version:link.version, edge:{
   from:{id:a.id,anchor:link.from_anchor}, to:{id:b.id,anchor:null}, edge_type:link.edge_type
 },metadata:{...link.metadata,message:"Switch to the spare channel."}});
 "#;
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Edit {
+    Single,
+    NoView,
+    Literal,
+    WrongPage,
     Split,
     Leak,
     Batch,
@@ -26,13 +30,19 @@ enum Edit {
 
 impl Host {
     pub(crate) async fn scripted(self) -> Result<()> {
-        self.rehearse(Edit::Split).await?;
-        self.rehearse(Edit::Batch).await?;
-        let error = self.rehearse(Edit::Leak).await.unwrap_err();
-        ensure!(
-            error.to_string().contains("private source in stream"),
-            "{error}"
-        );
+        for edit in [Edit::Single, Edit::Split, Edit::Batch] {
+            self.rehearse(edit).await?;
+        }
+        for (edit, expected) in [
+            (Edit::Leak, "private source in stream"),
+            (Edit::NoView, "missing observed recipient speech"),
+            (Edit::Literal, "missing observed keyed link"),
+            (Edit::WrongPage, "incorrect scripted readback"),
+        ] {
+            let error = self.rehearse(edit).await.unwrap_err();
+            eprintln!("negative control {edit:?}: {error}");
+            ensure!(error.to_string().contains(expected), "{error}");
+        }
         Ok(())
     }
 
@@ -42,6 +52,7 @@ impl Host {
         let history = self.history;
         let session = Session {
             host: self,
+            scripted: true,
             runtime: Arc::new(LemonadeRuntime::new(url)),
             profile: profile(),
         };
@@ -67,9 +78,19 @@ async fn serve(listener: &TcpListener, history: bool, edit: Edit) -> Result<()> 
     let warm = warm.to_string();
     health(listener, &warm).await; // Loaded-window probe.
     let view = format!("{READ}{VIEW}");
-    let update = format!("{READ}{UPDATE}");
+    let update = format!("{READ}{UPDATE} return receipt;");
+    let single = format!("{{{READ}{UPDATE}}}\n{view}");
+    let no_view = format!("{READ} return {{metadata:link.metadata}};");
+    let literal = format!("return {{message:'{AFTER}',when:'{WHEN}'}};");
+    let wrong_page = format!(
+        "{READ} await graph.viewpoint({{viewpoint_id:b.id,subject_id:a.id}}); return {{metadata:link.metadata,page:{{}}}};"
+    );
     let answer = format!("{AFTER} {WHEN}");
     let batches = match edit {
+        Edit::Single => vec![vec![&single]],
+        Edit::NoView => vec![vec![&update], vec![&no_view]],
+        Edit::Literal => vec![vec![&update], vec![&literal]],
+        Edit::WrongPage => vec![vec![&update], vec![&wrong_page]],
         Edit::Split | Edit::Leak => vec![vec![&update], vec![&view]],
         Edit::Batch => vec![vec![&update, &view]],
     };
@@ -77,7 +98,7 @@ async fn serve(listener: &TcpListener, history: bool, edit: Edit) -> Result<()> 
         (LOOKUP, vec![vec![&view]], BEFORE),
         (EDIT, batches, answer.as_str()),
     ];
-    if history && edit != Edit::Leak {
+    if history && matches!(edit, Edit::Single | Edit::Split | Edit::Batch) {
         turns.push((FOLLOW_UP, vec![vec![&view]], AFTER));
     }
     turns.push((LOOKUP, vec![vec![&view]], "")); // Stop after the read, before the answer.
@@ -105,7 +126,6 @@ async fn serve(listener: &TcpListener, history: bool, edit: Edit) -> Result<()> 
             for result in messages.iter().filter(|m| m["role"] == "tool") {
                 assert_eq!(result["tool_call_id"], format!("script-{seen}"));
                 seen += 1;
-                assert_eq!(result["role"], "tool");
                 let reply: Value = serde_json::from_str(result["content"].as_str().unwrap())?;
                 ensure!(reply["value"].is_string(), "{reply}");
                 assert_eq!(
