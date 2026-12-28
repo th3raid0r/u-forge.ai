@@ -9718,6 +9718,7 @@ dependencies = [
  "async-trait",
  "docling-core",
  "docling-pdf",
+ "futures",
  "hex",
  "rusqlite",
  "rusqlite_migration",

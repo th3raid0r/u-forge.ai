@@ -113,6 +113,25 @@ original Salt citation still resolves. A deterministic queue also checks
 scoped and combined semantic retrieval and Words fallback on these real
 extractions, not model quality. `inspect-pdf` only converts in memory.
 
+### Compare real embeddings with Words on Linux
+
+With the layout path above and an already cached Standard EmbeddingGemma
+GGUF Q8_0 and llama.cpp CPU backend:
+
+- `make check-owned-document-pdfs` compiles and lists the exact comparison
+  offline. This is not a live result.
+- `make test-owned-document-pdfs` uses the owned `make test` runner and selects
+  only that ignored test. It requires the assets and a completed comparison.
+  Ordinary workspace and staged-only runs do not execute this live case.
+
+The comparison indexes Salt and Iron in a temporary profile and reopens it.
+It looks up `Roll d100 73` per book and across both, plus `release water?` and
+`protect riches!` scoped to the relevant book and combined. Inspect the actual
+request batches, top-three distances and citations. A missing row 73 in the
+top three is a ranking observation, not a failed request. Each query repeats
+under an exclusive generation grant without generating text; its fallback
+must match independent Words and submit no embeddings.
+
 The example prints one JSON passage per line, progress and coverage on stderr.
 A partial import can still have passages; the example exits nonzero for it.
 The library distinguishes cancellation (no result), missing layout, conversion

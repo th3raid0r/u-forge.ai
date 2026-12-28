@@ -5,6 +5,9 @@ use std::{
 };
 
 mod common;
+#[cfg(target_os = "linux")]
+#[path = "corpus/owned.rs"]
+mod owned;
 
 use common::Model;
 use u_forge_core::{
@@ -13,7 +16,7 @@ use u_forge_core::{
 };
 use u_forge_documents::{CancelToken, Header, ImportError, Issue, Library, PdfImporter};
 use u_forge_documents::{
-    Passage,
+    Passage, PassageEvidence, PassageMode,
     PassageSearch::{Semantic, SemanticDuringGeneration, Words},
     Retrieval,
 };
@@ -276,6 +279,66 @@ fn packaged_import() {
     );
 }
 
+const EXACT: &str = "Roll d100 73";
+const LIMIT: usize = 3;
+
+fn queries([salt, iron]: [&Passage; 2]) -> [(&'static str, Option<Uuid>); 7] {
+    let salt = Some(salt.source.document_id);
+    let iron = Some(iron.source.document_id);
+    [
+        (EXACT, salt),
+        (EXACT, iron),
+        (EXACT, None),
+        ("release water?", salt),
+        ("release water?", None),
+        ("protect riches!", iron),
+        ("protect riches!", None),
+    ]
+}
+
+fn check_ranked(
+    evidence: &PassageEvidence,
+    query: &str,
+    scope: Option<Uuid>,
+    citations: [&Passage; 2],
+) {
+    assert_eq!(evidence.requested, PassageMode::Semantic);
+    assert!(!evidence.generation_slot_fallback);
+    assert_eq!(evidence.query, query);
+    assert_eq!(evidence.document_id, scope);
+    assert_eq!(evidence.outcomes.fts.status, Status::IntentionallySkipped);
+    assert_eq!(evidence.outcomes.standard_semantic.status, Status::Applied);
+    assert_eq!(
+        evidence.standard_semantic.unwrap().end,
+        WindowEnd::Truncated
+    );
+    assert_eq!(evidence.hits.len(), LIMIT);
+    assert_eq!(
+        evidence.semantic_coverage.len(),
+        if scope.is_some() { 1 } else { 2 }
+    );
+    for coverage in &evidence.semantic_coverage {
+        let edition = evidence
+            .editions
+            .iter()
+            .find(|e| e.source == coverage.source)
+            .unwrap();
+        assert_eq!(
+            coverage.indexed,
+            edition.coverage.as_ref().unwrap().passage_count
+        );
+        assert!(coverage.indexed > 0);
+    }
+    for (index, hit) in evidence.hits.iter().enumerate() {
+        assert_eq!(hit.query_id, evidence.query_id);
+        assert_eq!(hit.rank, index + 1);
+        assert!(hit.semantic_distance.unwrap().is_finite());
+        assert!(hit.fts_score.is_none());
+        assert!(citations.iter().any(|c| c.source == hit.passage.source));
+        assert!(scope.is_none_or(|id| id == hit.passage.source.document_id));
+    }
+}
+
 async fn check_semantics(
     root: &std::path::Path,
     salt: &Passage,
@@ -313,39 +376,28 @@ async fn check_semantics(
     }
 
     let reader = Retrieval::from(Library::open_in(root)?);
-    for (query, citation) in [("release water?", salt), ("protect riches!", iron)] {
-        let words = reader.search(query, None, 1, Words, &token).await?;
+    for (query, scope) in queries([salt, iron]) {
+        let words = reader.search(query, scope, LIMIT, Words, &token).await?;
         assert_eq!(words.outcomes.fts.status, Status::Applied);
-        assert!(words.hits.is_empty());
-        for scope in [Some(citation.source.document_id), None] {
-            let evidence = reader
-                .search(query, scope, 1, Semantic(Some(&queue)), &token)
-                .await?;
-            assert_eq!(evidence.outcomes.fts.status, Status::IntentionallySkipped);
-            assert_eq!(evidence.outcomes.standard_semantic.status, Status::Applied);
-            assert_eq!(
-                evidence.standard_semantic.unwrap().end,
-                WindowEnd::Truncated
-            );
-            assert_eq!(
-                evidence.semantic_coverage.len(),
-                if scope.is_some() { 1 } else { 2 }
-            );
-            for coverage in &evidence.semantic_coverage {
-                let edition = evidence
-                    .editions
-                    .iter()
-                    .find(|e| e.source == coverage.source)
-                    .unwrap();
-                assert_eq!(
-                    coverage.indexed,
-                    edition.coverage.as_ref().unwrap().passage_count
-                );
-            }
+        let evidence = reader
+            .search(query, scope, LIMIT, Semantic(Some(&queue)), &token)
+            .await?;
+        check_ranked(&evidence, query, scope, [salt, iron]);
+        for hit in &evidence.hits {
+            assert_eq!(library.resolve(&hit.passage)?.as_ref(), Some(&hit.passage));
+        }
+        if query == EXACT {
+            assert_eq!(words.hits.len(), if scope.is_some() { 1 } else { 2 });
+        } else {
+            assert!(words.hits.is_empty());
+            let citation = if query == "release water?" {
+                salt
+            } else {
+                iron
+            };
             let winner = &evidence.hits[0];
             assert_eq!(winner.semantic_distance, Some(0.));
             assert_eq!(&winner.passage, citation);
-            assert_eq!(library.resolve(&winner.passage)?.as_ref(), Some(citation));
             eprintln!(
                 "semantic {query:?} scope={scope:?}: {:?} p.{} {:?}, distance={:?}",
                 winner.passage.headings,
@@ -356,7 +408,7 @@ async fn check_semantics(
         }
     }
     let before = model.inputs.lock().unwrap().len();
-    assert_eq!(before, indexed + 4);
+    assert_eq!(before, indexed + 7);
     // A better neighbor in another edition must not consume the scoped limit.
     let scoped = reader
         .search(
@@ -384,7 +436,7 @@ async fn check_semantics(
     }
     assert_eq!(model.inputs.lock().unwrap().len(), before + 1);
     eprintln!(
-        "deterministic: {indexed} indexed + 5 queries; generation fallback 2 Words hits, 0 requests"
+        "deterministic: {indexed} indexed + 8 queries; generation fallback 2 Words hits, 0 requests"
     );
     Ok(())
 }
