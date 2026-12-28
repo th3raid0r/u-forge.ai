@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use crate::stream::{AgentTools, MutationDelivery};
 use crate::{WriteOperation, report::Attempt};
-use rig::tool::{Tool, ToolContext};
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use u_forge_core::types::ObjectMetadata;
@@ -125,7 +125,7 @@ pub struct UpsertNodeArgs {
     pub properties: Option<std::collections::BTreeMap<String, serde_json::Value>>,
 }
 
-/// Rig tool: create or update a node in the knowledge graph.
+/// create or update a node in the knowledge graph.
 ///
 /// When `node_id` is provided the existing node is updated in place;
 /// otherwise a brand-new node is created. Keyword publication is independent
@@ -253,35 +253,10 @@ pub(crate) fn preflight_node_properties(
     ))
 }
 
-impl Tool for UpsertNodeTool {
-    const NAME: &'static str = validation::UPSERT_NODE_NAME;
+impl UpsertNodeTool {
+    pub(crate) const NAME: &'static str = validation::UPSERT_NODE_NAME;
 
-    type Error = ToolError;
-    type Args = serde_json::Value;
-    type Output = String;
-
-    fn map_error(&self, error: Self::Error) -> rig::tool::ToolExecutionError {
-        error.into_rig()
-    }
-
-    fn description(&self) -> String {
-        validation::find(Self::NAME)
-            .expect("node mutation tool is present in the catalog")
-            .description
-            .to_string()
-    }
-
-    fn parameters(&self) -> serde_json::Value {
-        validation::find(Self::NAME)
-            .expect("node mutation tool is present in the catalog")
-            .parameters()
-    }
-
-    async fn call(
-        &self,
-        _: &mut ToolContext,
-        raw: Self::Args,
-    ) -> Result<Self::Output, Self::Error> {
+    pub async fn call(&self, raw: serde_json::Value) -> Result<String, ToolError> {
         let write = NodeWrite::try_from(raw).inspect_err(|_| {
             attempt(self.deferred.as_ref(), WriteOperation::UpsertNode, None)
                 .refuse("Check the required item name, type and properties.");
@@ -431,7 +406,7 @@ pub struct UpsertEdgeArgs {
     pub metadata: Option<std::collections::HashMap<String, String>>,
 }
 
-/// Rig tool: create or update an edge (relationship) between two nodes.
+/// create or update an edge (relationship) between two nodes.
 ///
 /// Nodes can be referenced by UUID or by exact name. Both endpoints
 /// are journaled by the graph, including when no provider is available.
@@ -577,35 +552,10 @@ pub(crate) fn preflight_edge_contract(
     Ok((source, target))
 }
 
-impl Tool for UpsertEdgeTool {
-    const NAME: &'static str = validation::UPSERT_EDGE_NAME;
+impl UpsertEdgeTool {
+    pub(crate) const NAME: &'static str = validation::UPSERT_EDGE_NAME;
 
-    type Error = ToolError;
-    type Args = serde_json::Value;
-    type Output = String;
-
-    fn map_error(&self, error: Self::Error) -> rig::tool::ToolExecutionError {
-        error.into_rig()
-    }
-
-    fn description(&self) -> String {
-        validation::find(Self::NAME)
-            .expect("edge mutation tool is present in the catalog")
-            .description
-            .to_string()
-    }
-
-    fn parameters(&self) -> serde_json::Value {
-        validation::find(Self::NAME)
-            .expect("edge mutation tool is present in the catalog")
-            .parameters()
-    }
-
-    async fn call(
-        &self,
-        _: &mut ToolContext,
-        raw: Self::Args,
-    ) -> Result<Self::Output, Self::Error> {
+    pub async fn call(&self, raw: serde_json::Value) -> Result<String, ToolError> {
         let write = EdgeWrite::try_from(raw).inspect_err(|_| {
             attempt(self.deferred.as_ref(), WriteOperation::UpsertEdge, None)
                 .refuse("Check the source, target, link type, weight and string metadata.");

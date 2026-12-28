@@ -4,10 +4,7 @@
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
 #[cfg(test)]
-use rig::tool::{Tool, ToolContext};
-#[cfg(test)]
 use rig_js_codemode::{
-    RUN_JS,
     bridge::{Action, Bridge, Ended, Limits},
     protocol::{HostToWorker, ToolReply},
 };
@@ -55,25 +52,6 @@ const NAMES: [&str; 8] = [
     validation::UPSERT_NODE_NAME,
     validation::UPSERT_EDGE_NAME,
 ];
-
-#[cfg(test)]
-pub(super) const DESCRIPTION: &str = "Async JavaScript function body in code; no imports or IO. Await calls sequentially. \
-For multi-step questions resolve names AND fetch, page, join and filter facts in this script. Do not stop at IDs. \
-For citations return {facts, sourceIds:{name:hit.id}}. The app adds the IDs automatically; answer with facts and item keys only. \
-Discover inside run_js: return help() to list, help('relationship') to search, help('graph.related') for a signature and runnable example. \
-Discover saved macros with help('macro'); await macro(name, params) returns a composable JS value. \
-Await graph.* for JS values (graph.inventory() for query-free GM discovery, exact names, node facts, edges, active object_schema and edge_schema via graph.read); tools.* returns text. \
-For personal knowledge use only graph.viewpoint for evidence, never GM reads or search. \
-Only when asked to write: inspect graph.upsert_node, graph.upsert_edge or graph.edit first. No schema edits. Refusals throw and are reported by call number even if caught. Commits survive failure; never retry writes. \
-Return only the facts needed for the answer. Script, result and receipts must fit the model context. Intermediate reads and logs stay local. \
-64 KiB UTF-8 per body. A script and its nested macros share 5 seconds and 1,000 sequential host calls (reads, searches and writes combined).";
-
-#[cfg(test)]
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Program {
-    code: String,
-}
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
@@ -150,29 +128,7 @@ impl Drop for Stop {
 }
 
 #[cfg(test)]
-impl Tool for CodeMode {
-    const NAME: &'static str = RUN_JS;
-    type Error = ToolError;
-    type Args = Value;
-    type Output = Value;
 
-    fn description(&self) -> String {
-        DESCRIPTION.into()
-    }
-    fn parameters(&self) -> Value {
-        validation::CODE_MODE.parameters()
-    }
-    fn map_error(&self, error: ToolError) -> rig::tool::ToolExecutionError {
-        error.into_rig()
-    }
-
-    async fn call(&self, _: &mut ToolContext, raw: Value) -> Result<Value, ToolError> {
-        let Program { code } = validation::decode(RUN_JS, raw)?;
-        self.run(code, None).await
-    }
-}
-
-#[cfg(test)]
 impl CodeMode {
     pub(crate) async fn run(
         &self,
@@ -326,15 +282,11 @@ impl CodeMode {
         }
         // Reuse the normal validation, retrieval and viewpoint projection.
         // Search replies are evidence text, not JSON receipts.
-        let mut context = ToolContext::new();
+
         let read = match name {
-            validation::FTS_NAME => {
-                FtsSearchTool::new(self.graph.clone())
-                    .call(&mut context, args)
-                    .await
-            }
-            validation::HYBRID_NAME => self.hybrid.call(&mut context, args).await,
-            validation::SEMANTIC_NAME => self.semantic.call(&mut context, args).await,
+            validation::FTS_NAME => FtsSearchTool::new(self.graph.clone()).call(args).await,
+            validation::HYBRID_NAME => self.hybrid.call(args).await,
+            validation::SEMANTIC_NAME => self.semantic.call(args).await,
             validation::VIEWPOINT_NAME if args.get("viewpoint_id").is_none() => {
                 return Err(
                     "Use one object: await graph.viewpoint({viewpoint_id:viewer.id,subject_id:subject.id}), not positional UUIDs.",
@@ -342,7 +294,7 @@ impl CodeMode {
             }
             validation::VIEWPOINT_NAME => {
                 ViewpointTool::new(self.graph.clone(), self.tools.cancellation.clone())
-                    .call(&mut context, args)
+                    .call(args)
                     .await
             }
             _ => {

@@ -2,6 +2,7 @@
 //! neither Rig's original transcript nor the raw result used for repeats changes.
 
 use super::*;
+#[cfg(test)]
 use rig::completion::message::ToolResultContent;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -36,6 +37,7 @@ impl NativeResults {
         }
     }
 
+    #[cfg(test)]
     fn project(&self, calls: &Message, results: &Message) -> Option<Message> {
         let Message::User { content } = results else {
             return None;
@@ -105,6 +107,7 @@ pub(super) trait ArchiveMessage: Clone + serde::Serialize + std::fmt::Debug {
     fn project(&self, previous: &Self, results: &NativeResults) -> Option<Self>;
 }
 
+#[cfg(test)]
 impl ArchiveMessage for Message {
     fn starts_turn(&self) -> bool {
         user_turn(self)
@@ -148,12 +151,13 @@ impl ArchiveMessage for serde_json::Value {
     }
 }
 
-pub(super) struct Fit<M = Message> {
+pub(super) struct Fit<M> {
     pub preamble: String,
     pub history: Option<Vec<M>>,
     pub estimate: TokenEstimate,
 }
 
+#[cfg(test)]
 fn user_turn(message: &Message) -> bool {
     matches!(message, Message::User { content } if content.iter().all(|part| matches!(part, UserContent::Text(_))))
 }
@@ -161,6 +165,7 @@ fn user_turn(message: &Message) -> bool {
 /// Only plain conversation can be removed. Never cut across system messages,
 /// tool calls, receipts, or mixed content. Preserve explicit references and
 /// decisions even when they occur outside the newest turn.
+#[cfg(test)]
 fn archived_text(message: &Message) -> bool {
     use u_forge_core::lemonade::chat::disposable_history_text as disposable;
     match message {
@@ -251,7 +256,7 @@ impl ContextHook {
         prompt: &Message,
         history: &[impl std::borrow::Borrow<Message>],
         context: usize,
-    ) -> Fit {
+    ) -> Fit<Message> {
         let citing = self.has_script_sources();
         self.fit_with_citations(prompt, history, context, citing)
     }
@@ -263,7 +268,7 @@ impl ContextHook {
         history: &[impl std::borrow::Borrow<Message>],
         context: usize,
         citing: bool,
-    ) -> Fit {
+    ) -> Fit<Message> {
         self.fit_serialized::<Message>(serialize_message(prompt), history, context, citing)
     }
 
