@@ -291,7 +291,9 @@ accepts an async function body. Every fresh program has the same `graph`
 functions. Await them for **ordinary JS values**. The raw `tools` calls
 still return text for compatibility. In particular, `tools.search_fts`,
 `tools.search_semantic` and `tools.search_hybrid` return plain search text,
-not JSON.
+not JSON. For structured GM results use `graph.search` instead. Run the
+body in `help('example.search')` to combine three searches by UUID while
+keeping each hit's rank and the query that returned it.
 
 ### Discover script operations
 
@@ -357,6 +359,20 @@ more than a fixed string need a different implementation.
 
 ### Script graph API
 
+- `await graph.search({mode:'fts', query:'Rhea', limit:3})` returns graph
+  evidence, not display text. Modes are `fts`, `semantic` and `hybrid`; only
+  hybrid accepts `alpha` and `rerank`. Pass any `hits` entry to `graph.node(hit)`.
+  Join on `hit.id`, not name. Keep `hit.query_id` and its one-based `rank`
+  with the query's `requested` options. Check `matched_chunks` for original
+  paths, zero-based lane ranks, scores and distances.
+  Standalone macros can use configured retrieval queues. Assistant scripts
+  hold the generation slot, so ranked requests report
+  `generation_slot_fallback:true` and run keywords instead. Check each
+  stage's `outcomes` entry. An applied lane with an exhausted zero-count
+  window is empty. Skipped, unavailable and failed lanes have no window.
+  Check `coverage` for truncated chunk or node windows, vector windows
+  `at_limit` (there may be more) and `missing_nodes`. A rejected call or
+  interruption is not an empty result.
 - `graph.inventory()` returns `{items:[{id,name,object_type}], next_cursor,
   revision}` in UUID order, up to 32 GM identities including isolates.
   Pass each non-null cursor unchanged to `graph.inventory(cursor)`. Only

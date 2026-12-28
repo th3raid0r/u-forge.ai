@@ -1,9 +1,9 @@
-// Generic, local help. Only the script's graph.read calls consult the world.
+// Generic, local help. Discovery never consults the world.
 ((tools, graph, macros) => {
-    const ref = "ref = UUID string, node, candidate or unique resolve result with id.";
+    const ref = "ref = UUID string, node, search hit, candidate or unique resolve result with id.";
     const page = "Follow next_offset until null (32 rows/page, separate reads).";
     const receipt = "One object per call → {operation_id,node_id,edges,replayed}. Refusals throw.";
-    const search = "GM plain text results or no-match text, not JSON. query: string, limit: optional count.";
+    const search = "GM plain text results or no-match text, not JSON. query: string, limit: optional count. For structured hits use graph.search.";
     const batch = "Up to 32 refs in input order, duplicates kept. Each row: {id,value} (null value if missing) or {id,error} (null id if malformed UUID). Check every row. " + ref;
     const docs = {
         inventory: {
@@ -168,6 +168,15 @@ const n = await graph.node(h);
 const i = n?.properties.objectives?.findIndex(o => o.id === 'repair');
 if (i >= 0) return await graph.edit({op:'patch',id:n.id,version:n.version,path:'/objectives/'+i+'/progress',value:1});`
         },
+        search: {
+            task: "GM structured search: FTS keywords, semantic concepts or hybrid; ranked hits and matched chunks",
+            args: "{mode:'fts'|'semantic'|'hybrid', query, limit?, alpha? (hybrid only), rerank? (hybrid only)}",
+            returns: "{scope:'graph',query_id,query,requested,generation_slot_fallback,outcomes,coverage,hits}. GM only, not viewpoint evidence. " +
+                "Each hit has id, name, object_type, schema_name, handle, query_id, rank (1-based), rrf_score, rerank_score and matched_chunks (id, content with paths, zero-based lane ranks, scores/distances when available). Pass it to graph.node(hit). " +
+                "Check outcomes.{fts,standard_semantic,high_quality_semantic,reranking}.status: applied, intentionally_skipped, unavailable or failed. Assistant ranked calls use keyword fallback (generation_slot_fallback:true). Standalone macros can use configured retrieval. " +
+                "An empty applied lane has coverage[lane].count=0; null means no usable response. Check lane and nodes windows: end is exhausted, truncated or at_limit (possibly more). Check coverage.missing_nodes. Invalid calls throw. See help('example.search') to merge by ID.",
+            example: `return await graph.search({mode:'fts',query:'Rhea Olos'});`
+        },
         search_fts: {task: "GM text search: keyword or phrase", args: "{query, limit?}", returns: search},
         search_semantic: {task: "GM text search: similar concepts", args: "{query, limit?}", returns: search},
         search_hybrid: {
@@ -197,6 +206,24 @@ if (i >= 0) return await graph.edit({op:'patch',id:n.id,version:n.version,path:'
             });
         }
     }
+    entries.set("example.search", {
+        task: "GM structured search: merge overlapping FTS, semantic and hybrid hits by ID with ranks and query provenance",
+        example: `const queries = [], byId = new Map();
+for (const [mode,query] of [['fts','Rhea'],['semantic','Rhea'],['hybrid','Olos']]) {
+  const {hits, ...request} = await graph.search({mode,query,limit:3});
+  queries.push(request); // Keep outcomes and coverage even when there are no hits.
+  for (const hit of hits) {
+    const {id,name,object_type,query_id,rank} = hit;
+    if (!byId.has(id)) {
+      const node = await graph.node(hit);
+      byId.set(id, {id,name,object_type,missing:!node,
+        description:node?.properties.description, matches:[]});
+    }
+    byId.get(id).matches.push({query_id,rank});
+  }
+}
+return {queries,records:[...byId.values()]};`
+    });
     entries.set("example.coverage", {
         task: "GM inventory: scan all nodes, report coverage and incomplete actor scores",
         example: `// GM scan. Example score: incident link count per actor.
