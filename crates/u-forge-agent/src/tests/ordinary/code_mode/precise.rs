@@ -277,6 +277,52 @@ fn setup(from: ObjectId, to: ObjectId) -> String {
 
 #[tokio::test]
 #[ignore = "make test-rig-code-mode builds the trusted sibling"]
+async fn missing_endpoint_anchors_are_not_inferred_or_confused_with_null() {
+    let (graph, _dir, from, to) = world();
+    let binding = graph.begin_mutation_run(Some(from), true).unwrap();
+    let revision = graph.canvas_revision();
+    let code = setup(from, to)
+        + r#"
+        const e = await row('a','a');
+        for (const sides of [['from'],['to'],['from','to']]) {
+            const edge = key('a','a');
+            for (const side of sides) delete edge[side].anchor;
+            try { await edit({op:'update',edge,version:e.version,weight:0.7}); } catch {}
+        }
+        const edge = key('a','a');
+        edge.to.anchor = null;
+        await edit({op:'update',edge,version:e.version,weight:0.7});
+    "#;
+    let (result, report) = reported_turn(&graph, &binding, &code).await;
+    assert_eq!(result["committed"], json!([]));
+    assert_eq!(result["refused"], json!([2, 3, 4, 5]));
+    assert_eq!(report.len(), 4);
+    assert_eq!(graph.canvas_revision(), revision);
+    let reasons = &result["write_refusals"];
+    assert_eq!(reasons["5"]["operation"], "update");
+    assert!(
+        reasons["5"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("Link missing"),
+        "{reasons}"
+    );
+    for (call, side) in [(2, "from"), (3, "to"), (4, "from"), (4, "to")] {
+        let WriteStatus::Refused(reason) = report[call - 2].status else {
+            panic!("{report:?}")
+        };
+        assert_eq!(reasons[call.to_string()]["reason"], reason);
+        assert!(
+            reason.contains(&format!("edge.{side}.anchor"))
+                && reason.contains(&format!("e.{side}_anchor"))
+                && reason.contains("null"),
+            "{reasons}"
+        );
+    }
+}
+
+#[tokio::test]
+#[ignore = "make test-rig-code-mode builds the trusted sibling"]
 async fn exact_edits_preserve_siblings_and_replay_even_after_a_later_failure() {
     let (graph, _dir, from, to) = world();
     let binding = graph.begin_mutation_run(Some(from), true).unwrap();
