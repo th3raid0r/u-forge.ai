@@ -1,4 +1,6 @@
 //! Scripted completions through the real Pi loop, host graph and native plugin.
+mod feedback;
+
 use super::*;
 use std::time::Duration;
 
@@ -45,7 +47,10 @@ impl Session {
     }
 
     async fn respond(&mut self, tool: Option<(&str, Value)>) {
-        let (mut socket, request) = receive(&self.listener, "/v1/chat/completions").await;
+        let (mut socket, request) = tokio::select! {
+            request = receive(&self.listener, "/v1/chat/completions") => request,
+            result = self.run.completion.clone() => panic!("stopped after {} calls: {result:?}", self.index),
+        };
         if self.mode == AssistantMode::Code {
             let tools = request["tools"].as_array().unwrap();
             assert_eq!(tools.len(), 1);
@@ -109,7 +114,10 @@ impl Session {
         let Err(ChatRunError::RepeatStop {
             reason,
             diagnostics,
-        }) = self.run.completion.await
+        }) = (tokio::select! {
+            result = self.run.completion => result,
+            _ = self.listener.accept() => panic!("unexpected model call {}", self.index + 1),
+        })
         else {
             panic!("expected frustration stop after {} calls", self.index);
         };
@@ -240,10 +248,14 @@ async fn schema_feedback_then_discovery_allows_the_corrected_write() {
         assert!(miss["write_refusals"]["1"]["reason"].as_str().unwrap().contains("property"));
         let schema = session.script("return await graph.read({op:'object_schema',name:'location'});").await;
         assert!(schema["value"].as_str().unwrap().contains("description"));
+        // Without real discovery this second same-class refusal would stop here.
+        let second = session.script("return await graph.upsert_node({name:'Port',object_type:'location',properties:{summary:'Harbor'}});").await;
+        assert_eq!(second["refused"], json!([1]));
         let fixed = session.script(CREATE).await;
         assert_eq!(fixed["committed"].as_array().unwrap().len(), 1);
         let attempts = session.answer().await;
         assert!(matches!(attempts.as_slice(), [
+            WriteAttempt {status:WriteStatus::Refused(_),..},
             WriteAttempt {status:WriteStatus::Refused(_),..},
             WriteAttempt {status:WriteStatus::Saved{replayed:Some(false),..},..}
         ]));

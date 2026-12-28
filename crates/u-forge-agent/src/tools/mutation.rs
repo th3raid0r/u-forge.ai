@@ -643,13 +643,19 @@ impl UpsertEdgeTool {
         let weight = args.weight.unwrap_or(1.0);
         let mut edge =
             Edge::new(source_id, target_id, EdgeType::new(&args.edge_type)).with_weight(weight);
-        if let Some(metadata) = args.metadata {
-            edge.metadata = metadata;
-        } else if let Some(old) = edit
+        // A fresh timestamp alone would publish an edit on every retry.
+        // Match the complete key, never an anchored sibling of a plain edge.
+        if let Some(old) = edit
             .original()
             .and_then(|s| s.edges().get(&u_forge_core::EdgeKey::from(&edge)))
         {
-            edge.metadata.clone_from(&old.metadata);
+            edge.created_at = old.created_at;
+            if args.metadata.is_none() {
+                edge.metadata.clone_from(&old.metadata);
+            }
+        }
+        if let Some(metadata) = args.metadata {
+            edge.metadata = metadata;
         }
         let (source, target) = preflight_edge_contract(&self.graph, &edge)
             .map_err(|refusal| refusal.report(&attempt))?;
