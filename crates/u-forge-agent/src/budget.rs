@@ -1206,8 +1206,6 @@ impl AgentHook for ContextHook {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rig::completion::message::{AssistantMessage, CallId, ToolName};
-    use rig::completion::message::{ToolCall as MessageToolCall, ToolFunction};
     use serde_json::{Value, json};
     use u_forge_core::{EdgeTypeSchema, PropertySchema, SchemaDefinition};
 
@@ -1233,13 +1231,6 @@ mod tests {
                 .with_target_types(vec!["location".into()]),
         );
         schema.try_into().unwrap()
-    }
-
-    fn patched_history(patch: &RequestPatch) -> Option<Vec<Message>> {
-        patch
-            .history
-            .as_ref()
-            .map(|h| h.iter().map(|m| (**m).clone()).collect())
     }
 
     fn user(text: impl AsRef<str>) -> Value {
@@ -1316,6 +1307,8 @@ mod tests {
             u_forge_core::ChatConfig::default().system_prompt,
         )?;
         use u_forge_core::AssistantMode::{Code, Hybrid, Tool};
+        let ordinary = estimate_tool_definitions(&validation::serialized_tool_definitions()?);
+        let script = estimate_tool_definitions(&[code_definition()?]);
         let costs = [Tool, Hybrid, Code].map(|assistant_mode| {
             let params = crate::AgentParams {
                 assistant_mode,
@@ -1323,13 +1316,32 @@ mod tests {
                 ..Default::default()
             };
             let mut hook = agent.prepare_budget("Hello", &params);
+            hook.set_loaded_context(65_536);
             if assistant_mode != Tool {
                 hook.include_macros(&crate::ScriptMacro::examples());
                 hook.include_code_mode();
             }
-            let fit = hook.fit(&Message::user("Hello"), &[] as &[Message], 65_536);
-            assert!(!fit.estimate.used_fallback);
-            count_tokens(&fit.preamble) + hook.definitions.tokens
+            let definitions = match assistant_mode {
+                Tool => ordinary,
+                Hybrid => ordinary.plus(script),
+                Code => script,
+            };
+            let prompt = [user("Hello")];
+            let (preamble, input, _) = hook
+                .fit_wire(&mut prompt.to_vec(), definitions, false)
+                .unwrap();
+            assert!(!hook.diagnostics().estimation_fallback);
+            assert_eq!(
+                input,
+                wire_tokens(&preamble, &[], &prompt) - FIXTURE_DEFINITIONS.tokens
+                    + definitions.tokens
+            );
+            println!(
+                "{assistant_mode:?}: system={}, definitions={}, fitted input={input}",
+                count_tokens(&preamble),
+                definitions.tokens
+            );
+            count_tokens(&preamble) + definitions.tokens
         });
         let [tools, hybrid, code] = costs;
         println!("Stock system + definitions: tool={tools}, hybrid={hybrid}, code={code}");
@@ -1341,7 +1353,6 @@ mod tests {
     #[tokio::test]
     async fn each_run_keeps_its_own_complete_binding_rules() {
         use crate::{AgentParams, GraphAgent, tools::FtsSearchTool};
-
         use u_forge_core::{
             ChunkType, KnowledgeGraph, ObjectMetadata, queue::InferenceQueueBuilder,
         };
@@ -1389,15 +1400,7 @@ mod tests {
         assert!(output.contains("Schema binding: \"zeta\""), "{output}");
 
         let run = || agent.prepare_budget("Service", &AgentParams::default());
-        let render = |budget: &ContextHook| {
-            let prompt = Message::user("Service");
-            let CompletionCallAction::Patch(patch) =
-                budget.completion_call(&prompt, &[] as &[Message], 1)
-            else {
-                panic!("expected a fitted request");
-            };
-            patch.preamble.unwrap()
-        };
+        let render = |budget: &ContextHook| fit(budget, &mut vec![user("Service")]).unwrap().0;
         let first = run();
         save("imported_schemas", "capacity");
         let before = render(&first);
@@ -1705,100 +1708,116 @@ mod tests {
     }
 
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-    #[test]
-    fn seventh_tool_is_charged_before_dispatch() {
-        let prompt = Message::user("now");
-        let history: &[Message] = &[];
-        let definitions = validation::serialized_tool_definitions().unwrap();
-        let six = estimate_tool_definitions(&definitions);
-        let context = request_tokens(
-            controller(None, 4096).base_preamble(),
-            &prompt,
-            history,
-            six.tokens,
-        )
-        .tokens;
-        let mut ordinary = controller(None, context);
-        ordinary.definitions = six;
-        assert!(matches!(
-            ordinary.completion_call(&prompt, history, 1),
-            CompletionCallAction::Patch(_)
-        ));
+    fn code_definition() -> anyhow::Result<String> {
+        // The plugin lane supplies the native schema. Ordinary offline runs
+        // still exercise the seventh definition with a representative execute call.
+        let mut tool = if std::env::var_os("UFORGE_TEST_PI_PLUGIN").is_some() {
+            crate::pi::code_plugin()?.schema().clone()
+        } else {
+            rpi_ai::Tool {
+                name: "codemode".into(),
+                description: String::new(),
+                parameters: rpi_ai::Schema::new(json!({
+                    "type":"object",
+                    "properties":{"action":{"enum":["list","execute"]},"code":{"type":"string"}},
+                    "required":["code"]
+                })),
+                constrained_sampling: None,
+            }
+        };
+        tool.description = crate::pi::transport::GRAPH_CODE.into();
+        Ok(json!({"type":"function","function":tool}).to_string())
+    }
 
-        let mut scripted = controller(None, context);
-        scripted.definitions = six;
-        scripted.include_code_mode();
-        assert!(matches!(
-            scripted.completion_call(&prompt, history, 1),
-            CompletionCallAction::Stop(_)
-        ));
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[tokio::test]
+    async fn seventh_tool_is_charged_before_dispatch() -> anyhow::Result<()> {
+        let mut definitions = validation::serialized_tool_definitions()?;
+        assert_eq!(definitions.len(), 6);
+        let six = estimate_tool_definitions(&definitions);
+        let mut messages = vec![user("now")];
+        let (_, context, _) = controller(None, 4096).fit_wire(&mut messages, six, false)?;
+        let ordinary = controller(None, context);
+        ordinary.fit_wire(&mut messages, six, false)?;
+
+        definitions.push(code_definition()?);
+        let seven = estimate_tool_definitions(&definitions);
+        let scripted = controller(None, context);
+        // Keep the preamble fixed: the definition alone must tip the request over.
+        assert!(scripted.fit_wire(&mut messages, seven, false).is_err());
         assert_eq!(scripted.diagnostics().model_calls, 0);
+        Ok(())
     }
 
     #[test]
     fn per_turn_history_fitting_keeps_a_valid_suffix() {
-        let history = vec![
-            Message::user("old user ".repeat(60)),
-            Message::assistant("old assistant ".repeat(60)),
-            Message::user("recent user"),
-            Message::assistant("recent assistant"),
+        let original = [
+            user("old user ".repeat(60)),
+            assistant("old assistant ".repeat(60)),
+            user("recent user"),
+            assistant("recent assistant"),
+            user("now"),
         ];
-        let prompt = Message::user("now");
         let budget = controller(None, 4096);
-        let full_cost = request_tokens(budget.base_preamble(), &prompt, &history, 10);
-        let exact = budget.fit(&prompt, &history, 4096);
-        assert!(exact.history.is_none());
-        assert_eq!(exact.estimate, full_cost);
-        let below = budget.fit(&prompt, &history, full_cost.tokens - 1);
-        assert_eq!(below.history.as_deref(), Some(&history[2..]));
-        assert_eq!(below.preamble.matches(HISTORY_OMISSION_NOTICE).count(), 1);
+        let full_cost = wire_tokens(budget.base_preamble(), &original[..4], &original[4..]);
+        let mut messages = original.to_vec();
+        let (_, input, _) = fit(&budget, &mut messages).unwrap();
+        assert_eq!(messages, original);
+        assert_eq!(input, full_cost);
+        budget.set_loaded_context(full_cost - 1);
+        let (preamble, input, _) = fit(&budget, &mut messages).unwrap();
+        assert_eq!(messages, original[2..]);
+        assert_eq!(preamble.matches(HISTORY_OMISSION_NOTICE).count(), 1);
         assert_eq!(
-            below.estimate,
-            request_tokens(&below.preamble, &prompt, &history[2..], 10)
+            input,
+            wire_tokens(&preamble, &original[2..4], &original[4..])
         );
-        assert!(below.estimate.tokens < full_cost.tokens);
+        assert!(input < full_cost);
+    }
+
+    fn call(id: &str, name: &str, arguments: Value) -> Value {
+        json!({"id":id, "type":"function", "function":{"name":name, "arguments":arguments.to_string()}})
+    }
+
+    fn calls(calls: &[Value]) -> Value {
+        json!({"role":"assistant", "content":"", "tool_calls":calls})
+    }
+
+    fn result(id: &str, content: impl AsRef<str>) -> Value {
+        json!({"role":"tool", "tool_call_id":id, "content":content.as_ref()})
     }
 
     #[test]
     fn tool_result_prompt_keeps_its_matching_assistant_call() {
-        let matching_call =
-            Message::Assistant(AssistantMessage::new(vec![AssistantContent::ToolCall(
-                MessageToolCall::new(
-                    CallId::from_wire("search-call-1"),
-                    ToolFunction::new(
-                        ToolName::new("search_semantic").unwrap(),
-                        json!({"query": "Z-Rho"}),
-                    ),
-                ),
-            )]));
-        let prompt = Message::tool_result(
-            CallId::from_wire("search-call-1"),
-            ToolName::new("search_semantic").unwrap(),
-            format!("Semantic search results:\n\n{}", "Z-Rho lore ".repeat(180)),
-        );
-        let history = vec![
-            Message::user("old user context ".repeat(160)),
-            Message::assistant("old assistant context ".repeat(160)),
-            Message::user("Find everything about Z-Rho"),
-            matching_call.clone(),
+        let original = [
+            user("old user context ".repeat(160)),
+            assistant("old assistant context ".repeat(160)),
+            user("Find everything about Z-Rho"),
+            calls(&[call(
+                "search-call-1",
+                "search_semantic",
+                json!({"query":"Z-Rho"}),
+            )]),
+            result(
+                "search-call-1",
+                format!("Semantic search results:\n\n{}", "Z-Rho lore ".repeat(180)),
+            ),
         ];
         let preamble = compose_preamble("system", "guidance", "");
         let required_preamble = format!("{preamble}\n\n{HISTORY_OMISSION_NOTICE}");
-        let context = request_tokens(&required_preamble, &prompt, &history[2..], 10).tokens;
+        let context = wire_tokens(&required_preamble, &original[2..4], &original[4..]);
         let budget = controller(None, context);
-        let CompletionCallAction::Patch(patch) = budget.completion_call(&prompt, &history, 1)
-        else {
-            panic!("expected a fitted tool transaction");
-        };
-        assert_eq!(patch.preamble.as_deref(), Some(required_preamble.as_str()));
-        assert_eq!(patched_history(&patch).as_deref(), Some(&history[2..]));
+        let mut messages = original.to_vec();
+        let (system, input, _) = fit(&budget, &mut messages).unwrap();
+        assert_eq!(system, required_preamble);
+        assert_eq!(messages, original[2..]);
+        assert_eq!(input, context);
         assert_eq!(budget.diagnostics().request_tokens, context);
 
         let budget = controller(None, context - 1);
-        let CompletionCallAction::Stop(reason) = budget.completion_call(&prompt, &history, 1)
-        else {
-            panic!("expected context overflow rather than an orphaned tool result");
-        };
+        let reason = fit(&budget, &mut original.to_vec())
+            .unwrap_err()
+            .to_string();
         assert!(reason.contains(&format!("estimated {context}-token input")));
         assert_eq!(
             budget.termination(),
@@ -1809,34 +1828,36 @@ mod tests {
 
     #[test]
     fn pressure_includes_the_reserve_and_starts_at_exactly_ninety_percent() {
-        let prompt = Message::user("now");
-        let history = [
-            Message::user("archive ".repeat(120)),
-            Message::assistant("old answer"),
-            Message::user("recent"),
-            Message::assistant("keep me"),
+        let original = [
+            user("archive ".repeat(120)),
+            assistant("old answer"),
+            user("recent"),
+            assistant("keep me"),
+            user("now"),
         ];
-        let full = controller(Some(schema()), 1000).fit(&prompt, &history, usize::MAX);
-        assert!(full.preamble.contains("魔法"));
-        assert!(full.estimate.tokens < 899);
+        let (full, input, _) =
+            fit(&controller(Some(schema()), 1000), &mut original.to_vec()).unwrap();
+        assert!(full.contains("魔法"));
+        assert!(input < 899);
         for occupancy in [899, 900, 901] {
             let mut budget = controller(Some(schema()), 1000);
-            budget.generation_ceiling = occupancy - full.estimate.tokens;
+            budget.generation_ceiling = occupancy - input;
             for _ in 0..3 {
-                let CompletionCallAction::Patch(patch) =
-                    budget.completion_call(&prompt, &history, 1)
-                else {
-                    panic!("valid even on repeated model calls");
-                };
-                let preamble = patch.preamble.as_deref().unwrap();
+                let mut messages = original.to_vec();
+                let (preamble, cost, reserve) = fit(&budget, &mut messages).unwrap();
+                assert_eq!(reserve, budget.generation_ceiling);
                 if occupancy < 900 {
-                    assert!(patch.history.is_none());
-                    assert_eq!(preamble, full.preamble);
+                    assert_eq!(messages, original);
+                    assert_eq!(preamble, full);
+                    assert_eq!(cost + reserve, occupancy);
                 } else {
-                    assert_eq!(patched_history(&patch).as_deref(), Some(&history[2..]));
+                    assert_eq!(messages, original[2..]);
                     assert!(preamble.contains(HISTORY_OMISSION_NOTICE));
-                    let cost = request_tokens(preamble, &prompt, &history[2..], 10);
-                    assert!(cost.tokens + budget.generation_ceiling < 900);
+                    assert_eq!(
+                        cost,
+                        wire_tokens(&preamble, &original[2..4], &original[4..])
+                    );
+                    assert!(cost + reserve < 900);
                 }
             }
             assert_eq!(budget.diagnostics().model_calls, 3);
@@ -1845,27 +1866,25 @@ mod tests {
 
     #[test]
     fn generation_ceiling_tracks_measured_input_without_capping_explicit_or_automatic_limits() {
-        let prompt = Message::user("now");
-        let history = [Message::user("earlier"), Message::assistant("answer")];
+        let original = [user("earlier"), assistant("answer"), user("now")];
         for (context, ceiling) in [(32_768, 32_768), (32_768, 8192), (usize::MAX, 262_144)] {
             let mut budget = controller(Some(schema()), context);
             budget.generation_ceiling = ceiling;
-            for messages in [&history[..], &[]] {
-                let CompletionCallAction::Patch(patch) =
-                    budget.completion_call(&prompt, messages, 1)
-                else {
-                    panic!("ordinary request stopped");
-                };
-                assert!(patch.history.is_none());
-                let text = patch.preamble.unwrap();
+            for start in [0, 2] {
+                let mut messages = original[start..].to_vec();
+                let (text, input, reserve) = fit(&budget, &mut messages).unwrap();
+                assert_eq!(messages, original[start..]);
                 assert!(text.contains("魔法"));
-                let input = request_tokens(&text, &prompt, messages, 10).tokens;
+                assert_eq!(
+                    input,
+                    wire_tokens(&text, &original[start..2], &original[2..])
+                );
                 let expected = if ceiling == context {
                     context - context / 10 - 1 - input
                 } else {
                     ceiling
                 };
-                assert_eq!(patch.max_tokens, Some(expected as u64));
+                assert_eq!(reserve, expected);
             }
         }
     }
@@ -1893,43 +1912,28 @@ mod tests {
                 used_fallback: true
             }
         );
-        let prompt = Message::user(text);
-        assert!(matches!(
-            budget.completion_call(&prompt, &[] as &[Message], 1),
-            CompletionCallAction::Patch(_)
-        ));
+        fit(&budget, &mut vec![user(text)]).unwrap();
         assert!(budget.diagnostics().estimation_fallback);
         assert!(!format!("{:?}", budget.diagnostics()).contains(text));
     }
 
     #[test]
     fn oversized_schema_alone_reports_omissions_even_without_space_for_one_record() {
-        let prompt = Message::user("now");
+        let prompt = [user("now")];
         let mut budget = controller(Some(schema()), 4096);
         let minimum = compose_preamble("system", "guidance", &omission_notice(3, 1));
-        let floor = request_tokens(&minimum, &prompt, &[], 10).tokens;
-        budget.generation_ceiling = 4096 - floor;
-        let CompletionCallAction::Patch(patch) =
-            budget.completion_call(&prompt, &[] as &[Message], 1)
-        else {
-            panic!("notice fits exactly")
-        };
-        assert_eq!(patch.preamble.as_deref(), Some(minimum.as_str()));
-        budget.generation_ceiling += 1;
-        let CompletionCallAction::Patch(patch) =
-            budget.completion_call(&prompt, &[] as &[Message], 1)
-        else {
-            panic!("reduce the ceiling by one token to fit the notice")
-        };
-        assert_eq!(patch.max_tokens, Some((4096 - floor) as u64));
-        assert_eq!(patch.preamble.as_deref(), Some(minimum.as_str()));
+        let floor = wire_tokens(&minimum, &[], &prompt);
+        for extra in [0, 1] {
+            budget.generation_ceiling = 4096 - floor + extra;
+            let (system, input, reserve) = fit(&budget, &mut prompt.to_vec()).unwrap();
+            assert_eq!(system, minimum);
+            assert_eq!(input, floor);
+            assert_eq!(reserve, 4096 - floor);
+        }
 
         let mut budget = controller(Some(schema()), floor);
         budget.generation_ceiling = 1;
-        assert!(matches!(
-            budget.completion_call(&prompt, &[] as &[Message], 1),
-            CompletionCallAction::Stop(_)
-        ));
+        assert!(fit(&budget, &mut prompt.to_vec()).is_err());
         assert!(matches!(
             budget.termination(),
             Some(BudgetTermination::Budget(_))
@@ -1938,20 +1942,15 @@ mod tests {
 
     #[test]
     fn a_notice_must_not_force_overflow_when_retaining_history_is_cheaper() {
-        let history = [
-            Message::user("ok"),
-            Message::user("Decision: retain the tower"),
-        ];
-        let prompt = Message::user("now");
+        let original = [user("ok"), user("Decision: retain the tower"), user("now")];
         let minimum = compose_preamble("system", "guidance", &omission_notice(3, 1));
-        let context = request_tokens(&minimum, &prompt, &history, 10).tokens;
+        let context = wire_tokens(&minimum, &original[..2], &original[2..]);
         let budget = controller(Some(schema()), context);
-        let CompletionCallAction::Patch(patch) = budget.completion_call(&prompt, &history, 1)
-        else {
-            panic!("the original history and explicit schema omission fit");
-        };
-        assert!(patch.history.is_none());
-        assert_eq!(patch.preamble.as_deref(), Some(minimum.as_str()));
+        let mut messages = original.to_vec();
+        let (system, input, _) = fit(&budget, &mut messages).unwrap();
+        assert_eq!(messages, original);
+        assert_eq!(system, minimum);
+        assert_eq!(input, context);
     }
 
     #[test]
@@ -1959,138 +1958,107 @@ mod tests {
         let history = (0..128)
             .flat_map(|i| {
                 [
-                    Message::user(format!("request {i} {}", "detail ".repeat(30))),
-                    Message::assistant(format!("answer {i}")),
+                    user(format!("request {i} {}", "detail ".repeat(30))),
+                    assistant(format!("answer {i}")),
                 ]
             })
             .collect::<Vec<_>>();
-        let bytes = history
-            .iter()
-            .map(|m| serialize_message(m).len())
-            .sum::<usize>();
-        let prompt = Message::user("now");
+        let bytes = history.iter().map(|m| m.to_string().len()).sum::<usize>();
+        let prompt = [user("now")];
         for context in [32_768, 100] {
             let budget = controller(Some(schema()), context);
             SERIALIZATIONS.set(0);
-            let fit = budget.fit(&prompt, &history, context);
-            assert_eq!(SERIALIZATIONS.take(), history.len() + 1);
+            let fit = budget.fit_serialized::<Value>(
+                serde_json::to_string(&prompt).unwrap(),
+                &history,
+                context,
+                false,
+            );
+            assert_eq!(SERIALIZATIONS.take(), history.len());
             assert_eq!(fit.history.is_some(), context == 100);
             let kept = fit.history.as_deref().unwrap_or(&history);
             assert_eq!(
-                fit.estimate,
-                request_tokens(&fit.preamble, &prompt, kept, 10)
+                fit.estimate.tokens,
+                wire_tokens(&fit.preamble, kept, &prompt)
             );
+            assert!(!fit.estimate.used_fallback);
         }
         let budget = controller(None, 512);
+        let mut messages = history.clone();
+        messages.extend_from_slice(&prompt);
         ESTIMATED_BYTES.set(0);
-        let fit = budget.fit(&prompt, &history, 512);
+        let (system, input, _) = fit(&budget, &mut messages).unwrap();
         assert!(ESTIMATED_BYTES.take() < bytes + 1024);
-        let kept = fit.history.unwrap();
-        assert!(!kept.is_empty() && kept.len() < history.len());
-        assert_eq!(kept, history[history.len() - kept.len()..]);
-        assert_eq!(
-            fit.estimate,
-            request_tokens(&fit.preamble, &prompt, &kept, 10)
-        );
-        assert!(fit.estimate.tokens < 461);
+        assert_eq!(messages.pop(), Some(user("now")));
+        assert!(!messages.is_empty() && messages.len() < history.len());
+        assert_eq!(messages, history[history.len() - messages.len()..]);
+        assert_eq!(input, wire_tokens(&system, &messages, &prompt));
+        assert!(input < 461);
     }
 
-    fn calls(specs: &[(&str, &str)]) -> Message {
-        Message::Assistant(AssistantMessage::new(
-            specs
-                .iter()
-                .map(|(id, name)| {
-                    AssistantContent::ToolCall(MessageToolCall::new(
-                        CallId::from_wire(*id),
-                        ToolFunction::new(ToolName::new(*name).unwrap(), json!({})),
-                    ))
-                })
-                .collect(),
-        ))
-    }
-
-    fn script_result(id: &str, envelope: serde_json::Value) -> UserContent {
-        UserContent::tool_result(
-            CallId::from_wire(id),
-            ToolName::new("run_js").unwrap(),
-            vec![rig::completion::message::ToolResultContent::json(envelope)],
-        )
+    fn script_call(id: &str, code: &str) -> Value {
+        call(id, "codemode", json!({"action":"execute", "code":code}))
     }
 
     #[test]
     fn script_continuation_keeps_guidance_and_citations_after_archiving() {
-        let history = [
-            Message::user("old history ".repeat(500)),
-            Message::assistant("old answer"),
-            Message::user("Inspect the tower"),
-            calls(&[("js", "run_js")]),
-        ];
-        let prompt = Message::User {
-            content: vec![script_result(
+        let original = [
+            user("old history ".repeat(500)),
+            assistant("old answer"),
+            user("Inspect the tower"),
+            calls(&[script_call("js", "return await graph.resolve('Tower')")]),
+            result(
                 "js",
-                json!({"value": "tower lore ".repeat(150), "committed": [], "refused": []}),
-            )],
-        };
+                json!({"value": "tower lore ".repeat(150), "committed": [], "refused": []})
+                    .to_string(),
+            ),
+        ];
         let mut budget = controller(Some(schema()), 1000);
-        budget.script_guidance = "\nUse run_js".into();
+        budget.script_guidance = "\nUse codemode".into();
         budget.set_script_sources("tower".into());
         budget.generation_ceiling = 128;
-        let CompletionCallAction::Patch(patch) = budget.completion_call(&prompt, &history, 2)
-        else {
-            panic!("the current script transaction fits after archiving")
-        };
-        let text = patch.preamble.as_deref().unwrap();
+        let mut messages = original.to_vec();
+        let (text, input, reserve) = fit(&budget, &mut messages).unwrap();
         assert!(text.contains(HISTORY_OMISSION_NOTICE));
-        assert!(text.contains("Use run_js"));
+        assert!(text.contains("Use codemode"));
         assert!(text.contains("Source IDs captured"));
-        assert_eq!(patched_history(&patch).as_deref(), Some(&history[2..]));
-        let input = request_tokens(text, &prompt, &history[2..], 10).tokens;
+        assert_eq!(messages, original[2..]);
+        assert_eq!(input, wire_tokens(&text, &original[2..4], &original[4..]));
         assert_eq!(budget.diagnostics().request_tokens, input);
-        assert_eq!(patch.max_tokens, Some(128));
-        assert!(input + 128 <= 1000);
+        assert_eq!(reserve, 128);
+        assert!(input + reserve <= 1000);
     }
 
     #[test]
     fn only_blame_script_values_if_the_rest_of_the_transaction_fits() {
         let history = [
-            Message::user("Inspect and update"),
-            Message::Assistant(AssistantMessage::new(
-                [
-                    ("js", "/* RAW_SENTINEL */ ".repeat(100)),
-                    ("bad", "for(;;){}".into()),
-                ]
-                .map(|(id, code)| {
-                    AssistantContent::ToolCall(MessageToolCall::new(
-                        CallId::from_wire(id),
-                        ToolFunction::new(ToolName::new("run_js").unwrap(), json!({"code":code})),
-                    ))
-                })
-                .to_vec(),
-            )),
+            user("Inspect and update"),
+            calls(&[
+                script_call("js", &"/* RAW_SENTINEL */ ".repeat(100)),
+                script_call("bad", "for(;;){}"),
+            ]),
         ];
-        let batch = |value: &str| Message::User {
-            content: vec![
-                script_result(
-                    "js",
-                    json!({"value":value, "committed":[{"node_id":"821"}], "refused":[2]}),
-                ),
-                script_result(
-                    "bad",
-                    json!({"error":"deadline exceeded", "retry":false, "committed":[], "refused":[]}),
-                ),
-            ],
+        let batch = |value: &str| {
+            let committed = json!({"value":value, "committed":[{"node_id":"821"}], "refused":[2]});
+            let failure = json!({
+                "error":"deadline exceeded", "retry":false, "committed":[], "refused":[]
+            });
+            [
+                result("js", committed.to_string()),
+                result("bad", failure.to_string()),
+            ]
         };
-        let minimum = request_tokens("system\n\nguidance", &batch(""), &history, 10).tokens;
-        let prompt = batch(&"evidence ".repeat(100));
+        let minimum = wire_tokens("system\n\nguidance", &history, &batch(""));
+        let mut original = history.to_vec();
+        original.extend(batch(&"evidence ".repeat(100)));
         // Leave exactly one response token, then not even that. The latter
         // would overflow on generated code, receipts and the failure alone.
         for context in [minimum + 1, minimum] {
             let mut budget = controller(None, context);
             budget.generation_ceiling = 64;
-            let CompletionCallAction::Stop(reason) = budget.completion_call(&prompt, &history, 2)
-            else {
-                panic!("expected a context stop")
-            };
+            let mut messages = original.clone();
+            let reason = fit(&budget, &mut messages).unwrap_err().to_string();
+            assert_eq!(messages, original);
             assert_eq!(reason.contains(SCRIPT_RESULT_GUIDANCE), context > minimum);
             assert!(!reason.contains("RAW_SENTINEL"));
             assert_eq!(budget.diagnostics().model_calls, 0);
@@ -2100,23 +2068,33 @@ mod tests {
 
     #[test]
     fn script_overflow_probe_uses_citations_from_before_the_batch() {
-        let result = |id, value: &str| Message::User {
-            content: vec![script_result(
+        let script_result = |id: &str, value: &str| {
+            result(
                 id,
-                json!({"value":value, "committed":[], "refused":[]}),
-            )],
+                json!({"value":value, "committed":[], "refused":[]}).to_string(),
+            )
         };
         let previous = r#"{"sourceIds":{"Keep":"91039b25-5752-42a8-a928-74299abb6930"}}"#;
         for (prior, current) in [(false, "Tower"), (true, "Tower"), (true, "")] {
-            let mut history = vec![Message::user("Count the matches")];
+            let mut history = vec![user("Count the matches")];
             if prior {
-                history.push(calls(&[("previous", "run_js")]));
-                history.push(result("previous", previous));
+                history.push(calls(&[script_call(
+                    "previous",
+                    "return await graph.resolve('Keep')",
+                )]));
+                history.push(script_result("previous", previous));
             }
-            history.push(calls(&[("js", "run_js")]));
+            history.push(calls(&[script_call(
+                "js",
+                "return await graph.resolve('Tower')",
+            )]));
             // A count fits, but there isn't room for the citation notice too.
             let cost = |value| {
-                request_tokens("system\n\nguidance", &result("js", value), &history, 10).tokens
+                wire_tokens(
+                    "system\n\nguidance",
+                    &history,
+                    &[script_result("js", value)],
+                )
             };
             let context = cost("") + 16;
             assert!(cost("100") < context);
@@ -2124,10 +2102,7 @@ mod tests {
             budget.generation_ceiling = 64;
             if prior {
                 budget.set_script_sources("Keep".into());
-                assert!(matches!(
-                    budget.completion_call(&history[2], &history[..2], 2),
-                    CompletionCallAction::Patch(_)
-                ));
+                fit(&budget, &mut history[..3].to_vec()).unwrap();
             }
             let ids = if current.is_empty() {
                 json!({})
@@ -2136,12 +2111,8 @@ mod tests {
             };
             let value = json!({"facts":"evidence ".repeat(100), "sourceIds":ids});
             budget.set_script_sources(current.into());
-            let prompt = result("js", &value.to_string());
-            let CompletionCallAction::Stop(reason) =
-                budget.completion_call(&prompt, &history, if prior { 3 } else { 2 })
-            else {
-                panic!("expected a context stop")
-            };
+            history.push(script_result("js", &value.to_string()));
+            let reason = fit(&budget, &mut history).unwrap_err().to_string();
             assert_eq!(reason.contains(SCRIPT_RESULT_GUIDANCE), !prior, "{reason}");
             assert_eq!(budget.take_script_sources(), current);
         }
@@ -2149,50 +2120,41 @@ mod tests {
 
     #[test]
     fn current_multi_call_and_prior_outcomes_survive_pressure_and_retry() {
-        let history = [
-            Message::user("irrelevant ".repeat(200)),
-            Message::assistant("done"),
-            Message::user("Decision: keep the tower"),
-            Message::assistant("Understood"),
-            Message::user("Save the tower and verify"),
-            calls(&[("write", "upsert_node"), ("failure", "search_fts")]),
-            Message::tool_result(
-                CallId::from_wire("write"),
-                ToolName::new("upsert_node").unwrap(),
-                "committed node 821",
-            ),
-            Message::tool_result(
-                CallId::from_wire("failure"),
-                ToolName::new("search_fts").unwrap(),
-                "validation failed",
-            ),
-            calls(&[("one", "search_fts"), ("two", "search_semantic")]),
-            Message::tool_result(
-                CallId::from_wire("one"),
-                ToolName::new("search_fts").unwrap(),
-                "first result",
-            ),
+        let original = [
+            user("irrelevant ".repeat(200)),
+            assistant("done"),
+            user("Decision: keep the tower"),
+            assistant("Understood"),
+            user("Save the tower and verify"),
+            calls(&[
+                call(
+                    "write",
+                    "upsert_node",
+                    json!({"name":"Tower","object_type":"location"}),
+                ),
+                call("failure", "search_fts", json!({})),
+            ]),
+            result("write", "committed node 821"),
+            result("failure", "validation failed"),
+            calls(&[
+                call("one", "search_fts", json!({"query":"Tower"})),
+                call("two", "search_semantic", json!({"query":"Tower"})),
+            ]),
+            result("one", "first result"),
+            result("two", "current result"),
         ];
-        let prompt = Message::tool_result(
-            CallId::from_wire("two"),
-            ToolName::new("search_semantic").unwrap(),
-            "current result",
-        );
         let preamble = format!("system\n\nguidance\n\n{HISTORY_OMISSION_NOTICE}");
-        let floor = request_tokens(&preamble, &prompt, &history[2..], 10).tokens;
+        let floor = wire_tokens(&preamble, &original[2..9], &original[9..]);
         let budget = controller(None, floor);
         for _ in 0..2 {
-            let CompletionCallAction::Patch(patch) = budget.completion_call(&prompt, &history, 1)
-            else {
-                panic!("protected set fits")
-            };
-            assert_eq!(patched_history(&patch).as_deref(), Some(&history[2..]));
+            let mut messages = original.to_vec();
+            let (system, input, _) = fit(&budget, &mut messages).unwrap();
+            assert_eq!(messages, original[2..]);
+            assert_eq!(system, preamble);
+            assert_eq!(input, floor);
         }
         let budget = controller(None, floor - 1);
-        assert!(matches!(
-            budget.completion_call(&prompt, &history, 1),
-            CompletionCallAction::Stop(_)
-        ));
+        assert!(fit(&budget, &mut original.to_vec()).is_err());
     }
 
     #[test]
@@ -2201,56 +2163,44 @@ mod tests {
             "FTS search results for \"x\" (1 nodes):\n\n[1] Tower (Place) [id: 821]\n  Schema binding: \"map\"\n  Chunk: 567\n  Matched content: {}",
             "detail ".repeat(600)
         );
-        let history = [
-            Message::user("find x"),
-            calls(&[("read", "search_fts")]),
-            Message::tool_result(
-                CallId::from_wire("read"),
-                ToolName::new("search_fts").unwrap(),
-                &raw,
-            ),
-            calls(&[("retry", "search_fts")]),
+        let args = json!({"query":"x"});
+        let original = [
+            user("find x"),
+            calls(&[call("read", "search_fts", args.clone())]),
+            result("read", &raw),
+            calls(&[call("retry", "search_fts", args.clone())]),
+            result("retry", "current result"),
         ];
-        let prompt = Message::tool_result(
-            CallId::from_wire("retry"),
-            ToolName::new("search_fts").unwrap(),
-            "current result",
-        );
-        let budget = controller(None, 400);
-        budget
-            .lock()
-            .results
-            .observe("search_fts", false, raw.clone());
-        assert!(budget.fit(&prompt, &history, 400).estimate.tokens > 400);
-        budget
-            .lock()
-            .results
-            .observe("search_fts", true, raw.clone());
-        assert!(budget.fit(&prompt, &history, 4096).history.is_none());
-        let fit = budget.fit(&prompt, &history, 400);
-        let kept = fit.history.unwrap();
-        assert_eq!(kept.len(), history.len());
-        assert_eq!(kept[1], history[1]);
-        assert_eq!(kept[3], history[3]);
-        assert_eq!(
-            request_tokens(&fit.preamble, &prompt, &kept, 10),
-            fit.estimate
-        );
-        assert!(fit.estimate.tokens <= 400);
-        let visible = serialize_message(&kept[2]);
+        let failed = controller(None, 400);
+        failed.observe_tool("search_fts", &args.to_string(), raw.clone(), false);
+        assert!(fit(&failed, &mut original.to_vec()).is_err());
+
+        let budget = controller(None, 4096);
+        assert!(budget.admit_tool("search_fts", &args.to_string()));
+        budget.observe_tool("search_fts", &args.to_string(), raw.clone(), true);
+        let mut messages = original.to_vec();
+        fit(&budget, &mut messages).unwrap();
+        assert_eq!(messages, original);
+        budget.set_loaded_context(400);
+        let (system, input, _) = fit(&budget, &mut messages).unwrap();
+        assert_eq!(messages.len(), original.len());
+        assert_eq!(messages[..2], original[..2]);
+        assert_eq!(messages[3..], original[3..]);
+        assert_eq!(input, wire_tokens(&system, &messages[..4], &messages[4..]));
+        assert!(input <= 400);
+        let visible = messages[2].to_string();
         for field in ["read", "Tower", "821", "map", "567", "omitted"] {
             assert!(visible.contains(field), "{visible}");
         }
         assert!(!visible.contains("detail detail"));
+        assert_eq!(original[2], result("read", &raw));
         assert_eq!(
-            history[2],
-            Message::tool_result(
-                CallId::from_wire("read"),
-                ToolName::new("search_fts").unwrap(),
-                &raw
-            )
+            budget.lock().tracked_call.as_ref().unwrap().result_hash,
+            Some(stable_hash(&raw))
         );
-        assert!(budget.fit(&history[2], &history[..2], 400).estimate.tokens > 400);
+        let mut current = original[..3].to_vec();
+        assert!(fit(&budget, &mut current).is_err());
+        assert_eq!(current, original[..3]);
     }
 
     #[test]
@@ -2259,63 +2209,33 @@ mod tests {
             "FTS search results for \"x\" (1 nodes):\n[1] Tower (Place) [id: 821]\n  Matched content: {}",
             "lore ".repeat(600)
         );
-        let results = Message::User {
-            content: [
-                ("read", raw.as_str()),
-                ("write", "committed 821"),
-                ("bad", "invalid query"),
-            ]
-            .map(|(id, text)| {
-                UserContent::tool_result(
-                    CallId::from_wire(id),
-                    ToolName::new(if id == "write" {
-                        "upsert_node"
-                    } else {
-                        "search_fts"
-                    })
-                    .unwrap(),
-                    vec![rig::completion::message::ToolResultContent::text(text)],
-                )
-            })
-            .to_vec(),
-        };
-        let history = [
-            Message::user("Find and update"),
+        let args = json!({"query":"x"});
+        let original = [
+            user("Find and update"),
             calls(&[
-                ("read", "search_fts"),
-                ("write", "upsert_node"),
-                ("bad", "search_fts"),
+                call("read", "search_fts", args.clone()),
+                call(
+                    "write",
+                    "upsert_node",
+                    json!({"name":"Tower","object_type":"location"}),
+                ),
+                call("bad", "search_fts", json!({})),
             ]),
-            results,
-            calls(&[("retry", "search_fts")]),
+            result("read", &raw),
+            result("write", "committed 821"),
+            result("bad", "invalid query"),
+            calls(&[call("retry", "search_fts", args.clone())]),
+            result("retry", "verified"),
         ];
-        let prompt = Message::tool_result(
-            CallId::from_wire("retry"),
-            ToolName::new("search_fts").unwrap(),
-            "verified",
-        );
         let budget = controller(None, 500);
-        budget.lock().results.observe("search_fts", true, raw);
-        let fit = budget.fit(&prompt, &history, 500);
-        assert!(fit.estimate.tokens <= 500);
-        let kept = fit.history.unwrap();
-        assert_eq!(kept[1], history[1]);
-        assert_eq!(kept[3], history[3]);
-        let Message::User { content } = &kept[2] else {
-            panic!("missing results")
-        };
-        assert_eq!(content.len(), 3);
-        let visible = serialize_message(&kept[2]);
-        for field in [
-            "omitted",
-            "committed 821",
-            "invalid query",
-            "read",
-            "write",
-            "bad",
-        ] {
-            assert!(visible.contains(field));
-        }
+        budget.observe_tool("search_fts", &args.to_string(), raw, true);
+        let mut messages = original.to_vec();
+        let (_, input, _) = fit(&budget, &mut messages).unwrap();
+        assert!(input <= 500);
+        assert_eq!(messages[..2], original[..2]);
+        assert_eq!(messages[3..], original[3..]);
+        assert_eq!(messages[2]["tool_call_id"], "read");
+        assert!(messages[2]["content"].as_str().unwrap().contains("omitted"));
     }
 
     #[test]
@@ -2331,23 +2251,14 @@ mod tests {
         let current = "current request";
         let tool_tokens = 40;
         let selected = select_history_window(&history, preamble, current, tool_tokens, context);
-        let estimated = count_tokens(preamble)
-            + count_tokens(&serialize_message(&Message::user(current)))
-            + tool_tokens
-            + selected
-                .iter()
-                .map(|message| {
-                    let rig_message = match message.role.as_str() {
-                        "assistant" => Message::assistant(&message.content),
-                        "system" => Message::system(&message.content),
-                        _ => Message::user(&message.content),
-                    };
-                    count_tokens(&serialize_message(&rig_message)) + TOKENS_PER_MESSAGE
-                })
-                .sum::<usize>()
-            + TOKENS_PER_MESSAGE * 2
-            + REPLY_PRIMING_TOKENS
-            + REQUEST_ENVELOPE_TOKENS;
+        let mut messages = crate::pi::transport::wire_history(&selected);
+        messages.push(user(current));
+        let mut budget = controller(None, context);
+        budget.preamble = preamble.into();
+        budget.definitions.tokens = tool_tokens;
+        let original = messages.clone();
+        let (_, estimated, _) = fit(&budget, &mut messages).unwrap();
+        assert_eq!(messages, original);
         assert!(estimated <= context);
         assert!(selected.len() < history.len());
         assert_eq!(
