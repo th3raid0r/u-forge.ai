@@ -33,6 +33,53 @@ pub async fn owned_connection() -> Option<std::sync::Arc<super::LemonadeConnecti
     Some(std::sync::Arc::new(connection))
 }
 
+/// Ordinary Standard route for the owned graph and document evidence tests.
+/// Trace the concrete provider after activation, without changing dispatch.
+#[cfg(target_os = "linux")]
+pub async fn standard_embeddings(
+    connection: std::sync::Arc<super::LemonadeConnection>,
+) -> anyhow::Result<
+    Option<(
+        String,
+        crate::queue::InferenceQueue,
+        super::embedding::EmbeddingTrace,
+    )>,
+> {
+    use super::{
+        Capability, LemonadeServerCatalog, ModelSelector, ProviderFactory, ProviderSlot,
+        QualityTier, embedding::EmbeddingTrace,
+    };
+    use crate::{AppConfig, queue::InferenceQueueBuilder};
+    use std::sync::Arc;
+
+    let catalog = LemonadeServerCatalog::discover_with_connection(connection.clone()).await?;
+    let config = AppConfig::default();
+    let selector = ModelSelector::new(&catalog, &config.models, &config.embedding);
+    let Some(model) = selector.select_embedding_models().into_iter().find(|m| {
+        m.quality_tier == QualityTier::Standard
+            && m.checkpoint == "ggml-org/embeddinggemma-300M-GGUF:Q8_0"
+            && m.backend.as_deref() == Some("cpu")
+            && catalog.has_installed_backend("llamacpp", "cpu")
+    }) else {
+        return Ok(None);
+    };
+    let mut built =
+        ProviderFactory::build_with_connection(&model, Capability::Embedding, connection, 1, &[])
+            .await?;
+    let ProviderSlot::Embedding(provider) = &built.provider else {
+        anyhow::bail!("expected an embedding provider");
+    };
+    let trace = EmbeddingTrace::default();
+    let provider = provider
+        .as_lemonade()
+        .unwrap()
+        .clone()
+        .with_trace(trace.clone());
+    built.provider = ProviderSlot::Embedding(Arc::new(provider));
+    let queue = InferenceQueueBuilder::new().with_provider(built).build();
+    Ok(Some((model.model_id, queue, trace)))
+}
+
 pub fn row(id: &str, recipe: &str, label: &str, checkpoint: &str) -> Value {
     json!({"id": id, "recipe": recipe, "labels":[label], "checkpoint": checkpoint,
         "source":"huggingface", "downloaded":true, "components":[]})

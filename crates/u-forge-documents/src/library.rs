@@ -29,6 +29,16 @@ pub enum LibraryError {
     SourceMismatch,
     #[error("query contains no searchable words")]
     EmptyQuery,
+    #[error("embedding queue has no verified space")]
+    NoEmbeddingSpace,
+    #[error("passages or semantic index changed while indexing")]
+    IndexChanged,
+    #[error("invalid embedding batch, width or cosine vector")]
+    InvalidEmbedding,
+    #[error(transparent)]
+    Inference(#[from] u_forge_core::queue::InferenceError),
+    #[error("library worker: {0}")]
+    Worker(#[from] tokio::task::JoinError),
     #[error("document operation cancelled")]
     Cancelled,
 }
@@ -85,6 +95,7 @@ impl Library {
     pub fn open_in(data_dir: &Path) -> Result<Self> {
         let directory = data_dir.join("documents");
         std::fs::create_dir_all(&directory)?;
+        u_forge_core::graph::register_sqlite_vec();
         let mut db = Connection::open(directory.join("library.db"))?;
         db.pragma_update(None, "foreign_keys", true)?;
         Migrations::new(vec![
@@ -92,6 +103,9 @@ impl Library {
             M::up(include_str!("passages.sql")),
             M::up(include_str!("words.sql")),
             M::up(include_str!("snapshots.sql")),
+            M::up(include_str!("semantic.sql")),
+            // Existing indexes have no generation until their next publication.
+            M::up("ALTER TABLE semantic_editions ADD COLUMN generation TEXT;"),
         ])
         .to_latest(&mut db)?;
         Ok(Self(db))

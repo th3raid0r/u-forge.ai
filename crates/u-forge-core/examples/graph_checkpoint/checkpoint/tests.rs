@@ -104,6 +104,39 @@ fn committed_wal_edit_restores_with_identity_and_offline_fts() -> Result<()> {
 }
 
 #[test]
+fn checkpoint_declares_and_preserves_retired_citation_handles() -> Result<()> {
+    let root = tempdir()?;
+    let world = root.path().join("world");
+    let checkpoint = root.path().join("checkpoint");
+    let graph = KnowledgeGraph::new(&world)?;
+    let origin = graph.world_id()?;
+    let node = ObjectBuilder::location("Echo [North]".into()).build();
+    graph.add_object(node.clone())?;
+    let retired = graph.citation_handle(origin, node.id)?.unwrap();
+    graph.delete_object(node.id)?;
+    drop(graph);
+
+    run(Action::Backup, &world, &checkpoint, || Ok(()))?;
+    let manifest: Value = serde_json::from_reader(File::open(checkpoint.join(MANIFEST))?)?;
+    let mut tables = AUTHORITATIVE.to_vec();
+    tables.extend(["mutation_receipts", "citation_handles"]);
+    assert_eq!(manifest["graph"]["authoritative"], json!(tables));
+
+    for action in [Action::Restore, Action::RestoreOriginal] {
+        let restored = root.path().join(format!("{action:?}"));
+        let widths = run(action, &checkpoint, &restored, || Ok(()))?;
+        let copy = widths.open(&restored)?;
+        let id = copy.add_object(node.clone())?;
+        assert_eq!(copy.resolve_citation_handle(origin, &retired)?, None);
+        assert_eq!(
+            copy.citation_handle(origin, id)?.as_deref(),
+            Some("location:echo-north-2")
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn checkpoint_preserves_parallel_embedded_endpoints_and_their_schema() -> Result<()> {
     use u_forge_core::{EdgeAnchor, GraphMutation, ObjectMetadata, SchemaIngestion};
 

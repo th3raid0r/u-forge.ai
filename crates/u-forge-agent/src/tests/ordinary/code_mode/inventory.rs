@@ -6,6 +6,26 @@ pub(super) async fn saved(graph: &Arc<KnowledgeGraph>, code: &str) -> Value {
 }
 
 pub(super) async fn saved_result(graph: &Arc<KnowledgeGraph>, code: &str) -> (Value, String) {
+    run_saved_result(
+        graph,
+        crate::ScriptMacro {
+            name: "discover".into(),
+            description: String::new(),
+            params: Default::default(),
+            code: code.into(),
+        },
+    )
+    .await
+}
+
+pub(super) async fn run_saved(graph: &Arc<KnowledgeGraph>, script: crate::ScriptMacro) -> Value {
+    run_saved_result(graph, script).await.0
+}
+
+async fn run_saved_result(
+    graph: &Arc<KnowledgeGraph>,
+    script: crate::ScriptMacro,
+) -> (Value, String) {
     let agent = script_agent("http://127.0.0.1:1/v1", graph.clone());
     let mut run = agent.start_macro(
         ChatRunContext {
@@ -13,12 +33,7 @@ pub(super) async fn saved_result(graph: &Arc<KnowledgeGraph>, code: &str) -> (Va
             cancellation: Default::default(),
         },
         graph.begin_mutation_run(None, false).unwrap(),
-        crate::ScriptMacro {
-            name: "discover".into(),
-            description: String::new(),
-            params: Default::default(),
-            code: code.into(),
-        },
+        script,
     );
     assert!(matches!(
         run.events.recv().await,

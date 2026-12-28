@@ -1,5 +1,6 @@
 //! Durable delivery for Assistant turns and explicit guarded fact edits.
 use super::*;
+use crate::graph::world;
 use anyhow::{Result, ensure};
 use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
@@ -35,22 +36,6 @@ impl EffectiveOntology {
                 .collect::<std::collections::BTreeMap<_, _>>(),
         )
     }
-}
-
-impl KnowledgeGraph {
-    /// Persistent identity of this world, independent of its location or ontology.
-    pub fn world_id(&self) -> Result<Uuid> {
-        world(&self.storage.conn.lock())
-    }
-}
-
-fn world(conn: &Connection) -> Result<Uuid> {
-    let id: String = conn.query_row(
-        "SELECT value FROM schema_metadata WHERE key='world_id'",
-        [],
-        |row| row.get(0),
-    )?;
-    Ok(Uuid::parse_str(&id)?)
 }
 
 /// A fixed-size send-time binding. Safe to retain with a user turn, not a grant

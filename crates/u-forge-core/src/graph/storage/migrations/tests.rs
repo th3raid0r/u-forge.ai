@@ -76,7 +76,7 @@ fn version_two_upgrade_preserves_tickets_and_unrelated_catalog_entries() -> Resu
     let unrelated = |db: &Connection| -> rusqlite::Result<Vec<String>> {
         db.prepare(
             "SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL
-             AND name NOT IN ('nodes', 'edges', 'mutation_receipts') ORDER BY type, name",
+             AND name NOT IN ('nodes', 'edges', 'mutation_receipts', 'citation_handles') ORDER BY type, name",
         )?
         .query_map([], |row| row.get(0))?
         .collect()
@@ -92,6 +92,52 @@ fn version_two_upgrade_preserves_tickets_and_unrelated_catalog_entries() -> Resu
     assert!(
         !conn
             .prepare("SELECT 1 FROM mutation_receipts")?
+            .exists([])?
+    );
+    Ok(())
+}
+
+#[test]
+fn version_five_backfill_is_atomic_and_orders_collisions_by_id() -> Result<()> {
+    let schema = format!(
+        "{}\n{OWNED_CHUNKS}\n{RECEIPTS}\n{ANCHORED_EDGES}\n{PROPERTY_VISIBILITY}\nPRAGMA user_version=5;",
+        development()
+    );
+    reject(&schema, "DROP INDEX idx_nodes_name_only")?;
+    reject(&schema, "PRAGMA user_version=6")?;
+    let (root, mut conn) = unversioned(&schema)?;
+    conn.execute_batch(
+        "INSERT INTO nodes (id, object_type, name, created_at, updated_at)
+         VALUES ('b','place','Echo [North]','then','now'),
+                ('a','place','Echo [North]','then','now');",
+    )?;
+    let original = catalog(&conn)?;
+    // Fail the second allocation after the first handle is already staged.
+    conn.authorizer(Some(|ctx: AuthContext<'_>| match ctx.action {
+        AuthAction::Update {
+            table_name: "citation_handles",
+            ..
+        } => Authorization::Deny,
+        _ => Authorization::Allow,
+    }))?;
+    let error = Baseline::read(&conn)?.migrate(&mut conn, 4, 8).unwrap_err();
+    assert!(error.to_string().contains("not authorized"), "{error}");
+    assert!(Baseline::read(&conn)? == Baseline::PropertyVisibility);
+    assert_eq!(catalog(&conn)?, original);
+    drop(conn);
+
+    let storage = KnowledgeGraphStorage::new_with_embedding_dimensions(root.path(), 4, 8)?;
+    let conn = storage.conn.lock();
+    assert!(Baseline::read(&conn)? == Baseline::Current);
+    for (id, handle) in [("a", "place:echo-north"), ("b", "place:echo-north-2")] {
+        assert!(
+            conn.prepare("SELECT 1 FROM citation_handles WHERE node_id=? AND handle=?")?
+                .exists([id, handle])?
+        );
+    }
+    assert!(
+        !conn
+            .prepare("SELECT 1 FROM pending_import_index")?
             .exists([])?
     );
     Ok(())

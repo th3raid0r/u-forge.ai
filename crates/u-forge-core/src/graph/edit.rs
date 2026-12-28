@@ -540,6 +540,9 @@ fn stage_node(
     if written != 1 {
         return Err(anyhow::anyhow!("Node write was ignored").into());
     }
+    if edit.original.is_none() {
+        super::citations::assign(tx, &node.id.to_string(), &node.object_type, &node.name)?;
+    }
     changes.push(GraphChange::ObjectUpserted {
         id: node.id,
         created: edit.original.is_none(),
