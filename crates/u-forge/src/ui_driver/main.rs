@@ -163,7 +163,7 @@ fn open_workspace(
         prepared.snapshot = u_forge_graph_view::build_snapshot(&prepared.graph)?;
     }
     if scenario == Some("--saved-chat") {
-        GraphOnlyDriver::seed_encounter(&config.storage.db_path)?;
+        GraphOnlyDriver::seed_encounter(&config.storage.db_path, prepared.graph.world_id()?)?;
     }
     let runtime = Arc::new(tokio::runtime::Runtime::new()?);
     if scenario != Some("--live") {

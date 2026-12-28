@@ -2078,7 +2078,7 @@ mod tests {
         let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
         let graph = Arc::new(KnowledgeGraph::new(dir.path()).unwrap());
         let store = ChatHistoryStore::open(dir.path()).unwrap();
-        let id = store.create_session("Legacy").unwrap();
+        let id = store.create_session("Legacy", None).unwrap();
         let row = |role, text: &str, mutation_run| StoredChatMessage {
             role,
             text: text.into(),

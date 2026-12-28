@@ -50,7 +50,13 @@ impl ChatPanel {
         // Ensure we have a session ID.
         let session_id = match &self.current_session_id {
             Some(id) => id.clone(),
-            None => match store.create_session(&title) {
+            None => match self
+                .workspace
+                .as_ref()
+                .map(|(graph, _)| graph.world_id())
+                .transpose()
+                .and_then(|origin| store.create_session(&title, origin))
+            {
                 Ok(id) => {
                     self.current_session_id = Some(id.clone());
                     id

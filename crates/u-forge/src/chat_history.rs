@@ -27,7 +27,8 @@ CREATE TABLE IF NOT EXISTS chat_sessions (
     id         TEXT PRIMARY KEY,
     title      TEXT NOT NULL,
     created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    world_id   TEXT
 );
 
 CREATE TABLE IF NOT EXISTS chat_messages (
@@ -52,6 +53,8 @@ CREATE INDEX IF NOT EXISTS idx_messages_session ON chat_messages(session_id, ord
 pub(crate) struct ChatSessionSummary {
     pub id: String,
     pub title: String,
+    /// Never inferred from the history file's directory or a later save.
+    pub world_id: Option<Uuid>,
 }
 
 /// Message role — typed counterpart to the `role` column in `chat_messages`.
@@ -134,12 +137,22 @@ impl ChatHistoryStore {
 
         let db_file = db_path.join("chat_history.db");
         let open_start = std::time::Instant::now();
-        let conn = Connection::open(&db_file)
+        let mut conn = Connection::open(&db_file)
             .with_context(|| format!("opening chat history db: {}", db_file.display()))?;
         let open_duration_us = open_start.elapsed().as_micros() as u64;
         let schema_start = std::time::Instant::now();
         conn.execute_batch(CHAT_SCHEMA)
             .context("initializing chat history schema")?;
+        // Serialize the catalog check with the upgrade across openers. Old
+        // sessions can contain turns from more than one world; leave them NULL.
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if !tx
+            .prepare("SELECT 1 FROM pragma_table_info('chat_sessions') WHERE name='world_id'")?
+            .exists([])?
+        {
+            tx.execute("ALTER TABLE chat_sessions ADD COLUMN world_id TEXT", [])?;
+        }
+        tx.commit()?;
         tracing::info!(
             db_path = %db_file.display(),
             directory_duration_us,
@@ -181,13 +194,14 @@ impl ChatHistoryStore {
     }
 
     /// Create a new empty session. Returns the session ID.
-    pub fn create_session(&self, title: &str) -> Result<String> {
+    pub fn create_session(&self, title: &str, world_id: Option<Uuid>) -> Result<String> {
         let id = Uuid::new_v4().to_string();
         let now = Utc::now().to_rfc3339();
         let conn = self.conn.lock();
         conn.execute(
-            "INSERT INTO chat_sessions (id, title, created_at, updated_at) VALUES (?1, ?2, ?3, ?4)",
-            params![id, title, now, now],
+            "INSERT INTO chat_sessions (id, title, created_at, updated_at, world_id)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![id, title, now, now, world_id.map(|id| id.to_string())],
         )?;
         Ok(id)
     }
@@ -196,12 +210,15 @@ impl ChatHistoryStore {
     pub fn list_sessions(&self) -> Result<Vec<ChatSessionSummary>> {
         let conn = self.conn.lock();
         let mut stmt =
-            conn.prepare("SELECT id, title FROM chat_sessions ORDER BY updated_at DESC")?;
+            conn.prepare("SELECT id, title, world_id FROM chat_sessions ORDER BY updated_at DESC")?;
         let rows = stmt
             .query_map([], |row| {
                 Ok(ChatSessionSummary {
                     id: row.get(0)?,
                     title: row.get(1)?,
+                    world_id: row
+                        .get::<_, Option<String>>(2)?
+                        .and_then(|id| Uuid::parse_str(&id).ok()),
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -338,16 +355,13 @@ mod tests {
     fn session_round_trip_preserves_message_order_and_tool_state() {
         let temp_dir = TempDir::new().unwrap();
         let store = ChatHistoryStore::open(temp_dir.path()).unwrap();
-        let session_id = store.create_session("First title").unwrap();
+        let graph = u_forge_core::KnowledgeGraph::new(temp_dir.path()).unwrap();
+        let origin = graph.world_id().unwrap();
+        let session_id = store.create_session("First title", Some(origin)).unwrap();
         let messages = vec![
             StoredChatMessage {
                 role: StoredRole::User,
-                mutation_run: Some(
-                    u_forge_core::KnowledgeGraph::new(temp_dir.path())
-                        .unwrap()
-                        .begin_mutation_run(None, true)
-                        .unwrap(),
-                ),
+                mutation_run: Some(graph.begin_mutation_run(None, true).unwrap()),
                 text: "Tell me about the observatory.".into(),
                 tool_call: None,
             },
@@ -380,19 +394,61 @@ mod tests {
             .save_session(&session_id, "The old observatory", &messages)
             .unwrap();
 
+        drop(store);
+        let store = ChatHistoryStore::open(temp_dir.path()).unwrap();
         assert_eq!(store.load_messages(&session_id).unwrap(), messages);
         let sessions = store.list_sessions().unwrap();
         assert_eq!(sessions.len(), 1);
         assert_eq!(sessions[0].id, session_id);
         assert_eq!(sessions[0].title, "The old observatory");
+        assert_eq!(sessions[0].world_id, Some(origin));
+    }
+
+    #[test]
+    fn upgrading_and_resaving_legacy_history_never_adopts_the_neighboring_graph() {
+        let dir = TempDir::new().unwrap();
+        let db = Connection::open(dir.path().join("chat_history.db")).unwrap();
+        db.execute_batch(
+            "CREATE TABLE chat_sessions (
+                id TEXT PRIMARY KEY, title TEXT NOT NULL,
+                created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+             );
+             INSERT INTO chat_sessions VALUES ('old', 'Before', 'then', 'then');",
+        )
+        .unwrap();
+        db.execute_batch(CHAT_SCHEMA).unwrap();
+        db.execute(
+            "INSERT INTO chat_messages (session_id, ordering, role, text)
+             VALUES ('old', 0, 'assistant', 'Original answer')",
+            [],
+        )
+        .unwrap();
+        drop(db);
+
+        let graph = u_forge_core::KnowledgeGraph::new(dir.path()).unwrap();
+        let store = ChatHistoryStore::open(dir.path()).unwrap();
+        let messages = store.load_messages("old").unwrap();
+        assert_eq!(messages[0].text, "Original answer");
+        store.save_session("old", "After", &messages).unwrap();
+        let world = graph.world_id().unwrap();
+        let new = store.create_session("New", Some(world)).unwrap();
+        drop(store);
+
+        let reopened = ChatHistoryStore::open(dir.path()).unwrap();
+        let sessions = reopened.list_sessions().unwrap();
+        assert_eq!(sessions.len(), 2);
+        let origin = |id| sessions.iter().find(|s| s.id == id).unwrap().world_id;
+        assert_eq!(origin("old"), None);
+        assert_eq!(origin(&new), Some(world));
+        assert_eq!(reopened.load_messages("old").unwrap(), messages);
     }
 
     #[test]
     fn reopened_history_lists_the_last_saved_session_first() {
         let temp_dir = TempDir::new().unwrap();
         let store = ChatHistoryStore::open(temp_dir.path()).unwrap();
-        let first = store.create_session("First").unwrap();
-        let second = store.create_session("Second").unwrap();
+        let first = store.create_session("First", None).unwrap();
+        let second = store.create_session("Second", None).unwrap();
         // Separate the save from both creation times without relying on clock resolution.
         store
             .conn
@@ -417,7 +473,7 @@ mod tests {
     fn deleting_a_session_cascades_to_its_messages() {
         let temp_dir = TempDir::new().unwrap();
         let store = ChatHistoryStore::open(temp_dir.path()).unwrap();
-        let session_id = store.create_session("Temporary").unwrap();
+        let session_id = store.create_session("Temporary", None).unwrap();
         store
             .save_session(
                 &session_id,
