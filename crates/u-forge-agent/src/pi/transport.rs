@@ -500,7 +500,13 @@ pub(super) async fn drive_with(
                 if let Content::ToolCall(call) = part {
                     sink.send(ChatEvent::ToolCallStart {
                         internal_id: call.id.clone(),
-                        name: call.name.clone(),
+                        // Desktop history recognizes script envelopes as run_js.
+                        // Pi and its continuations keep the native tool identity.
+                        name: if executes(&call.name, &call.arguments) {
+                            "run_js".into()
+                        } else {
+                            call.name.clone()
+                        },
                         args_display: call.arguments.to_string(),
                     })
                     .await
