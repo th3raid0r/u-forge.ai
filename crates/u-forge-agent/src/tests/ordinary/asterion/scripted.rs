@@ -17,8 +17,19 @@ return await graph.edit({op:"update", version:link.version, edge:{
 },metadata:{...link.metadata,message:"Switch to the spare channel."}});
 "#;
 
+#[derive(Clone, Copy, PartialEq)]
+enum Edit {
+    Split,
+    Batch,
+}
+
 impl Host {
     pub(crate) async fn scripted(self) -> Result<()> {
+        self.rehearse(Edit::Split).await?;
+        self.rehearse(Edit::Batch).await
+    }
+
+    async fn rehearse(self, edit: Edit) -> Result<()> {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let url = format!("http://{}/v1", listener.local_addr()?);
         let history = self.history;
@@ -28,7 +39,7 @@ impl Host {
             profile: profile(),
         };
         tokio::time::timeout(Duration::from_secs(30), async {
-            tokio::try_join!(session.compare(), serve(&listener, history))?;
+            tokio::try_join!(session.compare(), serve(&listener, history, edit))?;
             Ok(())
         })
         .await?
@@ -43,7 +54,7 @@ fn content(message: &Value) -> &str {
         .unwrap_or_else(|| value[0]["text"].as_str().unwrap())
 }
 
-async fn serve(listener: &TcpListener, history: bool) -> Result<()> {
+async fn serve(listener: &TcpListener, history: bool, edit: Edit) -> Result<()> {
     let mut warm: Value = serde_json::from_str(WARM)?;
     warm["all_models_loaded"][0]["recipe_options"]["ctx_size"] = json!(WINDOW);
     let warm = warm.to_string();
@@ -51,14 +62,18 @@ async fn serve(listener: &TcpListener, history: bool) -> Result<()> {
     let view = format!("{READ}{VIEW}");
     let update = format!("{READ}{UPDATE}");
     let answer = format!("{AFTER} {WHEN}");
+    let batches = match edit {
+        Edit::Split => vec![vec![&update], vec![&view]],
+        Edit::Batch => vec![vec![&update, &view]],
+    };
     let mut turns = vec![
-        (LOOKUP, vec![&view], BEFORE),
-        (EDIT, vec![&update, &view], answer.as_str()),
+        (LOOKUP, vec![vec![&view]], BEFORE),
+        (EDIT, batches, answer.as_str()),
     ];
     if history {
-        turns.push((FOLLOW_UP, vec![&view], AFTER));
+        turns.push((FOLLOW_UP, vec![vec![&view]], AFTER));
     }
-    turns.push((LOOKUP, vec![&view], "")); // Stop after the read, before the answer.
+    turns.push((LOOKUP, vec![vec![&view]], "")); // Stop after the read, before the answer.
     for (prompt, scripts, text) in turns {
         let count = scripts.len() + usize::from(!text.is_empty());
         for index in 0..count {
@@ -72,35 +87,40 @@ async fn serve(listener: &TcpListener, history: bool) -> Result<()> {
             assert_eq!(body["max_tokens"], 4096);
             let messages = body["messages"].as_array().unwrap();
             let preceding = if prompt == FOLLOW_UP { 2 } else { 0 };
-            assert_eq!(messages.len(), 2 + preceding + index * 2);
+            let results: usize = scripts[..index].iter().map(Vec::len).sum();
+            assert_eq!(messages.len(), 2 + preceding + index + results);
             assert_eq!(content(&messages[1 + preceding]), prompt);
             if preceding > 0 {
                 assert_eq!(content(&messages[1]), EDIT);
                 assert_eq!(content(&messages[2]), answer);
             }
-            if index > 0 {
-                let result = messages.last().unwrap();
+            let mut seen = 0;
+            for result in messages.iter().filter(|m| m["role"] == "tool") {
+                assert_eq!(result["tool_call_id"], format!("script-{seen}"));
+                seen += 1;
                 assert_eq!(result["role"], "tool");
                 let reply: Value = serde_json::from_str(result["content"].as_str().unwrap())?;
                 ensure!(reply["value"].is_string(), "{reply}");
                 assert_eq!(
                     reply["committed"].as_array().unwrap().len(),
-                    usize::from(prompt == EDIT && index == 1)
+                    usize::from(prompt == EDIT && seen == 1)
                 );
             }
-            let (message, finish) = if let Some(code) = scripts.get(index) {
+            assert_eq!(seen, results);
+            let (message, finish) = if let Some(batch) = scripts.get(index) {
                 let name = body["tools"][0]["function"]["name"].as_str().unwrap();
-                let args = match name {
-                    "codemode" => json!({"action":"execute","code":code}),
-                    "run_js" => json!({"code":code}),
-                    _ => anyhow::bail!("unexpected tool {name}"),
-                };
-                let mut tool = call(0, name, args);
-                tool["id"] = json!(format!("script-{index}"));
-                (
-                    json!({"role":"assistant","tool_calls":[tool]}),
-                    "tool_calls",
-                )
+                let mut tools = Vec::new();
+                for (i, code) in batch.iter().enumerate() {
+                    let args = match name {
+                        "codemode" => json!({"action":"execute","code":code}),
+                        "run_js" => json!({"code":code}),
+                        _ => anyhow::bail!("unexpected tool {name}"),
+                    };
+                    let mut tool = call(i, name, args);
+                    tool["id"] = json!(format!("script-{}", results + i));
+                    tools.push(tool);
+                }
+                (json!({"role":"assistant","tool_calls":tools}), "tool_calls")
             } else {
                 (json!({"role":"assistant","content":text}), "stop")
             };

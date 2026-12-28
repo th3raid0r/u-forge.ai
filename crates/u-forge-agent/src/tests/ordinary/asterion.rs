@@ -34,6 +34,7 @@ const BEFORE: &str = "Someone is listening.";
 const AFTER: &str = "Switch to the spare channel.";
 const WHEN: &str = "after the strike began";
 
+#[derive(Clone, Copy)]
 pub(crate) struct Host {
     pub start:
         fn(Arc<GraphAgent>, AgentRunRequest, MutationRun) -> (ChatRunHandle, WriteReportHandle),
@@ -280,6 +281,7 @@ impl Session {
         let (mut run, report) = (self.host.start)(agent.clone(), request, binding);
         let mut last = started;
         let mut usage = 0;
+        let mut calls = Vec::new();
         let mut results = Vec::new();
         let mut model_calls = None;
         let mut tool_batches = 0;
@@ -301,15 +303,31 @@ impl Session {
                 }
                 // Pi publishes all starts for one response before its results.
                 // Rig also reports the actual number of calls at completion.
-                ChatEvent::ToolCallStart { .. } => {
+                ChatEvent::ToolCallStart {
+                    internal_id,
+                    name,
+                    args_display,
+                } => {
+                    eprintln!("start {internal_id} {name} args={args_display}");
+                    calls.push(internal_id);
                     if !in_batch {
                         tool_batches += 1;
                         in_batch = true;
                     }
                 }
-                ChatEvent::ToolResult { content, .. } => {
+                ChatEvent::ToolResult {
+                    internal_id,
+                    content,
+                } => {
                     in_batch = false;
-                    eprintln!("tool elapsed={:?} {content}", started.elapsed());
+                    eprintln!(
+                        "result {internal_id} elapsed={:?} {content}",
+                        started.elapsed()
+                    );
+                    ensure!(
+                        calls.get(results.len()) == Some(&internal_id),
+                        "out-of-order result {internal_id} for {calls:?}"
+                    );
                     results.push(serde_json::from_str(&content).unwrap_or(Value::String(content)));
                     if stop && stopped.is_none() {
                         stopped = Some(Instant::now());

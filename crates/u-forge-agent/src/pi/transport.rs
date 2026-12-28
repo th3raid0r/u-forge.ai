@@ -239,12 +239,14 @@ async fn drive_with(
             {
                 code.description = GRAPH_CODE.into();
             }
-            for message in context
+            // Only the trailing batch is new. Deliver in the same order as
+            // the starts and the transcript, including multi-script replies.
+            let batch = context
                 .messages
-                .iter()
-                .rev()
-                .take_while(|m| matches!(m, Message::ToolResult(_)))
-            {
+                .rsplit(|m| !matches!(m, Message::ToolResult(_)))
+                .next()
+                .unwrap_or_default();
+            for message in batch {
                 if let Message::ToolResult(result) = message {
                     sink.send(ChatEvent::ToolResult {
                         internal_id: result.tool_call_id.clone(),
