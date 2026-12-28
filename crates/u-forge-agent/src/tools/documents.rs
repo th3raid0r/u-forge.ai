@@ -4,7 +4,37 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use u_forge_core::queue::CancellationToken;
-use u_forge_documents::{LibraryError, PassageEvidence, PassageSearch, Retrieval};
+use u_forge_documents::{Library, LibraryError, PassageEvidence, PassageSearch, Retrieval};
+
+// The desktop can configure a profile on the UI thread even without books.
+// Only an explicit document call opens storage. Failed opens can be retried.
+pub(crate) struct LibraryHandle {
+    data_dir: std::path::PathBuf,
+    retrieval: tokio::sync::OnceCell<Retrieval>,
+}
+
+impl LibraryHandle {
+    pub(crate) fn new(data_dir: std::path::PathBuf) -> Self {
+        Self {
+            data_dir,
+            retrieval: Default::default(),
+        }
+    }
+
+    async fn open(&self) -> Result<&Retrieval, ToolError> {
+        self.retrieval
+            .get_or_try_init(|| async {
+                let root = self.data_dir.clone();
+                let library = tokio::task::spawn_blocking(move || Library::open_in(&root))
+                    .await
+                    .map_err(LibraryError::Worker)
+                    .and_then(|result| result)
+                    .map_err(failure)?;
+                Ok(Retrieval::from(library))
+            })
+            .await
+    }
+}
 
 #[derive(Default, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -41,7 +71,7 @@ pub(crate) enum Caller<'a> {
 }
 
 pub(crate) async fn dispatch(
-    library: &Retrieval,
+    library: &LibraryHandle,
     name: &str,
     args: Value,
     caller: Caller<'_>,
@@ -49,7 +79,12 @@ pub(crate) async fn dispatch(
 ) -> Result<String, ToolError> {
     if name == validation::LIST_DOCUMENTS {
         validation::decode::<validation::ListDocuments>(validation::LIST_DOCUMENTS, args)?;
-        let editions = library.editions(token).await.map_err(failure)?;
+        let editions = library
+            .open()
+            .await?
+            .editions(token)
+            .await
+            .map_err(failure)?;
         return serde_json::to_string(&editions).map_err(|e| ToolError::Diagnostic(e.to_string()));
     }
     let search: Search = validation::decode(validation::SEARCH_DOCUMENTS, args)?;
@@ -71,6 +106,8 @@ pub(crate) async fn dispatch(
         },
     };
     let evidence = library
+        .open()
+        .await?
         .search(
             &search.query,
             document,

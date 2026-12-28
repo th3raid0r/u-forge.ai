@@ -53,7 +53,7 @@ fn corpus() -> Result<(tempfile::TempDir, Retrieval, Source, Source)> {
 
 #[tokio::test]
 async fn search_one_or_all_preserves_evidence_and_actual_outcomes() -> Result<()> {
-    let (_dir, library, salt, iron) = corpus()?;
+    let (profile, _, salt, iron) = corpus()?;
     let search = |i, args| call(i, "search_documents", args);
     let query = "Roll d100 73";
     let calls = [
@@ -72,7 +72,7 @@ async fn search_one_or_all_preserves_evidence_and_actual_outcomes() -> Result<()
         delta(json!({"content":"Done."}), json!("stop")),
     ];
     let exchange = configured_exchange(AssistantMode::Tool, &responses, |agent| {
-        agent.with_documents(library)
+        agent.with_documents(profile.path())
     })
     .await?;
     assert!(exchange.outcome.is_ok());
@@ -122,8 +122,8 @@ async fn search_one_or_all_preserves_evidence_and_actual_outcomes() -> Result<()
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn failed_words_query_is_not_an_empty_window() -> Result<()> {
-    let (dir, library, ..) = corpus()?;
-    rusqlite::Connection::open(dir.path().join("documents/library.db"))?
+    let (profile, ..) = corpus()?;
+    rusqlite::Connection::open(profile.path().join("documents/library.db"))?
         .execute_batch("DROP TABLE words")?;
     let responses = [
         delta(
@@ -133,7 +133,7 @@ async fn failed_words_query_is_not_an_empty_window() -> Result<()> {
         delta(json!({"content":"Done."}), json!("stop")),
     ];
     let exchange = configured_exchange(AssistantMode::Tool, &responses, |agent| {
-        agent.with_documents(library)
+        agent.with_documents(profile.path())
     })
     .await?;
     let failed: Value = serde_json::from_str(results(&exchange.requests[1]).next().unwrap())?;
@@ -152,12 +152,42 @@ fn results(request: &Value) -> impl Iterator<Item = &str> {
 }
 
 #[tokio::test]
+async fn graph_turn_does_not_open_storage_and_empty_library_can_be_listed() -> Result<()> {
+    let profile = tempfile::tempdir()?;
+    let answer = delta(json!({"content":"Done."}), json!("stop"));
+    for (name, args) in [
+        ("search_fts", json!({"query":"Coral"})),
+        ("list_documents", json!({})),
+    ] {
+        let responses = [
+            delta(
+                json!({"tool_calls":[call(0, name, args)]}),
+                json!("tool_calls"),
+            ),
+            answer.clone(),
+        ];
+        let exchange = configured_exchange(AssistantMode::Tool, &responses, |agent| {
+            agent.with_documents(profile.path())
+        })
+        .await?;
+        let text = results(&exchange.requests[1]).next().unwrap();
+        if name == "search_fts" {
+            assert!(text.contains("Guardian"));
+            assert!(!profile.path().join("documents").exists());
+        } else {
+            assert_eq!(text, "[]");
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn list_documents_is_on_demand_and_distinguishes_replacements() -> Result<()> {
     let profile = tempfile::tempdir()?;
     let mut library = Library::open_in(profile.path())?;
     let salt = library.stage("Salt", b"private source bytes")?;
     let pending = library.stage_replacement(salt.document_id, "Salt", b"new source bytes")?;
-    let library = Retrieval::from(library);
+    drop(library);
     let calls = [
         call(0, "list_documents", json!({})),
         call(1, "list_documents", json!({"extra":true})),
@@ -167,7 +197,7 @@ async fn list_documents_is_on_demand_and_distinguishes_replacements() -> Result<
         delta(json!({"content":"Done."}), json!("stop")),
     ];
     let exchange = configured_exchange(AssistantMode::Tool, &responses, |agent| {
-        agent.with_documents(library)
+        agent.with_documents(profile.path())
     })
     .await?;
     assert_eq!(exchange.outcome.unwrap().as_deref(), Some("Done."));

@@ -823,11 +823,20 @@ impl ChatPanel {
 
     /// Called from AppView once the graph, inference queue, and Lemonade URL
     /// are all available. Enables the agent tool-calling path.
-    pub(crate) fn set_agent(&mut self, mut agent: GraphAgent) {
+    pub(crate) fn set_agent(&mut self, agent: GraphAgent) {
         if !self.cpu_only {
-            agent.set_macros(self.macros.clone());
-            self.agent = Some(Arc::new(agent));
+            self.agent = Some(self.bind_libraries(agent));
         }
+    }
+
+    // Macros belong to the world. The PDF library belongs to the profile,
+    // including for local programs run without a chat model.
+    fn bind_libraries(&self, mut agent: GraphAgent) -> Arc<GraphAgent> {
+        agent.set_macros(self.macros.clone());
+        if let Ok(paths) = u_forge_core::UserPaths::discover() {
+            agent = agent.with_documents(paths.data_dir);
+        }
+        Arc::new(agent)
     }
 
     pub(crate) fn cancel_pending_demand(&mut self, cx: &mut Context<Self>) {

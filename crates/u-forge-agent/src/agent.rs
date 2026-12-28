@@ -99,7 +99,7 @@ pub struct GraphAgent {
     pub(crate) connection: Option<Arc<u_forge_core::lemonade::LemonadeConnection>>,
     pub(crate) graph: Arc<KnowledgeGraph>,
     pub(crate) macros: Arc<[crate::ScriptMacro]>,
-    pub(crate) documents: Option<u_forge_documents::Retrieval>,
+    pub(crate) documents: Option<Arc<crate::tools::documents::LibraryHandle>>,
     #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
     pub(crate) asterion_reads: Option<crate::tests::ordinary::asterion::Reads>,
     #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
@@ -150,8 +150,10 @@ impl GraphAgent {
 
     /// Bind the user's global library, independently of the active world.
     /// No book metadata or passages are included in the prompt.
-    pub fn with_documents(mut self, library: u_forge_documents::Retrieval) -> Self {
-        self.documents = Some(library);
+    pub fn with_documents(mut self, data_dir: impl Into<std::path::PathBuf>) -> Self {
+        self.documents = Some(Arc::new(crate::tools::documents::LibraryHandle::new(
+            data_dir.into(),
+        )));
         self
     }
 

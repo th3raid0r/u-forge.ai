@@ -25,7 +25,7 @@ fn value(reply: &Value) -> Value {
 #[ignore = "make test-pi-code-mode builds the native plugin"]
 async fn saved_program_uses_standard_before_admission_and_identifies_interrupted_book() -> Result<()>
 {
-    let (_profile, library, salt, iron) = corpus()?;
+    let (profile, library, salt, iron) = corpus()?;
     let (_dir, graph) = crate::pi::world()?;
     let (queue, calls) = crate::tests::counting_embedding_queue();
     for source in [&salt, &iron] {
@@ -42,7 +42,7 @@ async fn saved_program_uses_standard_before_admission_and_identifies_interrupted
           results.push({words,meaning});
         }
         return results;"#;
-    let offline = Arc::new(GraphAgent::graph_only(graph.clone())?.with_documents(library.clone()));
+    let offline = Arc::new(GraphAgent::graph_only(graph.clone())?.with_documents(profile.path()));
     let before = calls.load(SeqCst);
     for row in saved(&offline, code).await?.as_array().unwrap() {
         assert_eq!(
@@ -53,7 +53,8 @@ async fn saved_program_uses_standard_before_admission_and_identifies_interrupted
     }
     assert_eq!(calls.load(SeqCst), before);
     let agent = Arc::new(
-        GraphAgent::new("http://127.0.0.1:1/v1", graph, queue, None, "")?.with_documents(library),
+        GraphAgent::new("http://127.0.0.1:1/v1", graph, queue, None, "")?
+            .with_documents(profile.path()),
     );
     let result = saved(&agent, code).await?;
     assert_eq!(calls.load(SeqCst), before + 2);
@@ -75,6 +76,33 @@ async fn saved_program_uses_standard_before_admission_and_identifies_interrupted
         assert_eq!(hit["passage"]["regions"][0]["page_no"], 2);
         assert!(hit.get("id").is_none());
     }
+    // The GM selects the passage, not the entire macro transcript. Submit
+    // a new worldbuilding question only after retrieval has finished.
+    let chosen = result
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["meaning"]["document_id"] == json!(salt.document_id))
+        .unwrap();
+    let passage = &chosen["meaning"]["hits"][0]["passage"];
+    let question = format!("Using Salt p.2, how might the harbor change? Evidence: {passage}");
+    let answer = delta(json!({"content":"Done."}), json!("stop"));
+    let exchange = exchange_on(
+        agent.graph.clone(),
+        AgentParams {
+            assistant_mode: AssistantMode::Tool,
+            ..Default::default()
+        },
+        &question,
+        &[answer],
+        |agent| agent.with_documents(profile.path()),
+    )
+    .await?;
+    let messages = exchange.requests[0]["messages"].as_array().unwrap();
+    assert_eq!(messages.last().unwrap()["content"], question);
+    assert!(question.contains("Open the floodgate") && question.contains(&salt.revision));
+    assert!(!exchange.requests[0].to_string().contains("Seal the vault"));
+    assert_eq!(calls.load(SeqCst), before + 2);
     let docs = saved(&agent, "return help('example.pdf');").await?;
     let example = docs["example"].as_str().unwrap();
     // A Pi execution-limit stop discards the return value. In a composition
@@ -118,7 +146,7 @@ async fn saved_program_uses_standard_before_admission_and_identifies_interrupted
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "make test-pi-code-mode builds the native plugin"]
 async fn assistant_program_requires_scope_and_reports_words_only() -> Result<()> {
-    let (_dir, library, salt, _) = corpus()?;
+    let (profile, library, salt, _) = corpus()?;
     let (queue, calls) = crate::tests::counting_embedding_queue();
     library
         .index(&salt, &queue, &CancellationToken::new())
@@ -142,7 +170,7 @@ async fn assistant_program_requires_scope_and_reports_words_only() -> Result<()>
     for mode in [AssistantMode::Hybrid, AssistantMode::Code] {
         let exchange = configured_exchange(mode, &responses, |mut agent| {
             agent.queue = queue.clone();
-            agent.with_documents(library.clone())
+            agent.with_documents(profile.path())
         })
         .await?;
         let reply: Value = serde_json::from_str(results(&exchange.requests[1]).next().unwrap())?;
@@ -174,7 +202,7 @@ async fn pdf_example_retains_zero_page_hit_but_reports_incomplete_coverage() -> 
     assert_eq!(coverage.passage_count, 1);
     assert!(coverage.issues.is_empty());
     let (_dir, graph) = crate::pi::world()?;
-    let agent = Arc::new(GraphAgent::graph_only(graph)?.with_documents(library.into()));
+    let agent = Arc::new(GraphAgent::graph_only(graph)?.with_documents(profile.path()));
     let docs = saved(&agent, "return help('example.pdf');").await?;
     let report = saved(&agent, docs["example"].as_str().unwrap()).await?;
     assert_eq!(report["hits"][0]["source"], json!(source));
@@ -201,9 +229,9 @@ fn stock() -> Result<(tempfile::TempDir, Arc<KnowledgeGraph>)> {
 async fn stock_wire_exposure_and_lookup_costs() -> Result<()> {
     use AssistantMode::{Code, Hybrid, Tool};
     let plugin = crate::pi::code_plugin().is_ok();
-    let (_profile, library, ..) = corpus()?;
+    let (profile, ..) = corpus()?;
     let (_dir, graph) = stock()?;
-    let offline = Arc::new(GraphAgent::graph_only(graph.clone())?.with_documents(library.clone()));
+    let offline = Arc::new(GraphAgent::graph_only(graph.clone())?.with_documents(profile.path()));
     let example = if plugin {
         saved(&offline, "return help('example.pdf');").await?["example"]
             .as_str()
@@ -250,7 +278,7 @@ async fn stock_wire_exposure_and_lookup_costs() -> Result<()> {
                 |mut agent| {
                     agent.script_cost = Some(cost.clone());
                     if bound {
-                        agent.with_documents(library.clone())
+                        agent.with_documents(profile.path())
                     } else {
                         agent
                     }
@@ -313,7 +341,7 @@ async fn stock_wire_exposure_and_lookup_costs() -> Result<()> {
                     responses[1].clone(),
                 ];
                 let small = exchange_on(graph.clone(), narrow, "List PDFs.", &responses, |a| {
-                    a.with_documents(library.clone())
+                    a.with_documents(profile.path())
                 })
                 .await?;
                 assert_eq!(small.outcome.unwrap().as_deref(), Some("Done."));

@@ -124,9 +124,7 @@ impl ChatPanel {
                 agent.clone()
             } else {
                 let _entered = self.tokio_rt.enter();
-                let mut agent = GraphAgent::graph_only(graph.clone())?;
-                agent.set_macros(self.macros.clone());
-                Arc::new(agent)
+                self.bind_libraries(GraphAgent::graph_only(graph.clone())?)
             };
             self.macro_page = None;
             self.send_turn(
