@@ -20,7 +20,11 @@ pub(crate) fn install(
     tools: &AgentTools,
     direct: bool,
 ) {
-    for spec in validation::catalog() {
+    let documents = agent
+        .documents
+        .as_ref()
+        .map_or(&[][..], |_| validation::DOCUMENT_TOOLS);
+    for spec in validation::catalog().iter().chain(documents) {
         let mut schema = read::schema(spec.name);
         // Pi coerces typed properties before execution. Keep the raw object
         // for Forge validation and repeat detection (and nested writes' {input}
@@ -50,6 +54,15 @@ impl Ordinary {
         let agent = &self.agent;
         let token = self.tools.cancellation.clone();
         match self.schema.name.as_str() {
+            validation::LIST_DOCUMENTS => {
+                validation::decode::<validation::ListDocuments>(validation::LIST_DOCUMENTS, args)?;
+                let library = agent.documents.as_ref().expect("installed with library");
+                let editions = library
+                    .editions(&token)
+                    .await
+                    .map_err(|_| ToolError::Input("Could not read the PDF library.".into()))?;
+                serde_json::to_string(&editions).map_err(|e| ToolError::Diagnostic(e.to_string()))
+            }
             validation::FTS_NAME => {
                 let search = crate::FtsSearchTool::new(agent.graph.clone());
                 let search = if script { search.for_script() } else { search };

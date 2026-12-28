@@ -9,6 +9,7 @@ use super::{
     ViewpointArgs,
 };
 
+pub(crate) const LIST_DOCUMENTS: &str = "list_documents";
 pub(crate) const VIEWPOINT_NAME: &str = "viewpoint";
 pub(crate) const FTS_NAME: &str = "search_fts";
 pub(crate) const SEMANTIC_NAME: &str = "search_semantic";
@@ -115,6 +116,20 @@ pub(super) fn decode_read(value: serde_json::Value) -> Option<super::code_mode::
     serde_json::from_value(value).ok()
 }
 
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ListDocuments {}
+
+schema_accessors!(list_schema, list_validator, ListDocuments);
+
+pub(crate) static DOCUMENT_TOOLS: &[ToolSpec] = &[ToolSpec {
+    name: LIST_DOCUMENTS,
+    description: "List PDF editions and conversion coverage. document_id is not a graph ID.",
+    mutates_graph: false,
+    schema: list_schema,
+    validator: list_validator,
+}];
+
 static TOOL_CATALOG: [ToolSpec; 6] = [
     ToolSpec {
         name: HYBRID_NAME,
@@ -165,7 +180,10 @@ pub(crate) fn catalog() -> &'static [ToolSpec] {
 }
 
 pub(crate) fn find(tool_name: &str) -> Option<&'static ToolSpec> {
-    catalog().iter().find(|spec| spec.name == tool_name)
+    catalog()
+        .iter()
+        .chain(DOCUMENT_TOOLS)
+        .find(|spec| spec.name == tool_name)
 }
 
 pub(crate) fn tool_definitions() -> Vec<ToolDefinition> {
