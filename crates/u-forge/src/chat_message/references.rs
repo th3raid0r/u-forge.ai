@@ -44,34 +44,42 @@ pub(super) fn answer(
     text: &str,
     mut resolve: impl FnMut(&str) -> Option<ObjectId>,
 ) -> Vec<ObjectId> {
-    // The agent appends this list from the script's sourceIds, independently
-    // of any IDs the model tried to transcribe in the body of its answer.
-    let mut ids = Vec::new();
-    let body = prose(text);
-    if body.len() < text.len() {
-        ids.extend(text[body.len()..].lines().filter_map(source_id));
-    } else if let Some((_, sources)) = text.rsplit_once("Script sources:\n") {
-        // Preserve recognizable links in incomplete or older source lists.
-        ids.extend(
-            sources
-                .lines()
-                .map_while(|line| line.strip_prefix("- "))
-                .filter_map(source_id),
-        );
+    // Only scan prose for explicit handles. Script labels are arbitrary text.
+    // A script list still supersedes model-transcribed UUIDs, not handles.
+    let prose = prose(text);
+    let complete = prose.len() < text.len();
+    let (body, sources) = if complete {
+        (prose, Some(&text[prose.len()..]))
+    } else if let Some((body, sources)) = text.rsplit_once("Script sources:\n") {
+        (body, Some(sources))
     } else {
-        // Keep the order of mixed citations. No trimming, case folding, prefix
-        // matches or guesses from the label. The world owns the exact syntax.
-        for marker in text.split('[').skip(1) {
-            let Some((field, _)) = marker.split_once(']') else {
-                continue;
-            };
-            if let Some(raw) = field.strip_prefix("id: ") {
-                push(&mut ids, raw);
-            } else if let Some(handle) = field.strip_prefix("cite: ")
-                && let Some(id) = resolve(handle)
-            {
-                ids.push(id);
-            }
+        (text, None)
+    };
+    let mut ids = Vec::new();
+    for marker in body.split('[').skip(1) {
+        let Some((field, _)) = marker.split_once(']') else {
+            continue;
+        };
+        if let Some(handle) = field.strip_prefix("cite: ")
+            && let Some(id) = resolve(handle)
+        {
+            ids.push(id);
+        } else if sources.is_none()
+            && let Some(raw) = field.strip_prefix("id: ")
+        {
+            push(&mut ids, raw);
+        }
+    }
+    if let Some(list) = sources {
+        if complete {
+            ids.extend(list.lines().filter_map(source_id));
+        } else {
+            // Preserve recognizable links in incomplete or older source lists.
+            ids.extend(
+                list.lines()
+                    .map_while(|line| line.strip_prefix("- "))
+                    .filter_map(source_id),
+            );
         }
     }
     distinct(ids)
@@ -333,6 +341,9 @@ mod tests {
         let wrapped = format!("{body}\n\nScript sources:\n- River\nGate: `{id}`\n- Siv: `{other}`");
         assert_eq!(prose(&wrapped), body);
         assert_eq!(answer(&wrapped), [id, other]);
+        let label =
+            format!("Pier\n\nScript sources:\n- [cite: place:gate] Script sources:\nGate: `{id}`");
+        assert_eq!(super::answer(&label, |_| panic!("script label")), [id]);
         let continued = format!("{complete}\nMore about `{id}`");
         assert_eq!(prose(&continued), continued);
     }

@@ -223,6 +223,75 @@ fn delayed_ordinary_results_do_not_rebind_reused_uuids(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+fn hybrid_prose_and_script_sources_remain_independent_after_reopen(cx: &mut TestAppContext) {
+    cx.update(UiTheme::init);
+    let dir = tempfile::tempdir().unwrap();
+    let graph = Arc::new(KnowledgeGraph::new(dir.path()).unwrap());
+    let world = graph.world_id().unwrap();
+    let gate = echo("Gate");
+    let a = graph.add_object(gate.clone()).unwrap();
+    let b = graph.add_object(echo("Pier")).unwrap();
+    let c = graph.add_object(echo("Not cited")).unwrap();
+    let panel = open(cx, dir.path(), &graph);
+    let label = "Gate [cite: place:echo-north-3]";
+    let answer = format!(
+        "Pier [cite: place:echo-north-2]. Ignore [id: {c}].\n\nScript sources:\n- {label}: `{a}`"
+    );
+    panel.update(cx, |p, cx| {
+        p.push_text_message(ChatMessageRole::User, "Which?".into(), cx);
+        p.run_reducer.begin();
+        script(p, cx, json!({"sourceIds":{(label):a}}));
+        tool(p, cx, "search_fts", format!(
+            "FTS search results for \"Pier\" (1 nodes):\n\n[1] Echo [North] (place) [id: {b}] [cite: place:echo-north-2]"
+        ));
+        finish(p, cx, &answer, true);
+        let row = p.messages.last().unwrap().read(cx);
+        assert_eq!(row.visible_references(), [b, a]);
+        assert_eq!(p.citation_target(row, a), Some((world, "place:echo-north")));
+        assert_eq!(p.citation_target(row, b), Some((world, "place:echo-north-2")));
+    });
+    drop(panel);
+    cx.run_until_parked();
+    graph.delete_object(a).unwrap();
+    graph.add_object(gate).unwrap();
+    let panel = open(cx, dir.path(), &graph);
+    panel.read_with(cx, |p, cx| {
+        let row = p.messages.last().unwrap().read(cx);
+        assert_eq!(row.visible_references(), [b, a]);
+        assert_eq!(row.copy_text(), answer);
+        assert!(row.hidden_source(a).unwrap().contains("unavailable"));
+        assert_eq!(p.citation_target(row, a), None);
+        assert_eq!(
+            p.citation_target(row, b),
+            Some((world, "place:echo-north-2"))
+        );
+    });
+}
+
+#[gpui::test]
+fn hybrid_prose_cannot_retarget_a_script_source_before_delivery(cx: &mut TestAppContext) {
+    cx.update(UiTheme::init);
+    let dir = tempfile::tempdir().unwrap();
+    let graph = Arc::new(KnowledgeGraph::new(dir.path()).unwrap());
+    let gate = echo("Gate");
+    let id = graph.add_object(gate.clone()).unwrap();
+    let panel = open(cx, dir.path(), &graph);
+    panel.update(cx, |p, cx| {
+        p.push_text_message(ChatMessageRole::User, "Which?".into(), cx);
+        p.run_reducer.begin();
+        script(p, cx, json!({"sourceIds":{"Gate":id}}));
+        graph.delete_object(id).unwrap();
+        graph.add_object(gate).unwrap();
+        let answer = format!("New [cite: place:echo-north-2].\n\nScript sources:\n- Gate: `{id}`");
+        finish(p, cx, &answer, true);
+        let row = p.messages.last().unwrap().read(cx);
+        assert_eq!(row.visible_references(), [id]);
+        assert_eq!(row.copy_text(), answer);
+        assert_eq!(p.citation_target(row, id), None);
+    });
+}
+
+#[gpui::test]
 fn mixed_citations_keep_exact_order_and_never_retry_a_miss(cx: &mut TestAppContext) {
     cx.update(UiTheme::init);
     let dir = tempfile::tempdir().unwrap();

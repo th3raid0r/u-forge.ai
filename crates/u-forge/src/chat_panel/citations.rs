@@ -97,6 +97,11 @@ impl TurnEvidence {
 
         let answer = row.bind_answer_handles(|handle| {
             let id = graph.resolve_citation_handle(world, handle).ok()??;
+            // Before binding, a scripted answer's IDs come only from its
+            // appended list. A new incarnation in prose cannot retarget it.
+            if row.has_script_sources() && row.reference_ids().contains(&id) {
+                return None;
+            }
             pins.handles.insert(id, handle.to_owned());
             Some(id)
         });
