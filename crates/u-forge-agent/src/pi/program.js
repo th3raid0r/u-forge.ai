@@ -4,7 +4,7 @@
     const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
     const encode = JSON.stringify;
     const decode = JSON.parse;
-    // Keep the raw text interface for existing programs and search. Only
+    // Keep the raw text interface for existing programs. Only
     // decode operations whose successful replies are always JSON.
     const structured = call => async args => decode(await call(args));
     const read = structured(tools.read);

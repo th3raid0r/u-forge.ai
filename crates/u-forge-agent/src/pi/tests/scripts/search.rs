@@ -4,6 +4,86 @@ use u_forge_core::{ChunkType, ObjectBuilder};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "make test-pi-code-mode builds the native plugin"]
+async fn search_help_merges_overlaps_by_id_without_losing_query_ranks() -> anyhow::Result<()> {
+    let dir = TempDir::new()?;
+    let graph = Arc::new(KnowledgeGraph::new(dir.path())?);
+    let mut expected = Vec::new();
+    for (name, cue) in [
+        ("Rhea [Olos]", "Mechanic"),
+        ("Rhea [Olos]", "Pilot"),
+        ("Rhea Vale", "Pilot"),
+    ] {
+        let id = ObjectBuilder::custom("actor".into(), name.into())
+            .with_description(cue.into())
+            .add_to_graph(&graph)?;
+        expected.push((id, name, cue));
+    }
+    graph.refresh_search(&CancellationToken::new())?;
+    let docs = inventory::saved(
+        &graph,
+        "return [help(),help('graph.search'),help('example.search')];",
+    )
+    .await;
+    assert!(docs[0]["graph.search"].is_string());
+    assert!(docs[0]["example.search"].is_string());
+    let example = inventory::saved(&graph, docs[1]["example"].as_str().unwrap()).await;
+    assert_eq!(example["requested"]["mode"], "fts");
+    let code = docs[2]["example"].as_str().unwrap();
+    let saved = inventory::saved(&graph, code).await;
+    assert_eq!(
+        saved["queries"][1]["outcomes"]["standard_semantic"]["status"],
+        "unavailable"
+    );
+    let reply = turn(&graph, &graph.begin_mutation_run(None, false)?, code).await;
+    assert_eq!(reply["refused"], json!([]), "{reply}");
+    let assistant: Value = serde_json::from_str(reply["value"].as_str().unwrap())?;
+    for (result, held) in [(&saved, false), (&assistant, true)] {
+        let queries = result["queries"].as_array().unwrap();
+        assert_eq!(queries.len(), 3);
+        let records = result["records"].as_array().unwrap();
+        assert_eq!(records.len(), expected.len());
+        for (id, name, cue) in &expected {
+            let record = records.iter().find(|row| row["id"] == json!(id)).unwrap();
+            assert_eq!(record["name"], *name);
+            assert_eq!(record["description"], *cue);
+            assert_eq!(record["missing"], false);
+            let matches = record["matches"].as_array().unwrap();
+            let mut origins = vec![&queries[0]["query_id"]];
+            if held {
+                origins.push(&queries[1]["query_id"]);
+            }
+            if *name == "Rhea [Olos]" {
+                origins.push(&queries[2]["query_id"]);
+            }
+            assert_eq!(
+                matches.iter().map(|m| &m["query_id"]).collect::<Vec<_>>(),
+                origins
+            );
+        }
+        assert_ne!(queries[0]["query_id"], queries[1]["query_id"]);
+        for (i, mode) in ["fts", "semantic", "hybrid"].into_iter().enumerate() {
+            let query = &queries[i];
+            assert_eq!(query["requested"]["mode"], mode);
+            assert_eq!(query["query"], if i == 2 { "Olos" } else { "Rhea" });
+            assert_eq!(query["generation_slot_fallback"], held && i != 0);
+            let mut ranks = records
+                .iter()
+                .flat_map(|row| row["matches"].as_array().unwrap())
+                .filter(|m| m["query_id"] == query["query_id"])
+                .map(|m| m["rank"].as_u64().unwrap())
+                .collect::<Vec<_>>();
+            ranks.sort_unstable();
+            assert_eq!(
+                ranks,
+                (1..=query["coverage"]["nodes"]["count"].as_u64().unwrap()).collect::<Vec<_>>()
+            );
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
 async fn standalone_ranked_search_uses_the_bound_queue_or_reports_unavailable() -> anyhow::Result<()>
 {
     let dir = TempDir::new()?;
