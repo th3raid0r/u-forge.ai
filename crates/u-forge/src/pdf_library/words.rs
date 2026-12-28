@@ -1,4 +1,6 @@
 use super::*;
+#[cfg(test)]
+mod tests;
 use crate::editable::TextSubmit;
 use gpui::{Image, ImageFormat, Subscription, img};
 use std::sync::Arc;
@@ -29,7 +31,7 @@ impl Drop for SearchJob {
 struct Preview {
     hit: usize,
     page_no: usize,
-    _task: Task<()>,
+    task: Option<Task<()>>,
     image: Option<Arc<Image>>,
     aspect: f32,
     status: String,
@@ -143,6 +145,7 @@ impl LibraryDialog {
                 let Some(preview) = this.search.as_mut().and_then(|s| s.preview.as_mut()) else {
                     return;
                 };
+                preview.task = None;
                 preview.status = match result {
                     Ok(Some(page)) => {
                         preview.aspect = page.width as f32 / page.height as f32;
@@ -167,7 +170,7 @@ impl LibraryDialog {
         search.preview = Some(Preview {
             hit,
             page_no,
-            _task: task,
+            task: Some(task),
             image: None,
             aspect: 1.,
             status: "Rendering source page…".into(),

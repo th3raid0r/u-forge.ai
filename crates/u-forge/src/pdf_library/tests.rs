@@ -4,23 +4,27 @@ use gpui::{TestAppContext, VisualTestContext};
 use std::time::{Duration, Instant};
 use u_forge_documents::{Import, Issue};
 
-fn settle(dialog: &Entity<LibraryDialog>, cx: &mut VisualTestContext) {
-    let deadline = Instant::now() + Duration::from_secs(10);
+pub(super) fn settle(dialog: &Entity<LibraryDialog>, cx: &mut VisualTestContext) {
+    let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         cx.run_until_parked();
-        if dialog.read_with(cx, |d, _| d.job.is_none()) {
+        if dialog.read_with(cx, |d, _| {
+            d.job.is_none() && d.search.as_ref().is_none_or(|s| !s.busy())
+        }) {
             break;
         }
         assert!(
             Instant::now() < deadline,
             "library operation did not settle"
         );
-        std::thread::yield_now();
+        std::thread::sleep(Duration::from_millis(5));
     }
 }
 
 #[gpui::test]
 fn browse_and_replace_are_explicit_and_reopening_lists_saved_pdfs(cx: &mut TestAppContext) {
+    // Real SQLite workers wake GPUI from the Tokio blocking pool.
+    cx.background_executor.allow_parking();
     cx.update(UiTheme::init);
     let profile = tempfile::tempdir().unwrap();
     let mut library = Library::open_in(profile.path()).unwrap();
