@@ -52,7 +52,7 @@ const rows = await graph.nodes(sample, ['role']);
 return rows.map(({id,value,error}) => value ? {id, name:value.name, role:value.properties.role} : {id, error:error ?? 'missing'});`
         },
         items: {
-            task: "GM read: keyed collection items for an anchored relationship",
+            task: "GM read: keyed node array, not a relationship type (use graph.related for edges)",
             args: "ref, collection",
             returns: `[{id,anchor:{collection,key},value}] including retired items. id is owner UUID. Empty for absent declared collection, null for missing owner, throws for unknown keyed collection. ${ref}`,
             example: `const h = await graph.resolve('Rhea Olos');
@@ -99,7 +99,7 @@ return rows.map(({id,value,error}) => value
         viewpoint: {
             task: "Projected evidence: personal knowledge, speech and relationships",
             args: "{viewpoint_id, subject_id?, offset?, limit?}",
-            returns: "UUIDs, offset starts at 0, positive limit. {records:[{kind,cue,...}],next_offset}; identity, property, relationship or speech. Empty if no visible evidence. Follow next_offset until null. Do not supplement with GM facts.",
+            returns: "One object with UUIDs, offset starts at 0, positive limit. {records:[{kind,cue,...}],next_offset}; identity, property, relationship or speech (message, when). Empty if no visible evidence. Follow next_offset until null. Do not supplement with GM facts.",
             example: `const h = await graph.resolve('Bren Kada');
 return h.id ? await graph.viewpoint({viewpoint_id:h.id}) : h;`
         },
@@ -119,7 +119,7 @@ return h.outcome === 'missing' ? await graph.upsert_node({name:'North Gate',obje
         edit: {
             task: "Edit: patch or replace properties, set or reset property visibility (public/private), link, update, unlink or move an anchored relationship",
             args: "args",
-            returns: `${receipt} Copy version from the node or edge. {op:'patch',id,version,path,value} replaces an existing JSON Pointer relative to properties. {op:'replace',id,version,properties} replaces all properties. {op:'visibility',id,version,property:'objectives',value:'private'} sets one declared top-level property on this node to 'public' or 'private'; use 'default' to remove its override even after Clear Schema. Read visibility_overrides on graph.node (omitted when empty). {op:'link',edge,weight?,metadata?} creates only. {op:'update',edge,version,weight?,metadata?} changes an existing link. {op:'unlink',edge,version} removes it. {op:'move',edge,version,to,metadata?} changes target. edge={from,to,edge_type}; each endpoint {id:UUID,anchor:null or {collection,key}}. Weight 0–1. Metadata is a complete string map; omitted preserves it, required to move disclosures.`,
+            returns: `${receipt} Copy version from the node or edge. {op:'patch',id,version,path,value} replaces an existing JSON Pointer relative to properties. {op:'replace',id,version,properties} replaces all properties. {op:'visibility',id,version,property:'objectives',value:'private'} sets one declared top-level property on this node to 'public' or 'private'; use 'default' to remove its override even after Clear Schema. Read visibility_overrides on graph.node (omitted when empty). {op:'link',edge,weight?,metadata?} creates only. {op:'update',edge,version,weight?,metadata?} changes an existing link, not by ID. From a graph.related row e use edge={edge_type:e.edge_type,from:{id:e.from,anchor:e.from_anchor??null},to:{id:e.to,anchor:e.to_anchor??null}}, version:e.version and metadata:{...e.metadata,...changes}. {op:'unlink',edge,version} removes it. {op:'move',edge,version,to,metadata?} changes target. edge={from,to,edge_type}; each endpoint {id:UUID,anchor:null or {collection,key}}. Weight 0–1. Metadata is a complete string map; omitted preserves it, required to move disclosures.`,
             example: `const h = await graph.resolve('Mara');
 if (!h.id) return h;
 const n = await graph.node(h);

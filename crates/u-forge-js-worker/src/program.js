@@ -8,6 +8,7 @@
     // decode operations whose successful replies are always JSON.
     const structured = call => async args => decode(await call(args));
     const read = structured(tools.read);
+    const viewpoint = structured(tools.viewpoint);
     const identity = (ref, batch = false) => {
         const id = typeof ref === "string" ? ref : ref?.id;
         // Let the host report malformed strings per row, including "".
@@ -37,7 +38,12 @@
         read, node,
         nodes: (refs, properties = []) => read({op: "nodes", ids: refs.map(ref => identity(ref, true)), properties}),
         inventory: cursor => read({op: "inventory", cursor}),
-        viewpoint: structured(tools.viewpoint),
+        async viewpoint(args) {
+            if (typeof args === "string") {
+                throw new Error("Use one object: await graph.viewpoint({viewpoint_id:viewer.id,subject_id:subject.id}), not positional UUIDs.");
+            }
+            return viewpoint(args);
+        },
         async resolve(name, offset = 0) {
             const hit = await read({op: "exact", name, offset});
             if (hit.outcome === "unique" && hit.candidates.items.length) {
@@ -50,7 +56,8 @@
             if (!owner) return null;
             const schema = await read({op: "object_schema", name: owner.object_type, schema: owner.schema_name});
             const key = schema?.anchors?.[collection]?.key;
-            if (!key) throw new Error("Unknown keyed collection: " + collection);
+            if (!key) throw new Error("Unknown keyed collection: " + collection +
+                ". graph.items reads a declared node array. For relationships use await graph.related(ref, 0), filter page.items by edge_type and direction, and follow next_offset.");
             return (owner.properties[collection] ?? []).map(value => ({
                 id: owner.id, anchor: {collection, key: value[key]}, value
             }));

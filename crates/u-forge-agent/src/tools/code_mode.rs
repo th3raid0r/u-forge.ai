@@ -420,13 +420,17 @@ pub(crate) async fn script_write(
     }
     let outcome = match name {
             EDIT => {
+                let guidance = match args["op"].as_str() {
+                    None | Some("update") => "invalid edit: use one object; see help('graph.edit'). \
+                        To change a link use graph.edit({op:'update',edge,version,metadata}) with both \
+                        {id,anchor} endpoints and edge_type, not an edge ID. Copy version and merge metadata from graph.related.",
+                    _ => "invalid edit: check the operation, IDs and required fields in help('graph.edit').",
+                };
                 nodes
                     .edit(
                         validation::decode_edit(args)
-                            .ok_or("invalid edit")
-                            .inspect_err(|_| {
-                                refuse("Check the edit operation, IDs and required fields.")
-                            })?,
+                            .ok_or(guidance)
+                            .inspect_err(|_| refuse(guidance))?,
                         call,
                     )
                     .await

@@ -13,6 +13,8 @@ use u_forge_core::{
     lemonade::{ChatRunError, ChatRunHandle, LemonadeRuntime},
 };
 
+mod feedback;
+
 struct Provider {
     listener: TcpListener,
     agent: Arc<GraphAgent>,

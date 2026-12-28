@@ -121,10 +121,25 @@ pub(super) async fn drive(
 }
 
 pub(super) const GRAPH_CODE: &str = concat!(
-    "Run an async Forge JavaScript body. Discover functions with `return help();` ",
-    "or `return help('graph.read');`. Use await graph.read({op:'stats'}) for structured results; ",
-    "the corresponding tools.read returns JSON text. Call world macros with await macro(name, params). ",
-    "Await writes in order; errors do not roll back commits. Return compact JSON. No RegExp. ",
+    "Write the async body directly, e.g. `return await graph.read({op:'stats'});` ",
+    "If defining main, finish with `return await main();` so the outer body returns evidence. ",
+    "Use `return help();` or `return help('graph.read');` for the actual API. ",
+    "tools.read returns JSON text. Use await macro(name, params) for saved programs. ",
+    "Resolve full names first; a missing exact match is not absence. Ask if unclear. ",
+    "For resolved sender a and recipient b, relationships are edges, not graph.items collections. ",
+    "For relationship type string type: `const links = []; let offset = 0; do { ",
+    "const page = await graph.related(a,offset); if (!page) return {incomplete:true}; ",
+    "links.push(...page.items.filter(e => e.direction==='out' && e.to===b.id && e.edge_type===type)); ",
+    "offset = page.next_offset; } while (offset !== null);` ",
+    "Select e from links by e.from_anchor?.collection and e.from_anchor?.key for keyed sources. ",
+    "Personal speech: `return await graph.viewpoint({viewpoint_id:b.id,subject_id:a.id});` ",
+    "Use records of kind 'speech', not private GM facts. ",
+    "Only for requested edits, merge changed fields (object changes) into existing metadata: ",
+    "`await graph.edit({op:'update',version:e.version,edge:{edge_type:e.edge_type,",
+    "from:{id:e.from,anchor:e.from_anchor??null},to:{id:e.to,anchor:e.to_anchor??null}},",
+    "metadata:{...e.metadata,...changes}});` ",
+    "Await writes in order. Only committed receipts establish saves, even after errors. ",
+    "Read back with graph.related and return the verified fields. No RegExp. ",
     "Loading the Forge bindings uses one of the 128 native calls."
 );
 

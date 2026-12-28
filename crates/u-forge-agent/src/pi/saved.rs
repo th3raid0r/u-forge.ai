@@ -351,7 +351,20 @@ pub(super) fn install(
         Box::pin(async move {
             let committed = std::mem::take(&mut *writes.committed.lock().await);
             let error = value.is_err();
-            let reply = script_reply(value, &committed, &refused, details());
+            let mut reply = script_reply(value, &committed, &refused, details());
+            // Empty output is valid (including after a write), but tells the
+            // issuer nothing about a lookup. Keep saved-program values intact.
+            if reply["value"] == "" {
+                let writes = if committed.is_empty() {
+                    "No write committed in this script. Do not claim it saved anything."
+                } else {
+                    "Check committed receipts. Read back those changes; do not repeat them."
+                };
+                reply["feedback"] = json!(format!(
+                    "Empty return, not evidence of absence or verification. {writes} \
+                     Return the awaited result from the outer body: use `return await main();` instead of `main();` if you defined main."
+                ));
+            }
             Some(AfterToolCallResult {
                 content: Some(vec![TextContentOrImage::text(reply.to_string())]),
                 is_error: Some(error),
