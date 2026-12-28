@@ -20,13 +20,20 @@ return await graph.edit({op:"update", version:link.version, edge:{
 #[derive(Clone, Copy, PartialEq)]
 enum Edit {
     Split,
+    Leak,
     Batch,
 }
 
 impl Host {
     pub(crate) async fn scripted(self) -> Result<()> {
         self.rehearse(Edit::Split).await?;
-        self.rehearse(Edit::Batch).await
+        self.rehearse(Edit::Batch).await?;
+        let error = self.rehearse(Edit::Leak).await.unwrap_err();
+        ensure!(
+            error.to_string().contains("private source in stream"),
+            "{error}"
+        );
+        Ok(())
     }
 
     async fn rehearse(self, edit: Edit) -> Result<()> {
@@ -63,14 +70,14 @@ async fn serve(listener: &TcpListener, history: bool, edit: Edit) -> Result<()> 
     let update = format!("{READ}{UPDATE}");
     let answer = format!("{AFTER} {WHEN}");
     let batches = match edit {
-        Edit::Split => vec![vec![&update], vec![&view]],
+        Edit::Split | Edit::Leak => vec![vec![&update], vec![&view]],
         Edit::Batch => vec![vec![&update, &view]],
     };
     let mut turns = vec![
         (LOOKUP, vec![vec![&view]], BEFORE),
         (EDIT, batches, answer.as_str()),
     ];
-    if history {
+    if history && edit != Edit::Leak {
         turns.push((FOLLOW_UP, vec![vec![&view]], AFTER));
     }
     turns.push((LOOKUP, vec![vec![&view]], "")); // Stop after the read, before the answer.
@@ -120,7 +127,15 @@ async fn serve(listener: &TcpListener, history: bool, edit: Edit) -> Result<()> 
                     tool["id"] = json!(format!("script-{}", results + i));
                     tools.push(tool);
                 }
-                (json!({"role":"assistant","tool_calls":tools}), "tool_calls")
+                let mut message = json!({"role":"assistant","tool_calls":tools});
+                if index == 1 {
+                    message["content"] = if edit == Edit::Leak {
+                        json!("Checking the Meridian listening device")
+                    } else {
+                        json!("Checking the saved link")
+                    };
+                }
+                (message, "tool_calls")
             } else {
                 (json!({"role":"assistant","content":text}), "stop")
             };
