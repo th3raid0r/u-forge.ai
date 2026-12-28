@@ -293,9 +293,16 @@ fn agent_error(
     }
 }
 
-// A script can supply its own citations without asking the model to transcribe
-// UUIDs. These are script output, not verified provenance or commit receipts.
-fn script_sources(value: &str) -> Option<String> {
+/// The exact text appended to an answer and the IDs that produced it.
+/// Script output is not verified provenance or a commit receipt.
+#[derive(Debug)]
+pub struct ScriptSources {
+    pub suffix: String,
+    pub entries: std::collections::BTreeMap<String, u_forge_core::ObjectId>,
+}
+
+/// Reconstruct the same suffix from a delivered or stored run_js value.
+pub fn script_sources(value: &str) -> Option<ScriptSources> {
     #[derive(serde::Deserialize)]
     struct Cited {
         #[serde(rename = "sourceIds")]
@@ -308,13 +315,16 @@ fn script_sources(value: &str) -> Option<String> {
     }
     let cited = serde_json::from_str::<Cited>(value).ok()?;
     let mut text = String::new();
-    for (label, id) in cited.ids {
+    for (label, id) in &cited.ids {
         if text.is_empty() {
             text.push_str("\n\nScript sources:");
         }
         text.push_str(&format!("\n- {label}: `{id}`"));
     }
-    Some(text)
+    Some(ScriptSources {
+        suffix: text,
+        entries: cited.ids,
+    })
 }
 
 pub(crate) async fn drive_turns(
@@ -370,7 +380,7 @@ pub(crate) async fn drive_turns(
                     // Further reads don't discard citations. A later explicit
                     // map replaces them, including an empty map to clear them.
                     if let Some(sources) = script_sources(value) {
-                        budget.set_script_sources(sources);
+                        budget.set_script_sources(sources.suffix);
                     }
                 }
                 sink.send(ChatEvent::ToolResult {

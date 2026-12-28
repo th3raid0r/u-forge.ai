@@ -354,6 +354,9 @@ impl ChatPanel {
                 let message = self.take_pending_assistant(true, cx).unwrap_or_else(|| {
                     self.push_text_message(ChatMessageRole::Assistant, String::new(), cx)
                 });
+                message.update(cx, |row, _| {
+                    row.supplied_sources = self.run_reducer.evidence.supplied.clone();
+                });
                 self.streaming_assistant = Some(message.clone());
                 message
             })

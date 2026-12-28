@@ -269,6 +269,85 @@ fn hybrid_prose_and_script_sources_remain_independent_after_reopen(cx: &mut Test
 }
 
 #[gpui::test]
+fn only_the_supplied_script_suffix_leaves_the_rendered_answer(cx: &mut TestAppContext) {
+    cx.update(UiTheme::init);
+    let dir = tempfile::tempdir().unwrap();
+    let graph = Arc::new(KnowledgeGraph::new(dir.path()).unwrap());
+    let world = graph.world_id().unwrap();
+    let place = |name: &str| {
+        graph
+            .add_object(ObjectMetadata::new("place".into(), name.into()))
+            .unwrap()
+    };
+    let gate = place("Gate");
+    let pier = place("Pier");
+    place("Other");
+    let panel = open(cx, dir.path(), &graph);
+    let (_, cx) =
+        cx.add_window_view(|window, cx| gpui::component::Root::new(panel.clone(), window, cx));
+    let prose = "Both.\n\nScript sources:\n- Pier [cite: place:pier]";
+    let check_prose = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        panel.read_with(cx, |p, cx| {
+            let doc = p.messages.last().unwrap().read(cx).document().unwrap();
+            assert_eq!(doc.read(cx).rendered_text().source(), prose);
+        });
+    };
+    for (label, streamed) in [
+        ("Gate", true),
+        (
+            "Gate [cite: place:other]\n\nScript sources:\n- North",
+            false,
+        ),
+    ] {
+        let value = json!({"sourceIds":{(label):gate}});
+        let suffix = u_forge_agent::script_sources(&value.to_string())
+            .unwrap()
+            .suffix;
+        let answer = format!("{prose}{suffix}");
+        panel.update(cx, |p, cx| {
+            p.new_session(cx);
+            p.push_text_message(ChatMessageRole::User, "Which?".into(), cx);
+            p.run_reducer.begin();
+            script(p, cx, value);
+            tool(p, cx, "search_fts", format!(
+                "FTS search results for \"salt\" (1 nodes):\n\n[1] Pier (place) [id: {pier}] [cite: place:pier]"
+            ));
+            if streamed {
+                p.apply_run_event(ChatRunEvent::TextDelta(prose.into()), cx);
+            }
+        });
+        if streamed {
+            check_prose(cx);
+            panel.update(cx, |p, cx| {
+                p.apply_run_event(ChatRunEvent::TextDelta(suffix), cx)
+            });
+            check_prose(cx);
+        }
+        let session = panel.update(cx, |p, cx| {
+            finish(p, cx, &answer, false);
+            p.current_session_id.clone().unwrap()
+        });
+        for reopen in [false, true] {
+            if reopen {
+                panel.update(cx, |p, cx| {
+                    p.new_session(cx);
+                    p.load_session(&session, cx);
+                });
+            }
+            check_prose(cx);
+            panel.read_with(cx, |p, cx| {
+                let row = p.messages.last().unwrap().read(cx);
+                assert_eq!(row.copy_text(), answer);
+                assert_eq!(row.visible_references(), [pier, gate]);
+                assert_eq!(p.citation_target(row, pier), Some((world, "place:pier")));
+                assert_eq!(p.citation_target(row, gate), Some((world, "place:gate")));
+            });
+        }
+    }
+}
+
+#[gpui::test]
 fn hybrid_prose_cannot_retarget_a_script_source_before_delivery(cx: &mut TestAppContext) {
     cx.update(UiTheme::init);
     let dir = tempfile::tempdir().unwrap();

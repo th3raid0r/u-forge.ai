@@ -15,7 +15,9 @@ use gpui::{
         button::{Button, ButtonVariants},
     },
 };
+use std::sync::Arc;
 use tracing::trace_span;
+use u_forge_agent::ScriptSources;
 
 use crate::chat_history::{StoredChatMessage, StoredRole, StoredToolCall};
 mod body;
@@ -86,6 +88,7 @@ pub(crate) struct ChatMessageView {
     body: Option<Entity<MessageBody>>,
     recovery: Option<Recovery>,
     answer: Option<Answer>,
+    pub(crate) supplied_sources: Option<Arc<ScriptSources>>,
     live_answer: bool,
     // Parse delivered evidence once, not per frame or token.
     references: std::cell::OnceCell<Vec<u_forge_core::ObjectId>>,
@@ -111,6 +114,7 @@ impl ChatMessageView {
             tool_args: None,
             tool_result: None,
             tool_internal_id: None,
+            supplied_sources: None,
             collapsed: is_thinking,
             show_top_collapse: false,
             body_click_pending: false,
@@ -138,6 +142,7 @@ impl ChatMessageView {
             tool_args: Some(args),
             tool_result: None,
             tool_internal_id: Some(internal_id),
+            supplied_sources: None,
             collapsed: true,
             show_top_collapse: false,
             body_click_pending: false,
@@ -163,7 +168,11 @@ impl ChatMessageView {
         Some(report)
     }
 
-    pub(crate) fn from_stored(msg: StoredChatMessage, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn from_stored(
+        msg: StoredChatMessage,
+        sources: Option<Arc<ScriptSources>>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let role = match msg.role {
             StoredRole::User => ChatMessageRole::User,
             StoredRole::Macro => ChatMessageRole::Macro,
@@ -194,6 +203,7 @@ impl ChatMessageView {
         row.citations = msg.citations;
         row.mutation_run = msg.mutation_run;
         if role == ChatMessageRole::Assistant {
+            row.supplied_sources = sources;
             row.finish_answer(markdown::restored_answer_end(row.text()), cx);
         }
         row
@@ -254,7 +264,7 @@ impl ChatMessageView {
         let source = self.answer_source()?;
         source
             .contains("[cite: ")
-            .then(|| references::answer(source, bind))
+            .then(|| references::answer(source, self.supplied_sources.as_deref(), bind))
     }
 
     pub(crate) fn set_citations(&mut self, pins: crate::chat_history::CitationBindings) {
@@ -273,7 +283,7 @@ impl ChatMessageView {
                 self.references.get_or_init(|| {
                     // Never retry a missing spelling against a later world or
                     // a newly created record. Only the saved pins are eligible.
-                    references::answer(source, |handle| {
+                    references::answer(source, self.supplied_sources.as_deref(), |handle| {
                         self.citations
                             .as_ref()?
                             .handles
@@ -307,13 +317,19 @@ impl ChatMessageView {
         }
     }
 
-    pub(crate) fn script_sources(&self) -> Option<&[u_forge_core::ObjectId]> {
-        self.tool_evidence().sources.as_deref()
+    pub(crate) fn script_sources(&self) -> Option<&Arc<ScriptSources>> {
+        self.tool_evidence().sources.as_ref()
     }
 
     pub(crate) fn hidden_source(&self, id: u_forge_core::ObjectId) -> Option<String> {
         let source = self.answer_source()?;
-        let suffix = &source[references::prose(source).len()..];
+        if let Some(sources) = &self.supplied_sources {
+            let (label, _) = sources.entries.iter().find(|(_, target)| **target == id)?;
+            return self
+                .has_script_sources()
+                .then(|| format!("{label}: `{id}` (unavailable)"));
+        }
+        let suffix = &source[references::legacy_prose(source).len()..];
         let entry = suffix
             .lines()
             .find(|line| references::source_id(line) == Some(id))?;

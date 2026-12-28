@@ -270,7 +270,7 @@ async fn hybrid_ordinary_citation_precedes_the_appended_script_sources() {
             search.contains(&format!("[id: {pier}] [cite: place:pier]")),
             "{search}"
         );
-        let prose = "Gate and the salt pier [cite: place:pier].";
+        let prose = "Both.\n\nScript sources:\n- Pier [cite: place:pier]";
         let done = delta(json!({"role":"assistant","content":prose}), Value::Null)
             + &delta(json!({}), json!("stop"))
             + "data: [DONE]\n\n";

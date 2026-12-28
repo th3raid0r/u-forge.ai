@@ -20,6 +20,9 @@ type Operations = HashMap<(Uuid, ObjectId), Option<String>>;
 pub(super) struct TurnEvidence {
     observed: Observed,
     sources: Option<Observed>,
+    // Presentation follows the latest explicit source map even when no
+    // graph is available to resolve it, or a stored row already has pins.
+    pub(super) supplied: Option<Arc<u_forge_agent::ScriptSources>>,
     operations: Operations,
 }
 
@@ -64,6 +67,14 @@ impl TurnEvidence {
     ) -> Vec<(crate::chat_message::Recovery, Option<CitationBindings>)> {
         self.operations = history.operations;
         history.reports
+    }
+
+    fn observe_script(&mut self, row: &ChatMessageView) {
+        if row.role == ChatMessageRole::ToolCall
+            && let Some(map) = row.script_sources()
+        {
+            self.supplied = Some(map.clone());
+        }
     }
 
     fn capture(
@@ -138,10 +149,11 @@ impl TurnEvidence {
             }
         }
         if row.role == ChatMessageRole::ToolCall
-            && let Some(ids) = row.script_sources()
+            && let Some(map) = row.script_sources()
         {
             self.sources = Some(
-                ids.iter()
+                map.entries
+                    .values()
                     .map(|&id| (id, pins.handles.get(&id).cloned()))
                     .collect(),
             );
@@ -174,7 +186,8 @@ impl ChatPanel {
         let mut rows = Vec::new();
         for (key, stored) in store.load_rows(&session.id)? {
             rows.push(cx.new(|cx| {
-                let mut row = ChatMessageView::from_stored(stored, cx);
+                let mut row = ChatMessageView::from_stored(stored, evidence.supplied.clone(), cx);
+                evidence.observe_script(&row);
                 if matches!(row.role, ChatMessageRole::User | ChatMessageRole::Macro) {
                     evidence = TurnEvidence::default();
                     origin = origin_for_turn(
@@ -239,6 +252,7 @@ impl ChatPanel {
     }
 
     pub(super) fn capture_citations(&mut self, row: &mut ChatMessageView) {
+        self.run_reducer.evidence.observe_script(row);
         if row.citations.is_some()
             || (!row.has_references() && row.role != ChatMessageRole::ToolCall)
         {
