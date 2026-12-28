@@ -25,14 +25,10 @@ rpi-extensions = "1.5.0"
 tokio-util = "0.7"
 
 [target.'cfg(all(target_os = "linux", target_arch = "x86_64"))'.dependencies]
-u-forge-js-worker = { path = "../u-forge-js-worker" }
 rpi-codemode = "=0.1.23"
 
 [dev-dependencies]
 tempfile = "3.27.0"
-
-[target.'cfg(all(target_os = "linux", target_arch = "x86_64"))'.dev-dependencies]
-rig-js-codemode = "=0.48.0-rc.2"
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 rusqlite = "0.40.2"

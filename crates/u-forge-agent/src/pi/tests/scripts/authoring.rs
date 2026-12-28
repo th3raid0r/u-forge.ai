@@ -23,8 +23,8 @@ async fn edit_example(graph: &Arc<KnowledgeGraph>, binding: &MutationRun, topic:
     result["value"].as_str().unwrap().to_owned()
 }
 
-#[tokio::test]
-#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
 async fn batch_example_verifies_numbered_records_and_links_in_one_script() {
     let (graph, _dir) = world();
     let binding = graph.begin_mutation_run(None, true).unwrap();
@@ -44,8 +44,8 @@ async fn batch_example_verifies_numbered_records_and_links_in_one_script() {
     }
 }
 
-#[tokio::test]
-#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
 async fn disclosure_example_preserves_original_actors_and_private_facts() {
     let (graph, _dir) = world();
     let mut sender = ObjectMetadata::new("actor".into(), "Mara".into());
@@ -84,8 +84,8 @@ async fn disclosure_example_preserves_original_actors_and_private_facts() {
     );
 }
 
-#[tokio::test]
-#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
 async fn plain_link_with_metadata_is_created_and_read_back_in_one_script() {
     let (graph, _dir) = world();
     let binding = graph.begin_mutation_run(None, true).unwrap();
@@ -126,8 +126,8 @@ async fn plain_link_with_metadata_is_created_and_read_back_in_one_script() {
     );
 }
 
-#[tokio::test]
-#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
 async fn missing_link_endpoints_can_be_repaired_without_recreating_nodes() {
     let (graph, _dir) = world();
     let failed = turn(
@@ -194,8 +194,8 @@ async fn missing_link_endpoints_can_be_repaired_without_recreating_nodes() {
     assert_eq!(json!(links[0].to), failed["committed"][1]["node_id"]);
 }
 
-#[tokio::test]
-#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
 async fn membership_readback_distinguishes_missing_roles_and_agendas() {
     let (graph, _dir) = world();
     let binding = graph.begin_mutation_run(None, true).unwrap();

@@ -1,7 +1,7 @@
 use super::*;
 use u_forge_core::{Edge, EdgeAnchor, EdgeType, SchemaIngestion};
 
-pub(crate) fn world() -> (Arc<KnowledgeGraph>, TempDir, ObjectId, ObjectId) {
+pub(super) fn world() -> (Arc<KnowledgeGraph>, TempDir, ObjectId, ObjectId) {
     let dir = TempDir::new().unwrap();
     let graph = Arc::new(KnowledgeGraph::new(dir.path()).unwrap());
     let schemas = TempDir::new().unwrap();
@@ -47,8 +47,8 @@ pub(crate) fn world() -> (Arc<KnowledgeGraph>, TempDir, ObjectId, ObjectId) {
     (graph, dir, from, to)
 }
 
-#[tokio::test]
-#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
 async fn visibility_edits_guard_and_replay_one_property_without_changing_values() {
     use u_forge_core::schema::Visibility::{Private, Public};
 
@@ -143,8 +143,8 @@ async fn visibility_edits_guard_and_replay_one_property_without_changing_values(
     );
 }
 
-#[tokio::test]
-#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
 async fn inactive_visibility_can_only_be_reset_without_a_schema() {
     let dir = TempDir::new().unwrap();
     let graph = Arc::new(KnowledgeGraph::new(dir.path()).unwrap());
@@ -173,8 +173,8 @@ async fn inactive_visibility_can_only_be_reset_without_a_schema() {
     assert_eq!(actor.properties, json!({}));
 }
 
-#[tokio::test]
-#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
 async fn script_write_feedback_is_local_to_each_execution() {
     let (graph, _dir, ..) = world();
     let tools = crate::stream::AgentTools::new(
@@ -183,14 +183,22 @@ async fn script_write_feedback_is_local_to_each_execution() {
         CancellationToken::new(),
     );
     let agent = script_agent("http://127.0.0.1:1/v1", graph.clone());
-    let host = agent.code_host(agent.worker.as_ref().unwrap(), &tools);
-    let first = host.run(r#"
+    let execute = |code: &str| {
+        let script = crate::ScriptMacro {
+            name: "feedback".into(),
+            description: String::new(),
+            params: Default::default(),
+            code: code.into(),
+        };
+        crate::pi::saved::run(crate::pi::code_plugin().unwrap(), &agent, &tools, script)
+    };
+    let first = execute(r#"
         const put = objectives => tools.upsert_node({name:'Port',object_type:'actor',properties:{objectives}});
         try { await put([{aim:'RAW_SENTINEL'}]); } catch {}
         await put([{id:'saved'}]);
         try { await put(['RAW_SENTINEL']); } catch {}
         return 'done';
-    "#.into(), None).await.unwrap();
+    "#).await.unwrap();
     assert_eq!(first["value"], "done");
     assert_eq!(first["committed"].as_array().unwrap().len(), 1);
     assert_eq!(first["refused"], json!([1, 3]));
@@ -209,18 +217,16 @@ async fn script_write_feedback_is_local_to_each_execution() {
     );
     assert!(!first.to_string().contains("RAW_SENTINEL"));
 
-    let second = host
-        .run(
-            r#"
+    let second = execute(
+        r#"
         try { await tools.RAW_SENTINEL({}); } catch {}
         await tools.upsert_node({name:'Port',object_type:'RAW_SENTINEL'});
-    "#
-            .into(),
-            None,
-        )
-        .await
-        .unwrap();
-    assert_eq!(second["refused"], json!([1, 2]));
+    "#,
+    )
+    .await
+    .unwrap();
+    // The unknown method throws in JS; only the attempted write reaches Forge.
+    assert_eq!(second["refused"], json!([1]));
     assert_eq!(second["retry"], false);
     assert_eq!(second["write_refusals"].as_object().unwrap().len(), 1);
     let report = tools.writes.handle(graph).resolve();
@@ -229,14 +235,14 @@ async fn script_write_feedback_is_local_to_each_execution() {
     };
     assert!(reason.contains("Unknown item type"));
     assert_eq!(
-        second["write_refusals"]["2"],
+        second["write_refusals"]["1"],
         json!({"operation":"upsert_node","reason":reason})
     );
     assert!(!second.to_string().contains("RAW_SENTINEL"));
 }
 
-#[tokio::test]
-#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
 async fn deleted_link_target_has_the_same_specific_guidance_in_both_reports() {
     let (graph, _dir, source, target, _) = graph_with_edge_contract();
     graph.delete_object(target).unwrap();
@@ -260,7 +266,7 @@ async fn deleted_link_target_has_the_same_specific_guidance_in_both_reports() {
     );
 }
 
-pub(crate) fn setup(from: ObjectId, to: ObjectId) -> String {
+pub(super) fn setup(from: ObjectId, to: ObjectId) -> String {
     format!(
         r#"
         const from='{from}', to='{to}';
@@ -273,8 +279,8 @@ pub(crate) fn setup(from: ObjectId, to: ObjectId) -> String {
     )
 }
 
-#[tokio::test]
-#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
 async fn missing_endpoint_anchors_are_not_inferred_or_confused_with_null() {
     let (graph, _dir, from, to) = world();
     let binding = graph.begin_mutation_run(Some(from), true).unwrap();
@@ -319,8 +325,8 @@ async fn missing_endpoint_anchors_are_not_inferred_or_confused_with_null() {
     }
 }
 
-#[tokio::test]
-#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
 async fn exact_edits_preserve_siblings_and_replay_even_after_a_later_failure() {
     let (graph, _dir, from, to) = world();
     let binding = graph.begin_mutation_run(Some(from), true).unwrap();
@@ -402,8 +408,8 @@ async fn exact_edits_preserve_siblings_and_replay_even_after_a_later_failure() {
     assert_eq!(redirected["refused"], json!([2]));
 }
 
-#[tokio::test]
-#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
 async fn create_link_and_replace_replay_the_original_version_not_a_fresh_read() {
     let (graph, _dir, guardian, ..) = graph_with_edge_contract();
     let binding = graph.begin_mutation_run(None, true).unwrap();
@@ -436,8 +442,8 @@ async fn create_link_and_replace_replay_the_original_version_not_a_fresh_read() 
     }
 }
 
-#[tokio::test]
-#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
 async fn guarded_edits_require_an_exact_key_and_current_read() {
     let (graph, _dir, from, to) = world();
     let binding = graph.begin_mutation_run(None, true).unwrap();

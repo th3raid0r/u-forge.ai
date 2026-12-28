@@ -25,6 +25,9 @@ use std::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 use u_forge_core::{EffectiveOntology, KnowledgeGraph};
 
+// The native extension checks inline code. Saved bodies arrive as data.
+const MAX_CODE_BYTES: usize = 64 * 1024;
+
 pub(super) async fn execute(
     plugin: Arc<dyn AgentTool>,
     mut tools: Vec<Arc<dyn AgentTool>>,
@@ -93,7 +96,7 @@ impl Writes {
         let call = refusals::script_call()
             .ok_or_else(|| AgentError::Tool("missing native script call".into()))?;
         // Pi may drop this future while SQLite is running. Fence publication
-        // through the same child token used by the worker, not a second grant.
+        // through a child token of the accepted turn, not a second grant.
         let stop = Stop(self.tools.cancellation.child_token());
         let mut tools = self.tools.clone();
         tools.cancellation = stop.0.clone();
@@ -218,8 +221,8 @@ impl AgentTool for Binding {
 fn program() -> String {
     format!(
         "const run = {};\nconst makeHelp = {};\n{}",
-        include_str!("../../../u-forge-js-worker/src/program.js"),
-        include_str!("../../../u-forge-js-worker/src/help.js"),
+        include_str!("program.js"),
+        include_str!("help.js"),
         include_str!("saved.js")
     )
 }
@@ -319,7 +322,7 @@ pub(super) fn install(
         if executes(&call.tool_call.name, call.args) {
             let code = call.args["code"].as_str().unwrap();
             // Leave out-of-range source to the native validator unchanged.
-            if !code.trim().is_empty() && code.len() <= u_forge_js_worker::MAX_CODE_BYTES {
+            if !code.trim().is_empty() && code.len() <= MAX_CODE_BYTES {
                 source.lock().unwrap()["code"] = json!(code);
                 *begin.lock().unwrap() = Some(log.script_refusals());
                 let mut args = call.args.clone();
@@ -388,7 +391,6 @@ pub(crate) async fn run(
     tools: &AgentTools,
     script: ScriptMacro,
 ) -> Result<Value, ToolError> {
-    use u_forge_js_worker::MAX_CODE_BYTES;
     if script.code.len() > MAX_CODE_BYTES {
         return Err(ToolError::Input(
             "Macro exceeds 64 KiB of UTF-8 JavaScript".into(),

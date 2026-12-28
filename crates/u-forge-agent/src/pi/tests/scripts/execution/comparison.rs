@@ -1,4 +1,4 @@
-//! `RUST_TEST_NOCAPTURE=1 make test-rig-code-mode V=1` prints this offline comparison.
+//! `RUST_TEST_NOCAPTURE=1 make test-pi-code-mode V=1` prints this offline comparison.
 use super::*;
 use std::time::Instant;
 
@@ -77,7 +77,7 @@ async fn assistant(
         health(&listener, WARM).await;
         let (mut socket, body) = receive(&listener, "/v1/chat/completions").await;
         inputs.push(body);
-        let mut tool = call(0, "run_js", json!({"code":code}));
+        let mut tool = call(0, "codemode", json!({"action":"execute","code":code}));
         tool["id"] = json!(format!("script-{round}"));
         let message = json!({"role":"assistant","tool_calls":[tool]});
         respond(&mut socket, &message, "tool_calls").await;
@@ -93,7 +93,7 @@ async fn assistant(
     }
     health(&listener, WARM).await;
     let (mut socket, body) = receive(&listener, "/v1/chat/completions").await;
-    // Synthesize the answer from the actual evidence sent back through Rig.
+    // Synthesize the answer from the actual evidence sent back through Pi.
     let evidence = body["messages"]
         .as_array()
         .unwrap()
@@ -133,8 +133,8 @@ async fn assistant(
     answer
 }
 
-#[tokio::test]
-#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
 async fn forty_distinct_records_same_count_and_examples() {
     let dir = TempDir::new().unwrap();
     let graph = Arc::new(KnowledgeGraph::new(dir.path()).unwrap());

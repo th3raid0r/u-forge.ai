@@ -26,7 +26,7 @@ async fn run_saved_result(
     graph: &Arc<KnowledgeGraph>,
     script: crate::ScriptMacro,
 ) -> (Value, String) {
-    let agent = script_agent("http://127.0.0.1:1/v1", graph.clone());
+    let agent = Arc::new(GraphAgent::graph_only(graph.clone()).unwrap());
     let mut run = agent.start_macro(
         ChatRunContext {
             profile: None,
@@ -51,8 +51,8 @@ async fn run_saved_result(
     (serde_json::from_str(value).unwrap(), content)
 }
 
-#[tokio::test]
-#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
 async fn inventory_discovers_every_gm_identity_without_seeds_or_changing_viewpoint()
 -> anyhow::Result<()> {
     let dir = TempDir::new()?;
@@ -95,8 +95,8 @@ async fn inventory_discovers_every_gm_identity_without_seeds_or_changing_viewpoi
     Ok(())
 }
 
-#[tokio::test]
-#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
 async fn relationship_pages_stop_on_request_without_claiming_exhaustion() -> anyhow::Result<()> {
     let dir = TempDir::new()?;
     let graph = Arc::new(discovery::world(dir.path())?);
@@ -141,8 +141,8 @@ async fn relationship_pages_stop_on_request_without_claiming_exhaustion() -> any
     Ok(())
 }
 
-#[tokio::test]
-#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
 async fn visitors_see_empty_and_exact_boundary_pages_once() -> anyhow::Result<()> {
     use u_forge_core::{Edge, EdgeEdit, EdgeType, ObjectBuilder};
 
@@ -187,8 +187,8 @@ async fn visitors_see_empty_and_exact_boundary_pages_once() -> anyhow::Result<()
     Ok(())
 }
 
-#[tokio::test]
-#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
 async fn page_errors_and_an_inventory_stop_do_not_look_like_exhaustion() -> anyhow::Result<()> {
     let dir = TempDir::new()?;
     let graph = Arc::new(discovery::world(dir.path())?);
@@ -244,8 +244,8 @@ async fn page_errors_and_an_inventory_stop_do_not_look_like_exhaustion() -> anyh
     Ok(())
 }
 
-#[tokio::test]
-#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
 async fn coverage_example_separates_enumeration_reads_and_complete_scores() -> anyhow::Result<()> {
     let dir = TempDir::new()?;
     let graph = Arc::new(discovery::world(dir.path())?);
@@ -292,8 +292,8 @@ async fn coverage_example_separates_enumeration_reads_and_complete_scores() -> a
     Ok(())
 }
 
-#[tokio::test]
-#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
 async fn coverage_example_requires_restart_on_interruption_or_edit() -> anyhow::Result<()> {
     let dir = TempDir::new()?;
     let graph = Arc::new(discovery::world(dir.path())?);

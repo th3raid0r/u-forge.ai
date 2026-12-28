@@ -1,13 +1,10 @@
 //! Feed a large batch through the native tool hook before the continuation fit.
-use super::*;
+use super::super::*;
+use super::precise::{setup, world};
 use crate::{
     GraphAgent, WriteAttempt, WriteStatus,
     stream::AgentTools,
-    tests::ordinary::{
-        call,
-        code_mode::precise::{setup, world},
-        delta, receive, reply,
-    },
+    tests::ordinary::{call, delta, receive, reply},
 };
 use rpi_agent::TextContentOrImage;
 use tokio::{

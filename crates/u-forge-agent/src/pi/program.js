@@ -1,4 +1,4 @@
-// Shared async script environment. Both hosts supply text-returning tools.
+// Shared async graph environment for saved and provider-issued scripts.
 (async (source, tools, console, makeHelp, bindings, fitsSource, trackGraph) => {
     "use strict";
     const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
@@ -87,7 +87,13 @@
         },
         async related(ref, offset = 0) {
             const id = identity(ref);
-            return relative(id, await read({op: "edges", id, offset}));
+            try {
+                return relative(id, await read({op: "edges", id, offset}));
+            } catch (error) {
+                // Pi validates the read schema before Forge can explain a label here.
+                if (typeof offset === "string") throw new Error("graph.related(ref, offset) takes a numeric offset starting at 0, not a label. Filter page.items by edge_type and direction in JS.");
+                throw error;
+            }
         },
         async relatedPages(ref, visit) {
             const id = identity(ref);
