@@ -1,9 +1,7 @@
-mod receipt_overflow;
-
 use super::*;
 use u_forge_core::{Edge, EdgeAnchor, EdgeType, SchemaIngestion};
 
-pub(super) fn world() -> (Arc<KnowledgeGraph>, TempDir, ObjectId, ObjectId) {
+pub(crate) fn world() -> (Arc<KnowledgeGraph>, TempDir, ObjectId, ObjectId) {
     let dir = TempDir::new().unwrap();
     let graph = Arc::new(KnowledgeGraph::new(dir.path()).unwrap());
     let schemas = TempDir::new().unwrap();
@@ -262,7 +260,7 @@ async fn deleted_link_target_has_the_same_specific_guidance_in_both_reports() {
     );
 }
 
-fn setup(from: ObjectId, to: ObjectId) -> String {
+pub(crate) fn setup(from: ObjectId, to: ObjectId) -> String {
     format!(
         r#"
         const from='{from}', to='{to}';

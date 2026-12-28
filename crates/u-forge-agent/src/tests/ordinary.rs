@@ -4,7 +4,7 @@ pub(crate) mod asterion;
 mod backfill;
 mod cassette;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-mod code_mode;
+pub(crate) mod code_mode;
 mod remote;
 mod viewpoint;
 use super::*;

@@ -278,7 +278,7 @@ enum Failure {
     Provider(String),
 }
 
-async fn finish(
+pub(super) async fn finish(
     result: Result<String>,
     budget: &ContextHook,
     sink: &ChatEventSink,
@@ -366,7 +366,7 @@ fn observe_calls(turn: &mut Turn, budget: &ContextHook) {
     }));
 }
 
-async fn drive_with(
+pub(super) async fn drive_with(
     snapshot: Snapshot,
     mut route: Route,
     sink: &ChatEventSink,
