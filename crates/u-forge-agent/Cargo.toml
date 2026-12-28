@@ -29,4 +29,11 @@ tempfile = "3.27.0"
 async-trait = "0.1.89"
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
+rpi-agent = "1.5.0"
+rpi-ai = "1.5.0"
+sse-stream = "0.3.0"
+rpi-extensions = "1.5.0"
+rpi-codemode = "=0.1.23"
+rusqlite = "0.40.2"
+tokio-util = "0.7"
 u-forge-core = { path = "../u-forge-core", features = ["native-search-fixture"] }

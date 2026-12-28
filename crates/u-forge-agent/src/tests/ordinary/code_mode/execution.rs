@@ -24,6 +24,93 @@ fn script(name: &str, code: &str) -> ScriptMacro {
 
 #[tokio::test]
 #[ignore = "make test-rig-code-mode builds the trusted sibling"]
+async fn positional_viewpoint_reaches_the_host_even_when_caught() {
+    let (graph, _dir) = authoring::world();
+    let actor = |name: &str| {
+        graph
+            .add_object(ObjectMetadata::new("actor".into(), name.into()))
+            .unwrap()
+    };
+    let (viewer, subject) = (actor("Guardian"), actor("Visitor"));
+    let binding = graph.begin_mutation_run(None, false).unwrap();
+    let call = format!("await graph.viewpoint('{viewer}','{subject}')");
+    let caught = turn(
+        &graph,
+        &binding,
+        &format!("try {{ {call}; }} catch {{}} return 42;"),
+    )
+    .await;
+    let failed = turn(&graph, &binding, &call).await;
+    assert_eq!(caught["value"], "42", "{caught} / {failed}");
+    assert_eq!(caught["refused"], json!([1]), "{caught} / {failed}");
+    assert_eq!(failed["refused"], json!([1]), "{failed}");
+    let error = failed["error"].as_str().unwrap();
+    assert!(
+        error.contains("call 1 was refused")
+            && error.contains("graph.viewpoint({viewpoint_id:")
+            && error.contains("subject_id:"),
+        "{error}"
+    );
+    let valid = format!(
+        "return await graph.viewpoint({{viewpoint_id:'{viewer}',subject_id:'{subject}'}});"
+    );
+    let result = turn(&graph, &binding, &valid).await;
+    let page = graph.viewpoint(Some(viewer), Some(subject), 0, 16).unwrap();
+    assert!(!page.records.is_empty());
+    assert_eq!(result["refused"], json!([]), "{result}");
+    assert_eq!(
+        serde_json::from_str::<Value>(result["value"].as_str().unwrap()).unwrap(),
+        json!(page)
+    );
+}
+
+#[tokio::test]
+#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+async fn saved_worker_retains_writes_after_fail_fast() -> anyhow::Result<()> {
+    for caught in [true, false] {
+        crate::tests::saved_writes::fail_fast(caught, || {
+            let (graph, dir) = authoring::world();
+            Ok((dir, script_agent("http://127.0.0.1:1/v1", graph)))
+        })
+        .await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+async fn saved_worker_debug_and_non_json_results() {
+    let (graph, _dir, ..) = graph_with_edge_contract();
+    let host = host(&graph);
+    for (code, expected) in [
+        (
+            "console.debug('stats'); return (await graph.read({op:'stats'})).nodes;",
+            graph.get_stats().unwrap().node_count.to_string(),
+        ),
+        ("return undefined;", String::new()),
+        ("return Symbol('missing');", "Symbol(missing)".into()),
+    ] {
+        let result = host
+            .run(code.into(), Some(Default::default()))
+            .await
+            .unwrap();
+        assert_eq!(result["value"], expected, "{result}");
+    }
+}
+
+#[tokio::test]
+#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+async fn both_compact_id_macros_return_the_same_uuid_on_the_worker() {
+    let (graph, _dir, ..) = graph_with_edge_contract();
+    let host = host(&graph);
+    for script in crate::tests::uuid_macros() {
+        let result = host.run(script.code, Some(script.params)).await.unwrap();
+        assert_eq!(result["value"], "7606784d717244e0996ebebdb640227b");
+    }
+}
+
+#[tokio::test]
+#[ignore = "make test-rig-code-mode builds the trusted sibling"]
 async fn utf8_source_limit_applies_to_each_body() {
     let (graph, _dir, ..) = graph_with_edge_contract();
     let mut host = host(&graph);

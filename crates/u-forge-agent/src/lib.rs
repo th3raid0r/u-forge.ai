@@ -12,6 +12,8 @@ mod macros;
 pub use macros::ScriptMacro;
 #[cfg(target_os = "linux")]
 mod native_search;
+#[cfg(all(test, target_os = "linux"))]
+mod pi;
 mod report;
 pub use report::{WriteAttempt, WriteOperation, WriteReportHandle, WriteStatus};
 mod stream;

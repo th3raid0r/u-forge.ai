@@ -69,7 +69,7 @@ pub(super) struct Program {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
-pub(super) enum Read {
+pub(crate) enum Read {
     Stats,
     Inventory {
         cursor: Option<String>,
@@ -108,7 +108,7 @@ pub(super) enum Read {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub(super) struct EdgeInput {
+pub(crate) struct EdgeInput {
     id: String,
     #[serde(default)]
     offset: usize,
@@ -152,7 +152,7 @@ pub(crate) struct CodeMode {
     pub(crate) edges: UpsertEdgeTool,
 }
 
-struct Stop(CancellationToken);
+pub(crate) struct Stop(pub(crate) CancellationToken);
 impl Drop for Stop {
     fn drop(&mut self) {
         self.0.cancel();
@@ -229,19 +229,7 @@ impl CodeMode {
         let result = self
             .drive(bridge, params, &mut committed, &mut refused)
             .await;
-        let mut reply = json!({"committed":committed,"refused":refused});
-        let details = write_refusals();
-        if !details.is_empty() {
-            reply["write_refusals"] = Value::Object(details);
-        }
-        match result {
-            Ok(value) => reply["value"] = Value::String(value),
-            Err(error) => {
-                reply["error"] = Value::String(error);
-                reply["retry"] = Value::Bool(false);
-            }
-        }
-        reply
+        script_reply(result, &committed, &refused, write_refusals())
     }
 
     async fn drive(
@@ -337,60 +325,12 @@ impl CodeMode {
         committed: &mut Vec<MutationOutcome>,
     ) -> Result<String, &'static str> {
         if name == READ {
-            let guidance = if args["op"] == "edges" && args["offset"].is_string() {
-                "graph.related(ref, offset) takes a numeric offset starting at 0, not a label. Filter page.items by edge_type and direction in JS."
-            } else if args["op"] == "nodes" || args["op"] == "edges_many" {
-                "Check batch arguments: at most 32 IDs or {id, offset?} inputs; see help('graph.read')."
-            } else {
-                "invalid read"
-            };
-            let read = validation::decode_read(args).ok_or(guidance)?;
-            let graph = &self.graph;
-            let ontology = &self.tools.ontology;
-            let id = |s: &str| ObjectId::parse_str(s).map_err(|_| "invalid UUID");
-            return match read {
-                Read::Stats => {
-                    let stats = graph.get_stats().map_err(|_| "world report failed")?;
-                    encode(&json!({"nodes":stats.node_count,"relationships":stats.edge_count}))
-                }
-                Read::Inventory { cursor } => encode(&graph.inventory(cursor.as_deref()).map_err(
-                    |_| "Inventory read failed or changed; restart with graph.inventory()",
-                )?),
-                Read::Exact { name, offset } => encode(
-                    &graph
-                        .find_exact(&name, offset)
-                        .map_err(|_| "lookup failed")?,
-                ),
-                Read::Node { id: key } => {
-                    let Some(fact) = graph
-                        .get_object(id(&key)?)
-                        .map_err(|_| "node read failed")?
-                    else {
-                        return encode(&Value::Null);
-                    };
-                    // Reject oversized raw facts before canonicalizing for the version.
-                    encode(&fact)?;
-                    let version = fact.revision_digest().map_err(|_| "node version failed")?;
-                    encode(&Versioned { fact, version })
-                }
-                Read::Edges { id: key, offset } => encode(&batch::edges(graph, id(&key)?, offset)?),
-                Read::Nodes { ids, properties } => batch::read(
-                    &self.tools.cancellation,
-                    ids.into_iter().map(|id| EdgeInput { id, offset: 0 }),
-                    |id, _| batch::node(graph, id, &properties),
-                ),
-                Read::EdgesMany { inputs } => {
-                    batch::read(&self.tools.cancellation, inputs, |id, offset| {
-                        batch::edges(graph, id, offset)
-                    })
-                }
-                Read::ObjectSchema { name, schema } => encode(
-                    &ontology
-                        .object(&name, schema.as_deref())
-                        .map(|s| s.definition),
-                ),
-                Read::EdgeSchema { name } => encode(&ontology.edge(&name).map(|s| s.definition)),
-            };
+            return graph_read(
+                &self.graph,
+                &self.tools.ontology,
+                &self.tools.cancellation,
+                args,
+            );
         }
         // Reuse the normal validation, retrieval and viewpoint projection.
         // Search replies are evidence text, not JSON receipts.
@@ -403,12 +343,28 @@ impl CodeMode {
             }
             validation::HYBRID_NAME => self.hybrid.call(&mut context, args).await,
             validation::SEMANTIC_NAME => self.semantic.call(&mut context, args).await,
+            validation::VIEWPOINT_NAME if args.get("viewpoint_id").is_none() => {
+                return Err(
+                    "Use one object: await graph.viewpoint({viewpoint_id:viewer.id,subject_id:subject.id}), not positional UUIDs.",
+                );
+            }
             validation::VIEWPOINT_NAME => {
                 ViewpointTool::new(self.graph.clone(), self.tools.cancellation.clone())
                     .call(&mut context, args)
                     .await
             }
-            _ => return self.write(call, name, args, committed).await,
+            _ => {
+                return script_write(
+                    &self.tools,
+                    &self.nodes,
+                    &self.edges,
+                    call,
+                    name,
+                    args,
+                    committed,
+                )
+                .await;
+            }
         };
         let text = read.map_err(|_| "read refused")?;
         if text.len() > u_forge_js_worker::FRAME {
@@ -416,52 +372,103 @@ impl CodeMode {
         }
         Ok(text)
     }
+}
 
-    async fn write(
-        &self,
-        call: u64,
-        name: &str,
-        args: Value,
-        committed: &mut Vec<MutationOutcome>,
-    ) -> Result<String, &'static str> {
-        let operation = write_operation(name).ok_or("unknown operation")?;
-        let refuse = |reason| {
-            self.tools
-                .writes
-                .begin(operation, Some(call))
-                .refuse(reason)
-        };
-        let selector_size = |field: &str| {
-            encode(&args[field])
-                .map(|value| value.len())
-                .inspect_err(|_| refuse("The link selector is too large."))
-        };
-        // Bound the serialized selectors (including escaping), not the
-        // unrelated property/metadata payload.
-        if (name == EDIT && (selector_size("edge")? > 512 || selector_size("to")? > 192))
-            || args["edge_type"]
-                .as_str()
-                .is_some_and(|label| label.len() > 128)
-        {
-            let reason = "The link selector or type is too large.";
-            refuse(reason);
-            return Err(reason);
+pub(crate) fn script_reply(
+    result: Result<String, String>,
+    committed: &[MutationOutcome],
+    refused: &[u64],
+    details: serde_json::Map<String, Value>,
+) -> Value {
+    let mut reply = json!({"committed":committed,"refused":refused});
+    if !details.is_empty() {
+        reply["write_refusals"] = Value::Object(details);
+    }
+    match result {
+        Ok(value) => reply["value"] = Value::String(value),
+        Err(error) => {
+            reply["error"] = Value::String(error);
+            reply["retry"] = Value::Bool(false);
         }
-        let outcome = match name {
+    }
+    reply
+}
+
+fn edit_guidance(args: &Value) -> &'static str {
+    // Diagnose omissions only. Explicit null selects the owner and must still
+    // go through exact identity and version checks.
+    let missing = |side: &str| {
+        let endpoint = &args["edge"][side];
+        endpoint.is_object() && endpoint.get("anchor").is_none()
+    };
+    match args["op"].as_str() {
+        Some("update") if missing("from") && missing("to") => {
+            "Missing edge.from.anchor and edge.to.anchor. Copy both from the original graph.related row e: \
+             from:{id:e.from,anchor:e.from_anchor??null}, to:{id:e.to,anchor:e.to_anchor??null}. \
+             Use null only for an unanchored endpoint."
+        }
+        Some("update") if missing("to") => {
+            "Missing edge.to.anchor. Copy the original target anchor from graph.related row e: \
+             to:{id:e.to,anchor:e.to_anchor??null}. For an unanchored target explicitly pass anchor:null; \
+             otherwise keep its {collection,key}."
+        }
+        Some("update") if missing("from") => {
+            "Missing edge.from.anchor. Copy the original source anchor from graph.related row e: \
+             from:{id:e.from,anchor:e.from_anchor??null}. For an unanchored source explicitly pass anchor:null; \
+             otherwise keep its {collection,key}."
+        }
+        None | Some("update") => {
+            "invalid edit: use one object; see help('graph.edit'). \
+            To change a link use graph.edit({op:'update',edge,version,metadata}) with both \
+            {id,anchor} endpoints and edge_type, not an edge ID. Copy version and merge metadata from graph.related."
+        }
+        _ => "invalid edit: check the operation, IDs and required fields in help('graph.edit').",
+    }
+}
+
+/// The script host, not the guest, supplies the call number and bound tools.
+/// Decode here so both hosts record the same validation failures and receipts.
+pub(crate) async fn script_write(
+    tools: &AgentTools,
+    nodes: &UpsertNodeTool,
+    edges: &UpsertEdgeTool,
+    call: u64,
+    name: &str,
+    args: Value,
+    committed: &mut Vec<MutationOutcome>,
+) -> Result<String, &'static str> {
+    let operation = write_operation(name).ok_or("unknown operation")?;
+    let refuse = |reason| tools.writes.begin(operation, Some(call)).refuse(reason);
+    let selector_size = |field: &str| {
+        encode(&args[field])
+            .map(|value| value.len())
+            .inspect_err(|_| refuse("The link selector is too large."))
+    };
+    // Bound the serialized selectors (including escaping), not the
+    // unrelated property/metadata payload.
+    if (name == EDIT && (selector_size("edge")? > 512 || selector_size("to")? > 192))
+        || args["edge_type"]
+            .as_str()
+            .is_some_and(|label| label.len() > 128)
+    {
+        let reason = "The link selector or type is too large.";
+        refuse(reason);
+        return Err(reason);
+    }
+    let outcome = match name {
             EDIT => {
-                self.nodes
+                let guidance = edit_guidance(&args);
+                nodes
                     .edit(
                         validation::decode_edit(args)
-                            .ok_or("invalid edit")
-                            .inspect_err(|_| {
-                                refuse("Check the edit operation, IDs and required fields.")
-                            })?,
+                            .ok_or(guidance)
+                            .inspect_err(|_| refuse(guidance))?,
                         call,
                     )
                     .await
             }
             validation::UPSERT_NODE_NAME => {
-                self.nodes
+                nodes
                     .upsert(
                         args.try_into()
                             .inspect_err(|_| {
@@ -486,7 +493,7 @@ impl CodeMode {
                 } else {
                     "invalid edge"
                 };
-                self.edges
+                edges
                     .upsert(
                         args.try_into()
                             .inspect_err(|_| refuse(guidance))
@@ -498,8 +505,67 @@ impl CodeMode {
             _ => return Err("unknown operation"),
         }
         .map_err(|_| "write refused")?;
-        committed.push(outcome);
-        encode(committed.last().expect("just recorded"))
+    committed.push(outcome);
+    encode(committed.last().expect("just recorded"))
+}
+
+pub(crate) fn graph_read(
+    graph: &KnowledgeGraph,
+    ontology: &u_forge_core::EffectiveOntology,
+    cancellation: &CancellationToken,
+    args: Value,
+) -> Result<String, &'static str> {
+    let guidance = if args["op"] == "edges" && args["offset"].is_string() {
+        "graph.related(ref, offset) takes a numeric offset starting at 0, not a label. Filter page.items by edge_type and direction in JS."
+    } else if args["op"] == "nodes" || args["op"] == "edges_many" {
+        "Check batch arguments: at most 32 IDs or {id, offset?} inputs; see help('graph.read')."
+    } else {
+        "invalid read"
+    };
+    let read = validation::decode_read(args).ok_or(guidance)?;
+    let id = |s: &str| ObjectId::parse_str(s).map_err(|_| "invalid UUID");
+    match read {
+        Read::Stats => {
+            let stats = graph.get_stats().map_err(|_| "world report failed")?;
+            encode(&json!({"nodes":stats.node_count,"relationships":stats.edge_count}))
+        }
+        Read::Inventory { cursor } => encode(
+            &graph
+                .inventory(cursor.as_deref())
+                .map_err(|_| "Inventory read failed or changed; restart with graph.inventory()")?,
+        ),
+        Read::Exact { name, offset } => encode(
+            &graph
+                .find_exact(&name, offset)
+                .map_err(|_| "lookup failed")?,
+        ),
+        Read::Node { id: key } => {
+            let Some(fact) = graph
+                .get_object(id(&key)?)
+                .map_err(|_| "node read failed")?
+            else {
+                return encode(&Value::Null);
+            };
+            // Reject oversized raw facts before canonicalizing for the version.
+            encode(&fact)?;
+            let version = fact.revision_digest().map_err(|_| "node version failed")?;
+            encode(&Versioned { fact, version })
+        }
+        Read::Edges { id: key, offset } => encode(&batch::edges(graph, id(&key)?, offset)?),
+        Read::Nodes { ids, properties } => batch::read(
+            cancellation,
+            ids.into_iter().map(|id| EdgeInput { id, offset: 0 }),
+            |id, _| batch::node(graph, id, &properties),
+        ),
+        Read::EdgesMany { inputs } => batch::read(cancellation, inputs, |id, offset| {
+            batch::edges(graph, id, offset)
+        }),
+        Read::ObjectSchema { name, schema } => encode(
+            &ontology
+                .object(&name, schema.as_deref())
+                .map(|s| s.definition),
+        ),
+        Read::EdgeSchema { name } => encode(&ontology.edge(&name).map(|s| s.definition)),
     }
 }
 

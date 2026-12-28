@@ -1,4 +1,6 @@
 //! Ordinary GraphAgent through Rig's real HTTP, hooks and tools. No CPU pilot.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub(crate) mod asterion;
 mod backfill;
 mod cassette;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -26,9 +28,9 @@ use u_forge_core::{
 };
 
 const WAIT: Duration = Duration::from_secs(10);
-const WARM: &str = r#"{"status":"ok","all_models_loaded":[{"model_name":"model","recipe":"llamacpp","device":"gpu","recipe_options":{"llamacpp_backend":"vulkan"}}]}"#;
+pub(crate) const WARM: &str = r#"{"status":"ok","all_models_loaded":[{"model_name":"model","recipe":"llamacpp","device":"gpu","recipe_options":{"llamacpp_backend":"vulkan"}}]}"#;
 
-fn profile() -> LemonadeRuntimeProfile {
+pub(crate) fn profile() -> LemonadeRuntimeProfile {
     let options = u_forge_core::lemonade::ModelLoadOptions {
         llamacpp_backend: Some("vulkan".into()),
         ..Default::default()
@@ -40,7 +42,7 @@ fn profile() -> LemonadeRuntimeProfile {
     )
 }
 
-async fn receive(listener: &TcpListener, path: &str) -> (TcpStream, Value) {
+pub(crate) async fn receive(listener: &TcpListener, path: &str) -> (TcpStream, Value) {
     use u_forge_core::lemonade::model_fixture;
     let socket = model_fixture::accept(listener, |request| {
         if request.eq_ignore_ascii_case(path) {
@@ -52,19 +54,19 @@ async fn receive(listener: &TcpListener, path: &str) -> (TcpStream, Value) {
     read_request(socket, path).await
 }
 
-async fn reply(socket: &mut TcpStream, kind: &str, body: &str, remaining: usize) {
+pub(crate) async fn reply(socket: &mut TcpStream, kind: &str, body: &str, remaining: usize) {
     socket.write_all(format!(
         "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len() + remaining
     ).as_bytes()).await.unwrap();
 }
 
-async fn health(listener: &TcpListener, body: &str) {
+pub(crate) async fn health(listener: &TcpListener, body: &str) {
     let (mut socket, _) = receive(listener, "/v1/health").await;
     reply(&mut socket, "application/json", body, 0).await;
 }
 
-fn delta(content: Value, finish: Value) -> String {
+pub(crate) fn delta(content: Value, finish: Value) -> String {
     let chunk = json!({
         "id":"chat","object":"chat.completion.chunk","created":0,"model":"model",
         "choices":[{"index":0,"delta":content,"finish_reason":finish}],
@@ -72,7 +74,7 @@ fn delta(content: Value, finish: Value) -> String {
     format!("data: {chunk}\n\n")
 }
 
-fn call(index: usize, tool: &str, arguments: Value) -> Value {
+pub(crate) fn call(index: usize, tool: &str, arguments: Value) -> Value {
     json!({"index": index,"id":format!("call-{index}"),"type":"function",
         "function":{"name":tool,"arguments":arguments.to_string()}})
 }

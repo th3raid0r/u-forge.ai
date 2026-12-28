@@ -104,6 +104,15 @@ pub struct GraphAgent {
     pub(crate) connection: Arc<u_forge_core::lemonade::LemonadeConnection>,
     pub(crate) graph: Arc<KnowledgeGraph>,
     pub(crate) macros: Arc<[crate::ScriptMacro]>,
+    #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+    pub(crate) asterion_reads: Option<crate::tests::ordinary::asterion::Reads>,
+    #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+    pub(crate) macro_plugin: Option<Arc<dyn rpi_agent::AgentTool>>,
+    #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+    pub(crate) pause_write: Option<(
+        u64,
+        tokio::sync::mpsc::Sender<tokio_util::sync::CancellationToken>,
+    )>,
     queue: Arc<InferenceQueue>,
     hq_queue: Option<Arc<InferenceQueue>>,
     base_prompt: String,
@@ -153,6 +162,12 @@ Public does not mean learned. Distinguish personal facts and connections from at
 
         Ok(Self {
             macros: crate::ScriptMacro::examples().into(),
+            #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+            asterion_reads: None,
+            #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+            macro_plugin: None,
+            #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+            pause_write: None,
             connection,
             graph,
             queue,
@@ -231,15 +246,7 @@ Public does not mean learned. Distinguish personal facts and connections from at
         .await;
     }
 
-    fn generation_tools(
-        &self,
-        tools: &AgentTools,
-    ) -> (
-        UpsertNodeTool,
-        UpsertEdgeTool,
-        HybridSearchTool,
-        SemanticSearchTool,
-    ) {
+    pub(crate) fn mutation_tools(&self, tools: &AgentTools) -> (UpsertNodeTool, UpsertEdgeTool) {
         let nodes = UpsertNodeTool::new(
             self.graph.clone(),
             self.queue.clone(),
@@ -252,6 +259,19 @@ Public does not mean learned. Distinguish personal facts and connections from at
             self.hq_queue.clone(),
         )
         .during_generation(tools.clone());
+        (nodes, edges)
+    }
+
+    fn generation_tools(
+        &self,
+        tools: &AgentTools,
+    ) -> (
+        UpsertNodeTool,
+        UpsertEdgeTool,
+        HybridSearchTool,
+        SemanticSearchTool,
+    ) {
+        let (nodes, edges) = self.mutation_tools(tools);
         let hybrid = HybridSearchTool::new(self.graph.clone(), self.queue.clone())
             .with_hq_queue(self.hq_queue.clone());
         let semantic = SemanticSearchTool::new(self.graph.clone(), self.queue.clone())
