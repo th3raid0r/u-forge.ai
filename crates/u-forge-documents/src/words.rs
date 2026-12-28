@@ -1,5 +1,8 @@
-use rusqlite::params;
-use u_forge_core::{queue::CancellationToken, search::fts5_sanitize};
+use rusqlite::{Connection, params};
+use u_forge_core::{
+    queue::CancellationToken,
+    search::{SearchWindow, WindowEnd, fts5_sanitize},
+};
 use uuid::Uuid;
 
 use crate::{Edition, Library, LibraryError, Passage, library::editions};
@@ -34,61 +37,79 @@ impl Library {
         if cancel.is_cancelled() {
             return Err(LibraryError::Cancelled);
         }
-        let terms = fts5_sanitize(query).ok_or(LibraryError::EmptyQuery)?;
-        // Quote each term to keep uppercase AND/OR/NOT literal too.
-        let expression = format!("\"{}\"", terms.replace(' ', "\" \""));
+        self.interruptible(cancel, |db| {
+            let editions = scoped_editions(db, scope)?;
+            let mut hits = word_hits(db, query, scope, limit)?;
+            let window = SearchWindow::take(&mut hits, limit);
+            Ok(Words {
+                editions,
+                hits,
+                truncated: window.end == WindowEnd::Truncated,
+            })
+        })
+    }
+
+    pub(crate) fn interruptible<T>(
+        &self,
+        cancel: &CancellationToken,
+        run: impl FnOnce(&Connection) -> Result<T, LibraryError>,
+    ) -> Result<T, LibraryError> {
         let stop = cancel.clone();
         self.0
             .progress_handler(1000, Some(move || stop.is_cancelled()))?;
-        let result = self.query_words(&expression, scope, limit);
+        let result = self
+            .0
+            .unchecked_transaction()
+            .map_err(LibraryError::from)
+            .and_then(|tx| run(&tx));
         self.0.progress_handler(0, None::<fn() -> bool>)?;
         if cancel.is_cancelled() {
             return Err(LibraryError::Cancelled);
         }
         result
     }
+}
 
-    fn query_words(
-        &self,
-        expression: &str,
-        scope: Option<Uuid>,
-        limit: usize,
-    ) -> Result<Words, LibraryError> {
-        let tx = self.0.unchecked_transaction()?;
-        let editions = editions(&tx, scope)?;
-        if let Some(id) = scope
-            && editions.is_empty()
-        {
-            return Err(LibraryError::UnknownDocument(id));
-        }
-        let mut statement = tx.prepare(
-            "SELECT p.evidence, words.rank FROM words
+pub(crate) fn scoped_editions(
+    db: &Connection,
+    scope: Option<Uuid>,
+) -> Result<Vec<Edition>, LibraryError> {
+    let editions = editions(db, scope)?;
+    if let Some(id) = scope
+        && editions.is_empty()
+    {
+        return Err(LibraryError::UnknownDocument(id));
+    }
+    Ok(editions)
+}
+
+pub(crate) fn word_hits(
+    tx: &Connection,
+    query: &str,
+    scope: Option<Uuid>,
+    limit: usize,
+) -> Result<Vec<WordHit>, LibraryError> {
+    let terms = fts5_sanitize(query).ok_or(LibraryError::EmptyQuery)?;
+    // Quote each term to keep uppercase AND/OR/NOT literal too.
+    let expression = format!("\"{}\"", terms.replace(' ', "\" \""));
+    let mut statement = tx.prepare(
+        "SELECT p.evidence, words.rank FROM words
              JOIN passages p ON p.id = words.rowid
              JOIN editions e USING (revision)
              WHERE words MATCH ?1 AND (?2 IS NULL OR e.document_id = ?2)
              ORDER BY words.rank, p.id LIMIT ?3",
-        )?;
-        let mut rows = statement.query(params![
-            expression,
-            scope.map(|id| id.to_string()),
-            i64::try_from(limit.saturating_add(1)).unwrap_or(i64::MAX)
-        ])?;
-        let mut hits = Vec::new();
-        let mut truncated = false;
-        while let Some(row) = rows.next()? {
-            if hits.len() == limit {
-                truncated = true;
-                break;
-            }
-            hits.push(WordHit {
-                passage: serde_json::from_str(&row.get::<_, String>(0)?)?,
-                score: row.get(1)?,
-            });
-        }
-        Ok(Words {
-            editions,
-            hits,
-            truncated,
-        })
+    )?;
+    let mut rows = statement.query(params![
+        expression,
+        scope.map(|id| id.to_string()),
+        i64::try_from(limit.saturating_add(1)).unwrap_or(i64::MAX)
+    ])?;
+    let mut hits = Vec::new();
+    while let Some(row) = rows.next()? {
+        hits.push(WordHit {
+            passage: serde_json::from_str(&row.get::<_, String>(0)?)?,
+            score: row.get(1)?,
+        });
     }
+    Ok(hits)
 }

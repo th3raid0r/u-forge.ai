@@ -9715,8 +9715,10 @@ name = "u-forge-documents"
 version = "0.2.0-rc.1"
 dependencies = [
  "anyhow",
+ "async-trait",
  "docling-core",
  "docling-pdf",
+ "futures",
  "hex",
  "rusqlite",
  "rusqlite_migration",
@@ -9725,6 +9727,8 @@ dependencies = [
  "sha2 0.11.3",
  "tempfile",
  "thiserror 2.0.24",
+ "tokio",
+ "tracing",
  "u-forge-core",
  "uuid",
 ]

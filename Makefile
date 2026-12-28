@@ -97,6 +97,7 @@ help:
 	@printf '%s\n' '  make test-js-worker lint-js-worker  Verify isolated JavaScript offline'
 	@printf '%s\n' '  make test-documents  Check PDF passage extraction and lint without models'
 	@printf '%s\n' '  make test-document-pdfs  Exercise staged Docling lookup with DOCLING_LAYOUT_ONNX'
+	@printf '%s\n' '  make test-owned-document-pdfs  Compare Standard and held-generation Words (Linux; see documents README)'
 	@printf '%s\n' '  make inspect-pdf DOCUMENT_ID=uuid PDF=path  Print cited passages as JSON Lines'
 	@printf '%s\n' '  make test-model-policy  Run offline catalog, routing and recorded chat fixtures'
 	@printf '%s\n' '  make test-backend-settings  Run offline GPUI, startup and provisioning fixtures'
@@ -229,6 +230,26 @@ test-document-pdfs:
 		run_case missing_layout; \
 		cp "$$DOCLING_LAYOUT_ONNX" "$$stage/bin/.models/layout_heron_int8.onnx"; \
 		run_case packaged_import
+
+# The asset-dependent comparison stays ignored in ordinary workspace runs.
+# Require an exact listing *and* the completed comparison, not just Cargo exit 0.
+DOCUMENT_PROOF := owned::document_evidence_via_provider_factory
+DOCUMENT_TEST := $(CARGO) test --offline --locked -p u-forge-documents --test corpus -- --ignored --exact --test-threads=1
+.PHONY: check-owned-document-pdfs test-owned-document-pdfs
+check-owned-document-pdfs:
+	@set -euo pipefail; \
+		: "$${DOCLING_LAYOUT_ONNX:?set DOCLING_LAYOUT_ONNX to layout_heron_int8.onnx}"; \
+		[[ -f "$$DOCLING_LAYOUT_ONNX" && -s "$$DOCLING_LAYOUT_ONNX" ]] || { echo 'Missing Docling layout model' >&2; exit 1; }; \
+		$(CI_OFFLINE_ENV) $(DOCUMENT_TEST) --list -- "$(DOCUMENT_PROOF)" | grep -Fx "$(DOCUMENT_PROOF): test" || \
+			{ echo 'Expected the owned document comparison to be selected' >&2; exit 1; }
+
+test-owned-document-pdfs: check-owned-document-pdfs
+	@set -euo pipefail; log="$$(mktemp)"; trap 'rm -f "$$log"' EXIT; \
+		export DOCLING_LAYOUT_ONNX="$$(realpath "$$DOCLING_LAYOUT_ONNX")" DOCLING_RS_PDF_WORKERS=1; \
+		$(MAKE) --no-print-directory test TEST_FILTER=$(DOCUMENT_PROOF) TEST_THREADS=1 V=1 \
+			WORKSPACE_TESTS='$(DOCUMENT_TEST) --nocapture' 2>&1 | tee "$$log"; \
+		grep -Fq 'owned documents: 7 semantic queries; 7 held-grant Words comparisons; zero fallback requests' "$$log" || \
+			{ echo 'Owned document comparison did not complete' >&2; exit 1; }
 
 .PHONY: test-model-policy
 test-model-policy:

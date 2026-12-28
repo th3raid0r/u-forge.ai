@@ -583,7 +583,8 @@ impl KnowledgeGraphStorage {
     }
 }
 
-fn vector_bytes(embedding: &[f32]) -> Vec<u8> {
+/// Encode f32 values for sqlite-vec.
+pub fn vector_bytes(embedding: &[f32]) -> Vec<u8> {
     embedding
         .iter()
         .flat_map(|value| value.to_le_bytes())

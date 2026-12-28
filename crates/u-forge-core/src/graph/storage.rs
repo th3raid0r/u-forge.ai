@@ -40,7 +40,7 @@ pub const HIGH_QUALITY_EMBEDDING_DIMENSIONS: usize =
 
 /// Register sqlite-vec once per process, before opening any connection
 /// that needs vec0 (including the in-memory reference catalog).
-fn register_sqlite_vec() {
+pub fn register_sqlite_vec() {
     static SQLITE_VEC_INIT: Once = Once::new();
     SQLITE_VEC_INIT.call_once(|| unsafe {
         use rusqlite::ffi::sqlite3_auto_extension;
@@ -1007,7 +1007,8 @@ mod tests {
         {
             let conn = storage.conn.lock();
             // The graph never mutates a primary key. Remove its dependent
-            // fixture ticket before deliberately corrupting the UUID.
+            // fixture rows before deliberately corrupting the UUID.
+            conn.execute("DELETE FROM citation_handles", []).unwrap();
             assert_eq!(
                 conn.execute("DELETE FROM pending_import_index", [])
                     .unwrap(),
