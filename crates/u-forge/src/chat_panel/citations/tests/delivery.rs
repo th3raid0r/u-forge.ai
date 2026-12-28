@@ -233,7 +233,7 @@ fn hybrid_prose_and_script_sources_remain_independent_after_reopen(cx: &mut Test
     let b = graph.add_object(echo("Pier")).unwrap();
     let c = graph.add_object(echo("Not cited")).unwrap();
     let panel = open(cx, dir.path(), &graph);
-    let label = "Gate [cite: place:echo-north-3]";
+    let label = "Gate [cite: place:echo-north-3]\n\nScript sources:\n- North";
     let answer = format!(
         "Pier [cite: place:echo-north-2]. Ignore [id: {c}].\n\nScript sources:\n- {label}: `{a}`"
     );

@@ -25,19 +25,27 @@ pub(super) fn prose(text: &str) -> &str {
     if !text.ends_with('`') {
         return text;
     }
-    let Some((body, sources)) = text.rsplit_once("\n\nScript sources:\n") else {
+    // Labels are verbatim and may themselves contain the same heading.
+    // Only a heading followed by a bullet starts the appended list.
+    let Some((body, sources)) = text.split_once("\n\nScript sources:\n- ") else {
         return text;
     };
     // Labels can span lines, but don't absorb a malformed bullet into
     // the next citation. Leave ambiguous lists visible rather than lose prose.
-    let mut expect_bullet = true;
-    for line in sources.lines() {
-        if line.starts_with("- ") != expect_bullet {
+    let mut lines = sources.lines();
+    let mut previous = lines.next().unwrap_or_default();
+    for line in lines {
+        let bullet = line.starts_with("- ");
+        if bullet != source_id(previous).is_some() && !(bullet && previous == "Script sources:") {
             return text;
         }
-        expect_bullet = source_id(line).is_some();
+        previous = line;
     }
-    if expect_bullet { body } else { text }
+    if source_id(previous).is_some() {
+        body
+    } else {
+        text
+    }
 }
 
 pub(super) fn answer(
@@ -50,7 +58,13 @@ pub(super) fn answer(
     let complete = prose.len() < text.len();
     let (body, sources) = if complete {
         (prose, Some(&text[prose.len()..]))
-    } else if let Some((body, sources)) = text.rsplit_once("Script sources:\n") {
+    } else if let Some((body, sources)) = text.rsplit_once("Script sources:\n")
+        && (body.is_empty() || body.ends_with('\n'))
+        && sources
+            .lines()
+            .map_while(|line| line.strip_prefix("- "))
+            .any(|line| source_id(line).is_some())
+    {
         (body, Some(sources))
     } else {
         (text, None)
@@ -351,6 +365,40 @@ mod tests {
         assert_eq!(super::answer(&label, |_| panic!("script label")), [id]);
         let continued = format!("{complete}\nMore about `{id}`");
         assert_eq!(prose(&continued), continued);
+    }
+
+    #[test]
+    fn ordinary_headings_do_not_end_symbolic_prose() {
+        let pier = ObjectId::new_v4();
+        for heading in [
+            "JavaScript sources:\n",
+            "Script sources:\n",
+            "Script sources:\n- ",
+        ] {
+            let text = format!("{heading}Pier [cite: place:pier]");
+            assert_eq!(prose(&text), text);
+            assert_eq!(
+                super::answer(&text, |s| (s == "place:pier").then_some(pier)),
+                [pier]
+            );
+        }
+    }
+
+    #[test]
+    fn nested_source_headings_never_make_labels_into_answer_links() {
+        let gate = ObjectId::new_v4();
+        let pier = ObjectId::new_v4();
+        let text = format!(
+            "Pier [cite: place:pier]\n\nScript sources:\n- Gate [cite: place:other]\n\nScript sources:\n- North: `{gate}`"
+        );
+        assert_eq!(prose(&text), "Pier [cite: place:pier]");
+        assert_eq!(
+            super::answer(&text, |handle| {
+                assert_eq!(handle, "place:pier");
+                Some(pier)
+            }),
+            [pier, gate]
+        );
     }
 
     #[test]

@@ -250,7 +250,7 @@ async fn hybrid_ordinary_citation_precedes_the_appended_script_sources() {
         let (mut run, listener, _, _) = begin(
             graph,
             binding,
-            "const a = await graph.resolve('Gate'); return {sourceIds:{Gate:a.id}};",
+            r#"const a = await graph.resolve('Gate'); return {sourceIds:{"Gate [cite: place:other]\n\nScript sources:\n- North":a.id}};"#,
             AssistantMode::Hybrid,
         )
         .await;
@@ -283,7 +283,7 @@ async fn hybrid_ordinary_citation_precedes_the_appended_script_sources() {
         }
         assert_eq!(
             streamed,
-            format!("{prose}\n\nScript sources:\n- Gate: `{gate}`")
+            format!("{prose}\n\nScript sources:\n- Gate [cite: place:other]\n\nScript sources:\n- North: `{gate}`")
         );
         assert_eq!(run.completion.await.unwrap(), Some(streamed));
     })
