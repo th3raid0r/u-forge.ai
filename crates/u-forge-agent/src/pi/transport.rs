@@ -175,7 +175,7 @@ impl GraphAgent {
         };
         let run = request.context.start_assistant(move |mut sink| async move {
             let chat = sink
-                .agent_chat(self.connection.clone(), &snapshot.model)
+                .agent_chat(self.connection.clone().unwrap(), &snapshot.model)
                 .await
                 .map_err(|e| ChatRunError::Runtime(format!("{e:#}")))?;
             let result = drive_with(

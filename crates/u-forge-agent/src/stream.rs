@@ -196,7 +196,10 @@ impl GraphAgent {
                 ));
             }
             let chat = sink
-                .agent_chat(self.connection.clone(), &request.model_id)
+                .agent_chat(
+                    self.connection.clone().ok_or_else(|| ChatRunError::Agent("No answer model configured".into()))?,
+                    &request.model_id,
+                )
                 .await
                 .map_err(|e| ChatRunError::Runtime(format!("{e:#}")))?;
             let chat = match provider {

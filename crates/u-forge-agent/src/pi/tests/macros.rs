@@ -6,11 +6,10 @@ use u_forge_core::{
     KnowledgeGraph, SchemaIngestion,
     ingest::pipeline,
     lemonade::{ChatEvent, ChatRunContext},
-    queue::InferenceQueueBuilder,
 };
 
 fn embedded(graph: Arc<KnowledgeGraph>) -> Result<GraphAgent> {
-    embedded_with_queue(graph, Arc::new(InferenceQueueBuilder::new().build()))
+    GraphAgent::graph_only(graph)
 }
 
 fn embedded_with_queue(
