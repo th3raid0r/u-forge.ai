@@ -144,13 +144,22 @@ fn unproven_script_replay_cannot_retarget_or_hide_a_fresh_read(cx: &mut TestAppC
     let dir = tempfile::tempdir().unwrap();
     let graph = Arc::new(KnowledgeGraph::new(dir.path()).unwrap());
     let id = graph.add_object(echo("Replacement")).unwrap();
-    let other = graph.add_object(echo("New item")).unwrap();
+    let run = graph.begin_mutation_run(None, true).unwrap();
+    let request = run.request(0, "upsert_node", ()).unwrap();
+    let created = graph
+        .commit_mutation(
+            &request,
+            &graph.begin_create(echo("New item")),
+            &CancellationToken::new(),
+        )
+        .unwrap();
+    let other = created.node;
     let panel = open(cx, dir.path(), &graph);
     panel.update(cx, |p, cx| {
         p.run_reducer.begin();
         let envelope = json!({"committed":[
             {"operation_id":Uuid::new_v4(), "node_id":id, "replayed":true, "edges":[]},
-            {"operation_id":Uuid::new_v4(), "node_id":other, "replayed":false, "edges":[]}
+            {"operation_id":created.operation_id, "node_id":other, "replayed":false, "edges":[]}
         ]});
         tool(p, cx, "run_js", envelope.to_string());
         script(p, cx, json!({"id":id, "name":"Replacement"}));

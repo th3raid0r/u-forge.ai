@@ -1,0 +1,236 @@
+use super::*;
+use crate::startup_tests::FakeLemonade;
+use serde_json::{Value, json};
+use std::time::Duration;
+use u_forge_core::{EdgeTypeSchema, ObjectTypeSchema, SchemaDefinition};
+
+fn response(delta: Value, finish: &str) -> String {
+    let mut stream = String::new();
+    for (delta, reason) in [(delta, Value::Null), (json!({}), json!(finish))] {
+        let chunk = json!({"id":"chat", "object":"chat.completion.chunk", "created":0,
+            "model":"Gemma-4-E4B-it-GGUF", "choices":[{"index":0, "delta":delta, "finish_reason":reason}]});
+        stream.push_str(&format!("data: {chunk}\n\n"));
+    }
+    stream + "data: [DONE]\n\n"
+}
+
+#[gpui::test]
+fn queued_receipts_keep_the_committed_endpoints(cx: &mut TestAppContext) {
+    queued(cx, Delivery::Normal, true);
+}
+
+#[gpui::test]
+fn stop_before_queued_receipts_does_not_name_or_link_replacements(cx: &mut TestAppContext) {
+    queued(cx, Delivery::StopAfterJoin, true);
+    queued(cx, Delivery::Interrupt, true);
+}
+
+#[gpui::test]
+fn committed_targets_still_open_after_delivery_or_stop(cx: &mut TestAppContext) {
+    queued(cx, Delivery::Normal, false);
+    queued(cx, Delivery::StopAfterJoin, false);
+    queued(cx, Delivery::Interrupt, false);
+}
+
+#[derive(PartialEq)]
+enum Delivery {
+    Normal,
+    StopAfterJoin,
+    Interrupt,
+}
+
+fn queued(cx: &mut TestAppContext, delivery: Delivery, replace: bool) {
+    cx.update(UiTheme::init);
+    let dir = tempfile::tempdir().unwrap();
+    let graph = Arc::new(KnowledgeGraph::new(dir.path()).unwrap());
+    let mut schema =
+        SchemaDefinition::new("imported_schemas".into(), "1.0.0".into(), "test".into());
+    schema.add_object_type(
+        "place".into(),
+        ObjectTypeSchema::new("place".into(), "Place".into()),
+    );
+    schema.add_edge_type(
+        "near".into(),
+        EdgeTypeSchema::new("near".into(), "Near".into())
+            .with_source_types(vec!["place".into()])
+            .with_target_types(vec!["place".into()]),
+    );
+    graph.get_schema_manager().save_schema(&schema).unwrap();
+    let place = |name: &str| ObjectMetadata::new("place".into(), name.into());
+    let pier = graph.add_object(place("Pier")).unwrap();
+    let hill = graph.add_object(place("Hill")).unwrap();
+    let panel = open(cx, dir.path(), &graph);
+    let server = FakeLemonade::configured();
+    let turns = server.hold_turns();
+    let (resume, gate) = tokio::sync::oneshot::channel();
+    let (rt, run) = panel.update(cx, |p, cx| {
+        let queue = u_forge_core::queue::InferenceQueueBuilder::new().build();
+        p.set_agent(
+            GraphAgent::new_with_connection(
+                server.connection(),
+                graph.clone(),
+                Arc::new(queue),
+                None,
+                "system",
+            )
+            .unwrap(),
+        );
+        p.available_models = vec![crate::chat_panel::tests::picker_test_model(
+            "Gemma-4-E4B-it-GGUF",
+        )];
+        p.set_assistant_mode(AssistantMode::Tool);
+        p.observer_gate = Some(gate);
+        p.send_with_text("Rename the pier and connect the two places".into(), cx);
+        (p.tokio_rt.clone(), p.stream_completion.clone().unwrap())
+    });
+    let next = || {
+        turns
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap_or_else(|_| {
+                use futures::FutureExt;
+                panic!(
+                    "No turn after {} requests; outcome {:?}",
+                    server.request_count("/v1/chat/completions"),
+                    run.clone().now_or_never()
+                );
+            })
+    };
+    let call = |index, name: &str, args: Value| {
+        json!({"index":index,"id":format!("call-{index}"),"type":"function",
+        "function":{"name":name,"arguments":args.to_string()}})
+    };
+    let node = call(
+        0,
+        "upsert_node",
+        json!({"object_type":"place","name":"Dock","node_id":pier}),
+    );
+    let edge = call(
+        1,
+        "upsert_edge",
+        json!({"source":pier,"target":hill,"edge_type":"near"}),
+    );
+    next()
+        .reply
+        .send(response(
+            json!({"role":"assistant","tool_calls":[node,edge]}),
+            "tool_calls",
+        ))
+        .unwrap();
+    let continuation = next();
+    assert_eq!(
+        graph.get_object(pier).unwrap().unwrap().name,
+        "Dock",
+        "{}",
+        continuation.request
+    );
+    assert_eq!(
+        graph.get_relationships(pier).unwrap().len(),
+        1,
+        "{}",
+        continuation.request
+    );
+    let answer = format!("Dock [id: {pier}], Hill [id: {hill}]");
+    let finish = || {
+        continuation
+            .reply
+            .send(response(
+                json!({"role":"assistant","content":answer}),
+                "stop",
+            ))
+            .unwrap()
+    };
+    let join = || {
+        rt.block_on(async { tokio::time::timeout(Duration::from_secs(8), run.clone()).await })
+            .unwrap()
+    };
+    if delivery != Delivery::Interrupt {
+        finish();
+        join().unwrap();
+    }
+    if replace {
+        graph.delete_object(pier).unwrap();
+        let mut replacement = place("Replacement");
+        replacement.id = pier;
+        graph.add_object(replacement).unwrap();
+    }
+    if delivery != Delivery::Normal {
+        panel.update(cx, |p, cx| p.stop_stream(cx));
+    }
+    if delivery == Delivery::Interrupt {
+        finish();
+        assert!(matches!(
+            join(),
+            Err(u_forge_core::lemonade::ChatRunError::Interrupted(_))
+        ));
+    }
+    // The observer and shutdown share this lazy recovery future. Resolve it
+    // after replacement, while delivery is still gated, on the real runtime.
+    let report = panel.read_with(cx, |p, _| p.stream_report.clone().unwrap());
+    rt.block_on(report);
+    resume.send(()).unwrap();
+    cx.run_until_parked();
+    panel.update(cx, |p, cx| {
+        assert!(!p.streaming);
+        let session = p.current_session_id.clone().unwrap();
+        for reload in [false, true] {
+            if reload {
+                p.new_session(cx);
+                p.load_session(&session, cx);
+            }
+            let rows = p
+                .messages
+                .iter()
+                .map(|row| row.read(cx))
+                .collect::<Vec<_>>();
+            let last = *rows.last().unwrap();
+            if delivery != Delivery::Normal {
+                assert_eq!(last.role, ChatMessageRole::Recovery);
+                assert!(last.text().contains("1 item · 1 link"), "{}", last.text());
+                assert!(last.copy_text().contains("Hill"));
+                assert!(replace || last.copy_text().contains("Dock"));
+                assert!(rows.iter().all(|row| row.role != ChatMessageRole::ToolCall));
+            } else {
+                assert_eq!(last.copy_text(), answer);
+                let tools = rows
+                    .iter()
+                    .filter(|row| row.role == ChatMessageRole::ToolCall)
+                    .map(|row| row.reference_ids())
+                    .collect::<Vec<_>>();
+                assert_eq!(tools, [&[pier][..], &[pier, hill][..]]);
+            }
+            assert!(last.reference_ids().contains(&pier));
+            assert!(last.reference_ids().contains(&hill));
+            for row in rows {
+                if row.reference_ids().contains(&pier) {
+                    assert_eq!(
+                        p.citation_target(row, pier),
+                        (!replace).then_some((graph.world_id().unwrap(), "place:pier")),
+                        "{:?}: {}",
+                        row.role,
+                        row.copy_text()
+                    );
+                }
+                if row.reference_ids().contains(&hill) {
+                    assert_eq!(
+                        p.citation_target(row, hill),
+                        Some((graph.world_id().unwrap(), "place:hill")),
+                        "{:?}",
+                        row.role
+                    );
+                }
+            }
+            assert!(!last.copy_text().contains("Replacement"));
+        }
+    });
+    let other = tempfile::tempdir().unwrap();
+    let foreign = Arc::new(KnowledgeGraph::new(other.path()).unwrap());
+    let mut twin = place("Hill");
+    twin.id = hill;
+    foreign.add_object(twin).unwrap();
+    let reopened = open(cx, dir.path(), &foreign);
+    reopened.read_with(cx, |p, cx| {
+        let last = p.messages.last().unwrap().read(cx);
+        assert!(last.reference_ids().contains(&hill));
+        assert_eq!(p.citation_target(last, hill), None);
+    });
+}

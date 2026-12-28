@@ -206,7 +206,11 @@ the delivery. Check receipts before live resolution and again under the writer
 reservation. Commit intent digest and outcome with the edit. Reusing a slot
 for different arguments conflicts. Advance the selected baseline from the
 receipt on commit or replay, never from live state. Receipts outlive deleted
-subjects. Replays don't repeat notifications or indexing. Scratch edits use
+subjects. Assistant receipts include handle digests for the subject and link
+endpoints from the committing transaction. Use them to verify names and links
+even on first delivery: Stop or a delayed observer can see a reused UUID.
+A receipt without a matching digest or earlier chat pin proves no target.
+Replays don't repeat notifications or indexing. Scratch edits use
 [separate request IDs](docs/scratch-authoring.md#lost-replies); a `GraphEdit`
 operation ID alone isn't durable deduplication.
 

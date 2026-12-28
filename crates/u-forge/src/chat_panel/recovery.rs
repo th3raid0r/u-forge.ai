@@ -81,28 +81,26 @@ fn label(raw: &str) -> String {
     text
 }
 
-// Names are labels only. Read at most once per distinct receipt ID and retain
-// the original IDs even when a later edit renamed or deleted an endpoint.
-struct Targets<'a> {
-    graph: Option<&'a KnowledgeGraph>,
-    names: HashMap<ObjectId, String>,
+// Number the original IDs across the report, but verify labels per operation.
+#[derive(Default)]
+struct Targets {
+    committed: HashMap<ObjectId, (String, String)>,
+    numbers: HashMap<ObjectId, usize>,
     ids: Vec<ObjectId>,
 }
 
-impl Targets<'_> {
+impl Targets {
     fn item(&mut self, id: ObjectId) -> String {
-        self.names
-            .entry(id)
-            .or_insert_with(|| {
-                self.ids.push(id);
-                let name = self
-                    .graph
-                    .and_then(|g| g.get_object(id).ok().flatten())
-                    .map(|node| label(&node.name))
-                    .unwrap_or_else(|| format!("Item {}…", &id.to_string()[..8]));
-                format!("#{} {name}", self.ids.len())
-            })
-            .clone()
+        let number = self.numbers.entry(id).or_insert_with(|| {
+            self.ids.push(id);
+            self.ids.len()
+        });
+        let name = self
+            .committed
+            .get(&id)
+            .map(|(_, name)| label(name))
+            .unwrap_or_else(|| format!("Item {}…", &id.to_string()[..8]));
+        format!("#{number} {name}")
     }
 
     fn link(&mut self, key: &EdgeKey) -> String {
@@ -122,11 +120,8 @@ impl Targets<'_> {
 }
 
 pub(super) fn summarize(writes: Vec<WriteAttempt>, graph: Option<&KnowledgeGraph>) -> Report {
-    let mut targets = Targets {
-        graph,
-        names: HashMap::new(),
-        ids: vec![],
-    };
+    let mut targets = Targets::default();
+    let world = graph.and_then(|graph| graph.world_id().ok());
     let mut receipts = Vec::new();
     let mut items = HashSet::new();
     let mut links = HashSet::new();
@@ -158,8 +153,9 @@ pub(super) fn summarize(writes: Vec<WriteAttempt>, graph: Option<&KnowledgeGraph
                 operation_id,
             } => (operation_id, node, edges, replayed),
         };
+        let operation = operation_id.parse().ok();
         receipts.push(crate::chat_message::ReceiptEvidence {
-            operation: operation_id.parse().ok(),
+            operation,
             replayed: replay,
             ids: if edges.is_empty() {
                 vec![node]
@@ -188,9 +184,11 @@ pub(super) fn summarize(writes: Vec<WriteAttempt>, graph: Option<&KnowledgeGraph
                 ""
             }
         };
-        // A replay may refer to a deleted incarnation. Its saved link, not
-        // today's UUID lookup, supplies the name when still available.
-        targets.graph = graph.filter(|_| replay == Some(false));
+        targets.committed = graph
+            .zip(world)
+            .zip(operation)
+            .and_then(|((graph, world), op)| graph.mutation_citations(world, op).ok())
+            .unwrap_or_default();
         let what = if edges.is_empty() {
             targets.item(node)
         } else {

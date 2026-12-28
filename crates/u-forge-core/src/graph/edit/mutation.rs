@@ -196,12 +196,76 @@ pub struct MutationReceipt {
     pub edges: Vec<EdgeKey>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     selected_post_image: Option<[u8; 32]>,
+    // Handles can contain names. Retain only identity checks, not display data.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    citation_digests: HashMap<ObjectId, [u8; 32]>,
     /// Present only on the first delivery, for post-commit publication.
     #[serde(skip)]
     pub publication: Option<EditReceipt>,
 }
 
+impl MutationReceipt {
+    fn bind_citations(&mut self, tx: &Transaction<'_>) -> Result<()> {
+        let mut query =
+            tx.prepare_cached("SELECT handle FROM citation_handles WHERE node_id=?1")?;
+        let endpoints = self.edges.iter().flat_map(|edge| [edge.from, edge.to]);
+        for id in std::iter::once(self.node).chain(endpoints) {
+            if let std::collections::hash_map::Entry::Vacant(entry) =
+                self.citation_digests.entry(id)
+                && let Some(handle) = query
+                    .query_row([id.to_string()], |r| r.get::<_, String>(0))
+                    .optional()?
+            {
+                entry.insert(digest(handle)?);
+            }
+        }
+        Ok(())
+    }
+}
+
 impl KnowledgeGraph {
+    /// Live (handle, name) pairs for the original targets of an Assistant write.
+    /// Check both in one snapshot. Old receipts prove no incarnation; a missing
+    /// endpoint must not hide other endpoints that still match.
+    pub fn mutation_citations(
+        &self,
+        origin: Uuid,
+        operation: Uuid,
+    ) -> Result<HashMap<ObjectId, (String, String)>> {
+        let mut conn = self.storage.conn.lock();
+        let tx = conn.transaction()?;
+        let mut matches = HashMap::new();
+        if world(&tx)? != origin {
+            return Ok(matches);
+        }
+        let Some(outcome) = tx
+            .query_row(
+                "SELECT outcome FROM mutation_receipts WHERE request_id=?1",
+                [operation.to_string()],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
+        else {
+            return Ok(matches);
+        };
+        let receipt: MutationReceipt = serde_json::from_str(&outcome)?;
+        let mut query = tx.prepare_cached(
+            "SELECT handle, name FROM citation_handles JOIN nodes ON nodes.id = node_id WHERE node_id=?1",
+        )?;
+        for (id, expected) in receipt.citation_digests {
+            if let Some((handle, name)) = query
+                .query_row([id.to_string()], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get(1)?))
+                })
+                .optional()?
+                && digest(&handle)? == expected
+            {
+                matches.insert(id, (handle, name));
+            }
+        }
+        Ok(matches)
+    }
+
     pub fn begin_mutation_run(
         &self,
         selected: Option<ObjectId>,
@@ -271,8 +335,9 @@ impl KnowledgeGraph {
                 request.validate(tx, edit)?;
                 let mut publication = self.stage_edit(tx, edit)?;
                 publication.operation_id = request.id;
-                let receipt = MutationReceipt {
+                let mut receipt = MutationReceipt {
                     operation_id: request.id,
+                    citation_digests: HashMap::new(),
                     node: edit.subject,
                     edges: edit
                         .edges
@@ -290,6 +355,9 @@ impl KnowledgeGraph {
                     },
                     publication: Some(publication),
                 };
+                if matches!(request.binding, Binding::Assistant(_)) {
+                    receipt.bind_citations(tx)?;
+                }
                 let written = tx.execute(
                     "INSERT INTO mutation_receipts VALUES (?1,?2,?3)",
                     params![

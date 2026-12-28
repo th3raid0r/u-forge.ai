@@ -78,19 +78,17 @@ impl TurnEvidence {
         };
         let mut writes = Observed::new();
         for receipt in row.receipts() {
+            // Publication can precede delivery by an arbitrary amount. Only
+            // the writer's receipt (or an earlier pin) proves which rows won.
+            let committed = receipt
+                .operation
+                .and_then(|op| graph.mutation_citations(world, op).ok())
+                .unwrap_or_default();
             for &id in &receipt.ids {
                 let handle = receipt.operation.and_then(|op| {
                     self.operations
                         .entry((op, id))
-                        .or_insert_with(|| {
-                            // Only a first publication can establish the identity.
-                            // A replay with no earlier evidence proves no handle.
-                            if receipt.replayed == Some(false) {
-                                graph.citation_handle(world, id).ok().flatten()
-                            } else {
-                                None
-                            }
-                        })
+                        .or_insert_with(|| committed.get(&id).map(|(handle, _)| handle.clone()))
                         .clone()
                 });
                 observe(&mut writes, id, handle);

@@ -1625,7 +1625,7 @@ mod tests {
         }
     }
 
-    fn picker_test_model(model_id: &str) -> AvailableModel {
+    pub(super) fn picker_test_model(model_id: &str) -> AvailableModel {
         AvailableModel {
             base_name: None,
             model_id: model_id.into(),
