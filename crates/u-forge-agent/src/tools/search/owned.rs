@@ -6,12 +6,8 @@ use futures::FutureExt;
 use serde_json::json;
 use tempfile::TempDir;
 use u_forge_core::{
-    AppConfig, ChunkType, ObjectBuilder,
-    lemonade::{
-        Capability, ChatRunContext, LemonadeServerCatalog, ModelSelector, ProviderFactory,
-        ProviderSlot, QualityTier, embedding::EmbeddingTrace, model_fixture,
-    },
-    queue::InferenceQueueBuilder,
+    ChunkType, ObjectBuilder,
+    lemonade::{ChatRunContext, model_fixture},
 };
 
 #[tokio::test]
@@ -19,37 +15,13 @@ async fn owned_graph_evidence_via_provider_factory() -> anyhow::Result<()> {
     let Some(connection) = model_fixture::owned_connection().await else {
         return Ok(());
     };
-    let catalog = LemonadeServerCatalog::discover_with_connection(connection.clone()).await?;
-    let config = AppConfig::default();
-    let selector = ModelSelector::new(&catalog, &config.models, &config.embedding);
-    let Some(model) = selector.select_embedding_models().into_iter().find(|m| {
-        m.quality_tier == QualityTier::Standard
-            && m.checkpoint == "ggml-org/embeddinggemma-300M-GGUF:Q8_0"
-            && m.backend.as_deref() == Some("cpu")
-            && catalog.has_installed_backend("llamacpp", "cpu")
-    }) else {
+    let Some((model_id, queue, trace)) =
+        model_fixture::standard_embeddings(connection.clone()).await?
+    else {
         eprintln!("SKIP: cached Standard EmbeddingGemma GGUF and CPU backend required");
         return Ok(());
     };
-    let mut built = ProviderFactory::build_with_connection(
-        &model,
-        Capability::Embedding,
-        connection.clone(),
-        1,
-        &[],
-    )
-    .await?;
-    let ProviderSlot::Embedding(provider) = &built.provider else {
-        anyhow::bail!("expected an embedding provider");
-    };
-    let trace = EmbeddingTrace::default();
-    let provider = provider
-        .as_lemonade()
-        .unwrap()
-        .clone()
-        .with_trace(trace.clone());
-    built.provider = ProviderSlot::Embedding(Arc::new(provider));
-    let queue = Arc::new(InferenceQueueBuilder::new().with_provider(built).build());
+    let queue = Arc::new(queue);
     let space = queue.embedding_space().expect("registered Standard space");
     let tmp = TempDir::new()?;
     let graph = Arc::new(KnowledgeGraph::new(tmp.path())?);
@@ -97,7 +69,7 @@ async fn owned_graph_evidence_via_provider_factory() -> anyhow::Result<()> {
     assert!(distances[0].abs() <= 1e-5 && distances[1] > distances[0] + 0.01);
     eprintln!(
         "before admission: {} CPU, indexing {:?}, query {:?}, {:?}, records {records:?}, distances {distances:?}",
-        model.model_id, indexing.request_items, lookup.request_items, before.outcomes
+        model_id, indexing.request_items, lookup.request_items, before.outcomes
     );
 
     // Acquire the ordinary exclusive serving grant. Keep it alive across the

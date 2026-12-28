@@ -240,9 +240,7 @@ impl CancellationToken {
     /// Drain may arrive after the last job completes while a sweep or
     /// rechunk is staging rows. Order that transition with SQLite COMMIT
     /// without interrupting already admitted physical attempts.
-    pub(crate) fn bulk_publication_permit(
-        &self,
-    ) -> InferenceResult<parking_lot::MutexGuard<'_, ()>> {
+    pub fn bulk_publication_permit(&self) -> InferenceResult<parking_lot::MutexGuard<'_, ()>> {
         let permit = self.publication_permit()?;
         if self.state.drain_bulk.load(Ordering::Acquire) {
             drop(permit);

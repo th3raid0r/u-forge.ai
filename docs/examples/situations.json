@@ -1,0 +1,8 @@
+{
+  "collection": "situations",
+  "topic": "issue",
+  "lifecycle": "status",
+  "live": "live",
+  "retired": "retired",
+  "stance": "stance_toward"
+}

@@ -31,6 +31,11 @@ use crate::{EmbeddingSpace, KnowledgeGraph};
 
 const RRF_K: f32 = 60.0;
 
+/// Score one zero-based rank without mixing native scores across lanes.
+pub fn rank_contribution(weight: f32, rank: usize) -> f32 {
+    weight / (RRF_K + rank as f32)
+}
+
 /// Borrowed search dependencies plus the normalized, operation-owned inputs.
 pub(super) struct SearchRequest<'a> {
     graph: &'a KnowledgeGraph,
@@ -145,7 +150,7 @@ enum RetrievalBlock {
     AdmissionDenied,
 }
 
-fn admission_denied(error: &InferenceError) -> bool {
+pub fn admission_denied(error: &InferenceError) -> bool {
     matches!(
         error,
         InferenceError::FabricBusy
@@ -693,7 +698,7 @@ fn fuse_ranked_evidence(
     for stage in stages {
         let weight = stage.lane.contribution_weight(config);
         for evidence in &stage.evidence {
-            let contribution = weight / (RRF_K + evidence.rank as f32);
+            let contribution = rank_contribution(weight, evidence.rank);
             let key = (
                 evidence.chunk_id,
                 evidence.object_id,

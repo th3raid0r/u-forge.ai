@@ -1,0 +1,253 @@
+use super::*;
+use inventory::run_saved;
+
+const SOURCE: &str = include_str!("../../../../../../docs/examples/rank-actors.js");
+const SITUATIONS: &str = include_str!("../../../../../../docs/examples/situations.json");
+const THREADS: &str = include_str!("../../../../../../docs/examples/threads.json");
+
+fn defaults() -> Value {
+    serde_json::from_str(SITUATIONS).unwrap()
+}
+
+fn rank_actors(params: Value) -> crate::ScriptMacro {
+    serde_json::from_value(json!({
+        "name":"rankActors", "description":"Example GM ranking", "params":params, "code":SOURCE
+    }))
+    .unwrap()
+}
+
+#[tokio::test]
+#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+async fn preflight_requests_one_compatible_mapping_per_concept() -> anyhow::Result<()> {
+    let dir = TempDir::new()?;
+    let graph = Arc::new(discovery::world(dir.path())?);
+    let valid = run_saved(&graph, rank_actors(defaults())).await;
+    assert_eq!(valid["complete"], true, "{valid}");
+
+    let mut missing = rank_actors(defaults());
+    missing.params.remove("collection");
+    let unresolved = run_saved(&graph, missing).await;
+    assert_eq!(unresolved["concept"], "collection");
+    assert!(unresolved.get("top").is_none());
+
+    for (concept, value) in [
+        ("collection", json!("tags")),
+        ("collection", json!("threads")),
+        ("topic", json!("missing")),
+        ("lifecycle", json!("state")),
+        ("retired", json!("live")),
+        ("stance", json!("feels")),
+        ("stance", json!("shared_with")),
+        ("stance", json!(["stance_toward", "shared_with"])),
+        ("live", Value::Null),
+    ] {
+        let mut params = defaults();
+        params[concept] = value.clone();
+        let result = run_saved(&graph, rank_actors(params)).await;
+        assert_eq!(result["concept"], concept, "{result}");
+        if value.is_array() {
+            assert_eq!(result["reason"], "ambiguous");
+        }
+        assert_eq!(result["complete"], false);
+        assert!(result["request"].as_str().unwrap().contains(concept));
+        assert!(result.get("top").is_none());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+async fn saved_bindings_transfer_the_same_unseeded_top_five() -> anyhow::Result<()> {
+    let original = json!([
+        {"issue":"Blackout","status":"live"},
+        {"issue":"Old alarm","status":"retired"},
+        {"issue":"Past outage","status":"retired"}
+    ]);
+    let renamed = json!([
+        {"subject":"Blackout","state":"open"},
+        {"subject":"Old alarm","state":"closed"},
+        {"subject":"Past outage","state":"closed"}
+    ]);
+    let mut script = rank_actors(defaults());
+    for (renamed, pressures, params) in [(false, original, SITUATIONS), (true, renamed, THREADS)] {
+        let dir = TempDir::new()?;
+        let graph = Arc::new(discovery::with_pressures(dir.path(), renamed, pressures)?);
+        // Round-trip the saved library JSON. Change only the defaults; no run inputs.
+        script.params = serde_json::from_str(params)?;
+        let saved = serde_json::to_string(&[&script])?;
+        let [loaded]: [crate::ScriptMacro; 1] = serde_json::from_str(&saved)?;
+        assert_eq!(loaded.code, SOURCE);
+        let report = run_saved(&graph, loaded).await;
+        assert_eq!(report["complete"], true, "{report}");
+        assert_eq!(
+            report["counts"],
+            json!({"enumerated":41,"read":41,"eligible":40,"scored":40,"absent":38,"empty":1})
+        );
+
+        let top = report["top"].as_array().unwrap();
+        assert_eq!(top.len(), 5);
+        assert_eq!(top[0]["recorded"], "absent");
+        assert_eq!(top[1]["recorded"], "present");
+        let mut echoes = [top[2]["recorded"].as_str(), top[3]["recorded"].as_str()];
+        echoes.sort();
+        assert_eq!(echoes, [Some("absent"), Some("empty")]);
+        // Both Echo records survive, ordered by UUID; Sailor 1 wins the next tie by name.
+        assert!(top[2]["id"].as_str().unwrap() < top[3]["id"].as_str().unwrap());
+        for (row, (name, neighbors, stances, live, score)) in top.iter().zip([
+            ("Admiral", 35, 35, 0, 105),
+            ("Lantern A", 2, 3, 1, 11),
+            ("Echo [B]", 1, 1, 0, 3),
+            ("Echo [B]", 1, 1, 0, 3),
+            ("Sailor 1", 1, 1, 0, 3),
+        ]) {
+            assert_eq!(row["name"], name);
+            assert_eq!(row["distinctNeighbors"], neighbors);
+            assert_eq!(row["stanceLinks"], stances);
+            assert_eq!(row["liveSituations"], live);
+            assert_eq!(row["score"], score);
+        }
+
+        let mut wrong = script.clone();
+        wrong.params.insert("retired".into(), json!("obsolete"));
+        let result = run_saved(&graph, wrong).await;
+        // Free text needs a data check; the renamed enum rejects it at preflight.
+        assert_eq!(
+            result["concept"],
+            if renamed { "retired" } else { "lifecycle" }
+        );
+        assert_eq!(result["complete"], false);
+        assert!(result.get("top").is_none());
+    }
+    Ok(())
+}
+
+fn actor_schema(graph: &KnowledgeGraph, namespace: &str, collection: &str) -> anyhow::Result<()> {
+    let dir = TempDir::new()?;
+    let schema = json!({
+        "name":"add_actor",
+        "properties":{(collection):{"type":"array","items":{"type":"object","properties":{
+            "subject":{"type":"string"}, "state":{"type":"string"}
+        }}}},
+        "edgeRules":{"feels":{"endpoints":[{"targetType":"actor"}]}}
+    });
+    std::fs::write(dir.path().join("actor.json"), schema.to_string())?;
+    let rules =
+        u_forge_core::SchemaIngestion::load_schemas_from_directory(dir.path(), namespace, "1")?;
+    graph.get_schema_manager().save_schema(&rules)?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+async fn preflight_uses_encountered_bindings_and_checks_the_default_without_actors()
+-> anyhow::Result<()> {
+    let dir = TempDir::new()?;
+    let graph = Arc::new(KnowledgeGraph::new(dir.path())?);
+    actor_schema(&graph, "archive", "threads")?;
+    actor_schema(&graph, "imported_schemas", "notes")?;
+    let script = rank_actors(serde_json::from_str(THREADS)?);
+    let empty = run_saved(&graph, script.clone()).await;
+    assert_eq!(empty["concept"], "collection", "{empty}");
+
+    graph.add_object(
+        ObjectMetadata::new("actor".into(), "Bound".into())
+            .with_schema("archive".into())
+            .with_json_property("threads".into(), json!([{"subject":"Fire","state":"open"}])),
+    )?;
+    let mut probe = script.clone();
+    probe.code = "const page = await graph.inventory();
+        return await graph.node(page.items[0]);"
+        .into();
+    assert_eq!(run_saved(&graph, probe).await["schema_name"], "archive");
+    let bound = run_saved(&graph, script.clone()).await;
+    assert_eq!(bound["complete"], true, "{bound}");
+    assert_eq!(bound["top"][0]["liveSituations"], 1);
+
+    let id = graph.add_object(ObjectMetadata::new("actor".into(), "Unbound".into()))?;
+    let mixed = run_saved(&graph, script).await;
+    assert_eq!(mixed["concept"], "collection", "{mixed}");
+    assert_eq!(mixed["id"], json!(id));
+    assert!(mixed.get("top").is_none());
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+async fn inherited_constructor_is_not_a_recorded_collection() -> anyhow::Result<()> {
+    let dir = TempDir::new()?;
+    let graph = Arc::new(KnowledgeGraph::new(dir.path())?);
+    actor_schema(&graph, "imported_schemas", "constructor")?;
+    graph.add_object(ObjectMetadata::new("actor".into(), "Absent".into()))?;
+    graph.add_object(
+        ObjectMetadata::new("actor".into(), "Empty".into())
+            .with_json_property("constructor".into(), json!([])),
+    )?;
+    let mut params: Value = serde_json::from_str(THREADS)?;
+    params["collection"] = json!("constructor");
+    let result = run_saved(&graph, rank_actors(params)).await;
+    assert_eq!(result["complete"], true, "{result}");
+    assert_eq!(result["top"][0]["recorded"], "absent");
+    assert_eq!(result["top"][1]["recorded"], "empty");
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+async fn missing_state_is_not_a_live_or_empty_collection() -> anyhow::Result<()> {
+    let dir = TempDir::new()?;
+    let graph = Arc::new(discovery::with_pressures(
+        dir.path(),
+        false,
+        json!([{"issue":"Unresolved"}]),
+    )?);
+    let result = run_saved(&graph, rank_actors(defaults())).await;
+    assert_eq!(result["complete"], false);
+    assert_eq!(result["concept"], "lifecycle");
+    assert!(result["id"].is_string());
+    assert!(result.get("top").is_none());
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+async fn interrupted_ranking_withholds_winners_and_identifies_the_read() -> anyhow::Result<()> {
+    let dir = TempDir::new()?;
+    let graph = Arc::new(discovery::world(dir.path())?);
+    for (stage, fault) in [
+        ("schema", "graph.read = () => { throw Error('offline'); };"),
+        ("node", "graph.node = () => null;"),
+        (
+            "links",
+            // Only the disconnected Admiral needs a second page.
+            "const read = graph.related;
+             graph.related = (node, offset) => offset ? null : read(node, offset);",
+        ),
+        (
+            "inventory",
+            "const read = graph.inventory;
+             graph.inventory = cursor => {
+               if (cursor) throw Error('interrupted');
+               return read(cursor);
+             };",
+        ),
+    ] {
+        let mut script = rank_actors(defaults());
+        script.code = format!("{fault}\n{SOURCE}");
+        let result = run_saved(&graph, script).await;
+        assert_eq!(result["complete"], false, "{result}");
+        assert_eq!(result["stage"], stage);
+        assert!(result["restart"].is_string());
+        assert!(result.get("top").is_none());
+        if stage == "inventory" {
+            assert_eq!(result["counts"]["enumerated"], 32);
+        }
+        if stage == "links" {
+            let counts = &result["counts"];
+            assert_eq!(
+                counts["scored"].as_u64().unwrap() + 1,
+                counts["eligible"].as_u64().unwrap()
+            );
+        }
+    }
+    Ok(())
+}

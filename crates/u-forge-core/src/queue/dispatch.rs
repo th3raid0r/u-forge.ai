@@ -136,6 +136,16 @@ impl InferenceQueue {
         }
     }
 
+    /// Independent retrieval before answer admission. Unlike a user search,
+    /// this does not request overlap with generation or borrow a chat grant.
+    pub fn submit_unbound_search_embedding(
+        &self,
+        query: &str,
+        cancellation: CancellationToken,
+    ) -> InferenceJob<Vec<f32>> {
+        self.submit_search_embedding(query, cancellation, crate::search::SearchCaller::Unbound)
+    }
+
     pub(crate) fn submit_search_embedding(
         &self,
         query: &str,
@@ -250,7 +260,8 @@ impl InferenceQueue {
         self.embedding_space.as_deref()
     }
 
-    pub(crate) fn begin_bulk_publication(
+    /// Keep routing persistence outside a bulk job through index COMMIT.
+    pub fn begin_bulk_publication(
         &self,
     ) -> InferenceResult<Option<crate::routing_activation::BulkPublication>> {
         #[cfg(target_os = "linux")]

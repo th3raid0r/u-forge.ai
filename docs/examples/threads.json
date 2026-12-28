@@ -1,0 +1,8 @@
+{
+  "collection": "threads",
+  "topic": "subject",
+  "lifecycle": "state",
+  "live": "open",
+  "retired": "closed",
+  "stance": "feels"
+}

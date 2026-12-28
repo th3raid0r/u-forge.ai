@@ -4,6 +4,7 @@
     const page = "Follow next_offset until null (32 rows/page, separate reads).";
     const receipt = "One object per call → {operation_id,node_id,edges,replayed}. Refusals throw.";
     const search = "GM plain text results or no-match text, not JSON. query: string, limit: optional count.";
+    const batch = "Up to 32 refs in input order, duplicates kept. Each row: {id,value} (null value if missing) or {id,error} (null id if malformed UUID). Check every row. " + ref;
     const docs = {
         inventory: {
             task: "GM read: discover the world, list all nodes without a query, including isolates",
@@ -42,6 +43,14 @@ do {
 } while (offset !== null);
 return {count, sourceIds};`
         },
+        nodes: {
+            task: "GM batch read: selected node properties for multiple IDs",
+            args: "refs, properties = []",
+            returns: `${batch} value: {name,object_type,schema_name,properties}. Select literal property keys; absent keys stay absent. For full facts, versions or graph.items use graph.node(row.id).`,
+            example: `const sample = (await graph.inventory()).items.slice(0, 3);
+const rows = await graph.nodes(sample, ['role']);
+return rows.map(({id,value,error}) => value ? {id, name:value.name, role:value.properties.role} : {id, error:error ?? 'missing'});`
+        },
         items: {
             task: "GM read: keyed collection items for an anchored relationship",
             args: "ref, collection",
@@ -71,10 +80,20 @@ do {
 } while (offset !== null);
 return matches;`
         },
+        relatedMany: {
+            task: "GM batch read: relationship edges for multiple IDs with per-owner pages",
+            args: "refs, {edge_type?, direction?} = {}",
+            returns: `${batch} value: graph.related page. Continue each owner with {id,offset:value.next_offset}. Filters match exact edge_type and direction ('in','out','self') AFTER paging; even empty items may have more. ${page}`,
+            example: `const sample = (await graph.inventory()).items.slice(0, 3);
+const rows = await graph.relatedMany(sample, {direction:'out'});
+return rows.map(({id,value,error}) => value
+  ? {id, outgoingOnPage:value.items.length, next_offset:value.next_offset}
+  : {id, error:error ?? 'missing'});`
+        },
         read: {
             task: "GM read: active world schema definitions or raw graph records",
             args: "args",
-            returns: `{op:'stats'} → {nodes,relationships}. {op:'inventory',cursor?} → graph.inventory page (next_cursor, not an offset). {op:'object_schema',name,schema?} (type and optional schema_name) or {op:'edge_schema',name} → definition or null. {op:'exact',name,offset?} → resolve result without top-level id. {op:'node',id} → node or null. {op:'edges',id,offset?} → related page without direction/other or null. id: UUID. ${page}`,
+            returns: `{op:'stats'} → {nodes,relationships}. {op:'inventory',cursor?} → graph.inventory page (next_cursor, not an offset). {op:'object_schema',name,schema?} (type and optional schema_name) or {op:'edge_schema',name} → definition or null. {op:'exact',name,offset?} → resolve result without top-level id. {op:'node',id} → node or null. {op:'edges',id,offset?} → related page without direction/other or null. {op:'nodes',ids,properties?} → graph.nodes rows. {op:'edges_many',inputs:[{id,offset?}]} → graph.relatedMany rows without direction/other or filters. Up to 32 per batch. id: UUID. ${page}`,
             example: `return await graph.read({op:'edge_schema', name:'targets'});`
         },
         viewpoint: {
