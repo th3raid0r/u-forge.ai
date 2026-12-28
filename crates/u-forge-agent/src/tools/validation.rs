@@ -9,6 +9,8 @@ use super::{
     ViewpointArgs,
 };
 
+pub(crate) const SEARCH_DOCUMENTS: &str = "search_documents";
+pub(crate) const LIST_DOCUMENTS: &str = "list_documents";
 pub(crate) const VIEWPOINT_NAME: &str = "viewpoint";
 pub(crate) const FTS_NAME: &str = "search_fts";
 pub(crate) const SEMANTIC_NAME: &str = "search_semantic";
@@ -115,6 +117,31 @@ pub(super) fn decode_read(value: serde_json::Value) -> Option<super::code_mode::
     serde_json::from_value(value).ok()
 }
 
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ListDocuments {}
+
+schema_accessors!(list_schema, list_validator, ListDocuments);
+
+schema_accessors!(passage_schema, passage_validator, super::documents::Search);
+
+pub(crate) static DOCUMENT_TOOLS: &[ToolSpec] = &[
+    ToolSpec {
+        name: SEARCH_DOCUMENTS,
+        description: "Search PDF passages. Omit document_id for all. Default fts; semantic falls back to Words while answering. Cite title, page and revision, not a graph marker. Check coverage.",
+        mutates_graph: false,
+        schema: passage_schema,
+        validator: passage_validator,
+    },
+    ToolSpec {
+        name: LIST_DOCUMENTS,
+        description: "List PDF editions and conversion coverage. document_id is not a graph ID.",
+        mutates_graph: false,
+        schema: list_schema,
+        validator: list_validator,
+    },
+];
+
 static TOOL_CATALOG: [ToolSpec; 6] = [
     ToolSpec {
         name: HYBRID_NAME,
@@ -165,7 +192,10 @@ pub(crate) fn catalog() -> &'static [ToolSpec] {
 }
 
 pub(crate) fn find(tool_name: &str) -> Option<&'static ToolSpec> {
-    catalog().iter().find(|spec| spec.name == tool_name)
+    catalog()
+        .iter()
+        .chain(DOCUMENT_TOOLS)
+        .find(|spec| spec.name == tool_name)
 }
 
 pub(crate) fn tool_definitions() -> Vec<ToolDefinition> {

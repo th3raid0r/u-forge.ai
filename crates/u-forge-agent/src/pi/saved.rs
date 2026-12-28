@@ -1,18 +1,21 @@
 //! Native Forge bindings shared by provider-issued Code and saved programs.
 //! Only saved programs resume a local tool call instead of opening a provider.
 mod refusals;
+#[cfg(test)]
+pub(crate) use refusals::ScriptCost;
 
 use super::*;
 use crate::{
     GraphAgent, ScriptMacro, ToolError,
     stream::AgentTools,
     tools::{
-        ViewpointTool,
+        ScriptSearch, ViewpointTool,
         code_mode::{Read, Stop, graph_read, script_reply, script_write},
         mutation::MutationOutcome,
         validation,
     },
 };
+use ordinary::Invocation;
 use rpi_agent::{AgentError, AgentToolResult, LiveToolExposure, ToolResultPartial};
 use rpi_agent::{run_agent_loop_from_assistant, stream_fn};
 use rpi_ai::Tool;
@@ -80,6 +83,7 @@ enum Operation {
         Arc<EffectiveOntology>,
         u_forge_core::queue::CancellationToken,
     ),
+    Search(Box<ScriptSearch>),
     Viewpoint(ViewpointTool),
     Snapshot(Arc<Mutex<Value>>),
     Write(Arc<Writes>),
@@ -174,6 +178,7 @@ impl AgentTool for Binding {
                     .map_err(|e| AgentError::Tool(e.to_string()))?
                     .map_err(|e| AgentError::Tool(e.into()))
                 }
+                Operation::Search(tool) => tool.call(args).await,
                 Operation::Viewpoint(tool) => tool
                     .call(args)
                     .await
@@ -231,10 +236,13 @@ fn bindings(
     agent: &GraphAgent,
     tools: &AgentTools,
     source: Arc<Mutex<Value>>,
-    direct: bool,
+    invocation: Invocation,
 ) -> (Vec<Arc<dyn AgentTool>>, Arc<Writes>) {
     // Fetch source as data in one start. Neither the helper code nor the
     // rest of the library reduces the 64 KiB available to a saved body.
+    if agent.documents.is_some() {
+        source.lock().unwrap()["documents"] = json!(true);
+    }
     let snapshot = Binding {
         schema: Tool {
             name: "saved_script".into(),
@@ -243,6 +251,20 @@ fn bindings(
             constrained_sampling: None,
         },
         operation: Operation::Snapshot(source),
+    };
+    let search = Binding {
+        schema: Tool {
+            name: "search".into(),
+            description: "Structured GM graph search evidence".into(),
+            // Pass the original arguments through to Forge's search validators.
+            parameters: rpi_ai::Schema::new(json!({"type":"object"})),
+            constrained_sampling: None,
+        },
+        operation: Operation::Search(Box::new(ScriptSearch::new(
+            agent,
+            tools.cancellation.clone(),
+            matches!(invocation, Invocation::Assistant { .. }),
+        ))),
     };
     let viewpoint = Binding {
         schema: read::schema(validation::VIEWPOINT_NAME),
@@ -260,8 +282,12 @@ fn bindings(
         tools: tools.clone(),
         committed: Default::default(),
     });
-    let mut bindings: Vec<Arc<dyn AgentTool>> =
-        vec![Arc::new(snapshot), Arc::new(read), Arc::new(viewpoint)];
+    let mut bindings: Vec<Arc<dyn AgentTool>> = vec![
+        Arc::new(snapshot),
+        Arc::new(read),
+        Arc::new(search),
+        Arc::new(viewpoint),
+    ];
     for name in [
         validation::UPSERT_NODE_NAME,
         validation::UPSERT_EDGE_NAME,
@@ -279,7 +305,7 @@ fn bindings(
             operation: Operation::Write(writes.clone()),
         }));
     }
-    ordinary::install(&mut bindings, agent, tools, direct);
+    ordinary::install(&mut bindings, agent, tools, invocation);
     (bindings, writes)
 }
 
@@ -307,7 +333,14 @@ pub(super) fn install(
 ) {
     use rpi_agent::{AfterToolCallResult, BeforeToolCallResult, TextContentOrImage};
     let source = Arc::new(Mutex::new(json!({"macros":&*agent.macros})));
-    let (bindings, writes) = bindings(agent, tools, source.clone(), !budget.force_code_mode);
+    let (bindings, writes) = bindings(
+        agent,
+        tools,
+        source.clone(),
+        Invocation::Assistant {
+            direct: !budget.force_code_mode,
+        },
+    );
     turn.context.tools.extend(bindings);
     let calls = Arc::new(refusals::Calls::for_agent(agent));
     turn.emitter = calls.clone();
@@ -405,7 +438,7 @@ pub(crate) async fn run(
     let source = Arc::new(Mutex::new(
         json!({"code":script.code,"params":script.params,"macros":&*agent.macros}),
     ));
-    let (bindings, writes) = bindings(agent, tools, source, false);
+    let (bindings, writes) = bindings(agent, tools, source, Invocation::Saved);
     let write_refusals = tools.writes.script_refusals();
     let code = program();
     let (result, refused) = execute(plugin, bindings, code)

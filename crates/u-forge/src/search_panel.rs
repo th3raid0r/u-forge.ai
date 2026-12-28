@@ -1,10 +1,11 @@
 use gpui::component::tooltip::Tooltip;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::ui::components::dock_list_row;
 use gpui::{
-    App, Context, Entity, FocusHandle, Focusable, ListAlignment, ListState, MouseButton,
-    MouseDownEvent, Window, div, list, prelude::*, px, relative,
+    App, Context, Entity, FocusHandle, Focusable, ListAlignment, ListState, MouseButton, Window,
+    div, list, prelude::*, px, relative,
 };
 use tracing::Instrument;
 use u_forge_core::{
@@ -43,7 +44,42 @@ struct SearchResult {
     node_id: ObjectId,
     name: String,
     object_type: String,
+    cue: Option<String>,
+    focus: FocusHandle,
     evidence: Option<SearchEvidence>,
+}
+
+// Keep ordinary rows compact. For namesakes, prefer a distinguishing bit of
+// lore; when the descriptions are missing or alike, retain handle suffixes.
+fn result_cues(hits: &[u_forge_core::NodeSearchResult]) -> HashMap<ObjectId, String> {
+    let mut groups = HashMap::<_, Vec<_>>::new();
+    for hit in hits {
+        groups.entry(&hit.node.name).or_default().push(hit);
+    }
+    let mut cues = HashMap::new();
+    for group in groups.values().filter(|group| group.len() > 1) {
+        let mut seen = HashSet::new();
+        let mut distinct = true;
+        for hit in group {
+            let description = hit.node.properties["description"]
+                .as_str()
+                .and_then(|text| text.trim().lines().next())
+                .unwrap_or_default();
+            let mut chars = description.chars();
+            let mut cue: String = chars.by_ref().take(12).collect();
+            distinct &= !cue.is_empty() && seen.insert(cue.clone());
+            if chars.next().is_some() {
+                cue.push('…');
+            }
+            cues.insert(hit.node.id, cue);
+        }
+        if !distinct {
+            for hit in group {
+                cues.insert(hit.node.id, hit.handle.clone());
+            }
+        }
+    }
+    cues
 }
 
 #[derive(Clone)]
@@ -118,6 +154,7 @@ fn evidence_excerpt(content: &str, query: &str) -> String {
 }
 
 struct CompletedSearch {
+    cues: HashMap<ObjectId, String>,
     matches: Vec<(ObjectId, Option<SearchEvidence>)>,
     outcomes: SearchStageOutcomes,
 }
@@ -567,6 +604,7 @@ impl SearchPanel {
                                 response.outcomes.fts = lexical.outcomes.fts;
                             }
                             Ok(CompletedSearch {
+                                cues: result_cues(&response.results),
                                 matches: response
                                     .results
                                     .into_iter()
@@ -597,7 +635,7 @@ impl SearchPanel {
                 panel.searching = false;
                 panel.search_cancellation = None;
                 match result {
-                    Ok(completed) => {
+                    Ok(mut completed) => {
                         panel.degradation_hint = degradation_hint(&completed.outcomes);
                         if panel.degradation_hint.is_some() {
                             tracing::warn!(
@@ -610,10 +648,12 @@ impl SearchPanel {
                         panel.results = completed
                             .matches
                             .into_iter()
-                            .filter_map(|(id,evidence)| {
+                            .filter_map(|(id, evidence)| {
                                 panel.graph.get_object(id).ok().flatten().map(|meta| {
                                     SearchResult {
                                         node_id: id,
+                                        cue: completed.cues.remove(&id),
+                                        focus: cx.focus_handle().tab_stop(true),
                                         evidence,
                                         name: meta.name,
                                         object_type: meta.object_type,
@@ -621,7 +661,10 @@ impl SearchPanel {
                                 })
                             })
                             .collect();
-                        panel.results_list.reset(panel.results.len());
+                        panel.results_list.splice_focusable(
+                            0..0,
+                            panel.results.iter().map(|result| Some(result.focus.clone())),
+                        );
                         panel.empty = panel.results.is_empty();
                     }
                     Err(e) => {
@@ -821,24 +864,48 @@ impl Render for SearchPanel {
                     .read()
                     .type_marker(&result.object_type)
                     .color;
-                let select_entity = entity.clone();
+                let label = match &result.cue {
+                    Some(cue) => format!("{} — {cue}", result.name),
+                    None => result.name.clone(),
+                };
+                let selection = panel.selection.clone();
+                let select = move |cx: &mut App| {
+                    selection.update(cx, |selection, cx| {
+                        selection.select_by_id(Some(node_id), cx)
+                    });
+                };
+                let press = select.clone();
+                let navigate = entity.clone();
 
                 ListItem::new(("search-result", idx))
-                    .accessibility_label(result.name.clone())
+                    .accessibility_label(label)
+                    .track_focus(&result.focus)
+                    .focus_visible(|style| style.bg(cx.theme().selection).underline())
                     .selected(is_selected)
                     .aria_selected(is_selected)
                     .cursor_pointer()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        move |_event: &MouseDownEvent, window, cx: &mut App| {
-                            select_entity.update(cx, |panel, cx| {
-                                panel.focus.focus(window, cx);
-                                panel.selection.update(cx, |selection, cx| {
-                                    selection.select_by_id(Some(node_id), cx);
-                                });
-                            });
-                        },
-                    )
+                    .on_mouse_down(MouseButton::Left, move |_, _, cx| press(cx))
+                    .on_click(move |event, _, cx| {
+                        if matches!(event, gpui::ClickEvent::Keyboard(_)) {
+                            select(cx);
+                        }
+                    })
+                    .on_key_down(move |event, window, cx| {
+                        if event.keystroke.modifiers.modified() {
+                            return;
+                        }
+                        let next = match event.keystroke.key.as_str() {
+                            "up" => idx.saturating_sub(1),
+                            "down" => idx + 1,
+                            _ => return,
+                        };
+                        let panel = navigate.read(cx);
+                        if let Some(row) = panel.results.get(next) {
+                            panel.results_list.scroll_to_reveal_item(next);
+                            row.focus.clone().focus(window, cx);
+                        }
+                        cx.stop_propagation();
+                    })
                     .child(
                         div()
                             .flex()
@@ -852,7 +919,19 @@ impl Render for SearchPanel {
                                     .rounded_full()
                                     .bg(gpui::rgb(type_color)),
                             )
-                            .child(div().truncate().child(result.name)),
+                            .child(div().min_w_0().truncate().child(result.name))
+                            .when_some(result.cue, |row, cue| {
+                                row.child(
+                                    div()
+                                        .flex_none()
+                                        .max_w(relative(0.45))
+                                        .text_sm()
+                                        .text_color(theme.colors.text_muted)
+                                        .truncate()
+                                        .text_ellipsis_middle()
+                                        .child(cue),
+                                )
+                            }),
                     )
                     .when_some(result.evidence, |row, evidence| {
                         row.tooltip({

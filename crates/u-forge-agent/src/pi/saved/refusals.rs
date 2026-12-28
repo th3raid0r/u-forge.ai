@@ -13,10 +13,18 @@ use rpi_agent::{
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
+#[cfg(test)]
+#[derive(Clone, Default)]
+pub(crate) struct ScriptCost {
+    pub starts: Arc<std::sync::atomic::AtomicUsize>,
+    pub payload_bytes: Arc<std::sync::atomic::AtomicUsize>,
+}
+
 #[derive(Clone, Default)]
 pub(super) struct Calls(
     Arc<Mutex<Starts>>,
     #[cfg(test)] Option<crate::tests::ordinary::asterion::Reads>,
+    #[cfg(test)] Option<ScriptCost>,
 );
 
 #[derive(Default)]
@@ -31,6 +39,8 @@ impl Calls {
             Default::default(),
             #[cfg(test)]
             _agent.asterion_reads.clone(),
+            #[cfg(test)]
+            _agent.script_cost.clone(),
         )
     }
 
@@ -76,6 +86,11 @@ impl ToolProgramObserver for Calls {
     ) -> BoxFuture<'a, Result<Arc<dyn ToolProgramObservation>, String>> {
         #[cfg(not(test))]
         let _ = args;
+        #[cfg(test)]
+        if let Some(cost) = &self.2 {
+            cost.starts
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
         let mut starts = self.0.lock().unwrap();
         // Only the first snapshot is internal. The guest may call it again.
         if child.ordinal == 1 && child.name == "saved_script" {
@@ -118,6 +133,13 @@ impl ToolProgramObservation for Call {
                 .as_ref()
                 .unwrap()
                 .observe(name, args, &child.text);
+        }
+        #[cfg(test)]
+        if let Some(cost) = &self.calls.2
+            && let [rpi_agent::TextContentOrImage::Text(child)] = &result.content[..]
+        {
+            cost.payload_bytes
+                .fetch_add(child.text.len(), std::sync::atomic::Ordering::Relaxed);
         }
         if is_error && self.number != 0 {
             self.calls.0.lock().unwrap().refused.insert(self.number);

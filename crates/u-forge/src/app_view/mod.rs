@@ -1981,6 +1981,9 @@ impl AppView {
         queue: Option<u_forge_core::queue::InferenceQueue>,
         cx: &mut Context<Self>,
     ) {
+        self.chat_panel.update(cx, |panel, _| {
+            panel.library_standard = queue.clone().map(Arc::new);
+        });
         if let Some((dialog, _)) = &self.pdf_library {
             dialog.update(cx, |dialog, cx| dialog.set_standard(queue, cx));
         }

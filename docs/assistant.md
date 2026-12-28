@@ -22,7 +22,7 @@ controls the reply length, not the context window.
 
 Open **File → Settings…** with `Ctrl+,`. Under **Assistant**, choose a mode:
 
-- **Tool** lets the model call individual graph tools without scripts.
+- **Tool** lets the model call individual graph and PDF tools without scripts.
   It has the smallest startup prompt on the example world.
 - **Hybrid** (default) also lets it write short JavaScript programs when
   the [native Pi plugin](../BUILD.md#native-pi-code-mode-linux-x86_64) is ready.
@@ -104,6 +104,51 @@ Want to follow the links too? Ask the Assistant to run
 match a disclosure to its secret by owner, collection and key. Help describes the
 API; it doesn’t read your world. See the [script reference](../ARCHITECTURE.md#script-graph-api)
 for the full join, pagination and how to return `sourceIds`.
+
+## Ask about a PDF
+
+[Import a PDF](../crates/u-forge-documents/README.md#check-a-source-on-the-desktop)
+in **File → PDF Library**. For an exact lookup, try the Salt and Iron samples
+and ask in **Tool** mode:
+
+> Compare roll 73 in Salt and Iron. Search the PDFs for “Roll d100 73”.
+> Quote each row with its book, revision and page. Don't edit the world.
+
+Expect “Open the floodgate” in Salt and “Seal the vault” in Iron, both on
+page 2. Check the cited book and page in **PDF Library**. A PDF reference
+isn't a link to a world record. In **Code** or **Hybrid**, ask for
+`return help('example.pdf');` and run the example to compare books one at
+a time. Check `incomplete` before drawing conclusions.
+
+For a question **by meaning**, use **Index for Meaning** on Salt first.
+Run a [saved macro](#save-your-own-session-reminder) before asking the
+question. Get the exact `source.document_id` and `revision` using
+`return await documents.list();` and put both in **params**. For example:
+
+```js
+const r = await documents.semantic({
+  document_id: params.document_id, query: "release water?", limit: 3
+});
+const edition = r.editions.find(e => e.current);
+if (edition?.source.revision !== params.revision) return "Check the edition";
+return {title: edition.title, outcomes: r.outcomes, indexed: r.semantic_coverage,
+        passages: r.hits.map(hit => hit.passage)};
+```
+
+Expand **run_js**. Only `standard_semantic.status: "applied"` confirms a
+meaning search. If the answer model already holds the slot, an Assistant
+script uses Words instead. Words also works offline. If the right row isn't
+among the nearest passages, try `documents.fts` with `"Roll d100 73"`.
+
+Macro results aren't automatically sent with the next question. Type the
+book, revision, page and exact quote into a new message. You can't select
+just one passage in **run_js**. **Copy** copies the whole tool call,
+including arguments and the raw result. If you use it, paste into a text
+editor first and extract only the passage you want to send.
+
+Then ask, for example: “Using this Salt passage, how would opening the
+floodgate affect the harbor district? Suggest two consequences without
+changing the world.” Check the answer against the source page.
 
 ## Reuse a ranking in another world
 

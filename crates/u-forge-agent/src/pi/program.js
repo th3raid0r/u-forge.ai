@@ -4,14 +4,15 @@
     const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
     const encode = JSON.stringify;
     const decode = JSON.parse;
-    // Keep the raw text interface for existing programs and search. Only
+    // Keep the raw text interface for existing programs. Only
     // decode operations whose successful replies are always JSON.
     const structured = call => async args => decode(await call(args));
     const read = structured(tools.read);
     const identity = (ref, batch = false) => {
         const id = typeof ref === "string" ? ref : ref?.id;
         // Let the host report malformed strings per row, including "".
-        if (!id && !(batch && id === "")) throw new Error("Expected a UUID, record, candidate or unique match");
+        if (!id && !(batch && id === "")) throw new Error(
+            "Expected a UUID or ref with id. Await the lookup first; use a unique match, chosen candidate or search hit. After create pass receipt.node_id, not the receipt. See help('graph.resolve').");
         return id;
     };
     const node = ref => read({op: "node", id: identity(ref)});
@@ -44,6 +45,7 @@
     };
     globalThis.graph = {
         read, node,
+        search: structured(tools.search),
         nodes: (refs, properties = []) => read({op: "nodes", ids: refs.map(ref => identity(ref, true)), properties}),
         inventory: cursor => read({op: "inventory", cursor}),
         async inventoryPages(visit) {
@@ -150,9 +152,19 @@
     for (const key of ["upsert_node", "upsert_edge", "edit"]) {
         if (tools[key]) graph[key] = structured(tools[key]);
     }
+    if (bindings?.documents) {
+        const search = structured(tools.search_documents);
+        globalThis.documents = {
+            list: structured(tools.list_documents),
+            fts: args => search({...args, mode:"fts"}),
+            semantic: args => search({...args, mode:"semantic"})
+        };
+    }
     if (trackGraph) {
-        for (const [name, call] of Object.entries(graph)) {
-            graph[name] = (...args) => trackGraph(call(...args));
+        for (const surface of [graph, globalThis.documents ?? {}]) {
+            for (const [name, call] of Object.entries(surface)) {
+                surface[name] = (...args) => trackGraph(call(...args));
+            }
         }
     }
     const {macros = [], params} = bindings ?? {};

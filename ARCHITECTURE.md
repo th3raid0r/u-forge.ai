@@ -278,7 +278,8 @@ In **Application Settings → Assistant**, choose **Assistant mode** and save.
 The next send or retry uses the saved choice. Queued and running turns keep
 their original mode. For a model with tool calling:
 
-- **Tool** offers the six ordinary tools without loading the script plugin.
+- **Tool** offers the six ordinary graph tools and, when bound, two PDF
+  tools without loading the script plugin.
 - **Hybrid** (default) adds `codemode` when the native Pi plugin is ready.
 - **Code** offers only `codemode`, including on continuations. Each message
   requires a successful script before the Assistant answers. A missing
@@ -313,7 +314,9 @@ accepts an async function body. Every fresh program has the same `graph`
 functions. Await them for **ordinary JS values**. The raw `tools` calls
 still return text for compatibility. In particular, `tools.search_fts`,
 `tools.search_semantic` and `tools.search_hybrid` return plain search text,
-not JSON.
+not JSON. For structured GM results use `graph.search` instead. Run the
+body in `help('example.search')` to combine three searches by UUID while
+keeping each hit's rank and the query that returned it.
 
 ### Discover script operations
 
@@ -344,6 +347,34 @@ to the model. A missing participant makes the count incomplete.
 For the active world's rules, inspect `help('graph.read')` and request the
 relevant definition separately, e.g.
 `return await graph.read({op:'edge_schema', name:'targets'});`.
+
+### PDF evidence in the Assistant
+
+The desktop binds the same [global profile library](crates/u-forge-documents/README.md)
+to connected agents and offline macro runs. Open storage lazily on a blocking
+worker, never at graph startup. Neither the catalog nor the passages are part
+of the system prompt. Tool and plugin-unavailable Hybrid offer `list_documents`
+and `search_documents({query,document_id?,mode?,limit?})`. Omit the UUID for
+an all-books search. Default mode is `fts`, limit 3. `semantic` during answer
+generation reports the skipped stage and falls back to Words.
+
+Code and plugin-ready Hybrid use `help('pdf')` instead of paying for two
+additional direct definitions. `await documents.list()` includes pending
+replacements. For each current edition pass `source.document_id`, query and
+optional limit to `documents.fts` or `documents.semantic`. These return
+[passage evidence](crates/u-forge-documents/src/search.rs), not graph hits.
+Cite the title, exact revision, item, page and table row with its quote.
+Don't feed a document UUID to graph operations or `sourceIds`.
+
+Only standalone **Run** can submit Standard embeddings here, before answer
+admission. Check the actual stage and per-edition counts; unavailable or
+failed embeddings can still produce Words results. A zero-count applied
+window is different from no window. Check conversion and truncation too.
+`help('example.pdf')` returns a roll lookup that retains completed hits and
+identifies omissions. It budgets for a fresh program; subtract prior starts
+if composing. Reaching Pi's hard limit or Stop can discard the whole return
+value. A list and subsequent searches are independent snapshots.
+See [how to use a passage in a question](docs/assistant.md#ask-about-a-pdf).
 
 ### Save and run world macros
 
@@ -379,6 +410,20 @@ more than a fixed string need a different implementation.
 
 ### Script graph API
 
+- `await graph.search({mode:'fts', query:'Rhea', limit:3})` returns graph
+  evidence, not display text. Modes are `fts`, `semantic` and `hybrid`; only
+  hybrid accepts `alpha` and `rerank`. Pass any `hits` entry to `graph.node(hit)`.
+  Join on `hit.id`, not name. Keep `hit.query_id` and its one-based `rank`
+  with the query's `requested` options. Check `matched_chunks` for original
+  paths, zero-based lane ranks, scores and distances.
+  Standalone macros can use configured retrieval queues. Assistant scripts
+  hold the generation slot, so ranked requests report
+  `generation_slot_fallback:true` and run keywords instead. Check each
+  stage's `outcomes` entry. An applied lane with an exhausted zero-count
+  window is empty. Skipped, unavailable and failed lanes have no window.
+  Check `coverage` for truncated chunk or node windows, vector windows
+  `at_limit` (there may be more) and `missing_nodes`. A rejected call or
+  interruption is not an empty result.
 - `graph.inventory()` returns `{items:[{id,name,object_type}], next_cursor,
   revision}` in UUID order, up to 32 GM identities including isolates.
   Pass each non-null cursor unchanged to `graph.inventory(cursor)`. Only
@@ -560,7 +605,7 @@ The [Pi bindings](crates/u-forge-agent/src/pi/saved.rs) run both saved and
 Assistant-issued scripts through the native Code Mode extension. The
 [Forge host](crates/u-forge-agent/src/tools/code_mode.rs) validates graph
 operations and supplies receipts. If the plugin is unavailable, Hybrid
-keeps the six ordinary tools. A failed script is not replayed automatically.
+keeps the ordinary Tool catalog. A failed script is not replayed automatically.
 
 **Execution.** Each body allows 64 KiB of UTF-8. A script and its nested
 macros share 128 native tool starts. Loading the library and inputs uses
@@ -584,7 +629,7 @@ to answer instead of whole records. Only an unknown model window uses a
 200,000 estimated-token fallback for the serialized reply. If the reply with
 receipts and refusals still won't fit without the script's return value, the
 Assistant keeps the result in chat and stops before another model call.
-Check saved edits before continuing. Running a macro directly makes no model
+Check saved edits before continuing. Running a macro directly makes no answer
 request. **Tool turns** limits model calls, not operations inside a script.
 
 Each script result includes committed IDs and refused call numbers, even

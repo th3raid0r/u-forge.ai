@@ -1,9 +1,9 @@
-// Generic, local help. Only the script's graph.read calls consult the world.
+// Generic, local help. Discovery never consults the world.
 ((tools, graph, macros) => {
-    const ref = "ref = UUID string, node, candidate or unique resolve result with id.";
+    const ref = "ref = UUID string, node, search hit, candidate or unique resolve result with id.";
     const page = "Follow next_offset until null (32 rows/page, separate reads).";
     const receipt = "One object per call → {operation_id,node_id,edges,replayed}. Refusals throw.";
-    const search = "GM plain text results or no-match text, not JSON. query: string, limit: optional count.";
+    const search = "GM plain text results or no-match text, not JSON. query: string, limit: optional count. For structured hits use graph.search.";
     const batch = "Up to 32 refs in input order, duplicates kept. Each row: {id,value} (null value if missing) or {id,error} (null id if malformed UUID). Check every row. " + ref;
     const docs = {
         inventory: {
@@ -28,10 +28,19 @@ try {
 }`
         },
         resolve: {
-            task: "GM read: resolve exact name before a lookup or relationship join",
+            task: "GM lookup: resolve a full name before a join, search after a missing exact match or clarify ambiguity",
             args: "name, offset = 0",
-            returns: `{outcome:'missing'|'ambiguous'|'unique', candidates:{items:[{id,object_type}],next_offset}}. Outcome spans all pages. Only unique with a candidate here has .id. ${page}`,
-            example: `return await graph.resolve('Rhea Olos');`
+            returns: `{outcome:'missing'|'ambiguous'|'unique', candidates:{items:[{id,object_type}],next_offset}}. Outcome spans all pages. Only unique with a candidate here has .id. ${page} A miss is not absence. Search hits are suggestions, not exact matches. Pass a confirmed hit to graph.node(hit). Exceptions are failed execution, not empty results.`,
+            example: `const name = 'Mara';
+const exact = await graph.resolve(name);
+if (exact.id) return exact;
+if (exact.outcome === 'ambiguous') return {exact, ask:'Which candidate?'};
+const {hits,outcomes,coverage} = await graph.search({mode:'fts',query:name,limit:3});
+const result = {exact, fts:outcomes.fts.status, coverage};
+if (result.fts !== 'applied') return result;
+if (!hits.length) return {...result, search:coverage.fts.count === 0 ? 'no matches' : 'evidence unavailable'};
+const candidates = hits.map(({id,name,object_type}) => ({id,name,object_type}));
+return {...result, candidates, ask:'Confirm the full name if unclear.'};`
         },
         node: {
             task: "GM read: fetch a node's properties by ID; count distinct matches with examples",
@@ -86,9 +95,10 @@ do {
   const page = await graph.related(actor, offset);
   if (!page) return null;
   for (const e of page.items) {
-    if (e.edge_type !== 'shared_with' || e.to !== recipient.id || !e.from_anchor) continue;
+    if (e.direction !== 'out' || e.edge_type !== 'shared_with' || e.to !== recipient.id || !e.from_anchor) continue;
     const item = items.find(i => i.id === e.from && i.anchor.collection === e.from_anchor.collection && i.anchor.key === e.from_anchor.key);
-    if (item) matches.push({actor:e.from, key:item.anchor.key, title:item.value.title, target:e.to});
+    if (item) matches.push({actor:e.from, key:item.anchor.key, title:item.value.title,
+      fact:item.value.fact, target:e.to, message:e.metadata.message});
   }
   offset = page.next_offset;
 } while (offset !== null);
@@ -142,8 +152,9 @@ return rows.map(({id,value,error}) => value
             task: "Projected evidence: personal knowledge, speech and relationships",
             args: "{viewpoint_id, subject_id?, offset?, limit?}",
             returns: "One object with UUIDs, offset starts at 0, positive limit. {records:[{kind,cue,...}],next_offset}; identity, property, relationship or speech (message, when). Empty if no visible evidence. Follow next_offset until null. Do not supplement with GM facts.",
-            example: `const h = await graph.resolve('Bren Kada');
-return h.id ? await graph.viewpoint({viewpoint_id:h.id}) : h;`
+            example: `const sender = await graph.resolve('Rhea Olos'), viewer = await graph.resolve('Bren Kada');
+if (!sender.id || !viewer.id) return {sender, viewer};
+return await graph.viewpoint({viewpoint_id:viewer.id, subject_id:sender.id});`
         },
         upsert_node: {
             task: "Edit: create or update a node",
@@ -153,10 +164,24 @@ return h.id ? await graph.viewpoint({viewpoint_id:h.id}) : h;`
 return h.outcome === 'missing' ? await graph.upsert_node({name:'North Gate',object_type:'place'}) : h;`
         },
         upsert_edge: {
-            task: "Edit: create or update a plain relationship link",
+            task: "Edit: create or update a plain relationship link; repair a missing link after committed creates",
             args: "{source, target, edge_type, weight?, metadata?}",
             returns: `Endpoints: UUIDs or unique exact names. Use a declared directed relationship, weight 0–1 (default 1). Metadata is a complete string map of declared fields; omit it to keep existing metadata. For anchors use graph.edit. ${receipt}`,
-            example: `return await graph.upsert_edge({source:'Mara',target:'Guild',edge_type:'member_of',weight:0.75,metadata:{role:'Archivist'}});`
+            example: `const a = await graph.resolve('Mara'), f = await graph.resolve('Guild');
+if (!a.id || !f.id) return {a,f};
+async function membership() {
+  let link;
+  await graph.relatedPages(a, page => {
+    link = page.items.find(e => e.direction === 'out' && e.to === f.id &&
+      e.edge_type === 'member_of' && !e.from_anchor && !e.to_anchor);
+    if (link) return false;
+  });
+  return link;
+}
+const existing = await membership();
+if (existing) return {existing};
+await graph.upsert_edge({source:a.id,target:f.id,edge_type:'member_of',weight:0.75,metadata:{role:'Archivist'}});
+return {saved:await membership() ?? null};`
         },
         edit: {
             task: "Edit: patch or replace properties, set or reset property visibility (public/private), link, update, unlink or move an anchored relationship",
@@ -167,6 +192,15 @@ if (!h.id) return h;
 const n = await graph.node(h);
 const i = n?.properties.objectives?.findIndex(o => o.id === 'repair');
 if (i >= 0) return await graph.edit({op:'patch',id:n.id,version:n.version,path:'/objectives/'+i+'/progress',value:1});`
+        },
+        search: {
+            task: "GM structured search: FTS keywords, semantic concepts or hybrid; ranked hits and matched chunks",
+            args: "{mode:'fts'|'semantic'|'hybrid', query, limit?, alpha? (hybrid only), rerank? (hybrid only)}",
+            returns: "{scope:'graph',query_id,query,requested,generation_slot_fallback,outcomes,coverage,hits}. GM only, not viewpoint evidence. " +
+                "Each hit has id, name, object_type, schema_name, handle, query_id, rank (1-based), rrf_score, rerank_score and matched_chunks (id, content with paths, zero-based lane ranks, scores/distances when available). Pass it to graph.node(hit). " +
+                "Check outcomes.{fts,standard_semantic,high_quality_semantic,reranking}.status: applied, intentionally_skipped, unavailable or failed. Assistant ranked calls use keyword fallback (generation_slot_fallback:true). Standalone macros can use configured retrieval. " +
+                "An empty applied lane has coverage[lane].count=0; null means no usable response. Check lane and nodes windows: end is exhausted, truncated or at_limit (possibly more). Check coverage.missing_nodes. Invalid calls throw. See help('example.search') to merge by ID.",
+            example: `return await graph.search({mode:'fts',query:'Rhea Olos'});`
         },
         search_fts: {task: "GM text search: keyword or phrase", args: "{query, limit?}", returns: search},
         search_semantic: {task: "GM text search: similar concepts", args: "{query, limit?}", returns: search},
@@ -197,6 +231,59 @@ if (i >= 0) return await graph.edit({op:'patch',id:n.id,version:n.version,path:'
             });
         }
     }
+    if (tools.list_documents) {
+        const pdf = {
+            task: "PDF library: list editions, search one book by Words or meaning, cite passages",
+            signature: "await documents.list(); await documents.fts({document_id,query,limit?}); await documents.semantic({document_id,query,limit?})",
+            returns: "List → [{source:{document_id,revision},title,current,coverage}]. Search current editions only. " +
+                "Each read → {scope:'documents',query_id,requested,outcomes,fts,standard_semantic,editions,semantic_coverage,hits}. " +
+                "Only applied stages have a window {count,limit,end}. Check outcomes and indexed counts. Semantic falls back to Words under generation or unavailable embeddings. " +
+                "Cite title, revision and passage (source,item_ref,regions with page_no,headings,text,table); never graph IDs. See help('example.pdf').",
+            example: "return await documents.list();"
+        };
+        entries.set("pdf", pdf);
+        entries.set("tools.list_documents", {task:"JSON text: see help('pdf')"});
+        entries.set("tools.search_documents", {task:"JSON text: see help('pdf'); mode:'fts'|'semantic'"});
+        entries.set("example.pdf", {
+            task: "PDF roll lookup: retain completed hits and report incomplete books",
+            example: `const hits = [], incomplete = [];
+let remaining = 126; // Fresh script: 128 starts less bootstrap and list.
+for (const {source, title} of (await documents.list()).filter(e => e.current)) {
+  const book = {source, title};
+  if (remaining-- <= 0) { incomplete.push({...book, error:'not searched'}); continue; }
+  try {
+    const r = await documents.fts({document_id:source.document_id, query:'Roll d100 73'});
+    const edition = r.editions.find(e => e.current);
+    if (edition?.source.revision !== source.revision) throw Error('edition changed');
+    for (const {passage:p} of r.hits) {
+      hits.push({...book, item:p.item_ref, pages:p.regions.map(x=>x.page_no), headings:p.headings, text:p.text, table:p.table});
+    }
+    const c = edition.coverage;
+    if (r.fts?.end !== 'exhausted' || !c?.passage_count || c.issues.length || !c.pages_done || c.pages_done !== c.pages_selected)
+      incomplete.push(book);
+  } catch (error) { incomplete.push({...book, error:String(error)}); }
+}
+return {hits, incomplete, scope:'listed current editions'};`
+        });
+    }
+    entries.set("example.search", {
+        task: "GM structured search: merge overlapping FTS, semantic and hybrid hits by ID with ranks and query provenance",
+        example: `const queries = [], byId = new Map();
+for (const [mode,query] of [['fts','Rhea'],['semantic','Rhea'],['hybrid','Olos']]) {
+  const {hits, ...request} = await graph.search({mode,query,limit:3});
+  queries.push(request); // Keep outcomes and coverage even when there are no hits.
+  for (const hit of hits) {
+    const {id,name,object_type,query_id,rank} = hit;
+    if (!byId.has(id)) {
+      const node = await graph.node(hit);
+      byId.set(id, {id,name,object_type,missing:!node,
+        description:node?.properties.description, matches:[]});
+    }
+    byId.get(id).matches.push({query_id,rank});
+  }
+}
+return {queries,records:[...byId.values()]};`
+    });
     entries.set("example.coverage", {
         task: "GM inventory: scan all nodes, report coverage and incomplete actor scores",
         example: `// GM scan. Example score: incident link count per actor.

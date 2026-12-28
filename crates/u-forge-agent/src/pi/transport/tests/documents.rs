@@ -1,0 +1,217 @@
+use super::*;
+use u_forge_documents::{
+    Bounds, CancelToken, Header, Import, Library, Passage, Region, Retrieval, Source, TableRow,
+};
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod scripts;
+
+fn book(library: &mut Library, title: &str, action: &str, pages: usize) -> Result<Source> {
+    let source = library.stage(title, title.as_bytes())?;
+    let table = TableRow {
+        row: 23,
+        cells: vec!["73".into(), action.into()],
+        header: Header::RepeatedFirstRow(vec!["Roll d100".into(), "Harbor consequence".into()]),
+    };
+    library.publish(
+        &Import {
+            source: source.clone(),
+            pages_done: pages,
+            pages_selected: pages,
+            issues: vec![],
+            passages: vec![Passage {
+                source: source.clone(),
+                item_ref: "#/tables/1".into(),
+                regions: vec![Region {
+                    page_no: 2,
+                    bbox: Bounds {
+                        l: 1.,
+                        t: 2.,
+                        r: 3.,
+                        b: 4.,
+                        coord_origin: "TOPLEFT".into(),
+                    },
+                    charspan: [0, 0],
+                }],
+                headings: vec!["Harbor".into()],
+                text: table.cells.join(" | "),
+                table: Some(table),
+            }],
+        },
+        &CancelToken::new(),
+    )?;
+    Ok(source)
+}
+
+fn corpus() -> Result<(tempfile::TempDir, Retrieval, Source, Source)> {
+    let profile = tempfile::tempdir()?;
+    let mut library = Library::open_in(profile.path())?;
+    let salt = book(&mut library, "Salt", "Open the floodgate", 2)?;
+    let iron = book(&mut library, "Iron", "Seal the vault", 2)?;
+    Ok((profile, library.into(), salt, iron))
+}
+
+#[tokio::test]
+async fn search_one_or_all_preserves_evidence_and_actual_outcomes() -> Result<()> {
+    let (profile, _, salt, iron) = corpus()?;
+    let search = |i, args| call(i, "search_documents", args);
+    let query = "Roll d100 73";
+    let calls = [
+        search(0, json!({"query":query})),
+        search(
+            1,
+            json!({"query":query,"document_id":salt.document_id,"mode":"semantic"}),
+        ),
+        search(2, json!({"query":"nope"})),
+        search(3, json!({"query":"!!!"})),
+        search(4, json!({"query":query,"document_id":"Salt"})),
+        search(5, json!({"query":query,"document_id":null})),
+    ];
+    let responses = [
+        delta(json!({"tool_calls":calls}), json!("tool_calls")),
+        delta(json!({"content":"Done."}), json!("stop")),
+    ];
+    let exchange = configured_exchange(AssistantMode::Tool, &responses, |agent| {
+        agent.with_documents(profile.path())
+    })
+    .await?;
+    assert!(exchange.outcome.is_ok());
+    assert!(exchange.attempts.is_empty());
+    let mut replies = results(&exchange.requests[1]);
+    let all: Value = serde_json::from_str(replies.next().unwrap())?;
+    assert_eq!(all["scope"], "documents");
+    assert_eq!(all["outcomes"]["fts"]["status"], "applied");
+    assert_eq!(all["fts"]["count"], 2);
+    for (source, action) in [(&salt, "Open the floodgate"), (&iron, "Seal the vault")] {
+        let hit = all["hits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|hit| hit["passage"]["source"] == json!(source))
+            .unwrap();
+        assert!(hit.get("id").is_none());
+        let passage = &hit["passage"];
+        assert_eq!(passage["item_ref"], "#/tables/1");
+        assert_eq!(passage["regions"][0]["page_no"], 2);
+        assert_eq!(passage["table"]["row"], 23);
+        assert_eq!(passage["table"]["cells"], json!(["73", action]));
+        assert_eq!(
+            passage["table"]["header"]["repeated_first_row"][1],
+            "Harbor consequence"
+        );
+    }
+    let scoped: Value = serde_json::from_str(replies.next().unwrap())?;
+    assert_eq!(scoped["requested"], "semantic");
+    assert_eq!(scoped["generation_slot_fallback"], true);
+    assert_eq!(
+        scoped["outcomes"]["standard_semantic"]["status"],
+        "intentionally_skipped"
+    );
+    assert_eq!(scoped["outcomes"]["fts"]["status"], "applied");
+    assert_eq!(scoped["fts"]["count"], 1);
+    assert_eq!(scoped["hits"][0]["passage"]["source"], json!(salt));
+    let empty: Value = serde_json::from_str(replies.next().unwrap())?;
+    assert_eq!(empty["fts"]["count"], 0);
+    assert_eq!(empty["outcomes"]["fts"]["status"], "applied");
+    assert!(replies.next().unwrap().contains("no searchable words"));
+    assert!(replies.next().unwrap().contains("UUID"));
+    assert!(replies.next().unwrap().contains("document_id"));
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn failed_words_query_is_not_an_empty_window() -> Result<()> {
+    let (profile, ..) = corpus()?;
+    rusqlite::Connection::open(profile.path().join("documents/library.db"))?
+        .execute_batch("DROP TABLE words")?;
+    let responses = [
+        delta(
+            json!({"tool_calls":[call(0,"search_documents",json!({"query":"73"}))]}),
+            json!("tool_calls"),
+        ),
+        delta(json!({"content":"Done."}), json!("stop")),
+    ];
+    let exchange = configured_exchange(AssistantMode::Tool, &responses, |agent| {
+        agent.with_documents(profile.path())
+    })
+    .await?;
+    let failed: Value = serde_json::from_str(results(&exchange.requests[1]).next().unwrap())?;
+    assert_eq!(failed["outcomes"]["fts"]["status"], "failed");
+    assert!(failed["fts"].is_null());
+    Ok(())
+}
+
+fn results(request: &Value) -> impl Iterator<Item = &str> {
+    request["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["role"] == "tool")
+        .map(|m| m["content"].as_str().unwrap())
+}
+
+#[tokio::test]
+async fn graph_turn_does_not_open_storage_and_empty_library_can_be_listed() -> Result<()> {
+    let profile = tempfile::tempdir()?;
+    let answer = delta(json!({"content":"Done."}), json!("stop"));
+    for (name, args) in [
+        ("search_fts", json!({"query":"Coral"})),
+        ("list_documents", json!({})),
+    ] {
+        let responses = [
+            delta(
+                json!({"tool_calls":[call(0, name, args)]}),
+                json!("tool_calls"),
+            ),
+            answer.clone(),
+        ];
+        let exchange = configured_exchange(AssistantMode::Tool, &responses, |agent| {
+            agent.with_documents(profile.path())
+        })
+        .await?;
+        let text = results(&exchange.requests[1]).next().unwrap();
+        if name == "search_fts" {
+            assert!(text.contains("Guardian"));
+            assert!(!profile.path().join("documents").exists());
+        } else {
+            assert_eq!(text, "[]");
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn list_documents_is_on_demand_and_distinguishes_replacements() -> Result<()> {
+    let profile = tempfile::tempdir()?;
+    let mut library = Library::open_in(profile.path())?;
+    let salt = library.stage("Salt", b"private source bytes")?;
+    let pending = library.stage_replacement(salt.document_id, "Salt", b"new source bytes")?;
+    drop(library);
+    let calls = [
+        call(0, "list_documents", json!({})),
+        call(1, "list_documents", json!({"extra":true})),
+    ];
+    let responses = [
+        delta(json!({"tool_calls":calls}), json!("tool_calls")),
+        delta(json!({"content":"Done."}), json!("stop")),
+    ];
+    let exchange = configured_exchange(AssistantMode::Tool, &responses, |agent| {
+        agent.with_documents(profile.path())
+    })
+    .await?;
+    assert_eq!(exchange.outcome.unwrap().as_deref(), Some("Done."));
+    assert!(exchange.attempts.is_empty());
+    let initial = exchange.requests[0].to_string();
+    assert!(initial.contains("list_documents"));
+    assert!(!initial.contains("Salt") && !initial.contains(&salt.revision));
+    let mut replies = results(&exchange.requests[1]);
+    let editions: Value = serde_json::from_str(replies.next().unwrap())?;
+    assert_eq!(editions[0]["source"], json!(salt));
+    assert_eq!(editions[0]["current"], true);
+    assert_eq!(editions[1]["source"], json!(pending));
+    assert_eq!(editions[1]["current"], false);
+    assert!(replies.next().unwrap().contains("extra"));
+    assert!(!exchange.requests[1].to_string().contains("source bytes"));
+    Ok(())
+}

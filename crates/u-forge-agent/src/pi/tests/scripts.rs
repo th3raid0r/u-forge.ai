@@ -7,6 +7,7 @@ mod inventory;
 mod precise;
 mod progress;
 mod receipt_overflow;
+mod search;
 use crate::{
     AgentParams, AgentRunRequest, GraphAgent, WriteAttempt, WriteOperation, WriteStatus,
     tests::{

@@ -35,9 +35,7 @@ async fn value(agent: &Arc<GraphAgent>, script: &ScriptMacro) -> Result<Value> {
     Ok(serde_json::from_str(text)?)
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "make test-pi-code-mode builds the native plugin"]
-async fn asterion_saved_brief_nested_helpers_and_projected_speech() -> Result<()> {
+async fn asterion() -> Result<(tempfile::TempDir, Arc<KnowledgeGraph>)> {
     let dir = tempfile::tempdir()?;
     let graph = Arc::new(KnowledgeGraph::new(dir.path())?);
     let bundle = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../defaults/example_data/asterion");
@@ -51,6 +49,13 @@ async fn asterion_saved_brief_nested_helpers_and_projected_speech() -> Result<()
     )
     .await?;
     stats?.context("Asterion not imported")?;
+    Ok((dir, graph))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
+async fn asterion_saved_brief_nested_helpers_and_projected_speech() -> Result<()> {
+    let (_dir, graph) = asterion().await?;
     let rhea = graph.find_exact("Rhea Olos", 0)?.candidates.items[0].id;
     let bren = graph.find_exact("Bren Kada", 0)?.candidates.items[0].id;
     let agent = Arc::new(embedded(graph.clone())?);

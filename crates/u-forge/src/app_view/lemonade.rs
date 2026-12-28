@@ -24,6 +24,8 @@ use u_forge_core::{
     },
 };
 
+#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+mod saved_pdf;
 #[cfg(test)]
 mod startup_selection_tests;
 

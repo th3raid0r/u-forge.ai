@@ -3,6 +3,42 @@ use super::*;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "make test-pi-code-mode builds the native plugin"]
+async fn malformed_create_and_link_explain_the_expected_values() -> Result<()> {
+    timeout(Duration::from_secs(15), async {
+        let (_dir, graph) = authoring()?;
+        let host = Provider::new(graph.clone()).await?;
+        let (run, report) = host.start(graph.begin_mutation_run(None, true)?);
+        let mut reserve = 65_536;
+        let code = r#"
+            const actor = {name:'Mara',object_type:'actor'};
+            try { await graph.upsert_node({node:actor}); } catch {}
+            return await graph.upsert_edge({source:actor,target:'Guild',edge_type:'member_of'});
+        "#;
+        host.respond(0, Some(code), &mut reserve).await;
+        let result = continuation(&host.respond(1, None, &mut reserve).await, 0, code)?;
+        finish(run, std::slice::from_ref(&result), None).await?;
+        assert_eq!(result["refused"], json!([1, 2]));
+        assert_eq!(result["committed"], json!([]));
+        let node = result["write_refusals"]["1"]["reason"].as_str().unwrap();
+        assert!(
+            node.contains("top-level") && node.contains("object_type"),
+            "{node}"
+        );
+        let edge = result["write_refusals"]["2"]["reason"].as_str().unwrap();
+        assert!(
+            edge.contains("node.id") && edge.contains("receipt.node_id"),
+            "{edge}"
+        );
+        assert!(result["error"].as_str().unwrap().contains(edge));
+        assert_eq!(report.resolve().len(), 2);
+        assert!(graph.get_all_objects()?.is_empty());
+        Ok(())
+    })
+    .await?
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
 async fn empty_results_and_malformed_calls_reach_the_issuer() -> Result<()> {
     timeout(Duration::from_secs(20), async {
         let (_dir, graph) = authoring()?;

@@ -9178,6 +9178,7 @@ dependencies = [
  "tokio-util",
  "tracing",
  "u-forge-core",
+ "u-forge-documents",
 ]
 
 [[package]]
