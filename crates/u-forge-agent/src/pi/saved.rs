@@ -9,8 +9,8 @@ use crate::{
     GraphAgent, ScriptMacro, ToolError,
     stream::AgentTools,
     tools::{
-        ScriptSearch, ViewpointTool,
-        code_mode::{Read, Stop, graph_read, script_reply, script_write},
+        ScriptSearch, Stop, ViewpointTool,
+        code_mode::{Read, graph_read, script_reply, script_write},
         mutation::MutationOutcome,
         validation,
     },

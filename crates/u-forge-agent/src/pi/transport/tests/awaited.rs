@@ -387,6 +387,113 @@ async fn evacuation(mode: AssistantMode) -> Result<()> {
     Ok(())
 }
 
+// Publish the JSON but withhold one last byte of the HTTP body.
+async fn hold_embedding(wire: &mut TcpStream) {
+    let body = json!({"model":STANDARD,"object":"list","data":[
+        {"index":0,"object":"embedding","embedding":vector(STANDARD,1)}
+    ],"usage":{"prompt_tokens":1,"total_tokens":1}})
+    .to_string();
+    reply(wire, "application/json", &body, 1).await;
+}
+
+#[tokio::test]
+async fn tool_abort_does_not_stop_chat_or_resume_before_the_search_drains() -> Result<()> {
+    timeout(WAIT, abort_ranked_tools()).await?
+}
+
+async fn abort_ranked_tools() -> Result<()> {
+    use crate::{pi::ordinary, stream::AgentTools};
+    use tokio::{io::AsyncWriteExt, sync::oneshot};
+
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("http://{}/v1", listener.local_addr()?);
+    let standard = queue(&listener, &url, STANDARD).await?;
+    let root = tempfile::tempdir()?;
+    let graph = Arc::new(KnowledgeGraph::new(root.path())?);
+    let agent = GraphAgent::new(&url, graph.clone(), standard.clone(), None, "system")?;
+    let connection = agent.connection.clone().unwrap();
+    let parent = CancellationToken::new();
+    let tools = AgentTools::new(
+        graph.begin_mutation_run(None, false)?,
+        graph.ontology(),
+        parent.clone(),
+    );
+    // Drive the installed tools at Pi's execute boundary so we can abort
+    // just one tool, independently of Stop or losing the desktop receiver.
+    let (started, chat) = oneshot::channel();
+    let (finish, finished) = oneshot::channel();
+    let context = ChatRunContext {
+        profile: None,
+        cancellation: parent.clone(),
+    };
+    let run = context.start_assistant(move |mut sink| async move {
+        let chat = sink.agent_chat(connection, "model").await.unwrap();
+        assert!(started.send(chat).is_ok());
+        finished.await.unwrap();
+        Ok(None)
+    });
+    let chat = chat.await?;
+    let mut catalog = Vec::new();
+    ordinary::install(
+        &mut catalog,
+        &agent.with_chat_search(&chat),
+        &tools,
+        ordinary::Invocation::Tool,
+    );
+    let turn = || {
+        chat.stream(json!({"model":"model","stream":true,"messages":[]}))
+            .try_collect::<Vec<_>>()
+    };
+    let answer = async || {
+        let (mut socket, _) = post(&listener, "/v1/chat/completions").await;
+        let body = delta(json!({"content":"Done."}), json!("stop")) + "data: [DONE]\n\n";
+        reply(&mut socket, "text/event-stream", &body, 0).await;
+    };
+    let (first, ()) = tokio::join!(turn(), answer());
+    first?;
+    for name in ["search_hybrid", "search_semantic"] {
+        let tool = catalog
+            .iter()
+            .find(|tool| tool.schema().name == name)
+            .unwrap();
+        let signal = tokio_util::sync::CancellationToken::new();
+        let cancelled = standard.stats().counters.cancelled_active;
+        let execute = tool.execute(
+            "call",
+            json!({"query": QUARTERS}),
+            signal.clone(),
+            Arc::new(|_| {}),
+        );
+        let hold = async {
+            let (mut wire, query) = post(&listener, "/v1/embeddings").await;
+            assert_eq!(query["input"], json!([QUARTERS]));
+            hold_embedding(&mut wire).await;
+            signal.cancel();
+            wire
+        };
+        let (result, mut wire) = tokio::join!(execute, hold);
+        assert!(matches!(result, Err(rpi_agent::AgentError::Abort)));
+        while standard.stats().counters.cancelled_active == cancelled {
+            tokio::task::yield_now().await;
+        }
+        assert!(!parent.is_cancelled(), "{name} cancelled its parent");
+        // Even provider validation for the same chat must wait for EOF.
+        let mut next = Box::pin(turn());
+        tokio::select! {
+            biased;
+            result = &mut next => panic!("early continuation: {result:?}"),
+            _ = listener.accept() => panic!("continuation reached the server before drain"),
+            _ = tokio::time::sleep(std::time::Duration::from_millis(50)) => {}
+        }
+        wire.write_all(b" ").await?;
+        let (resumed, ()) = tokio::join!(next, answer());
+        resumed?;
+    }
+    finish.send(()).unwrap();
+    assert!(matches!(run.completion.await, Ok(None)));
+    Ok(())
+}
+
 #[tokio::test]
 async fn stopped_search_drains_before_another_send_and_refusal_retains_keywords() -> Result<()> {
     use tokio::io::AsyncWriteExt;
@@ -415,10 +522,7 @@ async fn stopped_search_drains_before_another_send_and_refusal_retains_keywords(
         for lost_receiver in [false, true] {
             let mut wire = ask().await;
             assert!(matches!(run.events.recv().await, Some(ChatEvent::ToolCallStart { .. })));
-            let body = json!({"model":STANDARD,"object":"list","data":[
-                {"index":0,"object":"embedding","embedding":vector(STANDARD,1)}
-            ],"usage":{"prompt_tokens":1,"total_tokens":1}}).to_string();
-            reply(&mut wire, "application/json", &body, 1).await;
+            hold_embedding(&mut wire).await;
             if lost_receiver {
                 drop(run.events);
                 assert!(matches!(run.completion.await, Err(ChatRunError::ReceiverClosed)));

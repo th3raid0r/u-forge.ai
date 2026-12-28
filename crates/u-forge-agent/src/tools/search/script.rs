@@ -1,6 +1,6 @@
 //! Native Code uses the validated tools' evidence, never display text.
 use super::*;
-use crate::{GraphAgent, tools::code_mode::Stop};
+use crate::{GraphAgent, tools::Stop};
 use rpi_agent::AgentError;
 use serde_json::Value;
 

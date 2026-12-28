@@ -65,13 +65,6 @@ struct Versioned<T> {
     version: [u8; 32],
 }
 
-pub(crate) struct Stop(pub(crate) CancellationToken);
-impl Drop for Stop {
-    fn drop(&mut self) {
-        self.0.cancel();
-    }
-}
-
 pub(crate) fn script_reply(
     result: Result<String, String>,
     committed: &[MutationOutcome],
