@@ -552,7 +552,7 @@ pub(super) fn spawn_embed_worker(
                             max_attempts,
                             search_demand: None,
                         },
-                        |cancellation| provider.single(&text, origin, cancellation),
+                        |cancellation| provider.single(&text, origin.clone(), cancellation),
                     )
                     .await;
                 }

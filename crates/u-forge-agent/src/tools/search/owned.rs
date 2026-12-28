@@ -72,8 +72,7 @@ async fn owned_graph_evidence_via_provider_factory() -> anyhow::Result<()> {
         model_id, indexing.request_items, lookup.request_items, before.outcomes
     );
 
-    // Acquire the ordinary exclusive serving grant. Keep it alive across the
-    // tool call without generating text or changing model residency settings.
+    // A retained grant with no settled chat request cannot lend execution.
     let cancellation = CancellationToken::new();
     let run = ChatRunContext {
         profile: None,
@@ -85,39 +84,33 @@ async fn owned_graph_evidence_via_provider_factory() -> anyhow::Result<()> {
             .await
             .unwrap();
         assert!(connection.wait_for_serving_drain().now_or_never().is_none());
-        let fallback = tool
-            .during_generation(cancellation)
+        let bound = SemanticSearchTool::new(
+            tool.context.graph.clone(),
+            Arc::new(grant.search_queue(&tool.context.queue)),
+        );
+        let unavailable = bound
+            .with_cancellation(cancellation)
             .evidence(args)
             .await
             .unwrap();
-        assert_eq!(fallback.query, before.query);
-        assert_eq!(fallback.requested, before.requested);
-        assert!(fallback.generation_slot_fallback);
-        assert_eq!(fallback.outcomes.fts.status, SearchStageStatus::Applied);
-        for stage in [
-            &fallback.outcomes.standard_semantic,
-            &fallback.outcomes.high_quality_semantic,
-            &fallback.outcomes.reranking,
-        ] {
-            assert_eq!(stage.status, SearchStageStatus::IntentionallySkipped);
-        }
-        assert_eq!(fallback.hits.len(), 1);
-        let hit = &fallback.hits[0];
-        let chunk = &hit.matched_chunks[0];
-        assert_eq!((hit.id, chunk.id), records[0]);
-        assert_eq!(chunk.fts_rank, Some(0));
-        assert!(chunk.semantic_distance.is_none());
-        eprintln!(
-            "generation grant held (no completion): {:?}, keyword record {} chunk {}",
-            fallback.outcomes, hit.id, chunk.id
+        assert_eq!(unavailable.requested, before.requested);
+        assert!(!unavailable.generation_slot_fallback);
+        assert_eq!(
+            unavailable.outcomes.fts.status,
+            SearchStageStatus::IntentionallySkipped
         );
+        assert_eq!(
+            unavailable.outcomes.standard_semantic.status,
+            SearchStageStatus::Unavailable
+        );
+        assert!(unavailable.hits.is_empty());
         drop(grant);
         connection.wait_for_serving_drain().await.unwrap();
         Ok(None)
     });
     run.completion.await.unwrap();
     let fallback = trace.take();
-    assert!(fallback.calls.is_empty() && fallback.request_items.is_empty());
-    eprintln!("fallback: zero embedding requests");
+    assert!(fallback.request_items.is_empty());
+    eprintln!("no settled chat request: zero embedding POSTs");
     Ok(())
 }

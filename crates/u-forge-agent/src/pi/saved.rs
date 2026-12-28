@@ -263,7 +263,6 @@ fn bindings(
         operation: Operation::Search(Box::new(ScriptSearch::new(
             agent,
             tools.cancellation.clone(),
-            matches!(invocation, Invocation::Assistant { .. }),
         ))),
     };
     let viewpoint = Binding {

@@ -138,7 +138,7 @@ impl AdmittedEmbedding {
             match routing.try_prepare() {
                 Ok(prepared) => break prepared,
                 Err(DispatchBlocked::Preparing | DispatchBlocked::InFlight)
-                    if origin == EmbeddingOrigin::Bulk =>
+                    if matches!(origin, EmbeddingOrigin::Bulk) =>
                 {
                     // The bounded bulk producer can wait behind chat.
                     // Search never waits behind the session's active slot.
@@ -320,19 +320,14 @@ impl AdmittedEmbedding {
         cancellation: &CancellationToken,
     ) -> InferenceResult<Vec<f32>> {
         let adapter = self.clone();
-        let policy = self.dispatch_policy(origin, cancellation).await?;
+        let policy = self.dispatch_policy(origin.clone(), cancellation).await?;
+        let allow_load = !matches!(origin, EmbeddingOrigin::Search(_));
         self.target
             .serving
             .run_embedding_sequence_with_policy(origin, cancellation, policy, move |sequence| {
                 Box::pin(async move {
                     let _retirement = adapter.target.retirement_guard()?;
-                    adapter
-                        .singleton(
-                            sequence,
-                            text,
-                            !matches!(origin, EmbeddingOrigin::Search(_)),
-                        )
-                        .await
+                    adapter.singleton(sequence, text, allow_load).await
                 })
             })
             .await

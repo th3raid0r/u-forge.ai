@@ -193,7 +193,7 @@ impl ServingAdmission {
         // generation, owns physical execution. Receiver drop must not abort it.
         let task = async move {
             let started = Instant::now();
-            let origin = embedding.as_ref().map(|(origin, _)| *origin);
+            let origin = embedding.as_ref().map(|(origin, _)| origin.clone());
             let admission = tokio::select! {
                 biased;
                 _ = finished.closed() => return,
@@ -303,6 +303,14 @@ impl ServiceSession {
             session.binding = Some(binding);
         }
         Ok(session)
+    }
+
+    pub(in crate::lemonade) fn search_parent(&self) -> crate::queue::admission::SearchParent {
+        std::sync::Arc::downgrade(&self.attempt)
+    }
+
+    pub(in crate::lemonade) async fn set_chat_paused(&self, paused: bool) -> InferenceResult<()> {
+        self.attempt.lock().await.set_chat_paused(paused)
     }
 
     pub(in crate::lemonade) async fn verify_binding(

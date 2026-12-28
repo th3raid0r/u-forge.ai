@@ -188,7 +188,6 @@ struct RankedSearchContext {
     queue: Arc<InferenceQueue>,
     hq_queue: Option<Arc<InferenceQueue>>,
     cancellation: CancellationToken,
-    generation_reserved: bool,
     progress: Option<Progress>,
 }
 
@@ -199,19 +198,12 @@ impl RankedSearchContext {
             queue,
             hq_queue: None,
             cancellation: CancellationToken::new(),
-            generation_reserved: false,
             progress: None,
         }
     }
 
     fn with_hq_queue(mut self, hq_queue: Option<Arc<InferenceQueue>>) -> Self {
         self.hq_queue = hq_queue;
-        self
-    }
-
-    fn during_generation(mut self, cancellation: CancellationToken) -> Self {
-        self.generation_reserved = true;
-        self.cancellation = cancellation;
         self
     }
 }
@@ -273,21 +265,8 @@ struct RankedSearchRequest<'a> {
 }
 
 impl RankedSearchRequest<'_> {
-    fn label(&self) -> &'static str {
-        if self.context.generation_reserved {
-            "FTS (keyword-only fallback: chat holds the serving slot; semantic and rerank not run)"
-        } else {
-            self.mode.label()
-        }
-    }
-
     async fn retrieve(&self) -> anyhow::Result<SearchResponse> {
-        let mut config = self.mode.config();
-        if self.context.generation_reserved {
-            // Never wait on our own grant or force a model load from a tool.
-            config.alpha = 0.0;
-            config.rerank = false;
-        }
+        let config = self.mode.config();
         search_hybrid_response_with_cancellation(
             &self.context.graph,
             &self.context.queue,
@@ -306,14 +285,11 @@ impl RankedSearchRequest<'_> {
                 GraphSearchMode::Hybrid { alpha, rerank }
             }
         };
-        Ok(self
-            .retrieve()
-            .await?
-            .into_evidence(requested, self.context.generation_reserved))
+        Ok(self.retrieve().await?.into_evidence(requested, false))
     }
 
     async fn execute(self, format: ReadFormat) -> Result<String, ToolError> {
-        let label = self.label();
+        let label = self.mode.label();
         let response = self.retrieve().await.map_err(|error| {
             tracing::error!(tool = self.mode.tool_name(), %error, "ranked search tool failed");
             ToolError::Diagnostic(format!("{label} search failed: {error:#}"))
@@ -401,8 +377,8 @@ impl SemanticSearchTool {
         self
     }
 
-    pub(crate) fn during_generation(mut self, cancellation: CancellationToken) -> Self {
-        self.context = self.context.during_generation(cancellation);
+    pub(crate) fn with_cancellation(mut self, cancellation: CancellationToken) -> Self {
+        self.context.cancellation = cancellation;
         self
     }
 
@@ -480,8 +456,8 @@ impl HybridSearchTool {
         self
     }
 
-    pub(crate) fn during_generation(mut self, cancellation: CancellationToken) -> Self {
-        self.context = self.context.during_generation(cancellation);
+    pub(crate) fn with_cancellation(mut self, cancellation: CancellationToken) -> Self {
+        self.context.cancellation = cancellation;
         self
     }
 
@@ -616,11 +592,16 @@ mod tests {
             expected.push((format!("[id: {id}] [cite: place:echo-north{suffix}]"), cue));
         }
         graph.refresh_search(&CancellationToken::new())?;
-        let queue = Arc::new(InferenceQueueBuilder::new().build());
+        let (queue, _) = crate::tests::counting_embedding_queue();
+        u_forge_core::ingest::embed_all_chunks(
+            &graph,
+            &queue,
+            u_forge_core::EmbeddingTarget::Standard,
+        )
+        .await?;
         let fts = FtsSearchTool::new(graph.clone());
         let hybrid = HybridSearchTool::new(graph.clone(), queue.clone());
-        let semantic =
-            SemanticSearchTool::new(graph, queue).during_generation(CancellationToken::new());
+        let semantic = SemanticSearchTool::new(graph, queue);
         let args = json!({"query":"Echo\n\nNorth"});
         for text in [
             fts.call(args.clone()).await?,
@@ -707,7 +688,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn generation_slot_fallback_keeps_requested_mode_without_claiming_semantics()
+    async fn unavailable_semantics_do_not_substitute_keywords_for_semantic_only()
     -> anyhow::Result<()> {
         let tmp = TempDir::new()?;
         let graph = Arc::new(KnowledgeGraph::new(tmp.path())?);
@@ -728,11 +709,9 @@ mod tests {
             SearchStageStatus::IntentionallySkipped
         );
         let token = CancellationToken::new();
-        let semantic = semantic.during_generation(token.clone());
-        let hybrid = HybridSearchTool::new(graph, queue).during_generation(token.clone());
-        let first = semantic.evidence(args.clone()).await?;
+        let hybrid = HybridSearchTool::new(graph, queue).with_cancellation(token.clone());
         let second = hybrid.evidence(args.clone()).await?;
-        assert_eq!(first.requested, GraphSearchMode::Semantic);
+        assert_eq!(unavailable.requested, GraphSearchMode::Semantic);
         assert_eq!(
             second.requested,
             GraphSearchMode::Hybrid {
@@ -740,27 +719,20 @@ mod tests {
                 rerank: true
             }
         );
-        assert_ne!(first.query_id, second.query_id);
-        for result in [first, second] {
-            assert!(result.generation_slot_fallback);
-            assert_eq!(result.outcomes.fts.status, SearchStageStatus::Applied);
-            for stage in [
-                result.outcomes.standard_semantic,
-                result.outcomes.high_quality_semantic,
-                result.outcomes.reranking,
-            ] {
-                assert_eq!(stage.status, SearchStageStatus::IntentionallySkipped);
-            }
-            assert_eq!(result.hits[0].id, node);
-            assert!(result.hits[0].matched_chunks[0].semantic_distance.is_none());
-        }
+        assert_ne!(unavailable.query_id, second.query_id);
+        assert!(!second.generation_slot_fallback);
+        assert_eq!(second.outcomes.fts.status, SearchStageStatus::Applied);
+        assert_eq!(
+            second.outcomes.standard_semantic.status,
+            SearchStageStatus::Unavailable
+        );
+        assert_eq!(second.hits[0].id, node);
+        assert!(second.hits[0].matched_chunks[0].semantic_distance.is_none());
         let display = semantic.call(args.clone()).await?;
-        assert!(display.starts_with(
-            "FTS (keyword-only fallback: chat holds the serving slot; semantic and rerank not run)"
-        ));
-        assert!(display.contains(&format!(
-            "Echo [North] (location) [id: {node}] [cite: location:echo-north] — score: 0.0167 [FTS]"
-        )));
+        assert!(
+            display.starts_with("Semantic search is unavailable"),
+            "{display}"
+        );
         token.cancel();
         let error = hybrid.evidence(args).await.unwrap_err();
         assert!(matches!(

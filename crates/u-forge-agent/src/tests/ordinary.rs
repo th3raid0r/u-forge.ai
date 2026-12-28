@@ -993,11 +993,11 @@ async fn pi_retains_the_slot_across_tools_and_revalidates_before_resuming() {
                 other => panic!("unexpected event {other:?}"),
             }
         }
-        assert_eq!(results.iter().filter(|s| s.contains("keyword-only fallback")).count(), 2, "{results:?}");
+        assert!(results.iter().any(|s| s.starts_with("Semantic search found no results")), "{results:?}");
         assert!(results.iter().any(|s| s.contains("Guardian keeps the bell.") && s.contains(&guardian.to_string())));
         let returned = start.elapsed();
         assert!(results.iter().any(|s| s.contains("Committed ") && s.contains("Semantic indexing pending") && s.contains("Indexing deferred")));
-        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
         assert_eq!(graph.get_relationships(guardian).unwrap().len(), 1);
         assert_eq!(graph.search_chunks_fts("protects", 5).unwrap().len(), 2);
 
@@ -1015,7 +1015,7 @@ async fn pi_retains_the_slot_across_tools_and_revalidates_before_resuming() {
         // Acknowledgement alone is not permission to resume Pi.
         health(&listener, WARM).await;
         let (mut answer, request) = receive(&listener, "/v1/chat/completions").await;
-        assert!(request["messages"].to_string().contains("keyword-only fallback"));
+        assert!(request["messages"].to_string().contains("Semantic search found no results"));
         // Search in a subsequent model turn, not concurrently with the link.
         let mut lookup = call(0, "search_fts", json!({"query":"protects"}));
         lookup["id"] = json!("lookup");
@@ -1028,7 +1028,7 @@ async fn pi_retains_the_slot_across_tools_and_revalidates_before_resuming() {
         };
         eprintln!("Pi link batch: return {returned:?}, next-turn FTS {:?}", start.elapsed());
         assert!(content.contains(&guardian.to_string()) && content.contains(&sanctum.to_string()), "{content}");
-        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
         health(&listener, WARM).await;
         let (mut answer, _) = receive(&listener, "/v1/chat/completions").await;
         let usage = json!({"id":"chat","object":"chat.completion.chunk","created":0,"model":"model",
@@ -1043,7 +1043,7 @@ async fn pi_retains_the_slot_across_tools_and_revalidates_before_resuming() {
         assert!(matches!(run.events.recv().await, Some(ChatEvent::AgentDiagnostics(d))
             if d.model_calls == 3 && d.assistant_output_tokens > 0 && d.tool_output_tokens > 0));
         assert_eq!(run.completion.await.unwrap().as_deref(), Some("ready"));
-        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        assert_eq!(calls.load(Ordering::SeqCst), 4);
     }).await.unwrap();
 }
 
@@ -1075,7 +1075,7 @@ async fn pi_rejects_replacement_after_tool_reconciliation_before_resending_histo
 }
 
 #[tokio::test]
-async fn interrupted_pi_batch_never_lends_admission_or_resumes() {
+async fn interrupted_pi_batch_never_resumes_after_results() {
     for (drop_receiver, supersede) in [(false, false), (false, true), (true, false)] {
         timeout(WAIT, async {
             let (graph, _temp, ..) = graph_with_edge_contract();
@@ -1148,7 +1148,7 @@ async fn interrupted_pi_batch_never_lends_admission_or_resumes() {
                 ));
                 assert!(run.events.recv().await.is_none());
             }
-            assert_eq!(calls.load(Ordering::SeqCst), 0);
+            assert_eq!(calls.load(Ordering::SeqCst), 2);
             assert!(futures::poll!(Box::pin(listener.accept())).is_pending());
         })
         .await

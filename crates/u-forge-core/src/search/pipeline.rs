@@ -1097,8 +1097,8 @@ pub(super) async fn execute(request: SearchRequest<'_>) -> Result<SearchResponse
 
     let fts = retrieve_fts(&request);
     let standard = retrieve_semantic(&request, SemanticLane::Standard).await?;
-    // A conflicting reservation (including an awaiting agent's own chat)
-    // must not incur a fresh queue deadline for every remaining stage.
+    // A conflicting reservation must not incur a fresh queue deadline
+    // for every remaining stage.
     let high_quality = match (request.hq_queue, standard.blocked_by) {
         (Some(_), Some(RetrievalBlock::AdmissionDenied)) => {
             RetrievalStageResult::deferred(RetrievalLane::HighQualitySemantic)

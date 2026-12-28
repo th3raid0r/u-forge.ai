@@ -12,14 +12,8 @@ pub(crate) struct ScriptSearch {
 }
 
 impl ScriptSearch {
-    pub(crate) fn new(
-        agent: &GraphAgent,
-        cancellation: CancellationToken,
-        generation_reserved: bool,
-    ) -> Self {
-        let (mut hybrid, mut semantic) = agent.search_tools();
-        hybrid.context.generation_reserved = generation_reserved;
-        semantic.context.generation_reserved = generation_reserved;
+    pub(crate) fn new(agent: &GraphAgent, cancellation: CancellationToken) -> Self {
+        let (hybrid, semantic) = agent.search_tools();
         Self {
             fts: FtsSearchTool::new(agent.graph.clone()),
             hybrid,

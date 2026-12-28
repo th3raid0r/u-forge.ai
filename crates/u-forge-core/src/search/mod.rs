@@ -396,7 +396,7 @@ pub async fn search_user_hybrid_response_with_cancellation(
 }
 
 /// Run the complete search pipeline under one parent cancellation token.
-/// This entry point grants neither user overlap nor an awaited-chat borrow.
+/// No stream overlap. Only queue views bound by AgentChat can borrow a pause.
 pub async fn search_hybrid_response_with_cancellation(
     graph: &KnowledgeGraph,
     queue: &InferenceQueue,

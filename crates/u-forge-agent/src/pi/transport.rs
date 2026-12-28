@@ -239,6 +239,7 @@ impl GraphAgent {
                 Some(provider) => chat.with_provider(&provider),
                 None => chat,
             };
+            let catalog = self.with_chat_search(&chat);
             let result = drive_with(
                 snapshot,
                 Route::Ordinary(Box::new(chat), None),
@@ -248,12 +249,12 @@ impl GraphAgent {
                 |turn| {
                     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
                     if scripting {
-                        saved::install(turn, &self, &tools, budget.clone());
+                        saved::install(turn, &catalog, &tools, budget.clone());
                         return;
                     }
                     ordinary::install(
                         &mut turn.context.tools,
-                        &self,
+                        &catalog,
                         &tools,
                         ordinary::Invocation::Tool,
                     );

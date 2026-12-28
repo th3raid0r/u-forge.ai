@@ -302,6 +302,42 @@ async fn ingress_grant_that_wins_before_close_stays_owned() {
 }
 
 #[tokio::test]
+async fn ordinary_search_borrows_only_while_its_exact_parent_is_paused() {
+    let owner = FabricAdmission::default();
+    let token = CancellationToken::new();
+    let parent = Arc::new(tokio::sync::Mutex::new(
+        owner.admit_generation(claim("chat"), &token).await.unwrap(),
+    ));
+    let stage = || {
+        owner.admit_embedding(
+            claim("retrieval"),
+            EmbeddingOrigin::Search(SearchPolicy {
+                parent: Some(Arc::downgrade(&parent)),
+                ..SearchPolicy::UNBOUND
+            }),
+            &token,
+        )
+    };
+    assert!(matches!(stage().await, Err(InferenceError::FabricBusy)));
+    parent.lock().await.set_chat_paused(true).unwrap();
+    let mut bulk = Box::pin(owner.admit_embedding(claim("bulk"), EmbeddingOrigin::Bulk, &token));
+    assert!(poll!(bulk.as_mut()).is_pending());
+    for _ in 0..2 {
+        let mut child = stage().await.unwrap();
+        let (request, _) = child.begin_dispatch().unwrap();
+        assert!(parent.try_lock().is_err());
+        assert!(matches!(stage().await, Err(InferenceError::FabricBusy)));
+        request.confirm_quiescent();
+        drop(child);
+        assert!(poll!(bulk.as_mut()).is_pending());
+    }
+    parent.lock().await.set_chat_paused(false).unwrap();
+    assert!(matches!(stage().await, Err(InferenceError::FabricBusy)));
+    drop(parent);
+    assert!(poll!(bulk.as_mut()).is_ready());
+}
+
+#[tokio::test]
 async fn owned_child_requires_a_chat_terminal_and_keeps_bulk_reserved() {
     let owner = FabricAdmission::default();
     let token = CancellationToken::new();

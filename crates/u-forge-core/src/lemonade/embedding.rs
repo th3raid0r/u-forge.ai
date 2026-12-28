@@ -375,7 +375,7 @@ impl LemonadeProvider {
             .collect_vectors(
                 &self.client.connection().serving_admission(),
                 texts,
-                origin,
+                origin.clone(),
                 cancellation,
             )
             .await;
@@ -386,7 +386,7 @@ impl LemonadeProvider {
                 end,
                 items,
                 text_bytes,
-                bulk: origin == EmbeddingOrigin::Bulk,
+                bulk: matches!(origin, EmbeddingOrigin::Bulk),
                 succeeded: result.is_ok(),
             });
         }
@@ -514,7 +514,7 @@ impl LemonadeProvider {
         };
         let serving = serving.with_claim(claim.clone());
         let mut provider = self.clone();
-        let shape = match (origin, texts.as_slice(), &provider.profile) {
+        let shape = match (&origin, texts.as_slice(), &provider.profile) {
             #[cfg(target_os = "linux")]
             _ if provider.identity.is_some() => None,
             (EmbeddingOrigin::Search(_), [query], Some(profile)) => profile.search_shape(
@@ -525,7 +525,7 @@ impl LemonadeProvider {
             _ => None,
         };
         let ((data, registration), texts, expected) = serving
-            .run_retrieval_sequence(origin, shape, cancellation, move |session| {
+            .run_retrieval_sequence(origin.clone(), shape, cancellation, move |session| {
                 Box::pin(async move {
                     let expected = provider.activate_profile(session, &claim).await?;
                     let response = provider
@@ -536,7 +536,7 @@ impl LemonadeProvider {
             })
             .await?;
 
-        let vectors = if origin != EmbeddingOrigin::Bulk {
+        let vectors = if !matches!(origin, EmbeddingOrigin::Bulk) {
             vec![single_vector(data).map_err(InferenceError::provider)?]
         } else if let Some(vectors) = order_batch_response(data, texts.len()) {
             vectors

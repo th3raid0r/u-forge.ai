@@ -101,7 +101,7 @@ impl Ordinary {
                 let search = if script { search.for_script() } else { search };
                 search
                     .observe(self.tools.progress.clone())
-                    .during_generation(token)
+                    .with_cancellation(token)
                     .call(args)
                     .await
             }
@@ -110,7 +110,7 @@ impl Ordinary {
                 let search = if script { search.for_script() } else { search };
                 search
                     .observe(self.tools.progress.clone())
-                    .during_generation(token)
+                    .with_cancellation(token)
                     .call(args)
                     .await
             }

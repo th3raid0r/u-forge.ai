@@ -209,9 +209,10 @@ async fn hybrid_shares_bound_writes_across_direct_tools_and_scripts() -> Result<
                 assert_eq!(result["committed"].as_array().unwrap().len(), 1, "{result}");
                 let evidence: Vec<String> = serde_json::from_str(result["value"].as_str().unwrap())?;
                 assert_eq!(evidence.len(), 3);
-                for hit in evidence {
+                for hit in &evidence[..2] {
                     assert!(hit.contains("Dawn (location) [id: ") && !hit.contains("[cite: "), "{hit}");
                 }
+                assert!(evidence[2].starts_with("Semantic search is unavailable"), "{evidence:?}");
                 let ordinary = messages.last().unwrap();
                 assert_eq!(ordinary["tool_call_id"], "call-2");
                 assert!(ordinary["content"].as_str().unwrap().contains("[cite: location:dawn]"), "{ordinary}");

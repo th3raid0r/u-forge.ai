@@ -300,6 +300,17 @@ Public does not mean learned. Distinguish personal facts and connections from at
         (nodes, edges)
     }
 
+    /// Install only on this Pi run's tool catalog. Deferred indexing keeps
+    /// the original queues, after the model loop has released the session.
+    pub(crate) fn with_chat_search(&self, chat: &u_forge_core::lemonade::chat::AgentChat) -> Self {
+        let bind = |queue: &Arc<InferenceQueue>| Arc::new(chat.search_queue(queue));
+        Self {
+            queue: bind(&self.queue),
+            hq_queue: self.hq_queue.as_ref().map(bind),
+            ..self.clone()
+        }
+    }
+
     pub(crate) fn search_tools(&self) -> (HybridSearchTool, SemanticSearchTool) {
         let hybrid = HybridSearchTool::new(self.graph.clone(), self.queue.clone())
             .with_hq_queue(self.hq_queue.clone());

@@ -416,10 +416,10 @@ more than a fixed string need a different implementation.
   Join on `hit.id`, not name. Keep `hit.query_id` and its one-based `rank`
   with the query's `requested` options. Check `matched_chunks` for original
   paths, zero-based lane ranks, scores and distances.
-  Standalone macros can use configured retrieval queues. Assistant scripts
-  hold the generation slot, so ranked requests report
-  `generation_slot_fallback:true` and run keywords instead. Check each
-  stage's `outcomes` entry. An applied lane with an exhausted zero-count
+  Assistant scripts use the configured retrieval queues between settled
+  model requests. As in standalone macros, semantic-only searches don't
+  substitute keywords. Hybrid can retain keyword matches when vectors
+  are unavailable. Check each stage's `outcomes` entry. An applied lane with an exhausted zero-count
   window is empty. Skipped, unavailable and failed lanes have no window.
   Check `coverage` for truncated chunk or node windows, vector windows
   `at_limit` (there may be more) and `missing_nodes`. A rejected call or
