@@ -19,6 +19,13 @@ pub(crate) use search::append_evidence;
 #[cfg(any(test, target_os = "linux"))]
 pub(crate) use search::format_search_response;
 
+/// The script bridge reuses ordinary reads but has its own sourceIds protocol.
+#[derive(Clone, Copy)]
+pub(crate) enum ReadFormat {
+    Ordinary,
+    Script,
+}
+
 /// Error returned by all agent tools (reads and writes).
 #[derive(Debug, thiserror::Error)]
 pub enum ToolError {

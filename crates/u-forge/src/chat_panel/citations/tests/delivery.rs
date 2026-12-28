@@ -103,6 +103,309 @@ fn script_and_search_answers_follow_the_delivered_evidence(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+fn ordinary_echo_links_open_distinct_details_with_independent_tool_fallback(
+    cx: &mut TestAppContext,
+) {
+    use crate::{panel_contracts::PanelId, startup_tests::FakeLemonade, ui::click_control};
+    use gpui::{VisualTestContext, size};
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("test.toml");
+    std::fs::write(&config, "[chat]\nassistant_mode = \"tool\"\n").unwrap();
+    let graph = KnowledgeGraph::new(config.with_extension("db")).unwrap();
+    let a = graph.add_object(echo("Iron gate")).unwrap();
+    let b = graph.add_object(echo("Salt pier")).unwrap();
+    drop(graph);
+    cx.update(UiTheme::init);
+    let server = FakeLemonade::fresh();
+    let app = server.desktop(&config, cx);
+    let (_, cx) =
+        cx.add_window_view(|window, cx| gpui::component::Root::new(app.clone(), window, cx));
+    cx.simulate_resize(size(px(1600.), px(1200.)));
+    let panel = app.update(cx, |app, cx| {
+        app.dock_state.activate_panel(PanelId::Assistant);
+        app.sync_dock_presentational_state(cx);
+        cx.notify();
+        app.chat_panel.clone()
+    });
+    let answer = "Gate [cite: place:echo-north], pier [cite: place:echo-north-2]. Missing [cite: place:gone].";
+    let session = panel.update(cx, |p, cx| {
+        p.push_text_message(ChatMessageRole::User, "Which Echo?".into(), cx);
+        p.run_reducer.begin();
+        tool(p, cx, "search_fts", format!(
+            "FTS search results for \"Echo\" (2 nodes):\n\n[1] Echo [North] (place) [id: {a}] [cite: place:echo-north]\n\n[2] Echo [North] (place) [id: {b}] [cite: place:echo-north-2]"
+        ));
+        finish(p, cx, answer, true);
+        p.current_session_id.clone().unwrap()
+    });
+    cx.run_until_parked();
+    let click = |cx: &mut VisualTestContext, index: usize, id: ObjectId| {
+        let point = cx.update(|window, _| {
+            let row =
+                gpui::base::test_support::find(window, &[], &("msg-row", index).into()).unwrap();
+            let link = gpui::base::test_support::find(
+                window,
+                row.path(),
+                &format!("chat-reference-{id}").into(),
+            )
+            .unwrap();
+            assert!(link.visible());
+            link.bounds().center()
+        });
+        cx.simulate_click(point, Default::default());
+        cx.run_until_parked();
+        app.read_with(cx, |app, cx| {
+            assert!(app.dock_state.is_panel_active(PanelId::Details));
+            let editor = app.node_editor.read(cx);
+            assert_eq!(editor.tabs[editor.active_tab.unwrap()].node_id, id);
+        });
+    };
+    click(cx, 2, a);
+    click(cx, 2, b);
+    panel.update(cx, |p, cx| {
+        p.new_session(cx);
+        p.load_session(&session, cx);
+    });
+    cx.run_until_parked();
+    panel.read_with(cx, |p, cx| {
+        let row = p.messages[2].read(cx);
+        assert_eq!(row.visible_references(), [a, b]);
+        assert_eq!(
+            row.document().unwrap().read(cx).rendered_text().source(),
+            answer
+        );
+    });
+    click(cx, 2, a);
+    click_control(cx, "search_fts");
+    click(cx, 1, b);
+}
+
+#[gpui::test]
+fn delayed_ordinary_results_do_not_rebind_reused_uuids(cx: &mut TestAppContext) {
+    cx.update(UiTheme::init);
+    let dir = tempfile::tempdir().unwrap();
+    let graph = Arc::new(KnowledgeGraph::new(dir.path()).unwrap());
+    let pier = echo("Pier");
+    let id = graph.add_object(pier.clone()).unwrap();
+    let panel = open(cx, dir.path(), &graph);
+    graph.delete_object(id).unwrap();
+    graph.add_object(pier).unwrap();
+    let hits = format!(
+        "FTS (keyword-only fallback: chat holds the serving slot; semantic and rerank not run) search results for \"Echo\" (1 nodes):\n\n\
+         [1] Echo [North] (place) [id: {id}] [cite: place:echo-north] — score: 0.0167 [FTS]"
+    );
+    let page = json!({"records":[{"kind":"identity","subject":{
+        "id":id,"name":"Echo [North]","object_type":"place","handle":"place:echo-north"
+    }}]})
+    .to_string();
+    for (name, result) in [("search_hybrid", hits), ("viewpoint", page)] {
+        panel.update(cx, |p, cx| {
+            p.new_session(cx);
+            p.push_text_message(ChatMessageRole::User, "Which?".into(), cx);
+            p.run_reducer.begin();
+            tool(p, cx, name, result);
+            finish(
+                p,
+                cx,
+                &format!("Pier [id: {id}] [cite: place:echo-north]"),
+                true,
+            );
+            for row in &p.messages[1..] {
+                let row = row.read(cx);
+                assert_eq!(row.reference_ids(), [id]);
+                assert_eq!(
+                    row.citations.as_ref().unwrap().handles[&id],
+                    "place:echo-north"
+                );
+                assert_eq!(p.citation_target(row, id), None);
+            }
+        });
+    }
+}
+
+#[gpui::test]
+fn hybrid_prose_and_script_sources_remain_independent_after_reopen(cx: &mut TestAppContext) {
+    cx.update(UiTheme::init);
+    let dir = tempfile::tempdir().unwrap();
+    let graph = Arc::new(KnowledgeGraph::new(dir.path()).unwrap());
+    let world = graph.world_id().unwrap();
+    let gate = echo("Gate");
+    let a = graph.add_object(gate.clone()).unwrap();
+    let b = graph.add_object(echo("Pier")).unwrap();
+    let c = graph.add_object(echo("Not cited")).unwrap();
+    let panel = open(cx, dir.path(), &graph);
+    let label = "Gate [cite: place:echo-north-3]\n\nScript sources:\n- North";
+    let answer = format!(
+        "Pier [cite: place:echo-north-2]. Ignore [id: {c}].\n\nScript sources:\n- {label}: `{a}`"
+    );
+    panel.update(cx, |p, cx| {
+        p.push_text_message(ChatMessageRole::User, "Which?".into(), cx);
+        p.run_reducer.begin();
+        script(p, cx, json!({"sourceIds":{(label):a}}));
+        tool(p, cx, "search_fts", format!(
+            "FTS search results for \"Pier\" (1 nodes):\n\n[1] Echo [North] (place) [id: {b}] [cite: place:echo-north-2]"
+        ));
+        finish(p, cx, &answer, true);
+        let row = p.messages.last().unwrap().read(cx);
+        assert_eq!(row.visible_references(), [b, a]);
+        assert_eq!(p.citation_target(row, a), Some((world, "place:echo-north")));
+        assert_eq!(p.citation_target(row, b), Some((world, "place:echo-north-2")));
+    });
+    drop(panel);
+    cx.run_until_parked();
+    graph.delete_object(a).unwrap();
+    graph.add_object(gate).unwrap();
+    let panel = open(cx, dir.path(), &graph);
+    panel.read_with(cx, |p, cx| {
+        let row = p.messages.last().unwrap().read(cx);
+        assert_eq!(row.visible_references(), [b, a]);
+        assert_eq!(row.copy_text(), answer);
+        assert!(row.hidden_source(a).unwrap().contains("unavailable"));
+        assert_eq!(p.citation_target(row, a), None);
+        assert_eq!(
+            p.citation_target(row, b),
+            Some((world, "place:echo-north-2"))
+        );
+    });
+}
+
+#[gpui::test]
+fn only_the_supplied_script_suffix_leaves_the_rendered_answer(cx: &mut TestAppContext) {
+    cx.update(UiTheme::init);
+    let dir = tempfile::tempdir().unwrap();
+    let graph = Arc::new(KnowledgeGraph::new(dir.path()).unwrap());
+    let world = graph.world_id().unwrap();
+    let place = |name: &str| {
+        graph
+            .add_object(ObjectMetadata::new("place".into(), name.into()))
+            .unwrap()
+    };
+    let gate = place("Gate");
+    let pier = place("Pier");
+    place("Other");
+    let panel = open(cx, dir.path(), &graph);
+    let (_, cx) =
+        cx.add_window_view(|window, cx| gpui::component::Root::new(panel.clone(), window, cx));
+    let prose = "Both.\n\nScript sources:\n- Pier [cite: place:pier]";
+    let check_prose = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        panel.read_with(cx, |p, cx| {
+            let doc = p.messages.last().unwrap().read(cx).document().unwrap();
+            assert_eq!(doc.read(cx).rendered_text().source(), prose);
+        });
+    };
+    for (label, streamed, depth) in [
+        ("Gate", true, 0),
+        ("Gate", true, 130),
+        (
+            "Gate [cite: place:other]\n\nScript sources:\n- North",
+            false,
+            0,
+        ),
+    ] {
+        let mut value = json!({"sourceIds":{(label):gate}});
+        if depth > 0 {
+            // The producer skips unrelated fields even beyond Value's recursion limit.
+            value["facts"] = (0..depth).fold(json!(0), |v, _| serde_json::Value::Array(vec![v]));
+        }
+        let suffix = u_forge_agent::script_sources(&value.to_string())
+            .unwrap()
+            .suffix;
+        let answer = format!("{prose}{suffix}");
+        panel.update(cx, |p, cx| {
+            p.new_session(cx);
+            p.push_text_message(ChatMessageRole::User, "Which?".into(), cx);
+            p.run_reducer.begin();
+            script(p, cx, value);
+            tool(p, cx, "search_fts", format!(
+                "FTS search results for \"salt\" (1 nodes):\n\n[1] Pier (place) [id: {pier}] [cite: place:pier]"
+            ));
+            if streamed {
+                p.apply_run_event(ChatRunEvent::TextDelta(prose.into()), cx);
+            }
+        });
+        if streamed {
+            check_prose(cx);
+            panel.update(cx, |p, cx| {
+                p.apply_run_event(ChatRunEvent::TextDelta(suffix), cx)
+            });
+            check_prose(cx);
+        }
+        let session = panel.update(cx, |p, cx| {
+            finish(p, cx, &answer, false);
+            p.current_session_id.clone().unwrap()
+        });
+        for reopen in [false, true] {
+            if reopen {
+                panel.update(cx, |p, cx| {
+                    p.new_session(cx);
+                    p.load_session(&session, cx);
+                });
+            }
+            check_prose(cx);
+            panel.read_with(cx, |p, cx| {
+                let row = p.messages.last().unwrap().read(cx);
+                assert_eq!(row.copy_text(), answer);
+                let script = p.messages[1].read(cx);
+                assert_eq!(script.reference_ids(), [gate]);
+                assert_eq!(p.citation_target(script, gate), Some((world, "place:gate")));
+                assert_eq!(row.visible_references(), [pier, gate]);
+                assert_eq!(p.citation_target(row, pier), Some((world, "place:pier")));
+                assert_eq!(p.citation_target(row, gate), Some((world, "place:gate")));
+            });
+        }
+    }
+}
+
+#[gpui::test]
+fn hybrid_prose_cannot_retarget_a_script_source_before_delivery(cx: &mut TestAppContext) {
+    cx.update(UiTheme::init);
+    let dir = tempfile::tempdir().unwrap();
+    let graph = Arc::new(KnowledgeGraph::new(dir.path()).unwrap());
+    let gate = echo("Gate");
+    let id = graph.add_object(gate.clone()).unwrap();
+    let panel = open(cx, dir.path(), &graph);
+    panel.update(cx, |p, cx| {
+        p.push_text_message(ChatMessageRole::User, "Which?".into(), cx);
+        p.run_reducer.begin();
+        script(p, cx, json!({"sourceIds":{"Gate":id}}));
+        graph.delete_object(id).unwrap();
+        graph.add_object(gate).unwrap();
+        let answer = format!("New [cite: place:echo-north-2].\n\nScript sources:\n- Gate: `{id}`");
+        finish(p, cx, &answer, true);
+        let row = p.messages.last().unwrap().read(cx);
+        assert_eq!(row.visible_references(), [id]);
+        assert_eq!(row.copy_text(), answer);
+        assert_eq!(p.citation_target(row, id), None);
+    });
+}
+
+#[gpui::test]
+fn mixed_citations_keep_exact_order_and_never_retry_a_miss(cx: &mut TestAppContext) {
+    cx.update(UiTheme::init);
+    let dir = tempfile::tempdir().unwrap();
+    let graph = Arc::new(KnowledgeGraph::new(dir.path()).unwrap());
+    let a = graph.add_object(echo("Pier")).unwrap();
+    let b = graph.add_object(echo("Ridge")).unwrap();
+    let panel = open(cx, dir.path(), &graph);
+    panel.update(cx, |p, cx| {
+        p.push_text_message(ChatMessageRole::User, "Which?".into(), cx);
+        p.run_reducer.begin();
+        let answer = format!(
+            "Echo [North] place:echo-north [cite: PLACE:echo-north] [cite: place:echo-north ] \
+             [cite: place:echo-north-3] [cite: place:echo-north-2] [id: {a}] [id: {b}]"
+        );
+        finish(p, cx, &answer, true);
+        let session = p.current_session_id.clone().unwrap();
+        graph.add_object(echo("Third")).unwrap();
+        p.new_session(cx);
+        p.load_session(&session, cx);
+        let row = p.messages.last().unwrap().read(cx);
+        assert_eq!(row.visible_references(), [b, a]);
+        assert_eq!(row.copy_text(), answer);
+    });
+}
+
+#[gpui::test]
 fn explicit_script_replacement_and_clear_do_not_inherit_old_claims(cx: &mut TestAppContext) {
     cx.update(UiTheme::init);
     let dir = tempfile::tempdir().unwrap();

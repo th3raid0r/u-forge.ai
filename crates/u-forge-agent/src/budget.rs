@@ -1962,6 +1962,29 @@ mod tests {
     }
 
     #[test]
+    fn symbolic_history_survives_pressure_like_uuid_history() {
+        let history = [
+            Message::user("Which Echo?"),
+            Message::assistant("The pier [cite: place:echo-north-2]"),
+            Message::user("other ".repeat(500)),
+            Message::assistant("done"),
+        ];
+        let prompt = Message::user("What about the pier?");
+        let preamble = format!("system\n\nguidance\n\n{HISTORY_OMISSION_NOTICE}");
+        let floor = request_tokens(&preamble, &prompt, &history[..2], 10).tokens;
+        let budget = controller(None, floor);
+        let CompletionCallAction::Patch(patch) = budget.completion_call(&prompt, &history, 1)
+        else {
+            panic!("the cited turn fits after dropping unrelated text");
+        };
+        assert_eq!(patched_history(&patch).as_deref(), Some(&history[..2]));
+        assert!(matches!(
+            controller(None, floor - 1).completion_call(&prompt, &history, 1),
+            CompletionCallAction::Stop(_)
+        ));
+    }
+
+    #[test]
     fn current_multi_call_and_prior_outcomes_survive_pressure_and_retry() {
         let history = [
             Message::user("irrelevant ".repeat(200)),

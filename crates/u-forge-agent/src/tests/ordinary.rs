@@ -181,6 +181,11 @@ async fn loaded_window_caps_generation_before_and_after_tool_calls() {
                 let unknown = turn == 0 && !initially_known;
                 health(&listener, if unknown { WARM } else { &warm }).await;
                 let (mut socket, request) = receive(&listener, "/v1/chat/completions").await;
+                assert_graph_tools(&request, false);
+                let prompt = request["messages"][0]["content"][0]["text"]
+                    .as_str()
+                    .unwrap();
+                assert!(prompt.contains("[cite: place:port-2]") && prompt.contains("never guess"));
                 let reserve = request["max_tokens"].as_u64().unwrap();
                 if unknown {
                     assert!(reserve > 65_536);

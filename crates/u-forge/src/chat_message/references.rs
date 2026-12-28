@@ -2,15 +2,18 @@
 //! search for a name or scan free text for UUIDs (chunks and operations use them too).
 use super::ReceiptEvidence;
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use u_forge_agent::ScriptSources;
 use u_forge_core::ObjectId;
 
 #[derive(Default)]
 pub(crate) struct ToolEvidence {
     pub ids: Vec<ObjectId>,
+    pub handles: HashMap<ObjectId, String>,
     pub receipts: Vec<ReceiptEvidence>,
     // None leaves the last map alone, Some(empty) explicitly clears it.
-    pub sources: Option<Vec<ObjectId>>,
+    pub sources: Option<Arc<ScriptSources>>,
 }
 
 pub(super) fn source_id(entry: &str) -> Option<ObjectId> {
@@ -18,50 +21,108 @@ pub(super) fn source_id(entry: &str) -> Option<ObjectId> {
     ObjectId::parse_str(id.strip_suffix('`')?).ok()
 }
 
-/// Only omit the complete terminal block written by the agent's script_sources.
-/// A heading, example or malformed citation in ordinary prose stays visible.
-pub(super) fn prose(text: &str) -> &str {
+/// The exact suffix is shared by streaming, restored Markdown and link binding.
+/// A cleared map or a nonmatching suffix must not hide any model prose.
+pub(super) fn prose<'a>(text: &'a str, supplied: Option<&ScriptSources>) -> &'a str {
+    let Some(map) = supplied else {
+        return legacy_prose(text);
+    };
+    if let Some(body) = text.strip_suffix(&map.suffix) {
+        return body;
+    }
+
+    // Older answers can list the same single-line entries in another order.
+    // Check the whole map-sized suffix, not a heading in the prose or a label.
+    const HEADER: &str = "\n\nScript sources:\n";
+    if text.ends_with('`')
+        && map.entries.len() > 1
+        && let Some((body, tail)) =
+            text.split_at_checked(text.len().saturating_sub(map.suffix.len()))
+        && let Some(entries) = tail.strip_prefix(HEADER)
+        && !map.entries.keys().any(|label| label.contains('\n'))
+        && let Some(expected) = map.suffix.strip_prefix(HEADER)
+        && entries.split('\n').collect::<HashSet<_>>()
+            == expected.split('\n').collect::<HashSet<_>>()
+    {
+        return body;
+    }
+    text
+}
+
+/// Without a saved map, only hide an unambiguous, complete terminal list.
+pub(super) fn legacy_prose(text: &str) -> &str {
     if !text.ends_with('`') {
         return text;
     }
-    let Some((body, sources)) = text.rsplit_once("\n\nScript sources:\n") else {
+    let Some((body, sources)) = text.split_once("\n\nScript sources:\n- ") else {
         return text;
     };
-    // Labels can span lines, but don't absorb a malformed bullet into
-    // the next citation. Leave ambiguous lists visible rather than lose prose.
-    let mut expect_bullet = true;
-    for line in sources.lines() {
-        if line.starts_with("- ") != expect_bullet {
+    let mut lines = sources.lines();
+    let mut previous = lines.next().unwrap_or_default();
+    for line in lines {
+        if line.starts_with("- ") != source_id(previous).is_some() {
             return text;
         }
-        expect_bullet = source_id(line).is_some();
+        previous = line;
     }
-    if expect_bullet { body } else { text }
+    if source_id(previous).is_some() {
+        body
+    } else {
+        text
+    }
 }
 
-pub(super) fn answer(text: &str) -> Vec<ObjectId> {
-    // The agent appends this list from the script's sourceIds, independently
-    // of any IDs the model tried to transcribe in the body of its answer.
-    let mut ids = Vec::new();
-    let body = prose(text);
+pub(super) fn answer(
+    text: &str,
+    supplied: Option<&ScriptSources>,
+    mut resolve: impl FnMut(&str) -> Option<ObjectId>,
+) -> Vec<ObjectId> {
+    let mut body = prose(text, supplied);
+    let mut script_ids = Vec::new();
     if body.len() < text.len() {
-        ids.extend(text[body.len()..].lines().filter_map(source_id));
-    } else if let Some((_, sources)) = text.rsplit_once("Script sources:\n") {
-        // Preserve recognizable links in incomplete or older source lists.
-        ids.extend(
+        if let Some(map) = supplied
+            && text.ends_with(&map.suffix)
+        {
+            // Labels may themselves contain a list, UUIDs or symbolic markers.
+            script_ids.extend(map.entries.values().copied());
+        } else {
+            script_ids.extend(text[body.len()..].lines().filter_map(source_id));
+        }
+    } else if supplied.is_none()
+        && let Some((prefix, sources)) = text.rsplit_once("Script sources:\n")
+        && (prefix.is_empty() || prefix.ends_with('\n'))
+    {
+        // Legacy incomplete lists remain readable. Recover explicit UUIDs
+        // without treating ambiguous label text as symbolic citations.
+        script_ids.extend(
             sources
                 .lines()
                 .map_while(|line| line.strip_prefix("- "))
                 .filter_map(source_id),
         );
-    } else {
-        // Explicit inline citations in the same notation as the search tools.
-        for tail in text.split("[id: ").skip(1) {
-            if let Some((id, _)) = tail.split_once(']') {
-                push(&mut ids, id);
-            }
+        if !script_ids.is_empty() {
+            body = prefix
+                .split_once("\n\nScript sources:\n- ")
+                .map_or(prefix, |(before, _)| before);
         }
     }
+
+    let mut ids = Vec::new();
+    for marker in body.split('[').skip(1) {
+        let Some((field, _)) = marker.split_once(']') else {
+            continue;
+        };
+        if let Some(handle) = field.strip_prefix("cite: ")
+            && let Some(id) = resolve(handle)
+        {
+            ids.push(id);
+        } else if script_ids.is_empty()
+            && let Some(raw) = field.strip_prefix("id: ")
+        {
+            push(&mut ids, raw);
+        }
+    }
+    ids.extend(script_ids);
     distinct(ids)
 }
 
@@ -77,15 +138,17 @@ pub(super) fn tool_evidence(name: &str, result: &str) -> ToolEvidence {
         "run_js" => {
             if let Ok(envelope) = serde_json::from_str::<Value>(result) {
                 if let Some(value) = envelope["value"].as_str() {
+                    // The producer skips unrelated fields. A deep return value can
+                    // exceed Value's recursion limit without invalidating sourceIds.
+                    if envelope.get("error").is_none() {
+                        evidence.sources = u_forge_agent::script_sources(value).map(Arc::new);
+                    }
                     if let Ok(data) = serde_json::from_str::<Value>(value) {
-                        evidence.sources = data["sourceIds"].as_object().and_then(|map| {
-                            map.values()
-                                .map(|id| ObjectId::parse_str(id.as_str()?).ok())
-                                .collect()
-                        });
                         records(&data, &mut ids);
+                    } else if let Some(sources) = &evidence.sources {
+                        ids.extend(sources.entries.values().copied());
                     } else {
-                        search(value, &mut ids);
+                        search(value, &mut ids, None);
                     }
                 }
                 // A failed program can still have committed edits.
@@ -108,9 +171,23 @@ pub(super) fn tool_evidence(name: &str, result: &str) -> ToolEvidence {
         "viewpoint" => {
             if let Ok(page) = serde_json::from_str::<Value>(result) {
                 records(&page["records"], &mut ids);
+                for record in page["records"].as_array().into_iter().flatten() {
+                    for key in ["subject", "source", "target", "sender", "recipient"] {
+                        let identity = &record[key];
+                        if let Some(handle) = identity["handle"].as_str()
+                            && let Some(id) = identity["id"]
+                                .as_str()
+                                .and_then(|s| ObjectId::parse_str(s).ok())
+                        {
+                            evidence.handles.insert(id, handle.to_owned());
+                        }
+                    }
+                }
             }
         }
-        "search_fts" | "search_semantic" | "search_hybrid" => search(result, &mut ids),
+        "search_fts" | "search_semantic" | "search_hybrid" => {
+            search(result, &mut ids, Some(&mut evidence.handles))
+        }
         "upsert_node" | "upsert_edge" => {
             receipt(name, result, &mut ids);
             if let Some((header, _)) = result
@@ -159,20 +236,35 @@ fn receipt(name: &str, text: &str, ids: &mut Vec<ObjectId>) {
     }
 }
 
-fn search(text: &str, ids: &mut Vec<ObjectId>) {
-    let Some((header, body)) = text.split_once("\n\n") else {
+fn search(
+    text: &str,
+    ids: &mut Vec<ObjectId>,
+    mut handles: Option<&mut HashMap<ObjectId, String>>,
+) {
+    let Some((label, query_and_hits)) = text.split_once(" search results for \"") else {
         return;
     };
     if !matches!(
-        header.split_once(" search results for \""),
-        Some(("FTS" | "Semantic" | "Hybrid", _))
+        label,
+        "FTS"
+            | "Semantic"
+            | "Hybrid"
+            | "FTS (keyword-only fallback: chat holds the serving slot; semantic and rerank not run)"
     ) {
         return;
     }
-    let Some(count) = header
-        .strip_suffix(" nodes):")
-        .and_then(|s| s.rsplit_once("\" ("))
-        .and_then(|(_, count)| count.parse::<usize>().ok())
+    // A query is reproduced verbatim, including blank lines. Only the
+    // count-bearing end of the header separates it from the ranked hits.
+    let Some((count, body)) =
+        query_and_hits
+            .match_indices(" nodes):\n\n")
+            .find_map(|(end, suffix)| {
+                let (_, count) = query_and_hits[..end].rsplit_once("\" (")?;
+                Some((
+                    count.parse::<usize>().ok()?,
+                    &query_and_hits[end + suffix.len()..],
+                ))
+            })
     else {
         return;
     };
@@ -186,15 +278,25 @@ fn search(text: &str, ids: &mut Vec<ObjectId>) {
             && let Ok(rank) = rank.parse::<usize>()
             && (1..=count).contains(&rank)
             && let Some((_, tail)) = hit.rsplit_once(") [id: ")
-            && let Some((id, _)) = tail.split_once(']')
+            && let Some((raw, rest)) = tail.split_once(']')
         {
             hits.entry(rank)
                 .and_modify(|id| *id = None)
-                .or_insert(Some(id));
+                .or_insert(Some((raw, rest)));
         }
     }
-    for id in hits.into_values().flatten() {
-        push(ids, id);
+    for (raw, rest) in hits.into_values().flatten() {
+        let Ok(id) = ObjectId::parse_str(raw) else {
+            continue;
+        };
+        ids.push(id);
+        if let Some(pins) = handles.as_deref_mut()
+            && let Some((handle, _)) = rest
+                .strip_prefix(" [cite: ")
+                .and_then(|s| s.split_once(']'))
+        {
+            pins.insert(id, handle.to_owned());
+        }
     }
 }
 
@@ -202,7 +304,7 @@ fn search(text: &str, ids: &mut Vec<ObjectId>) {
 // authored fields and item data as opaque, not additional graph records.
 fn records(data: &Value, ids: &mut Vec<ObjectId>) {
     match data {
-        Value::String(text) => search(text, ids),
+        Value::String(text) => search(text, ids, None),
         Value::Array(rows) => rows.iter().for_each(|row| records(row, ids)),
         Value::Object(fields) => {
             for (key, value) in fields {
@@ -262,8 +364,13 @@ fn distinct(mut ids: Vec<ObjectId>) -> Vec<ObjectId> {
 
 #[cfg(test)]
 mod tests {
+    use super::legacy_prose as prose;
     use super::*;
     use serde_json::json;
+
+    fn answer(text: &str) -> Vec<ObjectId> {
+        super::answer(text, None, |_| None)
+    }
 
     #[test]
     fn only_explicit_answer_citations_are_targets() {
@@ -283,8 +390,66 @@ mod tests {
         let wrapped = format!("{body}\n\nScript sources:\n- River\nGate: `{id}`\n- Siv: `{other}`");
         assert_eq!(prose(&wrapped), body);
         assert_eq!(answer(&wrapped), [id, other]);
+        let label =
+            format!("Pier\n\nScript sources:\n- [cite: place:gate] Script sources:\nGate: `{id}`");
+        assert_eq!(
+            super::answer(&label, None, |_| panic!("script label")),
+            [id]
+        );
         let continued = format!("{complete}\nMore about `{id}`");
         assert_eq!(prose(&continued), continued);
+    }
+
+    #[test]
+    fn ordinary_headings_do_not_end_symbolic_prose() {
+        let pier = ObjectId::new_v4();
+        for heading in [
+            "JavaScript sources:\n",
+            "Script sources:\n",
+            "Script sources:\n- ",
+        ] {
+            let text = format!("{heading}Pier [cite: place:pier]");
+            assert_eq!(prose(&text), text);
+            assert_eq!(
+                super::answer(&text, None, |s| (s == "place:pier").then_some(pier)),
+                [pier]
+            );
+        }
+    }
+
+    #[test]
+    fn absent_or_mismatched_maps_leave_ambiguous_text_visible() {
+        let gate = ObjectId::new_v4();
+        let text = format!(
+            "Both.\n\nScript sources:\n- Pier [cite: place:pier]\n\nScript sources:\n- Gate: `{gate}`"
+        );
+        assert_eq!(super::prose(&text, None), text);
+        for ids in [
+            json!({}),
+            json!({"Other":gate}),
+            json!({"Gate":ObjectId::new_v4()}),
+        ] {
+            let supplied =
+                u_forge_agent::script_sources(&json!({"sourceIds":ids}).to_string()).unwrap();
+            assert_eq!(super::prose(&text, Some(&supplied)), text);
+        }
+    }
+
+    #[test]
+    fn nested_source_headings_never_make_labels_into_answer_links() {
+        let gate = ObjectId::new_v4();
+        let pier = ObjectId::new_v4();
+        let text = format!(
+            "Pier [cite: place:pier]\n\nScript sources:\n- Gate [cite: place:other]\n\nScript sources:\n- North: `{gate}`"
+        );
+        assert_eq!(prose(&text), text, "ambiguous legacy prose stays visible");
+        assert_eq!(
+            super::answer(&text, None, |handle| {
+                assert_eq!(handle, "place:pier");
+                Some(pier)
+            }),
+            [pier, gate]
+        );
     }
 
     #[test]
@@ -319,6 +484,20 @@ mod tests {
             "FTS search results for \"x\" (1 nodes):\n\n[1] Siv (actor) [id: {a}]\n  Chunk: {unrelated}\n  Matched content: [id: {unrelated}]"
         );
         assert_eq!(tool("search_fts", &search), [a]);
+        for label in [
+            "FTS",
+            "Hybrid",
+            "Semantic",
+            "FTS (keyword-only fallback: chat holds the serving slot; semantic and rerank not run)",
+        ] {
+            let multiline = format!(
+                "{label} search results for \"Echo\n\nNorth\" (1 nodes):\n\n[1] Siv (actor) [id: {a}] [cite: actor:siv]"
+            );
+            assert_eq!(
+                tool_evidence("search_fts", &multiline).handles[&a],
+                "actor:siv"
+            );
+        }
         assert_eq!(tool("run_js", &json!({"value":search}).to_string()), [a]);
         let quoted = format!("{search}\n[2] Other (actor) [id: {unrelated}]");
         assert_eq!(tool("search_fts", &quoted), [a]);

@@ -55,6 +55,7 @@ desktop-file-validate "$repo_root/packaging/ai.u-forge.u-forge.desktop"
     --appdir "$app_dir" \
     --deploy-deps-only "$app_dir/usr/bin/u-forge" \
     --deploy-deps-only "$app_dir/usr/bin/u-forge-js-worker" \
+    --deploy-deps-only "$app_dir/usr/bin/librpi_codemode.so" \
     --deploy-deps-only "$app_dir/usr/lib/u-forge/lemonade" \
     --desktop-file "$repo_root/packaging/ai.u-forge.u-forge.desktop" \
     --icon-file "$repo_root/packaging/ai.u-forge.u-forge.svg" \

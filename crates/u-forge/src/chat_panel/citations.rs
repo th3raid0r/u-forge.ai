@@ -20,6 +20,9 @@ type Operations = HashMap<(Uuid, ObjectId), Option<String>>;
 pub(super) struct TurnEvidence {
     observed: Observed,
     sources: Option<Observed>,
+    // Presentation follows the latest explicit source map even when no
+    // graph is available to resolve it, or a stored row already has pins.
+    pub(super) supplied: Option<Arc<u_forge_agent::ScriptSources>>,
     operations: Operations,
 }
 
@@ -66,6 +69,14 @@ impl TurnEvidence {
         history.reports
     }
 
+    fn observe_script(&mut self, row: &ChatMessageView) {
+        if row.role == ChatMessageRole::ToolCall
+            && let Some(map) = row.script_sources()
+        {
+            self.supplied = Some(map.clone());
+        }
+    }
+
     fn capture(
         &mut self,
         graph: &KnowledgeGraph,
@@ -95,7 +106,20 @@ impl TurnEvidence {
             }
         }
 
-        for &id in row.reference_ids() {
+        let answer = row.bind_answer_handles(|handle| {
+            let id = graph.resolve_citation_handle(world, handle).ok()??;
+            // Before binding, a scripted answer's IDs come only from its
+            // appended list. A new incarnation in prose cannot retarget it.
+            if row.has_script_sources() && row.reference_ids().contains(&id) {
+                return None;
+            }
+            pins.handles.insert(id, handle.to_owned());
+            Some(id)
+        });
+        for &id in answer.as_deref().unwrap_or_else(|| row.reference_ids()) {
+            if pins.handles.contains_key(&id) {
+                continue;
+            }
             let inherited = if row.role == ChatMessageRole::Assistant {
                 // A successful script replaces the explicit source map, but
                 // unrelated reads cannot change what that map meant.
@@ -106,6 +130,12 @@ impl TurnEvidence {
                 } else {
                     self.observed.get(&id).cloned()
                 }
+            } else if row.role == ChatMessageRole::ToolCall
+                && let Some(handle) = row.tool_handle(id)
+            {
+                // The result can predate delivery and a UUID can be reused in
+                // between. Pin the supplied pair, not today's incarnation.
+                Some(Some(handle.to_owned()))
             } else {
                 writes.get(&id).cloned()
             };
@@ -119,10 +149,11 @@ impl TurnEvidence {
             }
         }
         if row.role == ChatMessageRole::ToolCall
-            && let Some(ids) = row.script_sources()
+            && let Some(map) = row.script_sources()
         {
             self.sources = Some(
-                ids.iter()
+                map.entries
+                    .values()
                     .map(|&id| (id, pins.handles.get(&id).cloned()))
                     .collect(),
             );
@@ -155,7 +186,8 @@ impl ChatPanel {
         let mut rows = Vec::new();
         for (key, stored) in store.load_rows(&session.id)? {
             rows.push(cx.new(|cx| {
-                let mut row = ChatMessageView::from_stored(stored, cx);
+                let mut row = ChatMessageView::from_stored(stored, evidence.supplied.clone(), cx);
+                evidence.observe_script(&row);
                 if matches!(row.role, ChatMessageRole::User | ChatMessageRole::Macro) {
                     evidence = TurnEvidence::default();
                     origin = origin_for_turn(
@@ -170,7 +202,7 @@ impl ChatPanel {
                     }
                 } else if let (Some(graph), Some(world)) = (graph, origin)
                     && Some(world) == active
-                    && !row.reference_ids().is_empty()
+                    && row.has_references()
                 {
                     row.pending_pin = Some((key, evidence.capture(graph, world, &row)));
                 }
@@ -198,7 +230,7 @@ impl ChatPanel {
             for (row, binding) in pending.into_iter().zip(store.pin_citations(pins)?) {
                 row.update(cx, |row, _| {
                     let (_, original) = row.pending_pin.take().unwrap();
-                    row.citations = Some(if binding.world == original.world {
+                    row.set_citations(if binding.world == original.world {
                         binding
                     } else {
                         CitationBindings::default()
@@ -220,15 +252,16 @@ impl ChatPanel {
     }
 
     pub(super) fn capture_citations(&mut self, row: &mut ChatMessageView) {
+        self.run_reducer.evidence.observe_script(row);
         if row.citations.is_some()
-            || (row.reference_ids().is_empty() && row.role != ChatMessageRole::ToolCall)
+            || (!row.has_references() && row.role != ChatMessageRole::ToolCall)
         {
             return;
         }
         let Some((graph, _)) = &self.workspace else {
             return;
         };
-        row.citations = Some(match self.delivery_origin(graph) {
+        row.set_citations(match self.delivery_origin(graph) {
             Some(world) => self.run_reducer.evidence.capture(graph, world, row),
             None => CitationBindings::default(),
         });

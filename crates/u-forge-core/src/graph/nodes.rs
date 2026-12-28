@@ -98,6 +98,25 @@ impl KnowledgeGraphStorage {
         result.map(RawNodeRow::into_metadata).transpose()
     }
 
+    /// Hydrate the search identity and its spelling in the same SQLite snapshot.
+    /// A later lookup by UUID could pick up a replacement during reranking.
+    pub(crate) fn cited_node(&self, id: ObjectId) -> Result<Option<(ObjectMetadata, String)>> {
+        let row = self
+            .conn
+            .lock()
+            .query_row(
+                "SELECT id, object_type, schema_name, name, properties, created_at, updated_at,
+                    visibility_overrides, handle
+             FROM nodes JOIN citation_handles ON node_id = id WHERE id = ?1",
+                [id.to_string()],
+                |row| Ok((RawNodeRow::from_row(row)?, row.get(8)?)),
+            )
+            .optional()
+            .context("Failed to query search identity")?;
+        row.map(|(node, handle)| Ok((node.into_metadata()?, handle)))
+            .transpose()
+    }
+
     /// Return every node stored in the graph.
     pub fn get_all_objects(&self) -> Result<Vec<ObjectMetadata>> {
         Self::get_all_objects_on(&self.conn.lock())
