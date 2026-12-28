@@ -5,7 +5,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use u_forge_core::{KnowledgeGraph, ObjectId, queue::CancellationToken};
 
-use super::{ToolError, validation};
+use super::{ReadFormat, ToolError, validation};
 
 const UUID_PATTERN: &str = "^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$";
 const PAGE_SIZE: usize = 16;
@@ -70,7 +70,8 @@ impl Tool for ViewpointTool {
             .parameters()
     }
 
-    async fn call(&self, _: &mut ToolContext, raw: Self::Args) -> Result<String, ToolError> {
+    async fn call(&self, context: &mut ToolContext, raw: Self::Args) -> Result<String, ToolError> {
+        let format = ReadFormat::from_context(context);
         let args: ViewpointArgs = validation::decode(Self::NAME, raw)?;
         let viewpoint = parse_id("viewpoint_id", &args.viewpoint_id)?;
         let subject = args
@@ -87,7 +88,11 @@ impl Tool for ViewpointTool {
                 if cancellation.is_cancelled() {
                     return Err(ToolError::Diagnostic("Viewpoint cancelled".into()));
                 }
-                let page = graph.viewpoint(Some(viewpoint), subject, args.offset, args.limit.unwrap_or(PAGE_SIZE))?;
+                let limit = args.limit.unwrap_or(PAGE_SIZE);
+                let page = match format {
+                    ReadFormat::Ordinary => graph.cited_viewpoint(viewpoint, subject, args.offset, limit),
+                    ReadFormat::Script => graph.viewpoint(Some(viewpoint), subject, args.offset, limit),
+                }?;
                 serde_json::to_string(&page).map_err(|e| ToolError::Diagnostic(format!("Viewpoint serialization failed: {e}")))
             }) => result.map_err(|e| ToolError::Diagnostic(format!("Viewpoint read failed: {e}")))?,
         }

@@ -65,6 +65,7 @@ impl World {
         let node = &cues.nodes[&mara];
         let identity = records.iter().find(|r| r["kind"] == "identity").unwrap();
         assert_eq!(identity["subject"]["id"], json!(mara));
+        assert_eq!(identity["subject"]["handle"], "actor:mara");
         assert_eq!(identity["cue"], json!(node.identity));
         let role = records.iter().find(|r| r["field"] == "role").unwrap();
         assert_eq!(role["subject"]["id"], json!(mara));
@@ -88,6 +89,8 @@ impl World {
                 let speech = records.iter().find(|r| r["kind"] == "speech").unwrap();
                 assert_eq!(speech["sender"]["id"], json!(mara));
                 assert_eq!(speech["recipient"]["id"], json!(viewer));
+                assert_eq!(speech["sender"]["handle"], "actor:mara");
+                assert_eq!(speech["recipient"]["handle"], "actor:ivo");
                 assert_eq!(speech["cue"], json!(edge.speech));
                 assert_eq!(speech["cue"]["basis"], "disclosure");
                 assert_eq!(speech["message"], TIP);
@@ -199,6 +202,11 @@ async fn pages_complete_neighborhood_records_and_rejects_invalid_calls() -> anyh
     let id = w.link.to;
     let page = w.read(json!({"viewpoint_id":id})).await?;
     assert!(!page.to_string().contains(&w.stranger.to_string()));
+    assert!(!page.to_string().contains("actor:ivo-2"));
+    let mut script = ToolContext::new().with_scope(Arc::new(crate::tools::ScriptRead));
+    let tool = ViewpointTool::new(w.graph.clone(), CancellationToken::new());
+    let plain = tool.call(&mut script, json!({"viewpoint_id":id})).await?;
+    assert!(!plain.contains("\"handle\"") && plain.contains(TIP));
     assert!(page.to_string().contains(TIP));
     let records = page["records"].as_array().unwrap();
     for (offset, expected) in records.iter().enumerate() {
