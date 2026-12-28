@@ -38,6 +38,7 @@ impl GraphOnlyDriver {
         let id = store.create_session(title, Some(world))?;
         let message = |role, text: &str| StoredChatMessage {
             role,
+            citations: None,
             text: text.into(),
             tool_call: None,
             mutation_run: None,

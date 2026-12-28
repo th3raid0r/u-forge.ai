@@ -308,7 +308,10 @@ impl ChatPanel {
                 content,
             } => {
                 if let Some(message) = self.streaming_tool_calls.get(&internal_id).cloned() {
-                    message.update(cx, |message, cx| message.set_tool_result(content, cx));
+                    message.update(cx, |message, cx| {
+                        message.set_tool_result(content, cx);
+                        self.capture_citations(message);
+                    });
                 }
                 false
             }
@@ -330,7 +333,10 @@ impl ChatPanel {
         if let Some(row) = &self.streaming_assistant
             && Some(row) == self.messages.last()
         {
-            row.update(cx, |row, cx| row.finish_answer(row.text().len(), cx));
+            row.update(cx, |row, cx| {
+                row.finish_answer(row.text().len(), cx);
+                self.capture_citations(row);
+            });
         }
     }
 
@@ -409,11 +415,16 @@ impl ChatPanel {
                     _ => message.append_text(&text, cx),
                 }
                 message.finish_answer(end, cx);
+                self.capture_citations(message);
             });
         }
         if let Some(report) = report {
             self.take_pending_assistant(false, cx);
-            let row = cx.new(|cx| ChatMessageView::new_recovery(report, cx));
+            let row = cx.new(|cx| {
+                let mut row = ChatMessageView::new_recovery(report, cx);
+                self.capture_citations(&mut row);
+                row
+            });
             self.append_message(row, cx);
         }
         self.finalize_run(cx);

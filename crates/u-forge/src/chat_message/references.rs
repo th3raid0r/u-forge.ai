@@ -4,7 +4,7 @@ use serde_json::Value;
 use std::collections::HashSet;
 use u_forge_core::ObjectId;
 
-fn source_id(entry: &str) -> Option<ObjectId> {
+pub(super) fn source_id(entry: &str) -> Option<ObjectId> {
     let (_, id) = entry.rsplit_once(": `")?;
     ObjectId::parse_str(id.strip_suffix('`')?).ok()
 }

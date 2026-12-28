@@ -1,3 +1,4 @@
+mod citations;
 #[cfg(feature = "ui-driver")]
 mod driver;
 mod history;
@@ -213,6 +214,7 @@ pub(crate) struct ChatPanel {
     history_store: Option<ChatHistoryStore>,
     /// ID of the currently active chat session.
     current_session_id: Option<String>,
+    citation_cache: citations::CitationCache,
     /// Cached list of session summaries for the dropdown.
     session_list: Vec<ChatSessionSummary>,
     /// Whether the history selector dropdown is open.
@@ -394,11 +396,23 @@ fn runtime_for_provider_refresh(
 }
 
 impl ChatPanel {
-    pub(crate) fn new(
+    #[cfg(test)]
+    fn new(
         system_prompt: String,
         db_path: &Path,
         tokio_rt: Arc<tokio::runtime::Runtime>,
         zoomed: bool,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::for_workspace(system_prompt, db_path, tokio_rt, zoomed, None, cx)
+    }
+
+    pub(crate) fn for_workspace(
+        system_prompt: String,
+        db_path: &Path,
+        tokio_rt: Arc<tokio::runtime::Runtime>,
+        zoomed: bool,
+        workspace: Option<(Arc<KnowledgeGraph>, Entity<SelectionModel>)>,
         cx: &mut Context<Self>,
     ) -> Self {
         let input_field = cx.new(|cx| {
@@ -429,23 +443,21 @@ impl ChatPanel {
             .and_then(|s| s.list_sessions().ok())
             .unwrap_or_default();
 
-        let (current_session_id, messages): (Option<String>, Vec<Entity<ChatMessageView>>) =
-            if let Some(first) = session_list.first() {
-                let msgs = history_store
-                    .as_ref()
-                    .and_then(|s| s.load_messages(&first.id).ok())
-                    .unwrap_or_default();
-                let entities = msgs
-                    .into_iter()
-                    .map(|m| cx.new(|cx| ChatMessageView::from_stored(m, cx)))
-                    .collect();
-                (Some(first.id.clone()), entities)
-            } else {
-                (None, Vec::new())
-            };
+        let mut current_session_id = None;
+        let mut messages = Vec::new();
+        if let (Some(store), Some(first)) = (&history_store, session_list.first()) {
+            let graph = workspace.as_ref().map(|(graph, _)| graph.as_ref());
+            match Self::restore_messages(store, first, graph, cx) {
+                Ok(rows) => {
+                    current_session_id = Some(first.id.clone());
+                    messages = rows;
+                }
+                Err(error) => tracing::warn!(%error, "Cannot resume Assistant history"),
+            }
+        }
         let msg_count = messages.len();
 
-        Self {
+        let mut panel = Self {
             focus: cx.focus_handle(),
             zoomed,
             input_field,
@@ -492,7 +504,7 @@ impl ChatPanel {
             macros: Arc::default(),
             macro_page: None,
             macro_error: None,
-            workspace: None,
+            workspace,
             capabilities_loading: false,
             queued_send: None,
             system_prompt,
@@ -509,26 +521,19 @@ impl ChatPanel {
             history_list_state: ListState::new(session_list.len(), ListAlignment::Top, px(200.0)),
             history_store,
             current_session_id,
+            citation_cache: Default::default(),
             session_list,
             history_dropdown_open: false,
             last_render_us: 0,
             context_menu: None,
-        }
-    }
-
-    pub(crate) fn with_workspace(
-        mut self,
-        graph: Arc<KnowledgeGraph>,
-        selection: Entity<SelectionModel>,
-    ) -> Self {
-        if let Some(store) = &self.history_store {
+        };
+        if let (Some(store), Some((graph, _))) = (&panel.history_store, &panel.workspace) {
             match graph.world_id().and_then(|id| store.macros(id)) {
-                Ok(scripts) => self.macros = scripts.into(),
-                Err(error) => self.macro_error = Some(format!("Cannot load macros: {error}")),
+                Ok(scripts) => panel.macros = scripts.into(),
+                Err(error) => panel.macro_error = Some(format!("Cannot load macros: {error}")),
             }
         }
-        self.workspace = Some((graph, selection));
-        self
+        panel
     }
 
     pub(crate) fn set_zoomed(&mut self, zoomed: bool) {
@@ -1052,7 +1057,7 @@ impl ChatPanel {
             .take_while(|message| {
                 !matches!(message.role, ChatMessageRole::User | ChatMessageRole::Macro)
             })
-            .filter_map(ChatMessageView::earlier_recovery)
+            .filter_map(|row| Some((row.earlier_recovery()?, row.citations.clone())))
             .collect();
         self.messages.truncate(user_idx);
         self.reset_transcript(cx);
@@ -1136,7 +1141,10 @@ impl ChatPanel {
         text: String,
         binding: anyhow::Result<Option<MutationRun>>,
         script: Option<ScriptMacro>,
-        earlier: Vec<crate::chat_message::Recovery>,
+        earlier: Vec<(
+            crate::chat_message::Recovery,
+            Option<crate::chat_history::CitationBindings>,
+        )>,
         cx: &mut Context<Self>,
     ) {
         self.history_dropdown_open = false;
@@ -1169,8 +1177,12 @@ impl ChatPanel {
             ChatMessageRole::User
         };
         let user = self.push_text_message(role, text.clone(), cx);
-        for report in earlier {
-            let row = cx.new(|cx| ChatMessageView::new_recovery(report, cx));
+        for (report, citations) in earlier {
+            let row = cx.new(|cx| {
+                let mut row = ChatMessageView::new_recovery(report, cx);
+                row.citations = citations;
+                row
+            });
             self.append_message(row, cx);
         }
         let binding = match binding {
@@ -2081,6 +2093,7 @@ mod tests {
         let id = store.create_session("Legacy", None).unwrap();
         let row = |role, text: &str, mutation_run| StoredChatMessage {
             role,
+            citations: None,
             text: text.into(),
             mutation_run,
             tool_call: None,
@@ -2164,8 +2177,14 @@ mod tests {
             cx.new(|_| SelectionModel::new(Arc::new(parking_lot::RwLock::new(snapshot))));
         selection.update(cx, |s, cx| s.select_by_id(Some(first), cx));
         let open = |cx: &mut Context<ChatPanel>| {
-            let mut panel = ChatPanel::new("system".into(), dir.path(), rt.clone(), false, cx)
-                .with_workspace(graph.clone(), selection.clone());
+            let mut panel = ChatPanel::for_workspace(
+                "system".into(),
+                dir.path(),
+                rt.clone(),
+                false,
+                Some((graph.clone(), selection.clone())),
+                cx,
+            );
             panel.set_agent(
                 GraphAgent::new(
                     "http://127.0.0.1:1/v1",

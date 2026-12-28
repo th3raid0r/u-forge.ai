@@ -126,12 +126,13 @@ impl ChatPanel {
             None => return,
         };
 
-        match store.load_messages(session_id) {
+        let Some(session) = self.session_list.iter().find(|s| s.id == session_id) else {
+            return;
+        };
+        let graph = self.workspace.as_ref().map(|(graph, _)| graph.as_ref());
+        match Self::restore_messages(&store, session, graph, cx) {
             Ok(msgs) => {
-                self.messages = msgs
-                    .into_iter()
-                    .map(|m| cx.new(|cx| ChatMessageView::from_stored(m, cx)))
-                    .collect();
+                self.messages = msgs;
                 self.current_session_id = Some(session_id.to_string());
                 self.history_dropdown_open = false;
                 self.reset_transcript(cx);

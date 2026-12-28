@@ -50,6 +50,11 @@ pub struct MutationRun {
 }
 
 impl MutationRun {
+    /// World captured with this turn, independent of the active workspace.
+    pub fn world_id(&self) -> Uuid {
+        self.world
+    }
+
     pub fn selection(&self) -> Option<ObjectId> {
         self.selection.map(|(id, _)| id)
     }

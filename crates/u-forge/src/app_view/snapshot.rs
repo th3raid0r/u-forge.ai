@@ -180,7 +180,8 @@ impl AppView {
             cx.notify();
         });
         // Assistant links resolve names and availability from this snapshot.
-        self.chat_panel.update(cx, |_, cx| cx.notify());
+        self.chat_panel
+            .update(cx, |panel, cx| panel.refresh_citations(cx));
         cx.notify();
     }
 }

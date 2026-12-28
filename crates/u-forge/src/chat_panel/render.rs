@@ -96,8 +96,17 @@ impl ChatPanel {
         )
     }
 
-    fn open_reference(&self, id: u_forge_core::ObjectId, cx: &mut Context<Self>) {
-        let Some((_, selection)) = &self.workspace else {
+    fn open_reference(
+        &self,
+        world: uuid::Uuid,
+        handle: &str,
+        id: u_forge_core::ObjectId,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((graph, selection)) = &self.workspace else {
+            return;
+        };
+        if graph.resolve_citation_handle(world, handle).ok().flatten() != Some(id) {
             return;
         };
         if !selection
@@ -132,7 +141,19 @@ impl ChatPanel {
             .iter()
             .enumerate()
             .filter_map(|(index, &id)| {
-                let node = snapshot.nodes.get(*snapshot.id_to_idx.get(&id)?)?;
+                let target = self.citation_target(message, id);
+                let node = snapshot
+                    .id_to_idx
+                    .get(&id)
+                    .and_then(|&index| snapshot.nodes.get(index));
+                let (Some((world, handle)), Some(node)) = (target, node) else {
+                    // Ordinary UUIDs and tool evidence are still in the original
+                    // text. Script source lists are normally replaced by links.
+                    return message
+                        .hidden_source(id)
+                        .map(|source| div().child(source).into_any_element());
+                };
+                let handle = handle.to_owned();
                 let name = if message.role == ChatMessageRole::Recovery {
                     format!("#{} {}", index + 1, node.name)
                 } else {
@@ -149,8 +170,11 @@ impl ChatPanel {
                         .accessibility_label(label.clone())
                         .tooltip(label)
                         .on_click(move |_, _, cx| {
-                            let _ = panel.update(cx, |panel, cx| panel.open_reference(id, cx));
-                        }),
+                            let _ = panel.update(cx, |panel, cx| {
+                                panel.open_reference(world, &handle, id, cx)
+                            });
+                        })
+                        .into_any_element(),
                 )
             })
             .collect::<Vec<_>>();

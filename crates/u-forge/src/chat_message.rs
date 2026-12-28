@@ -52,6 +52,7 @@ pub(crate) struct Recovery {
 /// A single message in the chat, backed by its own GPUI entity.
 pub(crate) struct ChatMessageView {
     pub(crate) role: ChatMessageRole,
+    pub(crate) citations: Option<crate::chat_history::CitationBindings>,
     pub(crate) mutation_run: Option<u_forge_core::MutationRun>,
     /// Main text content (or tool name for `ToolCall` entries).
     /// Stored as SharedString so render clones are O(1) Arc refcount bumps
@@ -73,7 +74,7 @@ pub(crate) struct ChatMessageView {
     recovery: Option<Recovery>,
     answer: Option<Answer>,
     live_answer: bool,
-    // Parse only visible evidence, once per message (not per frame or token).
+    // Parse delivered evidence once, not per frame or token.
     references: std::cell::OnceCell<Vec<u_forge_core::ObjectId>>,
 }
 
@@ -89,6 +90,7 @@ impl ChatMessageView {
             .then(|| cx.new(|cx| MessageBody::new(&text, body_color, cx)));
         Self {
             role,
+            citations: None,
             mutation_run: None,
             text: SharedString::new(text),
             tool_args: None,
@@ -113,6 +115,7 @@ impl ChatMessageView {
     ) -> Self {
         Self {
             role: ChatMessageRole::ToolCall,
+            citations: None,
             mutation_run: None,
             text: SharedString::new(name),
             tool_args: Some(args),
@@ -155,7 +158,9 @@ impl ChatMessageView {
                     details: String::new(),
                     ids: vec![],
                 });
-                return Self::new_recovery(report, cx);
+                let mut row = Self::new_recovery(report, cx);
+                row.citations = msg.citations;
+                return row;
             }
             StoredRole::Thinking => ChatMessageRole::Thinking,
             StoredRole::ToolCall => ChatMessageRole::ToolCall,
@@ -167,6 +172,7 @@ impl ChatMessageView {
             row.tool_result = tc.result;
             row.collapsed = tc.collapsed;
         }
+        row.citations = msg.citations;
         row.mutation_run = msg.mutation_run;
         if role == ChatMessageRole::Assistant {
             row.finish_answer(markdown::restored_answer_end(row.text()), cx);
@@ -195,6 +201,7 @@ impl ChatMessageView {
         };
         StoredChatMessage {
             role: stored_role,
+            citations: self.citations.clone(),
             mutation_run: self.mutation_run.clone(),
             text: self.recovery.as_ref().map_or_else(
                 || self.text.to_string(),
@@ -209,9 +216,16 @@ impl ChatMessageView {
     }
 
     pub(crate) fn visible_references(&self) -> &[u_forge_core::ObjectId] {
+        if self.role == ChatMessageRole::ToolCall && self.collapsed {
+            return &[];
+        }
+        self.reference_ids()
+    }
+
+    pub(crate) fn reference_ids(&self) -> &[u_forge_core::ObjectId] {
         match self.role {
             ChatMessageRole::Recovery => &self.recovery.as_ref().unwrap().ids,
-            ChatMessageRole::ToolCall if !self.collapsed => {
+            ChatMessageRole::ToolCall => {
                 let Some(result) = &self.tool_result else {
                     return &[];
                 };
@@ -226,6 +240,15 @@ impl ChatMessageView {
             }
             _ => &[],
         }
+    }
+
+    pub(crate) fn hidden_source(&self, id: u_forge_core::ObjectId) -> Option<String> {
+        let source = self.answer_source()?;
+        let suffix = &source[references::prose(source).len()..];
+        let entry = suffix
+            .lines()
+            .find(|line| references::source_id(line) == Some(id))?;
+        Some(format!("{} (unavailable)", entry.trim_start_matches("- ")))
     }
 
     pub(crate) fn successful_script(&self) -> Option<u_forge_agent::ScriptMacro> {
@@ -313,6 +336,7 @@ impl ChatMessageView {
 
     pub(crate) fn set_tool_result(&mut self, result: String, cx: &mut Context<Self>) {
         self.references.take();
+        self.citations = None;
         self.tool_result = Some(result);
         cx.notify();
     }

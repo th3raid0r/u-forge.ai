@@ -1302,14 +1302,14 @@ impl AppView {
         let chat_panel = {
             let _phase = startup.phase("chat_panel_construct");
             cx.new(|cx| {
-                let mut panel = ChatPanel::new(
+                let mut panel = ChatPanel::for_workspace(
                     app_config.chat.system_prompt.clone(),
                     &db_path,
                     tokio_rt.clone(),
                     assistant_zoomed,
+                    Some((graph.clone(), selection.clone())),
                     cx,
-                )
-                .with_workspace(graph.clone(), selection.clone());
+                );
                 panel.set_request_config(app_config.clone());
                 panel.model_owner = Some(model_owner);
                 panel

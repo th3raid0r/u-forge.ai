@@ -40,6 +40,7 @@ CREATE TABLE IF NOT EXISTS chat_messages (
     tool_args        TEXT,
     tool_result      TEXT,
     tool_internal_id TEXT,
+    citations        TEXT,
     collapsed        INTEGER NOT NULL DEFAULT 1
 );
 
@@ -105,6 +106,14 @@ pub(crate) struct StoredToolCall {
     pub collapsed: bool,
 }
 
+/// Sidecar for UUID evidence, never added to the transcript or model history.
+/// An absent entry in a captured map means the ID was already unavailable.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct CitationBindings {
+    pub world: Uuid,
+    pub handles: std::collections::HashMap<u_forge_core::ObjectId, String>,
+}
+
 /// A stored chat message — the persistence-layer source of truth.
 ///
 /// The UI layer (`ChatMessageView`) converts to/from this type at the
@@ -112,6 +121,7 @@ pub(crate) struct StoredToolCall {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct StoredChatMessage {
     pub role: StoredRole,
+    pub citations: Option<CitationBindings>,
     pub mutation_run: Option<u_forge_core::MutationRun>,
     pub text: String,
     /// `Some` only when `role == StoredRole::ToolCall`.
@@ -151,6 +161,12 @@ impl ChatHistoryStore {
             .exists([])?
         {
             tx.execute("ALTER TABLE chat_sessions ADD COLUMN world_id TEXT", [])?;
+        }
+        if !tx
+            .prepare("SELECT 1 FROM pragma_table_info('chat_messages') WHERE name='citations'")?
+            .exists([])?
+        {
+            tx.execute("ALTER TABLE chat_messages ADD COLUMN citations TEXT", [])?;
         }
         tx.commit()?;
         tracing::info!(
@@ -225,11 +241,20 @@ impl ChatHistoryStore {
         Ok(rows)
     }
 
-    /// Load all messages for a session, ordered.
+    #[cfg(test)]
     pub fn load_messages(&self, session_id: &str) -> Result<Vec<StoredChatMessage>> {
+        Ok(self
+            .load_rows(session_id)?
+            .into_iter()
+            .map(|(_, msg)| msg)
+            .collect())
+    }
+
+    /// Row IDs are only valid until the next transcript save.
+    pub fn load_rows(&self, session_id: &str) -> Result<Vec<(i64, StoredChatMessage)>> {
         let conn = self.conn.lock();
         let mut stmt = conn.prepare(
-            "SELECT role, text, tool_args, tool_result, tool_internal_id, collapsed \
+            "SELECT role, text, tool_args, tool_result, tool_internal_id, collapsed, id, citations \
              FROM chat_messages WHERE session_id = ?1 ORDER BY ordering",
         )?;
         let rows = stmt
@@ -264,15 +289,41 @@ impl ChatHistoryStore {
                 } else {
                     None
                 };
-                Ok(StoredChatMessage {
-                    role,
-                    mutation_run,
-                    text: row.get(1)?,
-                    tool_call,
-                })
+                // Malformed sidecars must not erase history or enable rebinding.
+                let citations = row
+                    .get::<_, Option<String>>(7)?
+                    .map(|json| serde_json::from_str(&json).unwrap_or_default());
+                Ok((
+                    row.get(6)?,
+                    StoredChatMessage {
+                        role,
+                        citations,
+                        mutation_run,
+                        text: row.get(1)?,
+                        tool_call,
+                    },
+                ))
             })?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(rows)
+    }
+
+    /// Backfill attributable old rows without rewriting the conversation, its
+    /// retry keys or recency. A concurrent save replaces the autoincrement IDs.
+    pub fn pin_citations(&self, pins: &[(i64, CitationBindings)]) -> Result<()> {
+        if pins.is_empty() {
+            return Ok(());
+        }
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
+        for (row, binding) in pins {
+            tx.execute(
+                "UPDATE chat_messages SET citations=?1 WHERE id=?2 AND citations IS NULL",
+                params![serde_json::to_string(binding)?, row],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     /// Save (replace) all messages for a session and update its title/timestamp.
@@ -298,8 +349,8 @@ impl ChatHistoryStore {
         )?;
         let mut insert = transaction.prepare(
             "INSERT INTO chat_messages \
-             (session_id, ordering, role, text, tool_args, tool_result, tool_internal_id, collapsed) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+             (session_id, ordering, role, text, tool_args, tool_result, tool_internal_id, collapsed, citations) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         )?;
         for (i, msg) in messages.iter().enumerate() {
             let (tool_args, tool_result, tool_internal_id, collapsed) =
@@ -327,6 +378,10 @@ impl ChatHistoryStore {
                 tool_result,
                 tool_internal_id,
                 if collapsed { 1i32 } else { 0i32 },
+                msg.citations
+                    .as_ref()
+                    .map(serde_json::to_string)
+                    .transpose()?,
             ])?;
         }
         drop(insert);
@@ -361,18 +416,21 @@ mod tests {
         let messages = vec![
             StoredChatMessage {
                 role: StoredRole::User,
+                citations: None,
                 mutation_run: Some(graph.begin_mutation_run(None, true).unwrap()),
                 text: "Tell me about the observatory.".into(),
                 tool_call: None,
             },
             StoredChatMessage {
                 role: StoredRole::Thinking,
+                citations: None,
                 mutation_run: None,
                 text: "Find the location before answering.".into(),
                 tool_call: None,
             },
             StoredChatMessage {
                 role: StoredRole::ToolCall,
+                citations: None,
                 mutation_run: None,
                 text: "search_world".into(),
                 tool_call: Some(StoredToolCall {
@@ -384,6 +442,7 @@ mod tests {
             },
             StoredChatMessage {
                 role: StoredRole::Assistant,
+                citations: None,
                 mutation_run: None,
                 text: "The old observatory overlooks the northern pass.".into(),
                 tool_call: None,
@@ -416,7 +475,8 @@ mod tests {
              INSERT INTO chat_sessions VALUES ('old', 'Before', 'then', 'then');",
         )
         .unwrap();
-        db.execute_batch(CHAT_SCHEMA).unwrap();
+        db.execute_batch(&CHAT_SCHEMA.replace("    citations        TEXT,\n", ""))
+            .unwrap();
         db.execute(
             "INSERT INTO chat_messages (session_id, ordering, role, text)
              VALUES ('old', 0, 'assistant', 'Original answer')",
@@ -480,6 +540,7 @@ mod tests {
                 "Temporary",
                 &[StoredChatMessage {
                     role: StoredRole::Assistant,
+                    citations: None,
                     mutation_run: None,
                     text: "This will be removed.".into(),
                     tool_call: None,

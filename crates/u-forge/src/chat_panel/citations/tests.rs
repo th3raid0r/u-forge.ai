@@ -1,0 +1,206 @@
+use super::*;
+use crate::chat_history::StoredRole;
+use gpui::TestAppContext;
+use u_forge_core::{ObjectBuilder, ObjectMetadata};
+
+fn echo(cue: &str) -> ObjectMetadata {
+    ObjectBuilder::custom("place".into(), "Echo [North]".into())
+        .with_description(cue.into())
+        .build()
+}
+
+fn open(cx: &mut TestAppContext, path: &Path, graph: &Arc<KnowledgeGraph>) -> Entity<ChatPanel> {
+    let snapshot = u_forge_graph_view::build_snapshot(graph).unwrap();
+    let selection = cx.new(|_| SelectionModel::new(Arc::new(parking_lot::RwLock::new(snapshot))));
+    let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
+    cx.new(|cx| {
+        ChatPanel::for_workspace(
+            "Offline".into(),
+            path,
+            rt,
+            false,
+            Some((graph.clone(), selection)),
+            cx,
+        )
+    })
+}
+
+#[gpui::test]
+fn saved_answer_and_collapsed_tool_keep_exact_incarnations(cx: &mut TestAppContext) {
+    cx.update(UiTheme::init);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    let graph = Arc::new(KnowledgeGraph::new(path).unwrap());
+    let world = graph.world_id().unwrap();
+    let port = echo("Tidal port");
+    let ridge = echo("Mountain pass");
+    let a = graph.add_object(port.clone()).unwrap();
+    let b = graph.add_object(ridge.clone()).unwrap();
+    let answer = format!("Port [id: {a}], ridge [id: {b}]");
+    let result = format!(
+        "FTS search results for \"Echo\" (2 nodes):\n\n[1] Echo [North] (place) [id: {a}]\n\n[2] Echo [North] (place) [id: {b}]"
+    );
+    let panel = open(cx, path, &graph);
+    let session = panel.update(cx, |p, cx| {
+        p.push_text_message(ChatMessageRole::User, "Which Echo?".into(), cx);
+        p.run_reducer.begin();
+        p.apply_run_event(
+            ChatRunEvent::ToolCallStart {
+                internal_id: "read".into(),
+                name: "search_fts".into(),
+                args_display: "{}".into(),
+            },
+            cx,
+        );
+        p.apply_run_event(
+            ChatRunEvent::ToolResult {
+                internal_id: "read".into(),
+                content: result.clone(),
+            },
+            cx,
+        );
+        p.apply_run_event(
+            ChatRunEvent::Terminal(ChatRunTerminal::Success {
+                full_text: Some(answer.clone()),
+            }),
+            cx,
+        );
+        assert_eq!(p.session_list[0].world_id, Some(world));
+        p.current_session_id.clone().unwrap()
+    });
+    drop(panel);
+    cx.run_until_parked();
+    let mut renamed = port.clone();
+    renamed.name = "Harbor".into();
+    graph.update_object(renamed).unwrap();
+    drop(graph);
+
+    let graph = Arc::new(KnowledgeGraph::new(path).unwrap());
+    let check =
+        |cx: &mut TestAppContext, graph: &Arc<KnowledgeGraph>, first: bool, second: bool| {
+            let panel = open(cx, path, graph);
+            panel.update(cx, |p, cx| {
+                for reload in [false, true] {
+                    if reload {
+                        p.new_session(cx);
+                        p.load_session(&session, cx);
+                    }
+                    assert_eq!(p.session_list[0].world_id, Some(world));
+                    assert_eq!(p.messages[2].read(cx).copy_text(), answer);
+                    let tool = p.messages[1].read(cx);
+                    assert!(tool.visible_references().is_empty());
+                    assert!(tool.copy_text().ends_with(&result));
+                    for row in [tool, p.messages[2].read(cx)] {
+                        assert_eq!(
+                            p.citation_target(row, a),
+                            first.then_some((world, "place:echo-north"))
+                        );
+                        assert_eq!(
+                            p.citation_target(row, b),
+                            second.then_some((world, "place:echo-north-2"))
+                        );
+                    }
+                }
+            });
+            drop(panel);
+            cx.run_until_parked();
+        };
+    check(cx, &graph, true, true);
+    graph.delete_object(a).unwrap();
+    graph.add_object(port.clone()).unwrap();
+    check(cx, &graph, false, true);
+    graph.clear_all().unwrap();
+    graph.add_object(ridge.clone()).unwrap();
+    check(cx, &graph, false, false);
+    drop(graph);
+
+    // Identical UUIDs AND spellings in another world, then a new world at
+    // the old path, with the original chat database still in place.
+    let other = tempfile::tempdir().unwrap();
+    let replacement = Arc::new(KnowledgeGraph::new(other.path()).unwrap());
+    replacement.add_object(port.clone()).unwrap();
+    replacement.add_object(ridge.clone()).unwrap();
+    assert_ne!(replacement.world_id().unwrap(), world);
+    check(cx, &replacement, false, false);
+    drop(replacement);
+    std::fs::rename(path.join("knowledge.db"), path.join("original.db")).unwrap();
+    let replacement = Arc::new(KnowledgeGraph::new(path).unwrap());
+    assert_ne!(replacement.world_id().unwrap(), world);
+    replacement.add_object(port).unwrap();
+    replacement.add_object(ridge).unwrap();
+    assert_eq!(
+        replacement
+            .resolve_citation_handle(replacement.world_id().unwrap(), "place:echo-north-2")
+            .unwrap(),
+        Some(b)
+    );
+    check(cx, &replacement, false, false);
+}
+
+#[gpui::test]
+fn legacy_only_attributes_the_bound_turn_and_pins_before_reuse(cx: &mut TestAppContext) {
+    cx.update(UiTheme::init);
+    let dir = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let graph = Arc::new(KnowledgeGraph::new(dir.path()).unwrap());
+    let foreign = Arc::new(KnowledgeGraph::new(other.path()).unwrap());
+    let node = echo("Old pier");
+    let id = graph.add_object(node.clone()).unwrap();
+    foreign.add_object(node.clone()).unwrap();
+    let answer = format!("Echo [id: {id}]");
+    let store = ChatHistoryStore::open(dir.path()).unwrap();
+    let session = store.create_session("Legacy", None).unwrap();
+    let mut transcript = Vec::new();
+    for (role, mutation_run) in [
+        (
+            StoredRole::User,
+            Some(graph.begin_mutation_run(None, false).unwrap()),
+        ),
+        (StoredRole::User, None),
+        (
+            StoredRole::Macro,
+            Some(foreign.begin_mutation_run(None, true).unwrap()),
+        ),
+    ] {
+        transcript.push(StoredChatMessage {
+            role,
+            mutation_run,
+            citations: None,
+            text: "Ask".into(),
+            tool_call: None,
+        });
+        transcript.push(StoredChatMessage {
+            role: StoredRole::Assistant,
+            mutation_run: None,
+            citations: None,
+            text: answer.clone(),
+            tool_call: None,
+        });
+    }
+    store.save_session(&session, "Legacy", &transcript).unwrap();
+    let check = |cx: &mut TestAppContext, active, expected| {
+        let panel = open(cx, dir.path(), active);
+        panel.read_with(cx, |p, cx| {
+            assert_eq!(p.session_list[0].world_id, None);
+            for index in [1, 3, 5] {
+                let row = p.messages[index].read(cx);
+                assert_eq!(row.copy_text(), answer);
+                assert_eq!(
+                    p.citation_target(row, id).is_some(),
+                    Some(index) == expected
+                );
+            }
+        });
+    };
+    check(cx, &graph, Some(1));
+    check(cx, &foreign, Some(5));
+    graph.delete_object(id).unwrap();
+    graph.add_object(node).unwrap();
+    check(cx, &graph, None);
+    let mut stored = store.load_messages(&session).unwrap();
+    assert!(stored[3].citations.is_none());
+    for row in &mut stored {
+        row.citations = None;
+    }
+    assert_eq!(stored, transcript);
+}
