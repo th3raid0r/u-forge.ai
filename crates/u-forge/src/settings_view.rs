@@ -83,6 +83,8 @@ pub(crate) struct SettingsView {
     focus: FocusHandle,
     form_scroll: gpui::ScrollHandle,
     draft: AppConfig,
+    // Retain the number while switching back and forth within a draft.
+    last_tool_limit: usize,
     chooser: chat_profiles::Chooser,
     dirty: bool,
     pub(crate) backend: bool,
@@ -176,6 +178,7 @@ impl SettingsView {
             form_scroll: gpui::ScrollHandle::default(),
             chooser: chat_profiles::Chooser::new(&config, cx),
             draft: config,
+            last_tool_limit: 24,
             dirty: false,
             backend: true,
             application_dirty: false,
@@ -902,6 +905,7 @@ impl Render for SettingsView {
                 }
             }),
         ));
+        let limited = self.draft.chat.max_tool_turns != ChatConfig::default_max_tool_turns();
         let assistant = assistant
             .child(
                 div()
@@ -946,20 +950,44 @@ impl Render for SettingsView {
                 .text_sm()
                 .text_color(theme.colors.text_muted),
             )
-            .child(stepper(
+            .child(toggle(
                 "Tool turns",
-                "settings-tool-turns",
-                self.draft.chat.max_tool_turns.to_string(),
+                "settings-limit-turns",
+                if limited { "Limited" } else { "Automatic" }.into(),
+                limited,
                 Box::new(|v| {
-                    v.draft.chat.max_tool_turns =
-                        v.draft.chat.max_tool_turns.saturating_sub(1).max(1)
-                }),
-                Box::new(|v| {
-                    v.draft.chat.max_tool_turns = (v.draft.chat.max_tool_turns + 1).min(32)
+                    let turns = &mut v.draft.chat.max_tool_turns;
+                    if *turns == ChatConfig::default_max_tool_turns() {
+                        *turns = v.last_tool_limit;
+                    } else {
+                        v.last_tool_limit = *turns;
+                        *turns = ChatConfig::default_max_tool_turns();
+                    }
                 }),
             ))
+            .when(limited, |section| {
+                section.child(stepper(
+                    "Model calls including answer",
+                    "settings-tool-turns",
+                    self.draft.chat.max_tool_turns.to_string(),
+                    Box::new(|v| {
+                        v.draft.chat.max_tool_turns =
+                            v.draft.chat.max_tool_turns.saturating_sub(1).max(1)
+                    }),
+                    Box::new(|v| {
+                        v.draft.chat.max_tool_turns =
+                            v.draft.chat.max_tool_turns.saturating_add(1).min(i64::MAX as usize)
+                    }),
+                ))
+            })
+            .child(
+                Label::new("Automatic has no call limit. Both modes stop on repeated attempts without new evidence or changes.")
+                    .whitespace_normal()
+                    .text_sm()
+                    .text_color(theme.colors.text_muted),
+            )
             .child(stepper(
-                "Repeated tool calls",
+                "Repeats without progress",
                 "settings-repeat",
                 self.draft.chat.agent.repeated_call_limit.to_string(),
                 Box::new(|v| {

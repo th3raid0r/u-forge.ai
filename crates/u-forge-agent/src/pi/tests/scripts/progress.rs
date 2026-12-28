@@ -92,6 +92,19 @@ impl Session {
         serde_json::from_str(&text).unwrap()
     }
 
+    async fn answer(mut self) -> Vec<WriteAttempt> {
+        self.respond(None).await;
+        let mut calls = None;
+        while let Some(event) = self.run.events.recv().await {
+            if let ChatEvent::AgentDiagnostics(diagnostics) = event {
+                calls = Some(diagnostics.model_calls);
+            }
+        }
+        assert_eq!(self.run.completion.await.unwrap().as_deref(), Some("Done."));
+        assert_eq!(calls, Some(self.index));
+        self.report.resolve()
+    }
+
     async fn stopped(self, expected: &str) -> Vec<WriteAttempt> {
         let Err(ChatRunError::RepeatStop {
             reason,
@@ -104,6 +117,45 @@ impl Session {
         assert!(reason.contains(expected), "{reason}");
         self.report.resolve()
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
+async fn automatic_turns_reach_answer_after_25_productive_continuations_in_each_mode() {
+    timeout(Duration::from_secs(90), async {
+        let (graph, _dir, ..) = graph_with_edge_contract();
+        let mut rows = Vec::new();
+        for i in 0..25 {
+            let name = format!("Agent{i:02}");
+            let id = graph
+                .add_object(ObjectMetadata::new("character".into(), name.clone()))
+                .unwrap();
+            rows.push((id, name));
+        }
+        graph.refresh_search(&CancellationToken::new()).unwrap();
+        for mode in [
+            AssistantMode::Tool,
+            AssistantMode::Hybrid,
+            AssistantMode::Code,
+        ] {
+            let mut session =
+                Session::start(&graph, graph.begin_mutation_run(None, false).unwrap(), mode).await;
+            for (i, (id, name)) in rows.iter().enumerate() {
+                if mode == AssistantMode::Tool || (mode == AssistantMode::Hybrid && i % 2 == 0) {
+                    let result = session.tool("search_fts", json!({"query":name})).await;
+                    assert!(result.contains(&id.to_string()), "{result}");
+                } else {
+                    let script = format!("return (await graph.node('{id}')).name;");
+                    let result = session.script(&script).await;
+                    assert_eq!(&result["value"], name, "{result}");
+                }
+            }
+            assert_eq!(session.index, 25);
+            assert!(session.answer().await.is_empty());
+        }
+    })
+    .await
+    .unwrap();
 }
 
 #[tokio::test]

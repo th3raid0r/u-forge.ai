@@ -449,7 +449,9 @@ pub(super) async fn drive_with(
             sink.check_open().map_err(|e| anyhow::anyhow!("{e:?}"))?;
             ensure!(budget.termination().is_none(), "agent stopped");
             let limit = snapshot.params.max_tool_turns;
-            if budget.diagnostics().model_calls >= limit {
+            if limit != u_forge_core::ChatConfig::default_max_tool_turns()
+                && budget.diagnostics().model_calls >= limit
+            {
                 return Err(Failure::Limit(limit).into());
             }
             if let Some(Message::ToolResult(last)) = batch.last() {

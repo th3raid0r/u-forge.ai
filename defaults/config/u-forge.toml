@@ -29,12 +29,13 @@ alpha = 0.5                     # 0.0 = FTS5-only, 1.0 = semantic-only
 search_limit = 3
 hq_semantic_boost = 3.0         # HQ semantic rank weight relative to Standard
 assistant_mode = "hybrid"       # tool: graph tools only; hybrid: add run_js if ready; code: require run_js
-max_tool_turns = 24             # model calls per user message, including the final answer
+# Omit max_tool_turns for automatic progress-based stopping. A number
+# limits model calls per user message, including the final answer.
 fts_limit = 20
 semantic_limit = 20
 
 [chat.agent]
-repeated_call_limit = 1         # unchanged repeats allowed per canonical call
+repeated_call_limit = 1         # stalled repeats before stopping; 0 also blocks identical calls up front
 
 [backend]
 # Select "performance" or "power_saver". Each profile keeps its own choices.

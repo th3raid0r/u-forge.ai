@@ -135,7 +135,17 @@ fn start_reported(
 async fn loaded_window_caps_generation_before_and_after_tool_calls() {
     for initially_known in [true, false] {
         timeout(WAIT, async {
-            let (graph, _dir, ..) = graph_with_edge_contract();
+            let (graph, _dir, guardian, ..) = graph_with_edge_contract();
+            // Keep both continuations productive while exercising window changes.
+            for material in ["amber", "bronze"] {
+                graph
+                    .add_text_chunk(
+                        guardian,
+                        format!("Guardian keeps {material}."),
+                        u_forge_core::ChunkType::Description,
+                    )
+                    .unwrap();
+            }
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let url = format!("http://{}/v1", listener.local_addr().unwrap());
             let queue = Arc::new(InferenceQueueBuilder::new().build());

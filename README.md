@@ -102,10 +102,15 @@ also change facts. Review [model settings and data sharing](docs/manual-routing-
 before using an external service or enabling remote chat. Even a local server
 can forward history and tool results to a remote provider.
 
-The default is 24 model calls per message, including the final answer.
-Existing limits are preserved. To change yours, open **File → Settings… →
-Assistant**, adjust **Tool turns**, and save. The change takes effect on your
-next Assistant turn.
+The Assistant keeps going while it finds new evidence or makes changes. Use
+**Stop** to interrupt it. If it stalls, check the last tool result and any
+saved changes before continuing. Stop doesn't undo writes.
+
+In **File → Settings… → Assistant**, **Tool turns** defaults to **Automatic**
+(no model call limit). Turn on **Limited** for a ceiling including the final
+answer. Older saved limits still apply, even 24: older versions stored the
+same number for the default and a deliberate choice. Switch to Automatic
+and save to remove it. Changes apply to the next message or retry.
 
 Reopen saved replies offline. **Copy** takes selected text, or the original
 Markdown if nothing in that reply is selected. World record buttons still

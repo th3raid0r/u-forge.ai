@@ -64,20 +64,22 @@ impl Ordinary {
                     .await
             }
             validation::HYBRID_NAME => {
-                let search = agent
-                    .generation_tools(&self.tools)
-                    .2
-                    .observe(self.tools.progress.clone());
+                let search = agent.generation_tools(&self.tools).2;
                 let search = if script { search.for_script() } else { search };
-                search.during_generation(token).call(args).await
+                search
+                    .observe(self.tools.progress.clone())
+                    .during_generation(token)
+                    .call(args)
+                    .await
             }
             validation::SEMANTIC_NAME => {
-                let search = agent
-                    .generation_tools(&self.tools)
-                    .3
-                    .observe(self.tools.progress.clone());
+                let search = agent.generation_tools(&self.tools).3;
                 let search = if script { search.for_script() } else { search };
-                search.during_generation(token).call(args).await
+                search
+                    .observe(self.tools.progress.clone())
+                    .during_generation(token)
+                    .call(args)
+                    .await
             }
             validation::UPSERT_NODE_NAME => agent.mutation_tools(&self.tools).0.call(args).await,
             validation::UPSERT_EDGE_NAME => agent.mutation_tools(&self.tools).1.call(args).await,
