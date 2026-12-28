@@ -1083,6 +1083,15 @@ impl AppView {
         .detach();
     }
 
+    fn stop_panels_for_exit(&self, cx: &mut App) {
+        // Fence publication before joining chat or shutting down the runtime.
+        // The window can retain the library beyond the root's release.
+        if let Some((dialog, _)) = &self.pdf_library {
+            dialog.update(cx, |dialog, _| dialog.cancel_work());
+        }
+        self.join_chat_for_exit(cx);
+    }
+
     fn join_chat_for_exit(&self, cx: &mut App) {
         self.chat_panel.update(cx, |chat, cx| chat.shutdown_run(cx));
     }
@@ -1425,11 +1434,11 @@ impl AppView {
         // release the root entity independently of this subscription.
         // Closing the last window can release AppView before the quit
         // observer fires. Its Drop reaps Lemonade while it still owns the
-        // panel: cancel and join chat first, while an App is available.
-        cx.on_release(|this: &mut Self, app| this.join_chat_for_exit(app))
+        // panels: cancel PDF work and join chat while an App is available.
+        cx.on_release(|this: &mut Self, app| this.stop_panels_for_exit(app))
             .detach();
         let app_quit_sub = cx.on_app_quit(|this, cx| {
-            this.join_chat_for_exit(cx);
+            this.stop_panels_for_exit(cx);
             this.shutdown_for_exit();
             async {}
         });
@@ -1954,10 +1963,17 @@ impl AppView {
         self.import_task = Some(task);
     }
 
-    fn open_library(&mut self, cx: &mut Context<Self>) {
-        use crate::pdf_library::{LibraryClosed, LibraryDialog};
+    fn set_library_standard(
+        &self,
+        queue: Option<u_forge_core::queue::InferenceQueue>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((dialog, _)) = &self.pdf_library {
+            dialog.update(cx, |dialog, cx| dialog.set_standard(queue, cx));
+        }
+    }
 
-        let runtime = self.state.tokio_rt.handle().clone();
+    fn open_library(&mut self, cx: &mut Context<Self>) {
         let paths = match u_forge_core::UserPaths::discover() {
             Ok(paths) => paths,
             Err(error) => {
@@ -1966,14 +1982,34 @@ impl AppView {
                 return;
             }
         };
+        self.open_library_in(paths.data_dir, cx);
+    }
+
+    pub(crate) fn open_library_in(
+        &mut self,
+        data_dir: std::path::PathBuf,
+        cx: &mut Context<Self>,
+    ) -> Entity<crate::pdf_library::LibraryDialog> {
+        use crate::pdf_library::{LibraryClosed, LibraryDialog};
+
+        let runtime = self.state.tokio_rt.handle().clone();
         let caller = self.file_menu_button_focus.clone();
-        let dialog = cx.new(|cx| LibraryDialog::new(paths.data_dir, runtime, caller, cx));
+        let dialog = cx.new(|cx| {
+            let mut dialog = LibraryDialog::new(data_dir, runtime, caller, cx);
+            // Only the installed ordinary profile, not an early bootstrap or
+            // retiring queue. Activation can finish while the dialog is open.
+            if self.active_routes.is_some() && !self.profile_pending {
+                dialog.set_standard(self.state.inference_queue.clone(), cx);
+            }
+            dialog
+        });
         let close = cx.subscribe(&dialog, |this, _, _: &LibraryClosed, cx| {
             this.pdf_library = None;
             cx.notify();
         });
-        self.pdf_library = Some((dialog, close));
+        self.pdf_library = Some((dialog.clone(), close));
         cx.notify();
+        dialog
     }
 
     fn open_world_setup(&mut self, cx: &mut Context<Self>) {

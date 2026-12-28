@@ -5,12 +5,20 @@ use std::time::{Duration, Instant};
 use u_forge_documents::{Import, Issue};
 
 pub(super) fn settle(dialog: &Entity<LibraryDialog>, cx: &mut VisualTestContext) {
+    wait_until(dialog, cx, |d| {
+        d.job.is_none() && d.search.as_ref().is_none_or(|s| !s.busy())
+    });
+}
+
+pub(super) fn wait_until(
+    dialog: &Entity<LibraryDialog>,
+    cx: &mut VisualTestContext,
+    ready: impl Fn(&LibraryDialog) -> bool,
+) {
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         cx.run_until_parked();
-        if dialog.read_with(cx, |d, _| {
-            d.job.is_none() && d.search.as_ref().is_none_or(|s| !s.busy())
-        }) {
+        if dialog.read_with(cx, |d, _| ready(d)) {
             break;
         }
         assert!(

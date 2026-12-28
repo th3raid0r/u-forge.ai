@@ -809,7 +809,7 @@ async fn query_waits_at_owner_not_behind_bulk_and_burst_demand_is_shared() {
     let start = tokio::time::Instant::now();
     assert!(matches!(
         replacement
-            .submit_search_embedding("busy", CancellationToken::new(), SearchCaller::User)
+            .submit_user_search_embedding("busy", CancellationToken::new())
             .await,
         Err(InferenceError::FabricBusy)
     ));
@@ -840,8 +840,7 @@ async fn query_waits_at_owner_not_behind_bulk_and_burst_demand_is_shared() {
     })
     .await
     .unwrap();
-    let query =
-        queue.submit_search_embedding("query", CancellationToken::new(), SearchCaller::User);
+    let query = queue.submit_user_search_embedding("query", CancellationToken::new());
     service.waiting().await;
     assert_eq!(queue.stats().pending_embeddings, 0);
     for _ in 0..4 {

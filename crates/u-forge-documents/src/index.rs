@@ -139,7 +139,10 @@ impl Inputs {
         vectors: Vec<Vec<f32>>,
         cancel: &CancellationToken,
     ) -> Result<usize> {
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        // Wait out readers before taking the cancellation permit. Otherwise
+        // Stop on the UI thread can block behind COMMIT's SQLite busy timeout.
+        let tx = db.transaction_with_behavior(TransactionBehavior::Exclusive)?;
+        cancel.check_cancelled()?;
         // Row IDs can survive a partial retry; even identical inputs and
         // space can have been republished. Recheck under the writer lock.
         if Self::read(&tx, self.source.clone(), cancel)? != self {

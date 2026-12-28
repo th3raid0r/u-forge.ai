@@ -136,6 +136,16 @@ impl InferenceQueue {
         }
     }
 
+    /// An independent Standard query from the desktop. Use the same saved
+    /// admission preference as user graph search, never a chat reservation.
+    pub fn submit_user_search_embedding(
+        &self,
+        query: &str,
+        cancellation: CancellationToken,
+    ) -> InferenceJob<Vec<f32>> {
+        self.submit_search_embedding(query, cancellation, crate::search::SearchCaller::User)
+    }
+
     /// Independent retrieval before answer admission. Unlike a user search,
     /// this does not request overlap with generation or borrow a chat grant.
     pub fn submit_unbound_search_embedding(
