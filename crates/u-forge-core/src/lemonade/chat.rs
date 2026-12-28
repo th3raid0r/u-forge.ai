@@ -184,9 +184,15 @@ pub const HISTORY_OMISSION_NOTICE: &str = "[Conversation context: earlier messag
 /// Both the Rig fitter and the staged owner protect explicit references,
 /// decisions and outcomes. Only whole turns of plain text may be omitted.
 pub fn disposable_history_text(text: &str) -> bool {
-    !text
-        .split(|ch: char| !ch.is_ascii_hexdigit() && ch != '-')
-        .any(|word| word.len() >= 32 && crate::ObjectId::parse_str(word).is_ok())
+    let cited = text.split('[').skip(1).any(|part| {
+        part.strip_prefix("cite: ")
+            .and_then(|s| s.split_once(']'))
+            .is_some_and(|(handle, _)| !handle.is_empty())
+    });
+    !cited
+        && !text
+            .split(|ch: char| !ch.is_ascii_hexdigit() && ch != '-')
+            .any(|word| word.len() >= 32 && crate::ObjectId::parse_str(word).is_ok())
         && !text.to_lowercase().split_whitespace().any(|word| {
             matches!(
                 word.trim_matches(|c: char| !c.is_alphabetic()),
@@ -985,6 +991,17 @@ mod tests {
     use super::*;
     use crate::lemonade::LemonadeTimeouts;
     use tokio::io::AsyncWriteExt;
+
+    #[test]
+    fn symbolic_history_protects_explicit_markers_not_bare_names() {
+        assert!(!disposable_history_text(
+            "The pier [cite: place:echo-north-2]"
+        ));
+        assert!(disposable_history_text("The pier place:echo-north-2"));
+        assert!(disposable_history_text(
+            "The pier [cite: place:echo-north-2"
+        ));
+    }
 
     #[test]
     fn compatibility_credentials_follow_only_valid_urls() {
