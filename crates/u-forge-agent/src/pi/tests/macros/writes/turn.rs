@@ -228,6 +228,7 @@ async fn provider_retries_partial_turn_and_recovers_with_a_second_script() -> Re
         assert_eq!(partial["committed"], json!([mara]));
         assert_eq!(partial["refused"], json!([2]));
         assert_eq!(partial["retry"], false);
+        assert!(partial.get("feedback").is_none());
         assert!(partial["error"].as_str().unwrap().contains("invalid node"));
         assert_eq!(graph.get_all_objects()?.len(), 1);
         assert_eq!(
@@ -368,7 +369,8 @@ async fn advertised_discovery_and_read_work_after_a_commit() -> Result<()> {
         }
         let code = r#"
             await graph.upsert_node({name:'Mara',object_type:'actor'});
-            return {catalog:help(), keyed:help('keyed collection'), doc:help('graph.read'), stats:await graph.read({op:'stats'})};
+            return {catalog:help(), keyed:help('keyed collection'), array:help('node array'),
+                doc:help('graph.read'), stats:await graph.read({op:'stats'})};
         "#;
         send(socket, 0, Some(code)).await;
         let result = continuation(&host.respond(1, None, &mut reserve).await, 0, code)?;
@@ -376,7 +378,13 @@ async fn advertised_discovery_and_read_work_after_a_commit() -> Result<()> {
         let returned: Value =
             serde_json::from_str(result["value"].as_str().context("discovery failed")?)?;
         assert!(returned["catalog"]["graph.read"].is_string());
-        assert!(returned["keyed"]["graph.items"].is_string(), "{}", returned["keyed"]);
+        for query in ["keyed", "array"] {
+            assert!(
+                returned[query]["graph.items"].is_string(),
+                "{}",
+                returned[query]
+            );
+        }
         assert!(
             returned["doc"]["signature"]
                 .as_str()

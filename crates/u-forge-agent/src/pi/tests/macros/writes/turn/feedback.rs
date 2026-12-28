@@ -150,7 +150,7 @@ async fn issued_relationship_examples_update_and_verify_a_real_link() -> Result<
             format!(
                 r#"
             const a = await graph.resolve('Mara'), b = await graph.resolve('Siv');
-            const type = 'shared_with', changes = {{message:'Check the other route.'}};
+            const type = 'shared_with', changes = {{message:'Check the other route.',when:'at dawn'}};
             async function readLinks() {{ {read} return links; }}
             const [e] = await readLinks();
             {edit}
@@ -188,6 +188,24 @@ async fn issued_relationship_examples_update_and_verify_a_real_link() -> Result<
         let answer = host.respond(3, None, &mut reserve).await;
         assert_eq!(continuation(&answer, 1, &missing)?, failed);
         let changed = continuation(&answer, 2, &code)?;
+        // Inspect the fitted request after a real update, not just the JS return.
+        let system = answer["messages"][0]["content"].as_str().unwrap();
+        assert!(system.contains("Never repeat completed work."));
+        assert!(!system.contains("Source IDs captured"));
+        assert!(failed.get("feedback").is_none());
+        for reply in [&changed, &created] {
+            let hint = reply["feedback"]
+                .as_str()
+                .context("missing committed-write guidance")?;
+            assert!(
+                hint.contains("Do not repeat")
+                    && hint.contains("separate operation")
+                    && hint.contains("readback")
+                    && hint.contains("read only")
+                    && hint.contains("unfinished"),
+                "{hint}"
+            );
+        }
         let result: Value =
             serde_json::from_str(changed["value"].as_str().context("example failed")?)?;
         finish(
@@ -217,6 +235,7 @@ async fn issued_relationship_examples_update_and_verify_a_real_link() -> Result<
         );
         assert!(edge.to_anchor.is_none());
         assert_eq!(edge.metadata["message"], "Check the other route.");
+        assert_eq!(edge.metadata["when"], "at dawn");
         assert_eq!(result["saved"]["metadata"], json!(edge.metadata));
         assert_eq!(
             result["page"],
@@ -227,7 +246,9 @@ async fn issued_relationship_examples_update_and_verify_a_real_link() -> Result<
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|r| r["kind"] == "speech" && r["message"] == edge.metadata["message"])
+                .any(|r| r["kind"] == "speech"
+                    && r["message"] == edge.metadata["message"]
+                    && r["when"] == edge.metadata["when"])
         );
         Ok(())
     })

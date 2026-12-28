@@ -364,6 +364,12 @@ pub(super) fn install(
                     "Empty return, not evidence of absence or verification. {writes} \
                      Return the awaited result from the outer body: use `return await main();` instead of `main();` if you defined main."
                 ));
+            } else if !error && !committed.is_empty() {
+                reply["feedback"] = json!(
+                    "Do not repeat committed writes: another write in this turn is a separate operation. \
+                     Answer from verified readback. For missing verification, read only. \
+                     Continue any distinct unfinished work."
+                );
             }
             Some(AfterToolCallResult {
                 content: Some(vec![TextContentOrImage::text(reply.to_string())]),

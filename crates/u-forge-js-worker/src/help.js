@@ -52,7 +52,7 @@ const rows = await graph.nodes(sample, ['role']);
 return rows.map(({id,value,error}) => value ? {id, name:value.name, role:value.properties.role} : {id, error:error ?? 'missing'});`
         },
         items: {
-            task: "GM read: keyed collection on a node, not a relationship type (use graph.related for edges)",
+            task: "GM read: keyed collection (node array), not a relationship type (use graph.related for edges)",
             args: "ref, collection",
             returns: `[{id,anchor:{collection,key},value}] including retired items. id is owner UUID. Empty for absent declared collection, null for missing owner, throws for unknown keyed collection. ${ref}`,
             example: `const h = await graph.resolve('Rhea Olos');
