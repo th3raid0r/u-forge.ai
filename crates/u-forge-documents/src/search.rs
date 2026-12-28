@@ -21,6 +21,8 @@ type Result<T> = std::result::Result<T, LibraryError>;
 
 pub enum PassageSearch<'a> {
     Words,
+    /// Explicit desktop search, with the queue's user admission preference.
+    UserSemantic(Option<&'a InferenceQueue>),
     /// Retrieve before admitting the answer. None means no queue is available.
     Semantic(Option<&'a InferenceQueue>),
     /// The caller already holds the generation slot. Never wait on that grant.
@@ -108,11 +110,18 @@ impl Retrieval {
             PassageSearch::SemanticDuringGeneration => {
                 QueryAttempt::NotRun(Stage::skipped("generation holds the serving slot"))
             }
-            PassageSearch::Semantic(None) => {
+            PassageSearch::UserSemantic(None) | PassageSearch::Semantic(None) => {
                 QueryAttempt::NotRun(Stage::unavailable("no embedding queue"))
             }
-            PassageSearch::Semantic(Some(queue)) => {
-                self.query_vector(query, document_id, queue, cancel).await?
+            PassageSearch::UserSemantic(Some(queue)) | PassageSearch::Semantic(Some(queue)) => {
+                self.query_vector(
+                    query,
+                    document_id,
+                    queue,
+                    matches!(route, PassageSearch::UserSemantic(_)),
+                    cancel,
+                )
+                .await?
             }
         };
         let query = query.to_owned();
@@ -173,6 +182,7 @@ impl Retrieval {
         query: &str,
         scope: Option<Uuid>,
         queue: &InferenceQueue,
+        user_search: bool,
         cancel: &CancellationToken,
     ) -> Result<QueryAttempt> {
         let Some(space) = queue.embedding_space() else {
@@ -208,9 +218,12 @@ impl Retrieval {
             }
             Err(error) => return Err(error),
         }
-        let result = queue
-            .submit_unbound_search_embedding(query, cancel.clone())
-            .await;
+        let result = if user_search {
+            queue.submit_user_search_embedding(query, cancel.clone())
+        } else {
+            queue.submit_unbound_search_embedding(query, cancel.clone())
+        }
+        .await;
         cancel.check_cancelled()?;
         Ok(match result {
             Ok(vector) => match encode(space, &vector) {
