@@ -389,6 +389,38 @@ pub(crate) fn script_reply(
     reply
 }
 
+fn edit_guidance(args: &Value) -> &'static str {
+    // Diagnose omissions only. Explicit null selects the owner and must still
+    // go through exact identity and version checks.
+    let missing = |side: &str| {
+        let endpoint = &args["edge"][side];
+        endpoint.is_object() && endpoint.get("anchor").is_none()
+    };
+    match args["op"].as_str() {
+        Some("update") if missing("from") && missing("to") => {
+            "Missing edge.from.anchor and edge.to.anchor. Copy both from the original graph.related row e: \
+             from:{id:e.from,anchor:e.from_anchor??null}, to:{id:e.to,anchor:e.to_anchor??null}. \
+             Use null only for an unanchored endpoint."
+        }
+        Some("update") if missing("to") => {
+            "Missing edge.to.anchor. Copy the original target anchor from graph.related row e: \
+             to:{id:e.to,anchor:e.to_anchor??null}. For an unanchored target explicitly pass anchor:null; \
+             otherwise keep its {collection,key}."
+        }
+        Some("update") if missing("from") => {
+            "Missing edge.from.anchor. Copy the original source anchor from graph.related row e: \
+             from:{id:e.from,anchor:e.from_anchor??null}. For an unanchored source explicitly pass anchor:null; \
+             otherwise keep its {collection,key}."
+        }
+        None | Some("update") => {
+            "invalid edit: use one object; see help('graph.edit'). \
+            To change a link use graph.edit({op:'update',edge,version,metadata}) with both \
+            {id,anchor} endpoints and edge_type, not an edge ID. Copy version and merge metadata from graph.related."
+        }
+        _ => "invalid edit: check the operation, IDs and required fields in help('graph.edit').",
+    }
+}
+
 /// The script host, not the guest, supplies the call number and bound tools.
 /// Decode here so both hosts record the same validation failures and receipts.
 pub(crate) async fn script_write(
@@ -420,12 +452,7 @@ pub(crate) async fn script_write(
     }
     let outcome = match name {
             EDIT => {
-                let guidance = match args["op"].as_str() {
-                    None | Some("update") => "invalid edit: use one object; see help('graph.edit'). \
-                        To change a link use graph.edit({op:'update',edge,version,metadata}) with both \
-                        {id,anchor} endpoints and edge_type, not an edge ID. Copy version and merge metadata from graph.related.",
-                    _ => "invalid edit: check the operation, IDs and required fields in help('graph.edit').",
-                };
+                let guidance = edit_guidance(&args);
                 nodes
                     .edit(
                         validation::decode_edit(args)

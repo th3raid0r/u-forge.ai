@@ -107,32 +107,76 @@ async fn issued_relationship_examples_update_and_verify_a_real_link() -> Result<
         let read = example("const links");
         let update = example("await graph.edit");
         let view = example("return await graph.viewpoint");
-        let code = format!(
-            r#"
+        let script = |edit: &str| {
+            format!(
+                r#"
             const a = await graph.resolve('Mara'), b = await graph.resolve('Siv');
             const type = 'shared_with', changes = {{message:'Check the other route.'}};
             async function readLinks() {{ {read} return links; }}
             const [e] = await readLinks();
-            {update}
+            {edit}
             const [saved] = await readLinks();
             async function personal() {{ {view} }}
             return {{saved, page:await personal()}};
         "#
+            )
+        };
+        let missing = script(
+            "await graph.edit({op:'update',version:e.version,edge:{
+            edge_type:e.edge_type,from:{id:e.from,anchor:e.from_anchor},to:{id:e.to}},
+            metadata:{...e.metadata,...changes}});",
         );
-        let created = continuation(&host.respond(1, Some(&code), &mut reserve).await, 0, AUTHOR)?;
-        let changed = continuation(&host.respond(2, None, &mut reserve).await, 1, &code)?;
+        let created = continuation(
+            &host.respond(1, Some(&missing), &mut reserve).await,
+            0,
+            AUTHOR,
+        )?;
+        let (socket, retry) = host.request(2, &mut reserve).await;
+        let failed = continuation(&retry, 1, &missing)?;
+        assert_eq!(failed["committed"], json!([]));
+        assert_eq!(failed["refused"], json!([4]));
+        let reason = failed["write_refusals"]["4"]["reason"].as_str().unwrap();
+        assert!(failed["error"].as_str().unwrap().contains(reason));
+        let target = "to:{id:e.to,anchor:e.to_anchor??null}";
+        assert!(
+            reason.contains("edge.to.anchor") && reason.contains(target),
+            "{reason}"
+        );
+        assert!(update.contains(target));
+        let revision = graph.canvas_revision();
+        let code = script(update);
+        send(socket, 2, Some(&code)).await;
+        let answer = host.respond(3, None, &mut reserve).await;
+        assert_eq!(continuation(&answer, 1, &missing)?, failed);
+        let changed = continuation(&answer, 2, &code)?;
         let result: Value =
             serde_json::from_str(changed["value"].as_str().context("example failed")?)?;
-        finish(run, &[created, changed.clone()], Some("Recorded.")).await?;
+        finish(
+            run,
+            &[created, failed.clone(), changed.clone()],
+            Some("Recorded."),
+        )
+        .await?;
         let attempts = report.resolve();
-        assert_eq!(attempts.len(), 6);
-        let receipt = saved_receipt(&attempts[5], 4, WriteOperation::UpdateLink, false);
+        assert_eq!(attempts.len(), 7);
+        assert_eq!(attempts[5].script_call, Some(4));
+        assert!(matches!(attempts[5].status, WriteStatus::Refused(s) if s == reason));
+        let receipt = saved_receipt(&attempts[6], 4, WriteOperation::UpdateLink, false);
+        assert_eq!(graph.canvas_revision(), revision + 1);
+        assert_eq!(graph.get_all_edges()?.len(), 2);
         assert_eq!(changed["committed"], json!([receipt]));
+        assert_eq!(changed["refused"], json!([]));
         let edge = graph
             .get_all_edges()?
             .into_iter()
             .find(|e| e.from_anchor.is_some())
             .unwrap();
+        assert_eq!(receipt["edges"], json!([EdgeKey::from(&edge)]));
+        assert_eq!(
+            edge.from_anchor.as_deref(),
+            Some(&EdgeAnchor::new("secrets", "tunnel"))
+        );
+        assert!(edge.to_anchor.is_none());
         assert_eq!(edge.metadata["message"], "Check the other route.");
         assert_eq!(result["saved"]["metadata"], json!(edge.metadata));
         assert_eq!(
