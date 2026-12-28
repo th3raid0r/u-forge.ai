@@ -26,8 +26,23 @@ and click **Replace PDF**. The old edition remains searchable until the new
 one completes. Now search for just `73`: the continuation has no repeated
 header. Grid rows are zero-based, not roll numbers.
 
+To search by meaning, choose **Index for Meaning** on each current book.
+This uses the active Standard embedding model in Backend Settings. Importing
+a PDF alone doesn't request embeddings. **Cancel** stops indexing; a failed
+or cancelled rebuild leaves the previous index in place. **Words** stays
+available during indexing.
+
+Choose **Meaning** on a book or **Meaning · All books**, type a question
+and press Enter. Try `release water?` for Salt or `protect riches!` for Iron.
+Check the nearest passages and each edition's compatible indexed count, not
+just its converted page count. Missing or incompatible indexes can leave a
+book out of the results. If Meaning can't run, the dialog explains why and
+tries Words. **Search Words** runs the same text independently. Prefer
+Words for exact rolls; semantic ranking can miss the relevant row. After
+replacing or re-extracting a book, index its new passages again.
+
 To exercise these controls with temporary data and the real layout asset
-from the repository root:
+from the repository root (deterministic embeddings, not a live model):
 
 ```sh
 DOCLING_RS_PDF_WORKERS=1 DOCLING_LAYOUT_ONNX="$PWD/target/layout_heron_int8.onnx" \
@@ -91,6 +106,9 @@ Call `retrieval.search(query, scope, limit, route, &cancel).await` with a
 document UUID or `None` for the library:
 
 - `PassageSearch::Words` uses the same FTS query as `Library::words`.
+- `PassageSearch::UserSemantic(Some(&queue))` uses the desktop's saved
+  search admission preference for a user query. As with the pre-answer
+  route below, missing or failed embeddings fall back to Words.
 - `PassageSearch::Semantic(Some(&queue))` runs **before** acquiring the
   generation slot. The original query goes to the queue. Exact sqlite-vec
   cosine ranks current passages in the same embedding space, not every

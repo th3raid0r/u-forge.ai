@@ -1,0 +1,831 @@
+use super::*;
+
+// Same deterministic passage model as the document corpus comparison.
+#[path = "../../../../u-forge-documents/tests/common/mod.rs"]
+mod common;
+use crate::{
+    pdf_library::tests::settle,
+    ui::{click_control, theme::UiTheme},
+};
+use gpui::{
+    EntityInputHandler, InputEvent, MouseButton, MouseUpEvent, TestAppContext, VisualTestContext,
+};
+use u_forge_documents::{Bounds, Import, Region, Source};
+
+impl Search {
+    fn snapshot<'a>(&self, cx: &'a gpui::App) -> &'a PassageEvidence {
+        self.results.as_ref().unwrap().read(cx)
+    }
+
+    pub(in crate::pdf_library) fn busy(&self) -> bool {
+        self.job.is_some() || self.preview.as_ref().is_some_and(|p| p.task.is_some())
+    }
+}
+
+fn publish(library: &mut Library, source: Source, text: &str, pages_done: usize) {
+    let passage = Passage {
+        source: source.clone(),
+        item_ref: "#/texts/0".into(),
+        regions: vec![Region {
+            page_no: 2,
+            bbox: Bounds {
+                l: 10.,
+                t: 60.,
+                r: 90.,
+                b: 50.,
+                coord_origin: "BOTTOMLEFT".into(),
+            },
+            charspan: [0, 2],
+        }],
+        headings: vec![],
+        text: text.into(),
+        table: None,
+    };
+    let coverage = library
+        .publish(
+            &Import {
+                source,
+                pages_done,
+                pages_selected: 2,
+                issues: vec![],
+                passages: vec![passage],
+            },
+            &CancelToken::new(),
+        )
+        .unwrap();
+    assert_eq!(coverage.is_complete(), pages_done == 2);
+}
+
+fn book(name: &str) -> Vec<u8> {
+    std::fs::read(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("../../benchmarks/documents/{name}.pdf")),
+    )
+    .unwrap()
+}
+
+fn submitted_words(
+    cx: &mut TestAppContext,
+    pages_done: usize,
+    test: impl FnOnce(&Entity<LibraryDialog>, &mut Library, &mut VisualTestContext),
+) {
+    cx.background_executor.allow_parking();
+    cx.update(UiTheme::init);
+    let profile = tempfile::tempdir().unwrap();
+    let mut library = Library::open_in(profile.path()).unwrap();
+    let salt = library.stage("Salt", &book("Salt")).unwrap();
+    publish(&mut library, salt, "73", pages_done);
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let dialog = cx.new(|cx| {
+        LibraryDialog::new(
+            profile.path().into(),
+            runtime.handle().clone(),
+            cx.focus_handle(),
+            cx,
+        )
+    });
+    let (_, cx) = cx.add_window_view(|w, cx| gpui::base::Root::new(dialog.clone(), w, cx));
+    cx.update(|window, _| window.refresh());
+    settle(&dialog, cx);
+    click_control(cx, "Words · All books");
+    cx.simulate_input("73");
+    cx.simulate_keystrokes("enter");
+    settle(&dialog, cx);
+    test(&dialog, &mut library, cx);
+}
+
+#[gpui::test]
+fn pdf_exit_on_app_quit(cx: &mut TestAppContext) {
+    check_exit(cx, true);
+}
+
+#[gpui::test]
+fn pdf_exit_on_last_window_release(cx: &mut TestAppContext) {
+    check_exit(cx, false);
+}
+
+fn check_exit(cx: &mut TestAppContext, quit: bool) {
+    cx.background_executor.allow_parking();
+    cx.update(UiTheme::init);
+    let profile = tempfile::tempdir().unwrap();
+    let mut library = Library::open_in(profile.path()).unwrap();
+    let salt = library.stage("Salt", &book("Salt")).unwrap();
+    publish(&mut library, salt.clone(), "73", 2);
+    let server = crate::startup_tests::FakeLemonade::fresh();
+    let view = server.desktop(&profile.path().join("app.toml"), cx);
+    let runtime = view.read_with(cx, |v, _| v.state.tokio_rt.clone());
+    let retained = runtime.block_on(async {
+        let queue = Arc::new(common::Model::default()).queue();
+        Retrieval::from(library)
+            .index(&salt, &queue, &CancellationToken::new())
+            .await
+            .unwrap();
+        queue
+    });
+    let dialog = view.update(cx, |v, cx| {
+        v.world_setup = None;
+        v.open_library_in(profile.path().into(), cx)
+    });
+    let (root, cx) =
+        cx.add_window_view(|window, cx| gpui::base::Root::new(view.clone(), window, cx));
+    drop(root);
+    cx.update(|window, _| window.refresh());
+    settle(&dialog, cx);
+    let replacement = runtime.block_on(async {
+        Arc::new(common::Model {
+            version: 1,
+            ..Default::default()
+        })
+        .queue()
+    });
+    let db = profile.path().join("documents/library.db");
+    let reader = rusqlite::Connection::open(&db).unwrap();
+    reader
+        .execute_batch("BEGIN; SELECT * FROM editions")
+        .unwrap();
+    let probe = rusqlite::Connection::open(&db).unwrap();
+    probe.busy_timeout(std::time::Duration::ZERO).unwrap();
+    dialog.update(cx, |d, cx| {
+        d.set_standard(Some(replacement), cx);
+        d.index(&d.editions[0].clone(), cx);
+    });
+    // A pending EXCLUSIVE writer rejects fresh readers. The original
+    // reader keeps publication blocked until both lifecycle checks run.
+    let start = std::time::Instant::now();
+    loop {
+        match probe.execute_batch("SELECT * FROM editions") {
+            Ok(()) => assert!(
+                start.elapsed().as_secs() < 3,
+                "publication never waited for the reader"
+            ),
+            Err(e) if e.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy) => break,
+            Err(e) => panic!("{e}"),
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    click_control(cx, "Meaning · All books");
+    cx.simulate_input("73");
+    cx.simulate_keystrokes("enter");
+    let (index, search) = dialog.read_with(cx, |d, _| {
+        let Some(Job::Index(token, _)) = &d.job else {
+            panic!("index no longer pending")
+        };
+        (
+            token.clone(),
+            d.search
+                .as_ref()
+                .unwrap()
+                .job
+                .as_ref()
+                .unwrap()
+                .cancel
+                .clone(),
+        )
+    });
+    assert!(!index.is_cancelled() && !search.is_cancelled());
+    // Retain the dialog and runtime so their eventual destructors cannot
+    // mask missing cancellation in the AppView callbacks.
+    if quit {
+        cx.cx.quit();
+    } else {
+        let weak = view.downgrade();
+        drop(view);
+        cx.update(|window, _| window.remove_window());
+        cx.run_until_parked();
+        assert!(weak.upgrade().is_none(), "root was not released");
+    }
+    let cancelled = (index.is_cancelled(), search.is_cancelled());
+    reader.execute_batch("ROLLBACK").unwrap();
+    let reopened = Retrieval::from(Library::open_in(profile.path()).unwrap());
+    let found = runtime
+        .block_on(reopened.search(
+            "73",
+            None,
+            1,
+            PassageSearch::UserSemantic(Some(&retained)),
+            &CancellationToken::new(),
+        ))
+        .unwrap();
+    assert_eq!(
+        (cancelled, found.outcomes.standard_semantic.status),
+        ((true, true), SearchStageStatus::Applied)
+    );
+    assert_eq!(found.hits[0].passage.source, salt);
+}
+
+#[gpui::test]
+fn displayed_stop_only_cancels_its_pending_query(cx: &mut TestAppContext) {
+    submitted_words(cx, 1, |dialog, _, cx| {
+        click_control(cx, "Search Meaning");
+        settle(dialog, cx);
+        let (snapshot, status, reader) = dialog.read_with(cx, |d, _| {
+            let s = d.search.as_ref().unwrap();
+            assert!(s.status.contains("Words fallback") && s.status.contains("Partial"));
+            let reader =
+                rusqlite::Connection::open(d.data_dir.join("documents/library.db")).unwrap();
+            reader.execute_batch("BEGIN EXCLUSIVE").unwrap();
+            (s.results.clone().unwrap(), s.status.clone(), reader)
+        });
+        for completed in [true, false] {
+            click_control(cx, "Search");
+            let position = cx.update(|window, _| {
+                gpui::base::test_support::snapshots(window)
+                    .into_iter()
+                    .find(|el| el.label() == Some("Stop"))
+                    .unwrap()
+                    .bounds()
+                    .center()
+            });
+            cx.simulate_mouse_down(position, MouseButton::Left, Default::default());
+            // The last painted Stop is released after a result or a new
+            // submission arrives, without an intervening repaint.
+            cx.update(|window, cx| {
+                dialog.update(cx, |d, cx| {
+                    if completed {
+                        let s = d.search.as_mut().unwrap();
+                        s.job = None;
+                        s.results = Some(snapshot.clone());
+                        s.status = status.clone();
+                        cx.notify();
+                    } else {
+                        d.refresh_search(cx);
+                    }
+                });
+                window.dispatch_event(
+                    MouseUpEvent {
+                        button: MouseButton::Left,
+                        position,
+                        modifiers: Default::default(),
+                        click_count: 1,
+                    }
+                    .to_platform_input(),
+                    cx,
+                );
+            });
+            cx.run_until_parked();
+            if completed {
+                dialog.read_with(cx, |d, cx| {
+                    let s = d.search.as_ref().unwrap();
+                    assert_eq!(s.status, status);
+                    assert_eq!(s.snapshot(cx).hits[0].passage.text, "73");
+                });
+            } else {
+                let pending = dialog.read_with(cx, |d, _| {
+                    d.search
+                        .as_ref()
+                        .unwrap()
+                        .job
+                        .as_ref()
+                        .unwrap()
+                        .cancel
+                        .clone()
+                });
+                assert!(!pending.is_cancelled());
+                click_control(cx, "Stop");
+                assert!(pending.is_cancelled());
+            }
+        }
+        reader.execute_batch("ROLLBACK").unwrap();
+        settle(dialog, cx);
+        dialog.read_with(cx, |d, _| {
+            let s = d.search.as_ref().unwrap();
+            assert!(s.results.is_none() && s.job.is_none());
+            assert_eq!(s.status, "Meaning search cancelled.");
+        });
+    });
+}
+
+#[gpui::test]
+fn displayed_show_cannot_open_a_replacement_before_repaint(cx: &mut TestAppContext) {
+    check_obsolete_show(cx, 2, |library, salt| {
+        library
+            .stage_replacement(salt.document_id, "Iron", &book("Iron"))
+            .unwrap()
+    });
+}
+
+#[gpui::test]
+fn displayed_show_cannot_open_changed_evidence_on_retry(cx: &mut TestAppContext) {
+    check_obsolete_show(cx, 1, |_, salt| salt.clone());
+}
+
+fn check_obsolete_show(
+    cx: &mut TestAppContext,
+    pages_done: usize,
+    next: impl FnOnce(&mut Library, &Source) -> Source,
+) {
+    submitted_words(cx, pages_done, |dialog, library, cx| {
+        let position = cx.update(|window, _| {
+            gpui::base::test_support::snapshots(window)
+                .into_iter()
+                .find(|el| el.label() == Some("Show p. 2"))
+                .unwrap()
+                .bounds()
+                .center()
+        });
+        cx.simulate_mouse_down(position, MouseButton::Left, Default::default());
+        let salt = library.editions().unwrap()[0].source.clone();
+        let source = next(library, &salt);
+        publish(library, source.clone(), "73 corrected", 2);
+        let refreshed = dialog.read_with(cx, |d, _| {
+            let library = Library::open_in(&d.data_dir).unwrap();
+            d.runtime
+                .block_on(Retrieval::from(library).search(
+                    "73",
+                    None,
+                    25,
+                    PassageSearch::Words,
+                    &CancellationToken::new(),
+                ))
+                .unwrap()
+        });
+        assert_eq!(refreshed.hits[0].passage.source, source);
+        assert_eq!(refreshed.hits[0].passage.text, "73 corrected");
+        // Deliver the new snapshot and release against the last painted Salt
+        // button in the same update, without a frame in between.
+        cx.update(|window, cx| {
+            dialog.update(cx, |d, cx| {
+                let results = &mut d.search.as_mut().unwrap().results;
+                let old = &results.as_ref().unwrap().read(cx).hits[0].passage;
+                assert_eq!(old.source, salt);
+                assert_eq!(old.text, "73");
+                assert_eq!(library.resolve(old).unwrap().is_some(), source != salt);
+                *results = Some(cx.new(|_| refreshed));
+                cx.notify();
+            });
+            window.dispatch_event(
+                MouseUpEvent {
+                    button: MouseButton::Left,
+                    position,
+                    modifiers: Default::default(),
+                    click_count: 1,
+                }
+                .to_platform_input(),
+                cx,
+            );
+        });
+        settle(dialog, cx);
+        assert!(dialog.read_with(cx, |d, _| d.search.as_ref().unwrap().preview.is_none()));
+        click_control(cx, "Show p. 2");
+        settle(dialog, cx);
+        dialog.read_with(cx, |d, cx| {
+            let search = d.search.as_ref().unwrap();
+            let preview = search.preview.as_ref().unwrap();
+            assert!(preview.image.is_some());
+            let shown = &search.snapshot(cx).hits[preview.hit].passage;
+            assert_eq!(shown.source, source);
+            assert_eq!(shown.text, "73 corrected");
+        });
+    });
+}
+
+#[gpui::test]
+fn refresh_does_not_submit_marked_text(cx: &mut TestAppContext) {
+    check_marked_text(cx, false);
+}
+
+#[gpui::test]
+fn back_does_not_submit_marked_text(cx: &mut TestAppContext) {
+    check_marked_text(cx, true);
+}
+
+fn check_marked_text(cx: &mut TestAppContext, back: bool) {
+    submitted_words(cx, 2, |dialog, _, cx| {
+        let field = dialog.read_with(cx, |d, cx| d.search.as_ref().unwrap().query.read(cx).line());
+        field.update_in(cx, |s, window, cx| {
+            s.replace_and_mark_text_in_range(Some(0..2), "74", Some(2..2), window, cx);
+            assert_eq!(s.marked_text_range(window, cx), Some(0..2));
+        });
+        cx.run_until_parked();
+        assert_eq!(field.read_with(cx, |s, _| s.value().to_string()), "74");
+        if back {
+            click_control(cx, "Show p. 2");
+            settle(dialog, cx);
+            click_control(cx, "Back to results");
+        } else {
+            dialog.update(cx, |d, cx| d.refresh_search(cx));
+        }
+        settle(dialog, cx);
+        field.read_with(cx, |s, _| {
+            assert_eq!(s.is_composing(), !back);
+            assert_eq!(s.value(), if back { "73" } else { "74" });
+        });
+        dialog.read_with(cx, |d, cx| {
+            let hits = &d.search.as_ref().unwrap().snapshot(cx).hits;
+            assert_eq!(hits.len(), 1);
+            assert_eq!(hits[0].passage.text, "73");
+        });
+    });
+}
+
+#[gpui::test]
+fn meaning_reports_fallback_and_dispatch_failure_with_independent_words(cx: &mut TestAppContext) {
+    submitted_words(cx, 2, |dialog, _, cx| {
+        click_control(cx, "Search Meaning");
+        settle(dialog, cx);
+        dialog.read_with(cx, |d, cx| {
+            let s = d.search.as_ref().unwrap();
+            assert!(s.status.contains("Meaning unavailable: no embedding queue"));
+            assert!(s.status.contains("Words fallback"));
+            assert_eq!(s.snapshot(cx).hits[0].passage.text, "73");
+        });
+        click_control(cx, "Back to books");
+        let index = dialog.read_with(cx, |d, _| {
+            format!("Index {} for Meaning", label(&d.editions[0]))
+        });
+        click_control(cx, &index);
+        assert!(dialog.read_with(cx, |d, _| d.status.contains("no Standard")));
+        let model = Arc::new(common::Model::default());
+        dialog.update(cx, |d, cx| {
+            let _rt = d.runtime.enter();
+            let queue = model.queue();
+            drop(_rt);
+            d.set_standard(Some(queue), cx);
+        });
+        click_control(cx, &index);
+        settle(dialog, cx);
+        assert_eq!(model.inputs.lock().unwrap().len(), 1);
+        click_control(cx, "Meaning · All books");
+        cx.simulate_input("fail");
+        cx.simulate_keystrokes("enter");
+        settle(dialog, cx);
+        dialog.read_with(cx, |d, cx| {
+            let s = d.search.as_ref().unwrap();
+            assert!(s.status.contains("Meaning failed"), "{}", s.status);
+            assert!(
+                s.status.contains("Words fallback · No matching"),
+                "{}",
+                s.status
+            );
+            assert!(s.snapshot(cx).embedding_error.is_some());
+        });
+        let inputs = model.inputs.lock().unwrap().len();
+        click_control(cx, "Search Words");
+        settle(dialog, cx);
+        assert_eq!(model.inputs.lock().unwrap().len(), inputs);
+        assert!(
+            dialog.read_with(cx, |d, _| d.search.as_ref().unwrap().status
+                == "No matching indexed passages")
+        );
+    });
+}
+
+#[gpui::test]
+fn words_remains_usable_during_reindex_and_after_superseding_meaning(cx: &mut TestAppContext) {
+    submitted_words(cx, 2, |dialog, _, cx| {
+        let runtime = dialog.read_with(cx, |d, _| d.runtime.clone());
+        let install = |model: &Arc<common::Model>, cx: &mut VisualTestContext| {
+            let queue = runtime.block_on(async { model.queue() });
+            dialog.update(cx, |d, cx| d.set_standard(Some(queue), cx));
+        };
+        let paused = |version| {
+            Arc::new(common::Model {
+                version,
+                pause: Some(Default::default()),
+                ..Default::default()
+            })
+        };
+        let started = |m: &common::Model| {
+            runtime.block_on(async {
+                tokio::time::timeout(
+                    std::time::Duration::from_secs(5),
+                    m.pause.as_ref().unwrap().0.notified(),
+                )
+                .await
+                .expect("request did not reach the fixture");
+            })
+        };
+        click_control(cx, "Back to books");
+        let index = dialog.read_with(cx, |d, _| {
+            format!("Index {} for Meaning", label(&d.editions[0]))
+        });
+        install(&Arc::new(common::Model::default()), cx);
+        click_control(cx, &index);
+        settle(dialog, cx);
+        let replacement = paused(1);
+        install(&replacement, cx);
+        click_control(cx, &index);
+        started(&replacement);
+        click_control(cx, "Words · All books");
+        cx.simulate_input("73");
+        cx.simulate_keystrokes("enter");
+        crate::pdf_library::tests::wait_until(dialog, cx, |d| {
+            d.search.as_ref().is_some_and(|s| !s.busy())
+        });
+        dialog.read_with(cx, |d, cx| {
+            assert!(matches!(d.job, Some(Job::Index(..))));
+            assert_eq!(d.search.as_ref().unwrap().snapshot(cx).hits.len(), 1);
+        });
+        click_control(cx, "Cancel");
+        replacement.pause.as_ref().unwrap().1.notify_one();
+        settle(dialog, cx);
+        assert!(dialog.read_with(cx, |d, _| d.status.contains("indexing cancelled")));
+        // An actual query on the previous space proves the cancelled reindex
+        // did not replace it. Supersede that paused query with offline Words.
+        let original = paused(0);
+        install(&original, cx);
+        click_control(cx, "Search Meaning");
+        started(&original);
+        let token = dialog.read_with(cx, |d, _| {
+            d.search
+                .as_ref()
+                .unwrap()
+                .job
+                .as_ref()
+                .unwrap()
+                .cancel
+                .clone()
+        });
+        click_control(cx, "Search Words");
+        assert!(token.is_cancelled());
+        original.pause.as_ref().unwrap().1.notify_one();
+        settle(dialog, cx);
+        dialog.read_with(cx, |d, cx| {
+            let result = d.search.as_ref().unwrap().snapshot(cx);
+            assert_eq!(result.requested, PassageMode::Words);
+            assert_eq!(result.hits[0].passage.text, "73");
+        });
+    });
+}
+
+#[gpui::test]
+fn words_query_failure_is_not_an_empty_result(cx: &mut TestAppContext) {
+    cx.background_executor.allow_parking();
+    cx.update(UiTheme::init);
+    let profile = tempfile::tempdir().unwrap();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let dialog = cx.new(|cx| {
+        LibraryDialog::new(
+            profile.path().into(),
+            runtime.handle().clone(),
+            cx.focus_handle(),
+            cx,
+        )
+    });
+    let (_, cx) = cx.add_window_view(|w, cx| gpui::base::Root::new(dialog.clone(), w, cx));
+    cx.update(|window, _| window.refresh());
+    settle(&dialog, cx);
+    click_control(cx, "Words · All books");
+    click_control(cx, "Search");
+    settle(&dialog, cx);
+    dialog.read_with(cx, |d, _| {
+        let search = d.search.as_ref().unwrap();
+        assert!(search.results.is_none());
+        assert!(search.status.contains("no searchable words"));
+    });
+    cx.update(|window, cx| {
+        dialog
+            .read(cx)
+            .search
+            .as_ref()
+            .unwrap()
+            .query
+            .focus_handle(cx)
+            .focus(window, cx)
+    });
+    cx.simulate_input("73");
+    cx.simulate_keystrokes("enter");
+    settle(&dialog, cx);
+    dialog.read_with(cx, |d, cx| {
+        let search = d.search.as_ref().unwrap();
+        assert!(search.snapshot(cx).hits.is_empty());
+        assert_eq!(search.status, "No matching indexed passages");
+    });
+}
+
+#[gpui::test]
+fn editing_words_cancels_inflight_search_and_prevents_import_refresh(cx: &mut TestAppContext) {
+    cx.background_executor.allow_parking();
+    cx.update(UiTheme::init);
+    let profile = tempfile::tempdir().unwrap();
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .max_blocking_threads(1)
+        .build()
+        .unwrap();
+    let dialog = cx.new(|cx| {
+        LibraryDialog::new(
+            profile.path().into(),
+            runtime.handle().clone(),
+            cx.focus_handle(),
+            cx,
+        )
+    });
+    let (_, cx) = cx.add_window_view(|w, cx| gpui::base::Root::new(dialog.clone(), w, cx));
+    cx.update(|window, _| window.refresh());
+    settle(&dialog, cx);
+    click_control(cx, "Words · All books");
+    cx.simulate_input("73");
+    cx.simulate_keystrokes("enter");
+    settle(&dialog, cx);
+    assert!(dialog.read_with(cx, |d, _| d.search.as_ref().unwrap().results.is_some()));
+
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("74");
+    dialog.update(cx, |d, cx| {
+        d.refresh_search(cx); // the import completion path
+        let search = d.search.as_ref().unwrap();
+        assert!(search.results.is_none() && search.job.is_none() && search.status.is_empty());
+    });
+
+    // Hold the only blocking worker so the second edit races a real pending query.
+    let (release, wait) = std::sync::mpsc::channel::<()>();
+    let blocker = runtime.spawn_blocking(move || wait.recv());
+    cx.simulate_keystrokes("enter");
+    let token = dialog.read_with(cx, |d, _| {
+        d.search
+            .as_ref()
+            .unwrap()
+            .job
+            .as_ref()
+            .unwrap()
+            .cancel
+            .clone()
+    });
+    cx.simulate_input("5");
+    release.send(()).unwrap();
+    runtime.block_on(blocker).unwrap().unwrap();
+    assert!(token.is_cancelled());
+    dialog.update(cx, |d, cx| d.refresh_search(cx));
+    settle(&dialog, cx);
+    dialog.read_with(cx, |d, cx| {
+        let search = d.search.as_ref().unwrap();
+        assert_eq!(search.query.read(cx).value(cx), "745");
+        assert!(search.results.is_none() && search.job.is_none() && search.status.is_empty());
+    });
+}
+
+#[gpui::test]
+#[ignore = "set DOCLING_LAYOUT_ONNX to the Docling int8 model"]
+fn desktop_pdf_corpus(cx: &mut TestAppContext) {
+    cx.background_executor.allow_parking();
+    cx.update(UiTheme::init);
+    let profile = tempfile::tempdir().unwrap();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let dialog = cx.new(|cx| {
+        LibraryDialog::new(
+            profile.path().into(),
+            runtime.handle().clone(),
+            cx.focus_handle(),
+            cx,
+        )
+    });
+    let (_, cx) = cx.add_window_view(|w, cx| gpui::base::Root::new(dialog.clone(), w, cx));
+    cx.update(|window, _| window.refresh());
+    settle(&dialog, cx);
+    let corpus = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../benchmarks/documents");
+    for name in ["Salt", "Salt", "Iron"] {
+        let path = corpus.join(format!("{name}.pdf"));
+        dialog.update(cx, |d, cx| d.start(Request::File(path, None), cx));
+        settle(&dialog, cx);
+        dialog.read_with(cx, |d, _| {
+            assert!(d.editions.iter().all(complete), "{}", d.status)
+        });
+    }
+    let salt = dialog.read_with(cx, |d, _| {
+        assert_eq!(d.editions.len(), 2);
+        d.editions
+            .iter()
+            .find(|e| e.title == "Salt")
+            .unwrap()
+            .clone()
+    });
+    click_control(cx, "Words · All books");
+    cx.simulate_input("Roll d100 73");
+    cx.simulate_keystrokes("enter");
+    settle(&dialog, cx);
+    dialog.read_with(cx, |d, cx| {
+        let words = d.search.as_ref().unwrap().snapshot(cx);
+        assert_eq!(words.hits.len(), 2);
+        for hit in &words.hits {
+            let p = &hit.passage;
+            let text = evidence(p);
+            assert_eq!(p.regions[0].page_no, 2);
+            assert!(text.contains("Roll d100 | Harbor consequence"));
+            if p.source == salt.source {
+                assert!(text.contains("Salt Harbor") && text.contains("73 | Open the floodgate"));
+            } else {
+                assert!(text.contains("Iron Harbor") && text.contains("73 | Seal the vault"));
+            }
+        }
+    });
+    click_control(cx, "Back to books");
+    click_control(cx, &format!("Words in {}", label(&salt)));
+    cx.simulate_input("73");
+    cx.simulate_keystrokes("enter");
+    settle(&dialog, cx);
+    click_control(cx, "Show p. 2");
+    settle(&dialog, cx);
+    dialog.read_with(cx, |d, cx| {
+        let search = d.search.as_ref().unwrap();
+        let hits = &search.snapshot(cx).hits;
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].passage.source, salt.source);
+        assert!(search.preview.as_ref().unwrap().image.is_some());
+    });
+    click_control(cx, "Back to results");
+    settle(&dialog, cx);
+    click_control(cx, "Back to books");
+    let model = Arc::new(common::Model::default());
+    let queue = runtime.block_on(async { model.queue() });
+    dialog.update(cx, |d, cx| d.set_standard(Some(queue), cx));
+    let iron = dialog.read_with(cx, |d, _| {
+        d.editions
+            .iter()
+            .find(|e| e.title == "Iron")
+            .unwrap()
+            .clone()
+    });
+    let mut indexed = 0;
+    for (edition, query, text) in [
+        (&salt, "release water?", "73 | Open the floodgate"),
+        (&iron, "protect riches!", "73 | Seal the vault"),
+    ] {
+        click_control(cx, &format!("Index {} for Meaning", label(edition)));
+        settle(&dialog, cx);
+        indexed += edition.coverage.as_ref().unwrap().passage_count;
+        dialog.read_with(cx, |d, _| {
+            assert!(d.status.contains("indexed"), "{}", d.status)
+        });
+        for scoped in [true, false] {
+            let action = if scoped {
+                format!("Meaning in {}", label(edition))
+            } else {
+                "Meaning · All books".into()
+            };
+            click_control(cx, &action);
+            cx.simulate_input(query);
+            cx.simulate_keystrokes("enter");
+            settle(&dialog, cx);
+            dialog.read_with(cx, |d, cx| {
+                let search = d.search.as_ref().unwrap();
+                let result = search.snapshot(cx);
+                assert_eq!(
+                    result.outcomes.standard_semantic.status,
+                    SearchStageStatus::Applied,
+                    "{}",
+                    search.status
+                );
+                assert_eq!(result.hits[0].passage.source, edition.source);
+                assert_eq!(result.hits[0].semantic_distance, Some(0.));
+                assert!(evidence(&result.hits[0].passage).contains(text));
+                assert_eq!(
+                    result
+                        .semantic_coverage
+                        .iter()
+                        .map(|c| c.indexed)
+                        .sum::<usize>(),
+                    if scoped {
+                        edition.coverage.as_ref().unwrap().passage_count
+                    } else {
+                        indexed
+                    }
+                );
+                if !scoped && edition == &salt {
+                    assert!(
+                        search.status.contains("0/104 passages indexed"),
+                        "{}",
+                        search.status
+                    );
+                }
+            });
+            assert_eq!(model.inputs.lock().unwrap().last().unwrap(), query);
+            click_control(cx, "Show p. 2");
+            settle(&dialog, cx);
+            dialog.read_with(cx, |d, cx| {
+                let s = d.search.as_ref().unwrap();
+                let preview = s.preview.as_ref().unwrap();
+                assert_eq!(preview.hit, 0);
+                assert!(preview.image.is_some());
+                assert!(
+                    evidence(&s.snapshot(cx).hits[0].passage)
+                        .contains("Roll d100 | Harbor consequence")
+                );
+            });
+            click_control(cx, "Back to results");
+            settle(&dialog, cx);
+            click_control(cx, "Back to books");
+        }
+    }
+    let broken = corpus.join("Broken.pdf");
+    dialog.update(cx, |d, cx| {
+        d.start(Request::File(broken, Some(salt.source.document_id)), cx)
+    });
+    settle(&dialog, cx);
+    click_control(cx, "Words · All books");
+    cx.simulate_input("73");
+    cx.simulate_keystrokes("enter");
+    settle(&dialog, cx);
+    dialog.read_with(cx, |d, cx| {
+        let hits = &d.search.as_ref().unwrap().snapshot(cx).hits;
+        assert_eq!(hits.len(), 2);
+        let p = &hits
+            .iter()
+            .find(|h| h.passage.source.document_id == salt.source.document_id)
+            .unwrap()
+            .passage;
+        assert_ne!(p.source, salt.source);
+        assert!(evidence(p).contains("Ambiguous header"));
+        assert!(!evidence(p).contains("Harbor consequence"));
+    });
+}
