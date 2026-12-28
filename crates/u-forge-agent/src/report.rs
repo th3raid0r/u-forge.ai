@@ -112,10 +112,11 @@ impl WriteLog {
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     pub(crate) fn script_refusals(
         &self,
-    ) -> impl FnOnce() -> serde_json::Map<String, serde_json::Value> {
-        let start = self.0.lock().unwrap().len();
+    ) -> impl FnOnce() -> serde_json::Map<String, serde_json::Value> + use<> {
+        let log = self.clone();
+        let start = log.0.lock().unwrap().len();
         move || {
-            self.0.lock().unwrap()[start..]
+            log.0.lock().unwrap()[start..]
                 .iter()
                 .filter_map(|entry| {
                     let WriteAttempt {

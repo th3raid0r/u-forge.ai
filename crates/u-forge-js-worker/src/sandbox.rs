@@ -100,7 +100,8 @@ fn evaluate(
     bindings: String,
 ) -> rquickjs::Result<String> {
     context.with(|ctx| {
-        let run: Function = ctx.eval(include_str!("program.js"))?;
+        let run: Function = ctx.eval(include_str!("worker.js"))?;
+        let program: Function = ctx.eval(include_str!("program.js"))?;
         let invoke = Function::new(ctx.clone(), |name, args, id| {
             call(name, args, id).unwrap_or_else(|_| std::process::exit(1))
         })?;
@@ -113,7 +114,15 @@ fn evaluate(
         let fits_source = Function::new(ctx.clone(), |body: String| {
             body.len() <= u_forge_js_worker::MAX_CODE_BYTES
         })?;
-        let result: Promise = run.call((code, invoke, log, tools, help, bindings, fits_source))?;
+        let result: Promise = run.call((
+            code,
+            invoke,
+            log,
+            tools,
+            vec![help, program],
+            bindings,
+            fits_source,
+        ))?;
         result.finish()
     })
 }

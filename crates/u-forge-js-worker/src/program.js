@@ -1,27 +1,9 @@
-// Native counterpart of Rig's worker_bootstrap.js. The synchronous pipe
-// rendezvous keeps even Promise.all at one outstanding host call. Tool
-// replies are text, not implicitly parsed JSON. Authority stays in Rig.
-(async (source, invoke, log, names, makeHelp, bindings, fitsSource) => {
+// Shared async script environment. Both hosts supply text-returning tools.
+(async (source, tools, console, makeHelp, bindings, fitsSource, trackGraph) => {
     "use strict";
     const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
     const encode = JSON.stringify;
     const decode = JSON.parse;
-    const text = value => typeof value === "string" ? value : encode(value) ?? String(value);
-    let id = 0;
-    // Enumerate the host declarations, but still forward undeclared calls.
-    const declared = Object.create(null);
-    for (const name of names) declared[name] = true;
-    const tools = new Proxy(declared, {
-        get(_, name) {
-            if (typeof name !== "string") return undefined;
-            return async (args = {}) => {
-                const encoded = encode(args);
-                const {result} = decode(invoke(name, encoded, ++id));
-                if (result.status === "ok") return result.text;
-                throw new Error(result.message);
-            };
-        }
-    });
     // Keep the raw text interface for existing programs and search. Only
     // decode operations whose successful replies are always JSON.
     const structured = call => async args => decode(await call(args));
@@ -56,9 +38,6 @@
         nodes: (refs, properties = []) => read({op: "nodes", ids: refs.map(ref => identity(ref, true)), properties}),
         inventory: cursor => read({op: "inventory", cursor}),
         viewpoint: structured(tools.viewpoint),
-        upsert_node: structured(tools.upsert_node),
-        upsert_edge: structured(tools.upsert_edge),
-        edit: structured(tools.edit),
         async resolve(name, offset = 0) {
             const hit = await read({op: "exact", name, offset});
             if (hit.outcome === "unique" && hit.candidates.items.length) {
@@ -71,7 +50,8 @@
             if (!owner) return null;
             const schema = await read({op: "object_schema", name: owner.object_type, schema: owner.schema_name});
             const key = schema?.anchors?.[collection]?.key;
-            if (!key) throw new Error("Unknown keyed collection: " + collection);
+            if (!key) throw new Error("Unknown keyed collection: " + collection +
+                ". graph.items reads a declared node array. For relationships use await graph.related(ref, 0), filter page.items by edge_type and direction, and follow next_offset.");
             return (owner.properties[collection] ?? []).map(value => ({
                 id: owner.id, anchor: {collection, key: value[key]}, value
             }));
@@ -89,11 +69,16 @@
             return rows;
         }
     };
-    const {macros = [], params} = decode(bindings) ?? {};
+    for (const key of ["upsert_node", "upsert_edge", "edit"]) {
+        if (tools[key]) graph[key] = structured(tools[key]);
+    }
+    if (trackGraph) {
+        for (const [name, call] of Object.entries(graph)) {
+            graph[name] = (...args) => trackGraph(call(...args));
+        }
+    }
+    const {macros = [], params} = bindings ?? {};
     globalThis.help = makeHelp(tools, globalThis.graph, macros);
-    const print = (...values) => log(values.map(text).join(" "));
-    const console = Object.freeze({log: print, info: print, warn: print, error: print, debug: print});
-    globalThis.console = console;
     const runMacro = (code, params) => {
         // Bind data outside the original function body. A saved script can
         // still declare its own local params, just as it did in the transcript.
@@ -107,8 +92,7 @@
         if (!fitsSource(saved.code)) throw new Error("Macro exceeds 64 KiB of UTF-8 JavaScript");
         return runMacro(saved.code, {...decode(encode(saved.params)), ...input});
     };
-    const value = params == null
-        ? await new AsyncFunction("tools", "console", source)(tools, console)
-        : await runMacro(source, params);
-    return value === undefined ? "" : text(value);
+    return params == null
+        ? new AsyncFunction("tools", "console", source)(tools, console)
+        : runMacro(source, params);
 })
