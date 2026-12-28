@@ -48,7 +48,7 @@ async fn empty_results_and_malformed_calls_reach_the_issuer() -> Result<()> {
             let hint = results[i]["feedback"]
                 .as_str()
                 .context("silent empty result")?;
-            assert!(hint.contains("return await main()") && hint.contains("No write committed"));
+            assert!(hint.contains("return await main()") && hint.contains("No committed receipt"));
             assert_eq!(results[i]["value"], "");
             assert!(results[i].get("error").is_none());
         }
@@ -80,6 +80,45 @@ async fn empty_results_and_malformed_calls_reach_the_issuer() -> Result<()> {
         assert!(reason.contains("op:'update'") && reason.contains("version"));
         assert!(results[5]["error"].as_str().unwrap().contains("graph.edit"));
         assert_eq!(graph.get_all_objects()?.len(), 1);
+        Ok(())
+    })
+    .await?
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
+async fn caught_publication_error_leaves_the_empty_result_unconfirmed() -> Result<()> {
+    timeout(Duration::from_secs(15), async {
+        let (dir, graph) = authoring()?;
+        rusqlite::Connection::open(dir.path().join("knowledge.db"))?.execute_batch(
+            "CREATE TRIGGER fail_receipt BEFORE INSERT ON mutation_receipts
+             BEGIN SELECT RAISE(ABORT, 'receipt insertion failed'); END;",
+        )?;
+        let host = Provider::new(graph.clone()).await?;
+        let (run, report) = host.start(graph.begin_mutation_run(None, true)?);
+        let mut reserve = 65_536;
+        let code = "try { await graph.upsert_node({name:'Sender',object_type:'actor'}); } catch {}";
+        host.respond(0, Some(code), &mut reserve).await;
+        let result = continuation(&host.respond(1, None, &mut reserve).await, 0, code)?;
+        finish(run, std::slice::from_ref(&result), Some("Recorded.")).await?;
+        assert!(matches!(
+            report.resolve().as_slice(),
+            [WriteAttempt {
+                operation: WriteOperation::UpsertNode,
+                script_call: Some(1),
+                status: WriteStatus::Unconfirmed
+            }]
+        ));
+        assert!(graph.get_all_objects()?.is_empty());
+        assert_eq!(result["value"], "");
+        assert_eq!(result["committed"], json!([]));
+        assert_eq!(result["refused"], json!([1]));
+        assert!(result.get("write_refusals").is_none());
+        let feedback = result["feedback"].as_str().unwrap();
+        assert!(
+            feedback.contains("No committed receipt") && !feedback.contains("No write committed"),
+            "{result}"
+        );
         Ok(())
     })
     .await?

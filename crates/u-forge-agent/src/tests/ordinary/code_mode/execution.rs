@@ -24,6 +24,48 @@ fn script(name: &str, code: &str) -> ScriptMacro {
 
 #[tokio::test]
 #[ignore = "make test-rig-code-mode builds the trusted sibling"]
+async fn positional_viewpoint_reaches_the_host_even_when_caught() {
+    let (graph, _dir) = authoring::world();
+    let actor = |name: &str| {
+        graph
+            .add_object(ObjectMetadata::new("actor".into(), name.into()))
+            .unwrap()
+    };
+    let (viewer, subject) = (actor("Guardian"), actor("Visitor"));
+    let binding = graph.begin_mutation_run(None, false).unwrap();
+    let call = format!("await graph.viewpoint('{viewer}','{subject}')");
+    let caught = turn(
+        &graph,
+        &binding,
+        &format!("try {{ {call}; }} catch {{}} return 42;"),
+    )
+    .await;
+    let failed = turn(&graph, &binding, &call).await;
+    assert_eq!(caught["value"], "42", "{caught} / {failed}");
+    assert_eq!(caught["refused"], json!([1]), "{caught} / {failed}");
+    assert_eq!(failed["refused"], json!([1]), "{failed}");
+    let error = failed["error"].as_str().unwrap();
+    assert!(
+        error.contains("call 1 was refused")
+            && error.contains("graph.viewpoint({viewpoint_id:")
+            && error.contains("subject_id:"),
+        "{error}"
+    );
+    let valid = format!(
+        "return await graph.viewpoint({{viewpoint_id:'{viewer}',subject_id:'{subject}'}});"
+    );
+    let result = turn(&graph, &binding, &valid).await;
+    let page = graph.viewpoint(Some(viewer), Some(subject), 0, 16).unwrap();
+    assert!(!page.records.is_empty());
+    assert_eq!(result["refused"], json!([]), "{result}");
+    assert_eq!(
+        serde_json::from_str::<Value>(result["value"].as_str().unwrap()).unwrap(),
+        json!(page)
+    );
+}
+
+#[tokio::test]
+#[ignore = "make test-rig-code-mode builds the trusted sibling"]
 async fn saved_worker_retains_writes_after_fail_fast() -> anyhow::Result<()> {
     for caught in [true, false] {
         crate::tests::saved_writes::fail_fast(caught, || {

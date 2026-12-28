@@ -15,6 +15,9 @@
         get(_, name) {
             if (typeof name !== "string") return undefined;
             return async (args = {}) => {
+                // The pipe requires an object. A positional UUID supplies no
+                // named fields; let Forge issue the numbered refusal.
+                if (name === "viewpoint" && typeof args === "string") args = {};
                 const encoded = encode(args);
                 const {result} = decode(invoke(name, encoded, ++id));
                 if (result.status === "ok") return result.text;

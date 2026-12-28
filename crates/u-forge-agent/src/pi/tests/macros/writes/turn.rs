@@ -368,7 +368,7 @@ async fn advertised_discovery_and_read_work_after_a_commit() -> Result<()> {
         }
         let code = r#"
             await graph.upsert_node({name:'Mara',object_type:'actor'});
-            return {catalog:help(), doc:help('graph.read'), stats:await graph.read({op:'stats'})};
+            return {catalog:help(), keyed:help('keyed collection'), doc:help('graph.read'), stats:await graph.read({op:'stats'})};
         "#;
         send(socket, 0, Some(code)).await;
         let result = continuation(&host.respond(1, None, &mut reserve).await, 0, code)?;
@@ -376,6 +376,7 @@ async fn advertised_discovery_and_read_work_after_a_commit() -> Result<()> {
         let returned: Value =
             serde_json::from_str(result["value"].as_str().context("discovery failed")?)?;
         assert!(returned["catalog"]["graph.read"].is_string());
+        assert!(returned["keyed"]["graph.items"].is_string(), "{}", returned["keyed"]);
         assert!(
             returned["doc"]["signature"]
                 .as_str()

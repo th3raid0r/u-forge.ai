@@ -8,7 +8,6 @@
     // decode operations whose successful replies are always JSON.
     const structured = call => async args => decode(await call(args));
     const read = structured(tools.read);
-    const viewpoint = structured(tools.viewpoint);
     const identity = (ref, batch = false) => {
         const id = typeof ref === "string" ? ref : ref?.id;
         // Let the host report malformed strings per row, including "".
@@ -38,12 +37,7 @@
         read, node,
         nodes: (refs, properties = []) => read({op: "nodes", ids: refs.map(ref => identity(ref, true)), properties}),
         inventory: cursor => read({op: "inventory", cursor}),
-        async viewpoint(args) {
-            if (typeof args === "string") {
-                throw new Error("Use one object: await graph.viewpoint({viewpoint_id:viewer.id,subject_id:subject.id}), not positional UUIDs.");
-            }
-            return viewpoint(args);
-        },
+        viewpoint: structured(tools.viewpoint),
         async resolve(name, offset = 0) {
             const hit = await read({op: "exact", name, offset});
             if (hit.outcome === "unique" && hit.candidates.items.length) {

@@ -343,6 +343,11 @@ impl CodeMode {
             }
             validation::HYBRID_NAME => self.hybrid.call(&mut context, args).await,
             validation::SEMANTIC_NAME => self.semantic.call(&mut context, args).await,
+            validation::VIEWPOINT_NAME if args.get("viewpoint_id").is_none() => {
+                return Err(
+                    "Use one object: await graph.viewpoint({viewpoint_id:viewer.id,subject_id:subject.id}), not positional UUIDs.",
+                );
+            }
             validation::VIEWPOINT_NAME => {
                 ViewpointTool::new(self.graph.clone(), self.tools.cancellation.clone())
                     .call(&mut context, args)

@@ -15,6 +15,10 @@ let pending = Promise.resolve();
 const raw = Object.create(null);
 for (const name of ["read", "viewpoint", "upsert_node", "upsert_edge", "edit"]) {
     raw[name] = (args = {}) => {
+        // Native Pi rejects non-objects before the Forge child can give guidance.
+        if (name === "viewpoint" && typeof args === "string") {
+            return Promise.reject(new Error("Use one object: await graph.viewpoint({viewpoint_id:viewer.id,subject_id:subject.id}), not positional UUIDs."));
+        }
         // Return the queued promise itself, but keep capture errors asynchronous.
         let input;
         try {

@@ -356,7 +356,7 @@ pub(super) fn install(
             // issuer nothing about a lookup. Keep saved-program values intact.
             if reply["value"] == "" {
                 let writes = if committed.is_empty() {
-                    "No write committed in this script. Do not claim it saved anything."
+                    "No committed receipt was returned by this script. Do not claim a save or repeat unverified writes."
                 } else {
                     "Check committed receipts. Read back those changes; do not repeat them."
                 };
