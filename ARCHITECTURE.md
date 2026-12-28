@@ -277,6 +277,15 @@ returns the owner ID, secret key, title and recipient ID. An unknown query
 returns alternative names. Examples use sample data, not facts about the
 open world; edit examples perform real writes.
 
+To explore a GM world without names, run the sample in `help('graph.inventory')`.
+For an exhaustive scan, run the body in `help('example.coverage')` or save
+it as a macro. It counts incident links for actors as an example, not a
+default ranking. It reports distinct IDs enumerated, nodes actually read,
+eligible actors, actors scored across **all** their link pages and omissions
+by reason. `exhaustive` describes inventory only; `complete` also requires
+all reads and scores. An interrupted or changed scan requires a restart.
+Search hits and walks, even from a well-connected node, are samples.
+
 For a count with examples, inspect `help('graph.node')`. In Asterion the
 example follows every outgoing `involves` link from The Night Shift Strike.
 It counts three distinct actors (not the faction) and cites two. It keeps
@@ -314,6 +323,13 @@ return {actor, links: await graph.related(actor), report: await macro("worldRepo
 
 ### Script graph API
 
+- `graph.inventory()` returns `{items:[{id,name,object_type}], next_cursor,
+  revision}` in UUID order, up to 32 GM identities including isolates.
+  Pass each non-null cursor unchanged to `graph.inventory(cursor)`. Only
+  null means exhaustion. Restart on error or a changed revision. The cursor
+  is local to the open graph; even index writes can invalidate it. After
+  processing the last page, compare a fresh first page's revision with the
+  original before combining totals. No transaction spans calls.
 - `graph.resolve(name, offset = 0)` matches an exact name across types.
   Returns `{outcome, candidates: {items: [{id, object_type}], next_offset}}`.
   Outcome is `"missing"`, `"ambiguous"` or `"unique"` across **all** pages.
@@ -333,7 +349,8 @@ return {actor, links: await graph.related(actor), report: await macro("worldRepo
   `graph.node` to fetch the opposite endpoint. Follow non-null offsets on
   resolve and related (32 rows per page; separate calls aren't a snapshot).
 - `graph.read(args)` decodes the raw read operations: `{op:"stats"}` →
-  `{nodes, relationships}` (counts), `{op:"exact", name, offset?}`,
+  `{nodes, relationships}` (counts), `{op:"inventory", cursor?}` (above),
+  `{op:"exact", name, offset?}`,
   `{op:"node", id}`, `{op:"edges", id, offset?}` (without derived fields),
   `{op:"object_schema", name, schema?}` or `{op:"edge_schema", name}`
   (definition or null). These and the helpers above are unprojected GM reads.
@@ -522,6 +539,33 @@ Use `persist_backend_profiles` to check
 both baselines and shared selections and atomically patch `[backend]` under
 the file lock. Reject mixed owners, incomplete pairs and unknown fields rather
 than guessing. Rebase each settings tab on the latest saved application data.
+
+**Backend Settings → Expert → Sampling** edits one local model and thinking
+state at a time. **Active** describes the installed Assistant; **Editing**
+does not switch it. Both power modes share `[backend.sampling.thinking]`
+and `[backend.sampling.non_thinking]`. Each map uses the chat catalog's
+[logical identity](crates/u-forge-core/src/lemonade/catalog/logical.rs),
+not the display name or wire ID. For example, recognized Qwen4-35B-A3B
+Gufo and GGUF files share one model. Unrecognized files use their own
+`registration:<id>` key. A missing field is omitted, not zero. **Use
+Lemonade defaults** removes just the edited combination; generation limits
+and stop sequences remain separate.
+
+Old device slots didn't record thinking or the model Auto ultimately used.
+Even a pin might have been dormant. Upgrade keeps every nonempty slot in
+`backend.sampling.legacy`, including its mode, device, pin and any picker
+choice, without applying it or merging conflicts. Review **Previous device
+overrides** in Expert. Copy an entry to an empty combination, adjust it,
+and remove old entries explicitly. Save commits the draft; Discard restores
+the saved profiles.
+
+A send captures request settings and the thinking preference **before**
+discovery or queueing. Once Auto resolves, combine that preference with
+the actual model's reasoning capability under both Request and Reload.
+Pass the same sparse values to direct chat or the Assistant, including tool
+continuations. An Assistant engine such as Pi should consume the resolved
+turn parameters, not look up settings again. A sampling-only save updates
+future sends without reactivating the model.
 
 Save before switching. Stop new sends and indexing, retire stale searches,
 wait for accepted work and serving claims to drain, then rediscover for the

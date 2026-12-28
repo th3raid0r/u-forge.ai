@@ -135,35 +135,13 @@ mod tests {
         ObjectBuilder,
         config::StorageConfig,
         lemonade::{LemonadeServerCatalog, unload_model_with_connection},
-        test_helpers::require_integration_url,
     };
-
-    fn fixture_connection(url: &str) -> Arc<LemonadeConnection> {
-        let pid = std::env::var("UFORGE_TEST_OWNED_LEMOND_PID")
-            .unwrap()
-            .parse()
-            .unwrap();
-        Arc::new(
-            LemonadeConnection::with_credentials(
-                url,
-                LemonadeOwnership::Embedded,
-                std::env::var("LEMONADE_API_KEY").ok(),
-                std::env::var("LEMONADE_ADMIN_API_KEY").ok(),
-                Default::default(),
-            )
-            .unwrap()
-            .with_owned_router_pid(Some(pid)),
-        )
-    }
 
     #[tokio::test]
     async fn owned_cpu_profile_survives_backend_restart_and_retrieves_the_same_fixture() {
-        let url = require_integration_url!();
-        if std::env::var("UFORGE_REQUIRE_EMBEDDED_LEMONADE").as_deref() != Ok("1") {
-            eprintln!("SKIP: proof requires the owned Make fixture, not an external runtime");
+        let Some(connection) = crate::lemonade::model_fixture::owned_connection().await else {
             return;
-        }
-        let connection = fixture_connection(&url);
+        };
         let catalog = LemonadeServerCatalog::discover_with_connection(connection.clone())
             .await
             .unwrap();

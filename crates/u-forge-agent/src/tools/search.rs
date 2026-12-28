@@ -1,11 +1,11 @@
-use std::collections::HashSet;
 use std::sync::Arc;
 
 use rig::tool::{Tool, ToolContext};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use u_forge_core::search::{
-    HybridSearchConfig, NodeSearchResult, SearchStageOutcomes, SearchStageStatus, fts5_sanitize,
+    GraphSearchEvidence, GraphSearchMode, HybridSearchConfig, NodeSearchResult, SearchResponse,
+    SearchStageOutcomes, SearchStageStatus, search_fts_evidence,
     search_hybrid_response_with_cancellation,
 };
 use u_forge_core::{
@@ -87,6 +87,18 @@ impl FtsSearchTool {
     pub fn new(graph: Arc<KnowledgeGraph>) -> Self {
         Self { graph }
     }
+
+    /// The same validated keyword read as the ordinary tool, before display.
+    pub fn evidence(&self, raw: serde_json::Value) -> Result<GraphSearchEvidence, ToolError> {
+        let args: FtsSearchArgs = validation::decode(Self::NAME, raw)?;
+        let response = search_fts_evidence(&self.graph, &args.query, args.limit.unwrap_or(5))?;
+        if response.outcomes.fts.status == SearchStageStatus::IntentionallySkipped {
+            return Err(ToolError::Input(
+                "Query contains no searchable terms after removing punctuation.".to_string(),
+            ));
+        }
+        Ok(response)
+    }
 }
 
 impl Tool for FtsSearchTool {
@@ -118,63 +130,28 @@ impl Tool for FtsSearchTool {
         _context: &mut ToolContext,
         raw: Self::Args,
     ) -> Result<Self::Output, Self::Error> {
-        let args: FtsSearchArgs = validation::decode(Self::NAME, raw)?;
-        let limit = args.limit.unwrap_or(5);
-        let sanitized = fts5_sanitize(&args.query).ok_or_else(|| {
-            ToolError::Input(
-                "Query contains no searchable terms after removing punctuation.".to_string(),
-            )
-        })?;
+        let response = self.evidence(raw)?;
+        if response.outcomes.fts.status == SearchStageStatus::Failed {
+            return Err(ToolError::Diagnostic("FTS search failed".to_string()));
+        }
+        let query = &response.query;
+        let count = response.coverage.nodes.count;
+        if count == 0 {
+            return Ok(format!("FTS search found no results for \"{query}\"."));
+        }
 
-        // Retrieve more chunks than nodes wanted so groups fill up meaningfully.
-        let chunks = self
-            .graph
-            .search_chunks_fts(&sanitized, limit * 4)
-            .map_err(|e| ToolError::Diagnostic(format!("FTS search failed: {e:#}")))?;
-
-        // First appearance is the best matching chunk for this node.
-        let mut seen = HashSet::new();
-        let matches: Vec<_> = chunks
-            .into_iter()
-            .filter(|(_, id, _)| seen.insert(*id))
-            .take(limit)
-            .collect();
-
-        if matches.is_empty() {
-            return Ok(format!(
-                "FTS search found no results for \"{}\".",
-                args.query
+        let mut output = format!("FTS search results for \"{query}\" ({count} nodes):\n\n");
+        for hit in response.hits {
+            output.push_str(&format!(
+                "[{}] {} ({}) [id: {}]\n",
+                hit.rank, hit.name, hit.object_type, hit.id
             ));
-        }
-
-        let mut output = format!(
-            "FTS search results for \"{}\" ({} nodes):\n\n",
-            args.query,
-            matches.len()
-        );
-
-        for (i, (chunk_id, obj_id, content)) in matches.into_iter().enumerate() {
-            match self
-                .graph
-                .get_object(obj_id)
-                .map_err(|e| ToolError::Diagnostic(format!("Node hydration failed: {e:#}")))?
-            {
-                Some(meta) => {
-                    output.push_str(&format!(
-                        "[{}] {} ({}) [id: {}]\n",
-                        i + 1,
-                        meta.name,
-                        meta.object_type,
-                        obj_id
-                    ));
-                    append_binding(&mut output, meta.schema_name.as_deref());
-                    append_evidence(&mut output, chunk_id, &content);
-                    output.push('\n');
-                }
-                None => continue,
+            append_binding(&mut output, hit.schema_name.as_deref());
+            if let Some(chunk) = hit.matched_chunks.first() {
+                append_evidence(&mut output, chunk.id, &chunk.content);
             }
+            output.push('\n');
         }
-
         Ok(output)
     }
 }
@@ -266,39 +243,57 @@ impl RankedSearchMode {
 
 struct RankedSearchRequest<'a> {
     context: &'a RankedSearchContext,
-    query: &'a str,
+    query: String,
     mode: RankedSearchMode,
 }
 
 impl RankedSearchRequest<'_> {
-    async fn execute(self) -> Result<String, ToolError> {
-        let label = self.mode.label();
-        let tool_name = self.mode.tool_name();
-        let mut config = self.mode.config();
-        let label = if self.context.generation_reserved {
-            // Use the pipeline's bounded FTS-only retrieval and hydration.
-            // Ordinary routes cannot prove a resident, lendable child: never
-            // wait on our own grant or force a model load from a tool.
-            config.alpha = 0.0;
-            config.rerank = false;
+    fn label(&self) -> &'static str {
+        if self.context.generation_reserved {
             "FTS (keyword-only fallback: chat holds the serving slot; semantic and rerank not run)"
         } else {
-            label
-        };
-        let response = search_hybrid_response_with_cancellation(
+            self.mode.label()
+        }
+    }
+
+    async fn retrieve(&self) -> anyhow::Result<SearchResponse> {
+        let mut config = self.mode.config();
+        if self.context.generation_reserved {
+            // Never wait on our own grant or force a model load from a tool.
+            config.alpha = 0.0;
+            config.rerank = false;
+        }
+        search_hybrid_response_with_cancellation(
             &self.context.graph,
             &self.context.queue,
             self.context.hq_queue.as_deref(),
-            self.query,
+            &self.query,
             &config,
             self.context.cancellation.clone(),
         )
         .await
-        .map_err(|error| {
-            tracing::error!(tool = tool_name, %error, "ranked search tool failed");
+    }
+
+    async fn evidence(self) -> anyhow::Result<GraphSearchEvidence> {
+        let requested = match self.mode {
+            RankedSearchMode::Semantic { .. } => GraphSearchMode::Semantic,
+            RankedSearchMode::Hybrid { alpha, rerank, .. } => {
+                GraphSearchMode::Hybrid { alpha, rerank }
+            }
+        };
+        Ok(self
+            .retrieve()
+            .await?
+            .into_evidence(requested, self.context.generation_reserved))
+    }
+
+    async fn execute(self) -> Result<String, ToolError> {
+        let label = self.label();
+        let response = self.retrieve().await.map_err(|error| {
+            tracing::error!(tool = self.mode.tool_name(), %error, "ranked search tool failed");
             ToolError::Diagnostic(format!("{label} search failed: {error:#}"))
         })?;
-        format_search_response(label, self.query, response.results, &response.outcomes)
+        format_search_response(label, &response.query, response.results, &response.outcomes)
     }
 }
 
@@ -339,6 +334,23 @@ impl SemanticSearchTool {
         self.context = self.context.during_generation(cancellation);
         self
     }
+
+    fn request(&self, raw: serde_json::Value) -> Result<RankedSearchRequest<'_>, ToolError> {
+        let args: SemanticSearchArgs = validation::decode(Self::NAME, raw)?;
+        Ok(RankedSearchRequest {
+            context: &self.context,
+            query: args.query,
+            mode: RankedSearchMode::Semantic {
+                limit: args.limit.unwrap_or(5),
+            },
+        })
+    }
+
+    /// Validated search without display formatting. Parent interruption remains
+    /// a typed inference error, not an empty result or a reduced stage.
+    pub async fn evidence(&self, raw: serde_json::Value) -> anyhow::Result<GraphSearchEvidence> {
+        self.request(raw)?.evidence().await
+    }
 }
 
 impl Tool for SemanticSearchTool {
@@ -370,16 +382,7 @@ impl Tool for SemanticSearchTool {
         _context: &mut ToolContext,
         raw: Self::Args,
     ) -> Result<Self::Output, Self::Error> {
-        let args: SemanticSearchArgs = validation::decode(Self::NAME, raw)?;
-        RankedSearchRequest {
-            context: &self.context,
-            query: &args.query,
-            mode: RankedSearchMode::Semantic {
-                limit: args.limit.unwrap_or(5),
-            },
-        }
-        .execute()
-        .await
+        self.request(raw)?.execute().await
     }
 }
 
@@ -423,6 +426,25 @@ impl HybridSearchTool {
         self.context = self.context.during_generation(cancellation);
         self
     }
+
+    fn request(&self, raw: serde_json::Value) -> Result<RankedSearchRequest<'_>, ToolError> {
+        let args: HybridSearchArgs = validation::decode(Self::NAME, raw)?;
+        Ok(RankedSearchRequest {
+            context: &self.context,
+            query: args.query,
+            mode: RankedSearchMode::Hybrid {
+                limit: args.limit.unwrap_or(3),
+                alpha: args.alpha.unwrap_or(0.5),
+                rerank: args.rerank.unwrap_or(true),
+            },
+        })
+    }
+
+    /// Validated search without display formatting. Parent interruption remains
+    /// a typed inference error, not an empty result or a reduced stage.
+    pub async fn evidence(&self, raw: serde_json::Value) -> anyhow::Result<GraphSearchEvidence> {
+        self.request(raw)?.evidence().await
+    }
 }
 
 impl Tool for HybridSearchTool {
@@ -454,18 +476,7 @@ impl Tool for HybridSearchTool {
         _context: &mut ToolContext,
         raw: Self::Args,
     ) -> Result<Self::Output, Self::Error> {
-        let args: HybridSearchArgs = validation::decode(Self::NAME, raw)?;
-        RankedSearchRequest {
-            context: &self.context,
-            query: &args.query,
-            mode: RankedSearchMode::Hybrid {
-                limit: args.limit.unwrap_or(3),
-                alpha: args.alpha.unwrap_or(0.5),
-                rerank: args.rerank.unwrap_or(true),
-            },
-        }
-        .execute()
-        .await
+        self.request(raw)?.execute().await
     }
 }
 
@@ -541,9 +552,134 @@ pub(crate) fn format_search_response(
     Ok(output)
 }
 
+#[cfg(all(test, target_os = "linux"))]
+mod owned;
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use serde_json::json;
+    use tempfile::TempDir;
+    use u_forge_core::{
+        ChunkType, ObjectBuilder,
+        queue::{InferenceError, InferenceQueueBuilder},
+        search::WindowEnd,
+    };
+
+    #[tokio::test]
+    async fn keyword_evidence_distinguishes_limits_empty_and_query_errors() -> anyhow::Result<()> {
+        let tmp = TempDir::new()?;
+        let graph = Arc::new(KnowledgeGraph::new(tmp.path())?);
+        for text in ["salt", "iron"] {
+            let id = ObjectBuilder::location("Echo [North]".into()).add_to_graph(&graph)?;
+            graph.add_text_chunk(id, format!("pier {text}"), ChunkType::UserNote)?;
+        }
+        let tool = FtsSearchTool::new(graph.clone());
+        let args = json!({"query":"pier?", "limit":1});
+        let result = tool.evidence(args.clone())?;
+        assert_eq!(result.coverage.nodes.end, WindowEnd::Truncated);
+        assert_eq!(result.coverage.fts.unwrap().end, WindowEnd::Exhausted);
+        let hit = &result.hits[0];
+        let chunk = &hit.matched_chunks[0];
+        assert!(hit.rrf_score.is_none() && chunk.fts_score.is_some());
+        assert_eq!(chunk.fts_rank, Some(0));
+        assert_eq!(
+            tool.call(&mut ToolContext::new(), args).await?,
+            format!(
+                "FTS search results for \"pier?\" (1 nodes):\n\n[1] Echo [North] (location) [id: {}]\n  Chunk: {}\n  Matched content: {}\n\n",
+                hit.id, chunk.id, chunk.content
+            )
+        );
+        let empty = tool.evidence(json!({"query":"absent"}))?;
+        assert!(empty.hits.is_empty());
+        assert_eq!(empty.outcomes.fts.status, SearchStageStatus::Applied);
+        assert_eq!(empty.coverage.fts.unwrap().count, 0);
+        assert!(matches!(
+            tool.evidence(json!({"query":"??"})),
+            Err(ToolError::Input(_))
+        ));
+        // A bare FTS5 operator reaches SQLite but isn't a valid expression.
+        let invalid = json!({"query":"OR"});
+        let failed = tool.evidence(invalid.clone())?;
+        assert_eq!(failed.query, "OR");
+        assert_eq!(failed.outcomes.fts.status, SearchStageStatus::Failed);
+        assert!(failed.coverage.fts.is_none());
+        assert!(matches!(
+            tool.call(&mut ToolContext::new(), invalid.clone()).await,
+            Err(ToolError::Diagnostic(_))
+        ));
+        let hybrid = HybridSearchTool::new(graph, Arc::new(InferenceQueueBuilder::new().build()));
+        let failed = hybrid.evidence(invalid).await?;
+        assert!(failed.hits.is_empty());
+        assert_eq!(failed.outcomes.fts.status, SearchStageStatus::Failed);
+        assert!(failed.coverage.fts.is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn generation_slot_fallback_keeps_requested_mode_without_claiming_semantics()
+    -> anyhow::Result<()> {
+        let tmp = TempDir::new()?;
+        let graph = Arc::new(KnowledgeGraph::new(tmp.path())?);
+        let node = ObjectBuilder::location("Echo [North]".into()).add_to_graph(&graph)?;
+        graph.add_text_chunk(node, "pier salt".into(), ChunkType::UserNote)?;
+        let queue = Arc::new(InferenceQueueBuilder::new().build());
+        let semantic = SemanticSearchTool::new(graph.clone(), queue.clone());
+        let args = json!({"query":"pier"});
+        let unavailable = semantic.evidence(args.clone()).await?;
+        assert!(unavailable.hits.is_empty());
+        assert!(!unavailable.generation_slot_fallback);
+        assert_eq!(
+            unavailable.outcomes.standard_semantic.status,
+            SearchStageStatus::Unavailable
+        );
+        assert_eq!(
+            unavailable.outcomes.fts.status,
+            SearchStageStatus::IntentionallySkipped
+        );
+        let token = CancellationToken::new();
+        let semantic = semantic.during_generation(token.clone());
+        let hybrid = HybridSearchTool::new(graph, queue).during_generation(token.clone());
+        let first = semantic.evidence(args.clone()).await?;
+        let second = hybrid.evidence(args.clone()).await?;
+        assert_eq!(first.requested, GraphSearchMode::Semantic);
+        assert_eq!(
+            second.requested,
+            GraphSearchMode::Hybrid {
+                alpha: 0.5,
+                rerank: true
+            }
+        );
+        assert_ne!(first.query_id, second.query_id);
+        for result in [first, second] {
+            assert!(result.generation_slot_fallback);
+            assert_eq!(result.outcomes.fts.status, SearchStageStatus::Applied);
+            for stage in [
+                result.outcomes.standard_semantic,
+                result.outcomes.high_quality_semantic,
+                result.outcomes.reranking,
+            ] {
+                assert_eq!(stage.status, SearchStageStatus::IntentionallySkipped);
+            }
+            assert_eq!(result.hits[0].id, node);
+            assert!(result.hits[0].matched_chunks[0].semantic_distance.is_none());
+        }
+        let display = semantic.call(&mut ToolContext::new(), args.clone()).await?;
+        assert!(display.starts_with(
+            "FTS (keyword-only fallback: chat holds the serving slot; semantic and rerank not run)"
+        ));
+        assert!(display.contains(&format!(
+            "Echo [North] (location) [id: {node}] — score: 0.0167 [FTS]"
+        )));
+        token.cancel();
+        let error = hybrid.evidence(args).await.unwrap_err();
+        assert!(matches!(
+            error.downcast_ref::<InferenceError>(),
+            Some(InferenceError::Cancelled)
+        ));
+        Ok(())
+    }
 
     #[test]
     fn ranked_search_modes_preserve_tool_specific_configuration() {

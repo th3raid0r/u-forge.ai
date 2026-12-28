@@ -34,6 +34,7 @@
     const node = ref => read({op: "node", id: identity(ref)});
     globalThis.graph = {
         read, node,
+        inventory: cursor => read({op: "inventory", cursor}),
         viewpoint: structured(tools.viewpoint),
         upsert_node: structured(tools.upsert_node),
         upsert_edge: structured(tools.upsert_edge),

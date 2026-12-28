@@ -144,30 +144,32 @@ impl AppConfig {
         let text = std::fs::read_to_string(path)?;
         let source: toml::Value = toml::from_str(&text)?;
         let migrate = source.get("config_version").is_none();
-        let mut config = Self::from_profile(source)?;
-        if migrate {
+        let (mut config, legacy_sampling) = Self::from_profile(source)?;
+        if migrate || legacy_sampling {
             let mut document = text.parse::<DocumentMut>()?;
             let mut profiles = config.backend_profiles();
-            // The old packaged weights differed from the Rust defaults.
-            // Neither set represents a user override or a device choice.
-            for profile in [&mut profiles.performance, &mut profiles.power_saver] {
-                let e = &mut profile.embedding;
-                if (e.npu_weight, e.gpu_weight, e.cpu_weight) == (100, 40, 10) {
-                    e.gpu_weight = default_gpu_weight();
+            if migrate {
+                // The old packaged weights differed from the Rust defaults.
+                // Neither set represents a user override or a device choice.
+                for profile in [&mut profiles.performance, &mut profiles.power_saver] {
+                    let e = &mut profile.embedding;
+                    if (e.npu_weight, e.gpu_weight, e.cpu_weight) == (100, 40, 10) {
+                        e.gpu_weight = default_gpu_weight();
+                    }
                 }
-            }
-            // A saved pair already represents explicit choices, even if an
-            // old interrupted launch left the discovery flag unset.
-            if !config.lemonade.hardware_profile_initialized
-                && (config.inactive_backend.is_some()
-                    || config.chat.routing_preference.is_some()
-                    || profiles != factory_profiles()?)
-            {
-                document["lemonade"]["hardware_profile_initialized"] = toml_edit::value(true);
+                // A saved pair already represents explicit choices, even if an
+                // old interrupted launch left the discovery flag unset.
+                if !config.lemonade.hardware_profile_initialized
+                    && (config.inactive_backend.is_some()
+                        || config.chat.routing_preference.is_some()
+                        || profiles != factory_profiles()?)
+                {
+                    document["lemonade"]["hardware_profile_initialized"] = toml_edit::value(true);
+                }
+                remove_retired_settings(&mut document);
+                document["config_version"] = toml_edit::value(CONFIG_VERSION);
             }
             config.patch_profiles(&mut document, &profiles)?;
-            remove_retired_settings(&mut document);
-            document["config_version"] = toml_edit::value(CONFIG_VERSION);
             let migrated = document.to_string();
             config = Self::parse_profile(&migrated)?;
             atomic_write(path, migrated.as_bytes())?;
