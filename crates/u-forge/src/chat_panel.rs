@@ -1250,9 +1250,8 @@ impl ChatPanel {
             history,
             cancellation,
         };
-        if self.capabilities_loading
-            || (self.managed_demand && (send.script.is_none() || self.agent.is_none()))
-        {
+        let ready_macro = send.script.is_some() && self.agent.is_some();
+        if !ready_macro && (self.capabilities_loading || self.managed_demand) {
             if self.managed_demand && !self.capabilities_loading {
                 cx.emit(ChatDemand);
             }
