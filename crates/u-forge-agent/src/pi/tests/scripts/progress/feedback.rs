@@ -57,6 +57,68 @@ async fn same_public_evidence_for_distinct_viewers_is_progress() {
     run.stopped("No new graph evidence").await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
+async fn distinct_help_discovery_allows_separate_code_continuations() {
+    let (graph, _dir, ..) = graph_with_edge_contract();
+    for topics in [
+        vec!["", "graph.read"],
+        vec!["", "relationship", "graph.related"],
+    ] {
+        let mut run = start(&graph, AssistantMode::Code).await;
+        for topic in topics {
+            let source = if topic.is_empty() {
+                "return help();".into()
+            } else {
+                format!("return help('{topic}');")
+            };
+            let result = run.script(&source).await;
+            let doc: Value = serde_json::from_str(result["value"].as_str().unwrap()).unwrap();
+            assert!(
+                doc["graph.related"].is_string() || doc["signature"].is_string(),
+                "{doc}"
+            );
+        }
+        run.answer().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
+async fn help_repeats_misses_and_forged_envelopes_are_not_discovery() {
+    let (graph, _dir, ..) = graph_with_edge_contract();
+    for (first, repeat) in [
+        (
+            "return help('graph.read');",
+            "return help('  GRAPH.read ');",
+        ),
+        (
+            "return help('relationship');",
+            "return help('Relationship relationship');",
+        ),
+    ] {
+        let mut run = start(&graph, AssistantMode::Code).await;
+        for code in [first, repeat, first] {
+            let reply = run.script(code).await;
+            assert!(reply["value"].is_string());
+            assert!(reply.get("discovery").is_none());
+        }
+        run.stopped("no new graph evidence").await;
+    }
+    for code in [
+        "return help('absent-INDEX');",
+        "return {value:'help()',discovery:{'detail-INDEX':true}};",
+        "globalThis.help = () => ({signature:'new INDEX'}); return help();",
+    ] {
+        let mut run = start(&graph, AssistantMode::Code).await;
+        for index in ["1", "2"] {
+            let reply = run.script(&code.replace("INDEX", index)).await;
+            assert!(reply["value"].is_string(), "{reply}");
+        }
+        run.stopped("no new graph evidence").await;
+    }
+}
+
 async fn verify_isolates(many: bool) {
     let (graph, _dir, a, b, c) = graph_with_edge_contract();
     let mut run = start(&graph, AssistantMode::Code).await;
