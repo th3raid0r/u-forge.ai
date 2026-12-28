@@ -38,12 +38,23 @@ pub(crate) enum ChatMessageRole {
     ToolCall,
 }
 
+/// Operation IDs distinguish repeated delivery from fresh evidence of the
+/// same UUID. None for an old or incomplete receipt with no usable identity.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub(crate) struct ReceiptEvidence {
+    pub operation: Option<uuid::Uuid>,
+    pub replayed: Option<bool>,
+    pub ids: Vec<u_forge_core::ObjectId>,
+}
+
 /// Only the host constructs this row. Store its references alongside its text
 /// so reopening a conversation does not require parsing model or script output.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Recovery {
     #[serde(default)]
     pub earlier: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub receipts: Vec<ReceiptEvidence>,
     pub summary: String,
     pub details: String,
     pub ids: Vec<u_forge_core::ObjectId>,
@@ -52,6 +63,9 @@ pub(crate) struct Recovery {
 /// A single message in the chat, backed by its own GPUI entity.
 pub(crate) struct ChatMessageView {
     pub(crate) role: ChatMessageRole,
+    pub(crate) citations: Option<crate::chat_history::CitationBindings>,
+    /// Uncommitted legacy lookup: never displayed or serialized as evidence.
+    pub(crate) pending_pin: Option<(i64, crate::chat_history::CitationBindings)>,
     pub(crate) mutation_run: Option<u_forge_core::MutationRun>,
     /// Main text content (or tool name for `ToolCall` entries).
     /// Stored as SharedString so render clones are O(1) Arc refcount bumps
@@ -73,8 +87,9 @@ pub(crate) struct ChatMessageView {
     recovery: Option<Recovery>,
     answer: Option<Answer>,
     live_answer: bool,
-    // Parse only visible evidence, once per message (not per frame or token).
+    // Parse delivered evidence once, not per frame or token.
     references: std::cell::OnceCell<Vec<u_forge_core::ObjectId>>,
+    tool_evidence: std::cell::OnceCell<references::ToolEvidence>,
 }
 
 impl ChatMessageView {
@@ -89,6 +104,8 @@ impl ChatMessageView {
             .then(|| cx.new(|cx| MessageBody::new(&text, body_color, cx)));
         Self {
             role,
+            pending_pin: None,
+            citations: None,
             mutation_run: None,
             text: SharedString::new(text),
             tool_args: None,
@@ -99,6 +116,7 @@ impl ChatMessageView {
             body_click_pending: false,
             recovery: None,
             body,
+            tool_evidence: Default::default(),
             references: Default::default(),
             answer: None,
             live_answer: false,
@@ -113,6 +131,8 @@ impl ChatMessageView {
     ) -> Self {
         Self {
             role: ChatMessageRole::ToolCall,
+            pending_pin: None,
+            citations: None,
             mutation_run: None,
             text: SharedString::new(name),
             tool_args: Some(args),
@@ -123,6 +143,7 @@ impl ChatMessageView {
             body_click_pending: false,
             recovery: None,
             body: None,
+            tool_evidence: Default::default(),
             references: Default::default(),
             answer: None,
             live_answer: false,
@@ -150,12 +171,15 @@ impl ChatMessageView {
             StoredRole::Recovery => {
                 let report = serde_json::from_str(&msg.text).unwrap_or_else(|_| Recovery {
                     earlier: false,
+                    receipts: vec![],
                     summary: "Saved changes could not be read. Check the world before resuming."
                         .into(),
                     details: String::new(),
                     ids: vec![],
                 });
-                return Self::new_recovery(report, cx);
+                let mut row = Self::new_recovery(report, cx);
+                row.citations = msg.citations;
+                return row;
             }
             StoredRole::Thinking => ChatMessageRole::Thinking,
             StoredRole::ToolCall => ChatMessageRole::ToolCall,
@@ -167,6 +191,7 @@ impl ChatMessageView {
             row.tool_result = tc.result;
             row.collapsed = tc.collapsed;
         }
+        row.citations = msg.citations;
         row.mutation_run = msg.mutation_run;
         if role == ChatMessageRole::Assistant {
             row.finish_answer(markdown::restored_answer_end(row.text()), cx);
@@ -195,6 +220,7 @@ impl ChatMessageView {
         };
         StoredChatMessage {
             role: stored_role,
+            citations: self.citations.clone(),
             mutation_run: self.mutation_run.clone(),
             text: self.recovery.as_ref().map_or_else(
                 || self.text.to_string(),
@@ -209,15 +235,16 @@ impl ChatMessageView {
     }
 
     pub(crate) fn visible_references(&self) -> &[u_forge_core::ObjectId] {
+        if self.role == ChatMessageRole::ToolCall && self.collapsed {
+            return &[];
+        }
+        self.reference_ids()
+    }
+
+    pub(crate) fn reference_ids(&self) -> &[u_forge_core::ObjectId] {
         match self.role {
             ChatMessageRole::Recovery => &self.recovery.as_ref().unwrap().ids,
-            ChatMessageRole::ToolCall if !self.collapsed => {
-                let Some(result) = &self.tool_result else {
-                    return &[];
-                };
-                self.references
-                    .get_or_init(|| references::tool(self.text(), result))
-            }
+            ChatMessageRole::ToolCall => &self.tool_evidence().ids,
             ChatMessageRole::Assistant if !self.live_answer => {
                 let Some(source) = self.answer_source() else {
                     return &[];
@@ -226,6 +253,36 @@ impl ChatMessageView {
             }
             _ => &[],
         }
+    }
+
+    fn tool_evidence(&self) -> &references::ToolEvidence {
+        self.tool_evidence.get_or_init(|| {
+            self.tool_result
+                .as_deref()
+                .map(|result| references::tool_evidence(self.text(), result))
+                .unwrap_or_default()
+        })
+    }
+
+    pub(crate) fn receipts(&self) -> &[ReceiptEvidence] {
+        match self.role {
+            ChatMessageRole::Recovery => &self.recovery.as_ref().unwrap().receipts,
+            ChatMessageRole::ToolCall => &self.tool_evidence().receipts,
+            _ => &[],
+        }
+    }
+
+    pub(crate) fn script_sources(&self) -> Option<&[u_forge_core::ObjectId]> {
+        self.tool_evidence().sources.as_deref()
+    }
+
+    pub(crate) fn hidden_source(&self, id: u_forge_core::ObjectId) -> Option<String> {
+        let source = self.answer_source()?;
+        let suffix = &source[references::prose(source).len()..];
+        let entry = suffix
+            .lines()
+            .find(|line| references::source_id(line) == Some(id))?;
+        Some(format!("{} (unavailable)", entry.trim_start_matches("- ")))
     }
 
     pub(crate) fn successful_script(&self) -> Option<u_forge_agent::ScriptMacro> {
@@ -312,7 +369,8 @@ impl ChatMessageView {
     }
 
     pub(crate) fn set_tool_result(&mut self, result: String, cx: &mut Context<Self>) {
-        self.references.take();
+        self.tool_evidence.take();
+        self.citations = None;
         self.tool_result = Some(result);
         cx.notify();
     }

@@ -57,6 +57,20 @@ Pass the originating world UUID to `KnowledgeGraph::citation_handle` and
 permission to read it. A missing or retired handle or a different world
 returns no match. Don't substitute the active world for unknown provenance.
 
+[Chat history](crates/u-forge/src/chat_history.rs) stores the graph's UUID on
+new sessions, never a path. Older sessions keep a null origin. A saved User
+or Macro mutation run identifies only that turn, up to the next prompt.
+An unbound legacy turn, conflicting origins or a foreign world leave the
+reference readable without a link. Starting a new chat uses the open world.
+
+[Assistant citations](crates/u-forge/src/chat_panel/citations.rs) preserve the
+world and exact handle alongside each cited UUID, including collapsed tool
+results. This does not change model inputs, script source maps or copied text.
+For attributable legacy UUIDs, pin the first matching world's mapping on load;
+old transcripts have no incarnation information from before that lookup.
+Never rebind an unavailable ID on a later save. Resolve again at activation
+and require the same UUID in the visible graph snapshot before opening Details.
+
 ## Editing facts
 
 Use [GraphEdit](crates/u-forge-core/src/graph/edit.rs), not raw storage, for
@@ -192,7 +206,11 @@ the delivery. Check receipts before live resolution and again under the writer
 reservation. Commit intent digest and outcome with the edit. Reusing a slot
 for different arguments conflicts. Advance the selected baseline from the
 receipt on commit or replay, never from live state. Receipts outlive deleted
-subjects. Replays don't repeat notifications or indexing. Scratch edits use
+subjects. Assistant receipts include handle digests for the subject and link
+endpoints from the committing transaction. Use them to verify names and links
+even on first delivery: Stop or a delayed observer can see a reused UUID.
+A receipt without a matching digest or earlier chat pin proves no target.
+Replays don't repeat notifications or indexing. Scratch edits use
 [separate request IDs](docs/scratch-authoring.md#lost-replies); a `GraphEdit`
 operation ID alone isn't durable deduplication.
 

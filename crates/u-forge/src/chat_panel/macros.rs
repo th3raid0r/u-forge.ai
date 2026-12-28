@@ -119,7 +119,13 @@ impl ChatPanel {
             script.params = params;
             let binding = graph.begin_mutation_run(selection.read(cx).selected_node_id, true)?;
             self.macro_page = None;
-            self.send_turn(title, Ok(Some(binding)), Some(script), Vec::new(), cx);
+            self.send_turn(
+                title,
+                Ok(Some(binding)),
+                Some(script),
+                Default::default(),
+                cx,
+            );
         } else {
             anyhow::ensure!(
                 !self
@@ -290,8 +296,14 @@ fn macro_editor_saves_64_kib_utf8_but_not_one_byte_more(cx: &mut gpui::TestAppCo
     let selection = cx.new(|_| SelectionModel::new(Arc::new(parking_lot::RwLock::new(snapshot))));
     let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
     let panel = cx.new(|cx| {
-        ChatPanel::new("system".into(), dir.path(), rt, false, cx)
-            .with_workspace(graph.clone(), selection)
+        ChatPanel::for_workspace(
+            "system".into(),
+            dir.path(),
+            rt,
+            false,
+            Some((graph.clone(), selection)),
+            cx,
+        )
     });
     let (_, cx) =
         cx.add_window_view(|window, cx| gpui::component::Root::new(panel.clone(), window, cx));

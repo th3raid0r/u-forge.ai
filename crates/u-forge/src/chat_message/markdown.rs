@@ -157,6 +157,12 @@ pub(super) fn restored_answer_end(text: &str) -> usize {
 }
 
 impl ChatMessageView {
+    pub(crate) fn has_script_sources(&self) -> bool {
+        self.answer
+            .as_ref()
+            .is_some_and(|answer| !answer.sources.is_empty())
+    }
+
     pub(crate) fn answer_source(&self) -> Option<&str> {
         self.answer.as_ref().map(|a| &self.text[..a.sources.end])
     }
