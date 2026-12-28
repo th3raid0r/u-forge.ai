@@ -13,6 +13,39 @@ or dispatch CI for these changes. Mixed changes with code use the normal gate.
 Read [ARCHITECTURE.md](ARCHITECTURE.md) for subsystem boundaries and design
 decisions.
 
+## Do your own damn verification
+
+I gave you eyes, hands and a working app. I did not sign up to be your unpaid
+QA department. “I didn't try it; please verify” is a chore you just handed
+back to me. **A caveat isn't verification.** If it matters to your verdict,
+check it without making me ask again.
+
+Changed the Linux desktop? Launch the app on native Wayland. Use the GPUI
+driver skill below to run the native check and drive the affected workflow.
+Click, type, scroll or drag as the change demands. **Look at the captures.**
+Check the result. If it's supposed to persist, reopen the damn thing and see
+what stuck. A green headless run can't tell you what happened on Wayland.
+
+Driving the UI and proving live inference are different jobs. When inference
+matters, run targeted live checks with the owned fixture. Don't hold drafts,
+review or unrelated work hostage to a busy shared runtime.
+
+Follow the [verification stages](.rulesdir/development-workflow.mdc#verification-by-stage).
+Run focused checks as you work. Integrate the current base before expensive
+validation. Hosted CI runs broad checks once on the eligible final candidate.
+Refresh evidence your changes invalidate, not every check you've ever run.
+Unfiltered `make test` belongs on the exact release commit, not every PR.
+
+Workers, prove your change works. Orchestrators, get the evidence, read it
+and act on it. Reviewers, flag concrete defects, not imaginary gates. Nobody
+gets to waive a required check or explain away a failure. Diagnose it, fix
+what's in scope and retest. Report what you checked and what happened. Leave
+out irrelevant checks.
+
+“Blocked” means you tried. Say what you attempted, what stopped you, which
+behavior you couldn't check and the least help you need to get unstuck.
+Keep going on everything else. Don't send me your test plan as homework.
+
 ## Dependencies: bleeding edge until v1
 
 For every dependency in scope, prefer the latest upstream version, including
@@ -25,19 +58,7 @@ contracts. Compiler and API churn is porting work, not a regression. Hold back
 only for a reproducible regression you cannot patch. Record the reproduction,
 fixes tried and a concrete condition for retrying on the GitHub issue.
 
-Stay within the assignment, follow the [verification stages](.rulesdir/development-workflow.mdc#verification-by-stage)
-and get explicit approval before publishing upstream.
-
-## Verification reports
-
-Report what you checked and what happened. Omit checks you deliberately
-excluded as out of scope; don't call them “unverified” or list them as
-limitations. If a check matters to the verdict, run it. If blocked, name
-the specific obstacle and the behavior it prevented you from checking.
-
-For Linux desktop work, follow the GPUI driver skill below. If the verdict
-depends on Wayland, run the native check and exercise the relevant behavior
-on Wayland rather than appending a caveat to headless results.
+Stay within the assignment and get explicit approval before publishing upstream.
 
 ## Project skills
 
