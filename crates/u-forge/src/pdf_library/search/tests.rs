@@ -95,6 +95,125 @@ fn submitted_words(
 }
 
 #[gpui::test]
+fn pdf_exit_on_app_quit(cx: &mut TestAppContext) {
+    check_exit(cx, true);
+}
+
+#[gpui::test]
+fn pdf_exit_on_last_window_release(cx: &mut TestAppContext) {
+    check_exit(cx, false);
+}
+
+fn check_exit(cx: &mut TestAppContext, quit: bool) {
+    cx.background_executor.allow_parking();
+    cx.update(UiTheme::init);
+    let profile = tempfile::tempdir().unwrap();
+    let mut library = Library::open_in(profile.path()).unwrap();
+    let salt = library.stage("Salt", &book("Salt")).unwrap();
+    publish(&mut library, salt.clone(), "73", 2);
+    let server = crate::startup_tests::FakeLemonade::fresh();
+    let view = server.desktop(&profile.path().join("app.toml"), cx);
+    let runtime = view.read_with(cx, |v, _| v.state.tokio_rt.clone());
+    let retained = runtime.block_on(async {
+        let queue = Arc::new(common::Model::default()).queue();
+        Retrieval::from(library)
+            .index(&salt, &queue, &CancellationToken::new())
+            .await
+            .unwrap();
+        queue
+    });
+    let dialog = view.update(cx, |v, cx| {
+        v.world_setup = None;
+        v.open_library_in(profile.path().into(), cx)
+    });
+    let (root, cx) =
+        cx.add_window_view(|window, cx| gpui::base::Root::new(view.clone(), window, cx));
+    drop(root);
+    cx.update(|window, _| window.refresh());
+    settle(&dialog, cx);
+    let replacement = runtime.block_on(async {
+        Arc::new(common::Model {
+            version: 1,
+            ..Default::default()
+        })
+        .queue()
+    });
+    let db = profile.path().join("documents/library.db");
+    let reader = rusqlite::Connection::open(&db).unwrap();
+    reader
+        .execute_batch("BEGIN; SELECT * FROM editions")
+        .unwrap();
+    let probe = rusqlite::Connection::open(&db).unwrap();
+    probe.busy_timeout(std::time::Duration::ZERO).unwrap();
+    dialog.update(cx, |d, cx| {
+        d.set_standard(Some(replacement), cx);
+        d.index(&d.editions[0].clone(), cx);
+    });
+    // A pending EXCLUSIVE writer rejects fresh readers. The original
+    // reader keeps publication blocked until both lifecycle checks run.
+    let start = std::time::Instant::now();
+    loop {
+        match probe.execute_batch("SELECT * FROM editions") {
+            Ok(()) => assert!(
+                start.elapsed().as_secs() < 3,
+                "publication never waited for the reader"
+            ),
+            Err(e) if e.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy) => break,
+            Err(e) => panic!("{e}"),
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    click_control(cx, "Meaning · All books");
+    cx.simulate_input("73");
+    cx.simulate_keystrokes("enter");
+    let (index, search) = dialog.read_with(cx, |d, _| {
+        let Some(Job::Index(token, _)) = &d.job else {
+            panic!("index no longer pending")
+        };
+        (
+            token.clone(),
+            d.search
+                .as_ref()
+                .unwrap()
+                .job
+                .as_ref()
+                .unwrap()
+                .cancel
+                .clone(),
+        )
+    });
+    assert!(!index.is_cancelled() && !search.is_cancelled());
+    // Retain the dialog and runtime so their eventual destructors cannot
+    // mask missing cancellation in the AppView callbacks.
+    if quit {
+        cx.cx.quit();
+    } else {
+        let weak = view.downgrade();
+        drop(view);
+        cx.update(|window, _| window.remove_window());
+        cx.run_until_parked();
+        assert!(weak.upgrade().is_none(), "root was not released");
+    }
+    let cancelled = (index.is_cancelled(), search.is_cancelled());
+    reader.execute_batch("ROLLBACK").unwrap();
+    let reopened = Retrieval::from(Library::open_in(profile.path()).unwrap());
+    let found = runtime
+        .block_on(reopened.search(
+            "73",
+            None,
+            1,
+            PassageSearch::UserSemantic(Some(&retained)),
+            &CancellationToken::new(),
+        ))
+        .unwrap();
+    assert_eq!(
+        (cancelled, found.outcomes.standard_semantic.status),
+        ((true, true), SearchStageStatus::Applied)
+    );
+    assert_eq!(found.hits[0].passage.source, salt);
+}
+
+#[gpui::test]
 fn displayed_stop_only_cancels_its_pending_query(cx: &mut TestAppContext) {
     submitted_words(cx, 1, |dialog, _, cx| {
         click_control(cx, "Search Meaning");

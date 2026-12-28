@@ -200,7 +200,9 @@ impl LibraryDialog {
         cx.notify();
     }
 
-    fn cancel_job(&mut self) {
+    pub(crate) fn cancel_work(&mut self) {
+        self.search = None;
+        self.browse.invalidate();
         if let Some(job) = self.job.take() {
             job.cancel();
             match job {
@@ -211,9 +213,7 @@ impl LibraryDialog {
 
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.dialog.close(window, cx) {
-            self.cancel_job();
-            self.search = None;
-            self.browse.invalidate();
+            self.cancel_work();
             self.caller.focus(window, cx);
             cx.emit(LibraryClosed);
         }
@@ -425,7 +425,7 @@ impl LibraryDialog {
 
 impl Drop for LibraryDialog {
     fn drop(&mut self) {
-        self.cancel_job();
+        self.cancel_work();
     }
 }
 
