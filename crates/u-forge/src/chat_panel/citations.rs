@@ -45,8 +45,10 @@ impl ChatPanel {
         let active = graph.and_then(|graph| graph.world_id().ok());
         let mut origin = session.world_id;
         let mut pins = Vec::new();
+        let mut pending = Vec::new();
         let mut rows = Vec::new();
         for (key, stored) in store.load_rows(&session.id)? {
+            let index = rows.len();
             rows.push(cx.new(|cx| {
                 let mut row = ChatMessageView::from_stored(stored, cx);
                 if matches!(row.role, ChatMessageRole::User | ChatMessageRole::Macro) {
@@ -65,14 +67,27 @@ impl ChatPanel {
                     && !row.reference_ids().is_empty()
                 {
                     let binding = CitationBindings::capture(graph, world, row.reference_ids());
-                    pins.push((key, binding.clone()));
-                    row.citations = Some(binding);
+                    pins.push((key, binding));
+                    pending.push((index, world));
                 }
                 row
             }));
         }
-        if let Err(error) = store.pin_citations(&pins) {
-            tracing::warn!(%error, "Could not retain legacy Assistant citation handles");
+        if !pins.is_empty() {
+            // Keep the original text but publish no speculative links, even
+            // temporarily, if the transaction couldn't durably claim them.
+            match store.pin_citations(pins) {
+                Ok(bindings) => {
+                    for ((index, world), binding) in pending.into_iter().zip(bindings) {
+                        if binding.world == Some(world) {
+                            rows[index].update(cx, |row, _| row.citations = Some(binding));
+                        }
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "Could not retain legacy Assistant citation handles")
+                }
+            }
         }
         Ok(rows)
     }

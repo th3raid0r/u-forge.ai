@@ -183,6 +183,90 @@ fn saved_answer_and_collapsed_tool_keep_exact_incarnations(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+fn locked_legacy_pin_stays_readable_without_a_link(cx: &mut TestAppContext) {
+    legacy_pin(cx, true);
+}
+
+#[gpui::test]
+fn losing_legacy_pin_uses_the_durable_winner(cx: &mut TestAppContext) {
+    legacy_pin(cx, false);
+}
+
+fn legacy_pin(cx: &mut TestAppContext, locked: bool) {
+    cx.update(UiTheme::init);
+    let dir = tempfile::tempdir().unwrap();
+    let graph = Arc::new(KnowledgeGraph::new(dir.path()).unwrap());
+    let id = graph.add_object(echo("Pier")).unwrap();
+    let world = graph.world_id().unwrap();
+    let panel = open(cx, dir.path(), &graph);
+    let store = ChatHistoryStore::open(dir.path()).unwrap();
+    let session = store.create_session("Legacy", None).unwrap();
+    let answer = format!("Pier [id: {id}]");
+    store
+        .save_session(
+            &session,
+            "Legacy",
+            &[
+                StoredChatMessage {
+                    role: StoredRole::User,
+                    mutation_run: Some(graph.begin_mutation_run(None, false).unwrap()),
+                    citations: None,
+                    text: "Ask".into(),
+                    tool_call: None,
+                },
+                StoredChatMessage {
+                    role: StoredRole::Assistant,
+                    mutation_run: None,
+                    citations: None,
+                    text: answer.clone(),
+                    tool_call: None,
+                },
+            ],
+        )
+        .unwrap();
+
+    let db = rusqlite::Connection::open(dir.path().join("chat_history.db")).unwrap();
+    if locked {
+        db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    } else {
+        // Deterministically let a different binding win between the read and
+        // conditional write. The trigger reports zero changes to our UPDATE.
+        let winner = serde_json::json!({"world":world, "handles":{id.to_string():"place:retired"}});
+        db.execute_batch(&format!(
+            "CREATE TRIGGER competing_pin BEFORE UPDATE OF citations ON chat_messages
+            WHEN OLD.citations IS NULL BEGIN
+            UPDATE chat_messages SET citations='{winner}' WHERE id=OLD.id;
+            SELECT RAISE(IGNORE); END;"
+        ))
+        .unwrap();
+    }
+    panel.update(cx, |panel, cx| {
+        panel.session_list = store.list_sessions().unwrap();
+        panel.load_session(&session, cx);
+        let row = panel.messages[1].read(cx);
+        assert_eq!(row.copy_text(), answer);
+        assert_eq!(panel.citation_target(row, id), None);
+        if locked {
+            assert!(
+                store.load_messages(&session).unwrap()[1]
+                    .citations
+                    .is_none()
+            );
+        } else {
+            assert_eq!(
+                row.citations.as_ref().unwrap().handles[&id],
+                "place:retired"
+            );
+            assert_eq!(
+                row.citations,
+                store.load_messages(&session).unwrap()[1].citations
+            );
+        }
+    });
+    drop(db);
+}
+
+#[gpui::test]
 fn legacy_only_attributes_the_bound_turn_and_pins_before_reuse(cx: &mut TestAppContext) {
     cx.update(UiTheme::init);
     let dir = tempfile::tempdir().unwrap();

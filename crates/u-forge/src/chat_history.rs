@@ -310,20 +310,35 @@ impl ChatHistoryStore {
 
     /// Backfill attributable old rows without rewriting the conversation, its
     /// retry keys or recency. A concurrent save replaces the autoincrement IDs.
-    pub fn pin_citations(&self, pins: &[(i64, CitationBindings)]) -> Result<()> {
-        if pins.is_empty() {
-            return Ok(());
-        }
+    pub fn pin_citations(
+        &self,
+        mut pins: Vec<(i64, CitationBindings)>,
+    ) -> Result<Vec<CitationBindings>> {
+        use rusqlite::OptionalExtension;
         let mut conn = self.conn.lock();
         let tx = conn.transaction()?;
-        for (row, binding) in pins {
-            tx.execute(
+        for (row, binding) in &mut pins {
+            let changed = tx.execute(
                 "UPDATE chat_messages SET citations=?1 WHERE id=?2 AND citations IS NULL",
-                params![serde_json::to_string(binding)?, row],
+                params![serde_json::to_string(binding)?, *row],
             )?;
+            if changed == 0 {
+                // Another opener pinned first, or a save replaced the row.
+                // Only that opener's durable binding can identify the target.
+                let winner: Option<String> = tx
+                    .query_row(
+                        "SELECT citations FROM chat_messages WHERE id=?1 AND citations IS NOT NULL",
+                        [*row],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                *binding = winner
+                    .and_then(|json| serde_json::from_str(&json).ok())
+                    .unwrap_or_default();
+            }
         }
         tx.commit()?;
-        Ok(())
+        Ok(pins.into_iter().map(|(_, binding)| binding).collect())
     }
 
     /// Save (replace) all messages for a session and update its title/timestamp.
