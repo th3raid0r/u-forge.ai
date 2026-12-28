@@ -22,6 +22,9 @@ use u_forge_core::{
 #[cfg(test)]
 use u_forge_core::schema::EffectiveOntology;
 
+#[cfg(test)]
+mod tests;
+
 pub(crate) struct Snapshot {
     pub model: String,
     pub history: Vec<Value>,
@@ -497,7 +500,13 @@ pub(super) async fn drive_with(
                 if let Content::ToolCall(call) = part {
                     sink.send(ChatEvent::ToolCallStart {
                         internal_id: call.id.clone(),
-                        name: call.name.clone(),
+                        // Desktop history recognizes script envelopes as run_js.
+                        // Pi and its continuations keep the native tool identity.
+                        name: if executes(&call.name, &call.arguments) {
+                            "run_js".into()
+                        } else {
+                            call.name.clone()
+                        },
                         args_display: call.arguments.to_string(),
                     })
                     .await
@@ -562,6 +571,7 @@ async fn stream(
     let mut events = std::pin::pin!(sse_stream::SseByteStream::new(blocks));
     let mut calls = BTreeMap::<u64, Call>::new();
     let mut finish = None;
+    let mut usage = None;
     // [DONE] is not settlement. Wait for AgentChat EOF before giving Pi a
     // terminal message that could start a tool or another dispatch.
     while let Some(event) = events.next().await {
@@ -573,8 +583,8 @@ async fn stream(
         }
         let chunk: Value = serde_json::from_str(&data)?;
         if !chunk["usage"].is_null() {
-            let usage: ChatUsage = serde_json::from_value(chunk["usage"].clone())?;
-            record_usage(sink, reply, usage).await?;
+            // Snapshots and the usage-only trailer describe the same completion.
+            usage = Some(serde_json::from_value(chunk["usage"].clone())?);
         }
         let choice = &chunk["choices"][0];
         let delta = &choice["delta"];
@@ -617,9 +627,18 @@ async fn stream(
                 let call = calls
                     .entry(part["index"].as_u64().context("tool call index")?)
                     .or_default();
-                call.id.push_str(part["id"].as_str().unwrap_or_default());
-                call.name
-                    .push_str(part["function"]["name"].as_str().unwrap_or_default());
+                // A continuing name distinguishes equal ID fragments ("1" +
+                // "1") from a repeated identity. Arguments always accumulate.
+                let name = part["function"]["name"].as_str().unwrap_or_default();
+                let continues_name = !call.name.is_empty() && !name.is_empty() && call.name != name;
+                if let Some(id) = part["id"].as_str()
+                    && (call.id != id || continues_name)
+                {
+                    call.id.push_str(id);
+                }
+                if call.name != name {
+                    call.name.push_str(name);
+                }
                 call.args
                     .push_str(part["function"]["arguments"].as_str().unwrap_or_default());
             }
@@ -633,15 +652,21 @@ async fn stream(
             !call.id.is_empty() && !call.name.is_empty(),
             "incomplete tool call"
         );
-        reply.content.push(Content::tool_call(
-            call.id,
-            call.name,
-            serde_json::from_str(&call.args)?,
-        ));
+        // A settled call with malformed JSON is a tool error, not a lost
+        // completion. Keep the text as a string: Pi rejects it against our
+        // object schemas and pairs the error without repairing or running it.
+        let args = serde_json::from_str(&call.args).unwrap_or(Value::String(call.args));
+        reply
+            .content
+            .push(Content::tool_call(call.id, call.name, args));
     }
-    match finish.as_deref() {
-        Some("stop") => Ok(DoneReason::Stop),
-        Some("tool_calls") => Ok(DoneReason::ToolUse),
+    let reason = match finish.as_deref() {
+        Some("stop") => DoneReason::Stop,
+        Some("tool_calls") => DoneReason::ToolUse,
         reason => anyhow::bail!("incomplete completion: {reason:?}"),
+    };
+    if let Some(usage) = usage {
+        record_usage(sink, reply, usage).await?;
     }
+    Ok(reason)
 }
