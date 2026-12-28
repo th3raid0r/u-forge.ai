@@ -152,9 +152,19 @@
     for (const key of ["upsert_node", "upsert_edge", "edit"]) {
         if (tools[key]) graph[key] = structured(tools[key]);
     }
+    if (bindings?.documents) {
+        const search = structured(tools.search_documents);
+        globalThis.documents = {
+            list: structured(tools.list_documents),
+            fts: args => search({...args, mode:"fts"}),
+            semantic: args => search({...args, mode:"semantic"})
+        };
+    }
     if (trackGraph) {
-        for (const [name, call] of Object.entries(graph)) {
-            graph[name] = (...args) => trackGraph(call(...args));
+        for (const surface of [graph, globalThis.documents ?? {}]) {
+            for (const [name, call] of Object.entries(surface)) {
+                surface[name] = (...args) => trackGraph(call(...args));
+            }
         }
     }
     const {macros = [], params} = bindings ?? {};

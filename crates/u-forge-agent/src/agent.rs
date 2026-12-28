@@ -99,14 +99,18 @@ pub struct GraphAgent {
     pub(crate) connection: Option<Arc<u_forge_core::lemonade::LemonadeConnection>>,
     pub(crate) graph: Arc<KnowledgeGraph>,
     pub(crate) macros: Arc<[crate::ScriptMacro]>,
+    pub(crate) documents: Option<Arc<crate::tools::documents::LibraryHandle>>,
+    pub(crate) document_standard: Option<Arc<InferenceQueue>>,
     #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
     pub(crate) asterion_reads: Option<crate::tests::ordinary::asterion::Reads>,
+    #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+    pub(crate) script_cost: Option<crate::pi::saved::ScriptCost>,
     #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
     pub(crate) pause_write: Option<(
         u64,
         tokio::sync::mpsc::Sender<tokio_util::sync::CancellationToken>,
     )>,
-    queue: Arc<InferenceQueue>,
+    pub(crate) queue: Arc<InferenceQueue>,
     hq_queue: Option<Arc<InferenceQueue>>,
     base_prompt: String,
     tool_guidance: String,
@@ -145,6 +149,22 @@ impl GraphAgent {
         )
     }
 
+    /// Bind the user's global library, independently of the active world.
+    /// No book metadata or passages are included in the prompt.
+    pub fn with_documents(mut self, data_dir: impl Into<std::path::PathBuf>) -> Self {
+        self.document_standard = Some(self.queue.clone());
+        self.documents = Some(Arc::new(crate::tools::documents::LibraryHandle::new(
+            data_dir.into(),
+        )));
+        self
+    }
+
+    /// Standalone PDF retrieval follows the active library profile, which
+    /// can be replaced or retired independently of the graph/chat binding.
+    pub fn set_document_standard(&mut self, queue: Option<Arc<InferenceQueue>>) {
+        self.document_standard = queue;
+    }
+
     /// Local saved programs need graph authority, not an answer model or endpoint.
     pub fn graph_only(graph: Arc<KnowledgeGraph>) -> anyhow::Result<Self> {
         Self::configured(
@@ -178,8 +198,12 @@ Public does not mean learned. Distinguish personal facts and connections from at
 
         Ok(Self {
             macros: crate::ScriptMacro::examples().into(),
+            documents: None,
+            document_standard: None,
             #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
             asterion_reads: None,
+            #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+            script_cost: None,
             #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
             pause_write: None,
             connection,

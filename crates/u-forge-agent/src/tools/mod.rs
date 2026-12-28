@@ -1,5 +1,6 @@
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub(crate) mod code_mode;
+pub(crate) mod documents;
 pub(crate) mod mutation;
 mod search;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]

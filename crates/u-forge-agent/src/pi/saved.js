@@ -13,7 +13,9 @@ const bindings = JSON.parse(await text(tools.saved_script({})));
 // A refused call must not prevent the next requested operation.
 let pending = Promise.resolve();
 const raw = Object.create(null);
-for (const name of ["read", "viewpoint", "search", "search_fts", "search_hybrid", "search_semantic", "upsert_node", "upsert_edge", "edit"]) {
+const names = ["read", "viewpoint", "search", "search_fts", "search_hybrid", "search_semantic", "upsert_node", "upsert_edge", "edit"];
+if (bindings.documents) names.push("list_documents", "search_documents");
+for (const name of names) {
     raw[name] = (args = {}) => {
         // Native Pi rejects non-objects before the Forge child can give guidance.
         if (name === "viewpoint" && typeof args === "string") {

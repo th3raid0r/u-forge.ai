@@ -222,6 +222,9 @@ impl GraphAgent {
             if scripting {
                 budget.include_macros(&self.macros);
                 budget.include_code_mode();
+                if self.documents.is_some() {
+                    budget.include_documents();
+                }
             }
             let connection = self
                 .connection
@@ -247,7 +250,12 @@ impl GraphAgent {
                         saved::install(turn, &self, &tools, budget.clone());
                         return;
                     }
-                    ordinary::install(&mut turn.context.tools, &self, &tools, true);
+                    ordinary::install(
+                        &mut turn.context.tools,
+                        &self,
+                        &tools,
+                        ordinary::Invocation::Tool,
+                    );
                 },
             )
             .await;

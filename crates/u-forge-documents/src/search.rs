@@ -87,6 +87,14 @@ struct QueryVector {
 }
 
 impl Retrieval {
+    /// Inspect current and pending editions without reading passage or PDF data.
+    pub async fn editions(&self, cancel: &CancellationToken) -> Result<Vec<Edition>> {
+        self.storage(cancel, |library, token| {
+            library.interruptible(token, |db| scoped_editions(db, None))
+        })
+        .await
+    }
+
     pub async fn search(
         &self,
         query: &str,

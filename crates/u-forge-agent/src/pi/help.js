@@ -231,6 +231,41 @@ if (i >= 0) return await graph.edit({op:'patch',id:n.id,version:n.version,path:'
             });
         }
     }
+    if (tools.list_documents) {
+        const pdf = {
+            task: "PDF library: list editions, search one book by Words or meaning, cite passages",
+            signature: "await documents.list(); await documents.fts({document_id,query,limit?}); await documents.semantic({document_id,query,limit?})",
+            returns: "List → [{source:{document_id,revision},title,current,coverage}]. Search current editions only. " +
+                "Each read → {scope:'documents',query_id,requested,outcomes,fts,standard_semantic,editions,semantic_coverage,hits}. " +
+                "Only applied stages have a window {count,limit,end}. Check outcomes and indexed counts. Semantic falls back to Words under generation or unavailable embeddings. " +
+                "Cite title, revision and passage (source,item_ref,regions with page_no,headings,text,table); never graph IDs. See help('example.pdf').",
+            example: "return await documents.list();"
+        };
+        entries.set("pdf", pdf);
+        entries.set("tools.list_documents", {task:"JSON text: see help('pdf')"});
+        entries.set("tools.search_documents", {task:"JSON text: see help('pdf'); mode:'fts'|'semantic'"});
+        entries.set("example.pdf", {
+            task: "PDF roll lookup: retain completed hits and report incomplete books",
+            example: `const hits = [], incomplete = [];
+let remaining = 126; // Fresh script: 128 starts less bootstrap and list.
+for (const {source, title} of (await documents.list()).filter(e => e.current)) {
+  const book = {source, title};
+  if (remaining-- <= 0) { incomplete.push({...book, error:'not searched'}); continue; }
+  try {
+    const r = await documents.fts({document_id:source.document_id, query:'Roll d100 73'});
+    const edition = r.editions.find(e => e.current);
+    if (edition?.source.revision !== source.revision) throw Error('edition changed');
+    for (const {passage:p} of r.hits) {
+      hits.push({...book, item:p.item_ref, pages:p.regions.map(x=>x.page_no), headings:p.headings, text:p.text, table:p.table});
+    }
+    const c = edition.coverage;
+    if (r.fts?.end !== 'exhausted' || !c?.passage_count || c.issues.length || !c.pages_done || c.pages_done !== c.pages_selected)
+      incomplete.push(book);
+  } catch (error) { incomplete.push({...book, error:String(error)}); }
+}
+return {hits, incomplete, scope:'listed current editions'};`
+        });
+    }
     entries.set("example.search", {
         task: "GM structured search: merge overlapping FTS, semantic and hybrid hits by ID with ranks and query provenance",
         example: `const queries = [], byId = new Map();
