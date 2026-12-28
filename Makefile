@@ -85,7 +85,7 @@ help:
 	@printf '%s\n' '  make test-ui-streaming-chat    Capture Assistant selection during streaming'
 	@printf '%s\n' '  make lint-ui-driver            Lint the development driver'
 	@printf '%s\n' '  make release    Build the x86_64 AppImage and checksum in dist/'
-	@printf '%s\n' '  make test-appdir  Stage and run the isolated Linux x86_64 helper offline'
+	@printf '%s\n' '  make test-appdir  Load native Code Mode and run the Linux x86_64 helper offline'
 	@printf '%s\n' '  make clean      Remove workspace build outputs'
 	@printf '%s\n' '  make check      Check required targets and run workspace clippy'
 	@printf '%s\n' '  make test       Test in parallel with one pinned embedded Lemonade server'
@@ -200,6 +200,7 @@ test:
 .PHONY: test-js-worker lint-js-worker test-appdir
 test-appdir:
 	@[[ "$$(uname -sm)" == "Linux x86_64" ]] || { echo 'test-appdir requires Linux x86_64' >&2; exit 1; }
+	$(call run_tests,AppDir Pi staging,$(CI_OFFLINE_ENV) bash scripts/test-pi-appdir.sh $(CARGO) build --offline --locked -p u-forge-agent -p rpi-codemode --lib --test pi_appdir)
 	$(call run_tests,AppDir worker staging,$(CI_OFFLINE_ENV) $(CARGO) test --offline --locked -p u-forge-js-worker --test appdir)
 
 test-js-worker:

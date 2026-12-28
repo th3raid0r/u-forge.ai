@@ -29,6 +29,7 @@ fn appdir_requires_and_runs_the_sibling_worker() {
     fs::create_dir_all(profile.join("lemonade")).unwrap();
     fs::create_dir_all(profile.join("defaults/config")).unwrap();
     fs::write(profile.join("defaults/config/u-forge.toml"), "").unwrap();
+    fs::write(profile.join("librpi_codemode.so"), "").unwrap();
     for program in ["u-forge", "lemonade/lemond"] {
         fs::copy("/bin/true", profile.join(program)).unwrap();
     }

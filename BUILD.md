@@ -68,11 +68,12 @@ Never replay a partially executed script as fallback. See
 target. The Linux agent now builds Rig's Code Mode bridge, including its
 transitive Bevy ECS dependencies, even when the helper isn't installed.
 
-`make test-appdir` needs cached Cargo dependencies and an executable temporary
-filesystem. It stages a disposable AppDir with desktop and runtime stand-ins,
-checks that a missing helper fails staging, then launches the real installed
-helper through its controller for a fixed `ready` → `exec` → `done` exchange.
-It doesn't build, mount or smoke-test the final AppImage.
+`make test-appdir` needs `jq`, cached Cargo dependencies and an executable
+temporary filesystem. It checks that missing Code Mode assets fail staging,
+then loads the real Pi plugin through a test executable in a relocated AppDir
+using `AppRun`. Separately, it launches the installed worker for a fixed
+`ready` → `exec` → `done` exchange. Neither check starts Lemonade or builds
+the final AppImage.
 
 ## Verification
 
