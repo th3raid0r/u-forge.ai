@@ -24,12 +24,17 @@ impl AppView {
     /// while a provider was loading. Never copy the restart-scoped storage path
     /// into the session or write the activation snapshot back to disk.
     fn live_config(&self) -> Arc<AppConfig> {
-        let mut next = self.saved_settings().clone();
+        let saved = self.saved_settings();
+        let mut next = saved.clone();
         let active = &self.state.app_config;
         crate::settings_view::copy_live_application(&mut next, active);
+        // A quick switch also refreshes saved limits from disk. Publish those
+        // to future sends, not the old session limits or an open draft.
+        next.chat.max_tool_turns = saved.chat.max_tool_turns;
+        next.chat.agent.repeated_call_limit = saved.chat.agent.repeated_call_limit;
         next.storage = active.storage.clone();
         next.lemonade = active.lemonade.clone();
-        next.lemonade.max_loaded_models = self.saved_settings().lemonade.max_loaded_models;
+        next.lemonade.max_loaded_models = saved.lemonade.max_loaded_models;
         Arc::new(next)
     }
 
