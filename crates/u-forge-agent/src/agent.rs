@@ -285,20 +285,11 @@ Public does not mean learned. Distinguish personal facts and connections from at
         (nodes, edges)
     }
 
-    pub(crate) fn generation_tools(
-        &self,
-        tools: &AgentTools,
-    ) -> (
-        UpsertNodeTool,
-        UpsertEdgeTool,
-        HybridSearchTool,
-        SemanticSearchTool,
-    ) {
-        let (nodes, edges) = self.mutation_tools(tools);
+    pub(crate) fn search_tools(&self) -> (HybridSearchTool, SemanticSearchTool) {
         let hybrid = HybridSearchTool::new(self.graph.clone(), self.queue.clone())
             .with_hq_queue(self.hq_queue.clone());
         let semantic = SemanticSearchTool::new(self.graph.clone(), self.queue.clone())
             .with_hq_queue(self.hq_queue.clone());
-        (nodes, edges, hybrid, semantic)
+        (hybrid, semantic)
     }
 }

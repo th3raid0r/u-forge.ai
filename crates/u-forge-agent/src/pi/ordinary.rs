@@ -76,12 +76,12 @@ impl Ordinary {
                     .await
             }
             validation::HYBRID_NAME => {
-                let search = agent.generation_tools(&self.tools).2;
+                let search = agent.search_tools().0;
                 let search = if script { search.for_script() } else { search };
                 search.during_generation(token).call(args).await
             }
             validation::SEMANTIC_NAME => {
-                let search = agent.generation_tools(&self.tools).3;
+                let search = agent.search_tools().1;
                 let search = if script { search.for_script() } else { search };
                 search.during_generation(token).call(args).await
             }
