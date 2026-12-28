@@ -58,6 +58,7 @@ struct Snapshot {
     widths: Widths,
     has_import_journal: bool,
     has_receipts: bool,
+    has_citation_handles: bool,
 }
 
 // Recompute the entire allowlist on restore. No path or setting from JSON is
@@ -71,6 +72,9 @@ fn manifest(image: &Path, snapshot: &Snapshot) -> Result<Value> {
     let mut authoritative = AUTHORITATIVE.to_vec();
     if snapshot.has_receipts {
         authoritative.push("mutation_receipts");
+    }
+    if snapshot.has_citation_handles {
+        authoritative.push("citation_handles");
     }
     let mut digest = Sha256::new();
     io::copy(&mut File::open(image)?, &mut digest)?;
@@ -102,11 +106,15 @@ fn verify_checkpoint(directory: &Path) -> Result<Snapshot> {
     ensure!(declared["version"] == 1, "unsupported checkpoint format");
     let widths =
         serde_json::from_value(declared["storage"].clone()).context("missing storage settings")?;
+    let declares = |table: &str| {
+        declared["graph"]["authoritative"]
+            .as_array()
+            .is_some_and(|tables| tables.contains(&json!(table)))
+    };
     let snapshot = Snapshot {
         widths,
-        has_receipts: declared["graph"]["authoritative"]
-            .as_array()
-            .is_some_and(|tables| tables.contains(&json!("mutation_receipts"))),
+        has_receipts: declares("mutation_receipts"),
+        has_citation_handles: declares("citation_handles"),
         has_import_journal: declared["graph"]["pending_work"] == json!(["pending_import_index"]),
     };
     // Verify the sealed bytes before SQLite opens the file. In particular, do
@@ -144,6 +152,7 @@ fn settings(db: &rusqlite::Transaction<'_>) -> Result<Snapshot> {
         widths,
         has_import_journal,
         has_receipts: db.table_exists(None, "mutation_receipts")?,
+        has_citation_handles: db.table_exists(None, "citation_handles")?,
     })
 }
 

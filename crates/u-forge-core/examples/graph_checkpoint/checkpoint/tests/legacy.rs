@@ -47,7 +47,8 @@ async fn restore_migrates_only_the_copy_and_replays_the_existing_ticket() -> Res
     restore_development_world(0).await?;
     restore_development_world(2).await?;
     restore_development_world(3).await?;
-    restore_development_world(4).await
+    restore_development_world(4).await?;
+    restore_development_world(5).await
 }
 
 async fn restore_development_world(version: i64) -> Result<()> {
@@ -105,6 +106,11 @@ async fn restore_development_world(version: i64) -> Result<()> {
             "../../../../src/graph/storage/migrations/004.sql"
         ))?;
     }
+    if version >= 5 {
+        db.execute_batch(include_str!(
+            "../../../../src/graph/storage/migrations/005.sql"
+        ))?;
+    }
     db.pragma_update(None, "user_version", version)?;
     db.execute(
         "INSERT INTO pending_import_index VALUES (?1,?2)",
@@ -114,6 +120,12 @@ async fn restore_development_world(version: i64) -> Result<()> {
     assert!(fs::metadata(world.join("knowledge.db-wal"))?.len() > 0);
     run(Action::Backup, &world, &checkpoint, || Ok(()))?;
     let sealed = fs::read(checkpoint.join(IMAGE))?;
+    let manifest: Value = serde_json::from_reader(File::open(checkpoint.join(MANIFEST))?)?;
+    let mut tables = AUTHORITATIVE.to_vec();
+    if version >= 3 {
+        tables.push("mutation_receipts");
+    }
+    assert_eq!(manifest["graph"]["authoritative"], json!(tables));
     let widths = run(Action::Restore, &checkpoint, &restored, || Ok(()))?;
     assert_eq!(fs::read(checkpoint.join(IMAGE))?, sealed);
     assert_eq!(
@@ -132,16 +144,18 @@ async fn restore_development_world(version: i64) -> Result<()> {
         old.prepare("SELECT source_key FROM edges").is_ok(),
         version >= 4
     );
-    assert!(
+    assert_eq!(
         old.prepare("SELECT visibility_overrides FROM nodes")
-            .is_err()
+            .is_ok(),
+        version >= 5
     );
+    assert!(!old.table_exists(None, "citation_handles")?);
     assert_eq!(fs::read(checkpoint.join(IMAGE))?, sealed);
 
     let copy = Connection::open(restored.join(GRAPH))?;
     assert_eq!(
         copy.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?,
-        5
+        6
     );
     assert!(
         copy.prepare("SELECT 1 FROM edges WHERE source_key='' AND target_key=''")?
@@ -154,6 +168,23 @@ async fn restore_development_world(version: i64) -> Result<()> {
     // Maintenance is deliberately *not* part of open. It must be safe later.
     copy.execute_batch("VACUUM")?;
     let graph = widths.open(&restored)?;
+    let world = graph.world_id()?;
+    if version >= 3 {
+        let original: String = old.query_row(
+            "SELECT value FROM schema_metadata WHERE key='world_id'",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(world.simple().to_string(), original);
+    }
+    assert_eq!(
+        graph.resolve_citation_handle(world, "location:summergate")?,
+        Some(a)
+    );
+    assert_eq!(
+        graph.resolve_citation_handle(world, "location:shore")?,
+        Some(b)
+    );
     assert_eq!(graph.load_layout()?[&a], (3.0, -2.0));
     let edge = graph.get_all_edges()?.pop().unwrap();
     assert_eq!((edge.from, edge.to, edge.weight), (a, b, 0.5));
@@ -229,7 +260,7 @@ fn released_world_upgrades_only_the_restored_copy() -> Result<()> {
     let copy = Connection::open(restored.join(GRAPH))?;
     assert_eq!(
         copy.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?,
-        5
+        6
     );
     assert!(
         !copy
@@ -335,6 +366,7 @@ fn checkpoint_rejects_near_misses_even_without_a_journal() -> Result<()> {
         "PRAGMA user_version=3",
         "PRAGMA user_version=4",
         "PRAGMA user_version=5",
+        "PRAGMA user_version=6",
     ] {
         let root = tempdir()?;
         let world = root.path().join("world");
@@ -390,7 +422,7 @@ fn restore_checks_the_sealed_catalog_and_journal_declaration() -> Result<()> {
     snapshot.has_import_journal = true;
     reject("invented-journal", &snapshot)?;
     snapshot.has_import_journal = false;
-    Connection::open(&image)?.execute_batch("PRAGMA user_version=6")?;
+    Connection::open(&image)?.execute_batch("PRAGMA user_version=7")?;
     reject("newer", &snapshot)?;
     Connection::open(&image)?.execute_batch("PRAGMA user_version=0; DROP INDEX idx_nodes_name")?;
     reject("partial", &snapshot)?;

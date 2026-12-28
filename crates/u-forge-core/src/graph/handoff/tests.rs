@@ -255,6 +255,14 @@ fn handoff_restores_retired_history_bindings_times_and_full_keys() -> Result<()>
     assert!(import_world(&bundle, None, &target, &cancel).is_err());
     let copy = KnowledgeGraph::with_storage_config(&target)?;
     assert_eq!(world, copy.world_id()?);
+    for node in &facts.nodes {
+        let handle = copy.citation_handle(world, node.id)?.unwrap();
+        assert_eq!(copy.resolve_citation_handle(world, &handle)?, Some(node.id));
+        assert_eq!(
+            copy.resolve_citation_handle(graph.world_id()?, &handle)?,
+            None
+        );
+    }
     let release = copy
         .installed_release(&target.db_path.join(PACKAGES))?
         .unwrap();
