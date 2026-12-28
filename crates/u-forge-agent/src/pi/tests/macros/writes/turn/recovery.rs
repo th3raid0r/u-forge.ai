@@ -8,6 +8,69 @@ fn value(reply: &Value) -> Result<Value> {
     Ok(serde_json::from_str(text)?)
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
+async fn recover_only_the_refused_membership_after_both_creates() -> Result<()> {
+    timeout(Duration::from_secs(20), async {
+        let (_dir, graph) = authoring()?;
+        let mut host = Provider::new(graph.clone()).await?;
+        host.prompt = "Create faction Guild with agenda 'Save the mill' and actor Mara, a pilot. Link Mara to Guild as Archivist with weight 0.75 and verify.".into();
+        let (run, report) = host.start(graph.begin_mutation_run(None, true)?);
+        let mut reserve = 65_536;
+        let wrong = r#"
+            const f = await graph.upsert_node({name:'Guild',object_type:'faction',properties:{agenda:'Save the mill'}});
+            const a = await graph.upsert_node({name:'Mara',object_type:'actor',properties:{role:'Pilot'}});
+            await graph.upsert_edge({source:a.name,target:f.name,edge_type:'member_of',weight:0.75,metadata:{role:'Archivist'}});
+        "#;
+        let help = "return help('graph.upsert_edge');";
+        host.respond(0, Some(wrong), &mut reserve).await;
+        let failed = continuation(&host.respond(1, Some(help), &mut reserve).await, 0, wrong)?;
+        assert_eq!(failed["refused"], json!([3]));
+        assert_eq!(failed["retry"], false);
+        assert!(failed["error"].as_str().unwrap().contains("receipt.node_id"));
+        assert_eq!(failed["committed"].as_array().unwrap().len(), 2);
+        assert!(graph.get_all_edges()?.is_empty());
+        let (socket, request) = host.request(2, &mut reserve).await;
+        let docs = continuation(&request, 1, help)?;
+        let doc = value(&docs)?;
+        let repair = doc["example"].as_str().unwrap();
+        send(socket, 2, Some(repair)).await;
+        let answer = host.respond(3, None, &mut reserve).await;
+        assert_eq!(continuation(&answer, 0, wrong)?, failed);
+        let fixed = continuation(&answer, 2, repair)?;
+        finish(run, &[failed.clone(), docs, fixed.clone()], Some("Recorded.")).await?;
+
+        let attempts = report.resolve();
+        assert_eq!(attempts.len(), 4);
+        let faction = saved_receipt(&attempts[0], 1, WriteOperation::UpsertNode, false);
+        let actor = saved_receipt(&attempts[1], 2, WriteOperation::UpsertNode, false);
+        assert_eq!(failed["committed"], json!([faction, actor]));
+        assert_eq!(attempts[2].script_call, Some(3));
+        let WriteStatus::Refused(reason) = attempts[2].status else { panic!("{attempts:?}") };
+        assert_eq!(failed["write_refusals"]["3"]["reason"], reason);
+        let link = saved_receipt(&attempts[3], 4, WriteOperation::UpsertEdge, false);
+        assert_eq!(fixed["committed"], json!([link]));
+        assert_eq!(fixed["refused"], json!([]));
+        assert_eq!(graph.get_all_objects()?.len(), 2);
+        let edges = graph.get_all_edges()?;
+        assert_eq!(edges.len(), 1);
+        let edge = &edges[0];
+        assert_eq!(link["edges"], json!([EdgeKey::from(edge)]));
+        assert_eq!(actor["node_id"], json!(edge.from));
+        assert_eq!(faction["node_id"], json!(edge.to));
+        assert_eq!(graph.get_object(edge.from)?.unwrap().properties["role"], "Pilot");
+        assert_eq!(graph.get_object(edge.to)?.unwrap().properties["agenda"], "Save the mill");
+        assert_eq!(edge.edge_type.as_str(), "member_of");
+        assert_eq!(edge.weight, 0.75);
+        assert_eq!(json!(edge.metadata), json!({"role":"Archivist"}));
+        let readback = value(&fixed)?;
+        assert_eq!(readback["saved"]["metadata"], json!(edge.metadata));
+        assert_eq!(readback["saved"]["direction"], "out");
+        assert_eq!(readback["saved"]["to"], json!(edge.to));
+        Ok(())
+    }).await?
+}
+
 fn check_warning(page: &Value, sender: ObjectId, viewer: ObjectId) {
     assert_eq!(page["next_offset"], Value::Null);
     let speech: Vec<_> = page["records"]

@@ -164,10 +164,24 @@ return await graph.viewpoint({viewpoint_id:viewer.id, subject_id:sender.id});`
 return h.outcome === 'missing' ? await graph.upsert_node({name:'North Gate',object_type:'place'}) : h;`
         },
         upsert_edge: {
-            task: "Edit: create or update a plain relationship link",
+            task: "Edit: create or update a plain relationship link; repair a missing link after committed creates",
             args: "{source, target, edge_type, weight?, metadata?}",
             returns: `Endpoints: UUIDs or unique exact names. Use a declared directed relationship, weight 0–1 (default 1). Metadata is a complete string map of declared fields; omit it to keep existing metadata. For anchors use graph.edit. ${receipt}`,
-            example: `return await graph.upsert_edge({source:'Mara',target:'Guild',edge_type:'member_of',weight:0.75,metadata:{role:'Archivist'}});`
+            example: `const a = await graph.resolve('Mara'), f = await graph.resolve('Guild');
+if (!a.id || !f.id) return {a,f};
+async function membership() {
+  let link;
+  await graph.relatedPages(a, page => {
+    link = page.items.find(e => e.direction === 'out' && e.to === f.id &&
+      e.edge_type === 'member_of' && !e.from_anchor && !e.to_anchor);
+    if (link) return false;
+  });
+  return link;
+}
+const existing = await membership();
+if (existing) return {existing};
+await graph.upsert_edge({source:a.id,target:f.id,edge_type:'member_of',weight:0.75,metadata:{role:'Archivist'}});
+return {saved:await membership() ?? null};`
         },
         edit: {
             task: "Edit: patch or replace properties, set or reset property visibility (public/private), link, update, unlink or move an anchored relationship",
