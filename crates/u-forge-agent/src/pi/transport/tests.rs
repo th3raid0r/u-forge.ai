@@ -4,15 +4,24 @@ use crate::{
     tests::ordinary::{call, delta, receive, reply},
 };
 use tokio::{net::TcpListener, time::timeout};
-use u_forge_core::{lemonade::ChatRunContext, queue::InferenceQueueBuilder};
+use u_forge_core::{
+    ChunkType,
+    lemonade::{ChatRunContext, ChatRunOutcome},
+    queue::InferenceQueueBuilder,
+};
+
+struct Exchange {
+    requests: Vec<Value>,
+    events: Vec<ChatEvent>,
+    attempts: Vec<WriteAttempt>,
+    outcome: ChatRunOutcome,
+}
 
 /// Drive production dispatch against a scripted provider, retaining both sides
 /// of the transport so we can check desktop events against fitted requests.
-async fn run(
-    mode: AssistantMode,
-    responses: &[String],
-) -> Result<(Vec<Value>, Vec<ChatEvent>, Vec<WriteAttempt>)> {
-    let (graph, _dir, ..) = crate::tests::graph_with_edge_contract();
+async fn exchange(mode: AssistantMode, responses: &[String]) -> Result<Exchange> {
+    let (graph, _dir, guardian, ..) = crate::tests::graph_with_edge_contract();
+    graph.add_text_chunk(guardian, "Coral reef".into(), ChunkType::UserNote)?;
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let url = format!("http://{}/v1", listener.local_addr()?);
     let binding = graph.begin_mutation_run(None, true)?;
@@ -41,7 +50,10 @@ async fn run(
     timeout(std::time::Duration::from_secs(10), async {
         let mut requests = vec![];
         for body in responses {
-            let (mut socket, request) = receive(&listener, "/v1/chat/completions").await;
+            let (mut socket, request) = tokio::select! {
+                request = receive(&listener, "/v1/chat/completions") => request,
+                result = run.completion.clone() => panic!("missing request: {result:?}"),
+            };
             requests.push(request);
             let body = format!("{body}data: [DONE]\n\n");
             reply(&mut socket, "text/event-stream", &body, 0).await;
@@ -50,11 +62,116 @@ async fn run(
         while let Some(event) = run.events.recv().await {
             events.push(event);
         }
-        let answer = run.completion.await.unwrap().unwrap();
-        assert!(answer.starts_with("Done."), "{answer}");
-        Ok((requests, events, report.resolve()))
+        let outcome = run.completion.await;
+        Ok(Exchange {
+            requests,
+            events,
+            attempts: report.resolve(),
+            outcome,
+        })
     })
     .await?
+}
+
+async fn run(
+    mode: AssistantMode,
+    responses: &[String],
+) -> Result<(Vec<Value>, Vec<ChatEvent>, Vec<WriteAttempt>)> {
+    let exchange = exchange(mode, responses).await?;
+    let answer = exchange.outcome.unwrap().unwrap();
+    assert!(answer.starts_with("Done."), "{answer}");
+    Ok((exchange.requests, exchange.events, exchange.attempts))
+}
+
+fn malformed(index: usize, name: &str, text: &str) -> Value {
+    let mut tool = call(index, name, Value::Null);
+    tool["function"]["arguments"] = json!(text);
+    tool
+}
+
+#[tokio::test]
+async fn malformed_arguments_get_paired_errors_without_losing_siblings() -> Result<()> {
+    let calls = [
+        call(0, "search_fts", json!({"query":"coral"})),
+        malformed(1, "search_fts", r#"{"query":"#),
+        malformed(
+            2,
+            "upsert_node",
+            r#"{"name":"Dusk","object_type":"location""#,
+        ),
+    ];
+    let body = delta(json!({"tool_calls":calls}), json!("tool_calls"));
+    let answer = delta(json!({"content":"Done."}), json!("stop"));
+    let (requests, events, attempts) = run(AssistantMode::Tool, &[body, answer]).await?;
+    assert!(attempts.is_empty(), "{attempts:?}");
+    let messages = requests[1]["messages"].as_array().unwrap();
+    let results = &messages[messages.len() - calls.len()..];
+    for (i, result) in results.iter().enumerate() {
+        let id = format!("call-{i}");
+        assert_eq!(result["tool_call_id"], id);
+        let content = result["content"].as_str().unwrap();
+        let expected = if i == 0 {
+            "Guardian"
+        } else {
+            "Validation failed"
+        };
+        assert!(content.contains(expected), "{result}");
+        assert_eq!(
+            events[i + calls.len()],
+            ChatEvent::ToolResult {
+                internal_id: id,
+                content: content.into(),
+            }
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires UFORGE_TEST_PI_PLUGIN from the Makefile's PI_PLUGIN"]
+async fn malformed_code_does_not_satisfy_required_execution() -> Result<()> {
+    let code = malformed(0, "codemode", r#"{"code":"return 42;""#);
+    let body = delta(json!({"tool_calls":[code]}), json!("tool_calls"));
+    let answer = delta(json!({"content":"Done."}), json!("stop"));
+    let exchange = exchange(AssistantMode::Code, &[body, answer]).await?;
+    let messages = exchange.requests[1]["messages"].as_array().unwrap();
+    let result = messages.last().unwrap();
+    assert_eq!(result["tool_call_id"], "call-0");
+    assert!(
+        result["content"]
+            .as_str()
+            .unwrap()
+            .contains("Validation failed"),
+        "{result}"
+    );
+    assert!(
+        matches!(&exchange.outcome, Err(ChatRunError::Agent(reason))
+        if reason.contains("requires successful script")),
+        "{:?}",
+        exchange.outcome
+    );
+    assert!(
+        !exchange
+            .events
+            .iter()
+            .any(|e| matches!(e, ChatEvent::TextDelta(_)))
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn malformed_sse_chunk_is_still_a_provider_failure() -> Result<()> {
+    let write = call(
+        0,
+        "upsert_node",
+        json!({"name":"Dusk","object_type":"location"}),
+    );
+    let body = delta(json!({"tool_calls":[write]}), json!("tool_calls")) + "data: {\n\n";
+    let exchange = exchange(AssistantMode::Tool, &[body]).await?;
+    assert!(matches!(exchange.outcome, Err(ChatRunError::Provider(_))));
+    assert!(exchange.attempts.is_empty());
+    assert!(exchange.events.is_empty(), "{:?}", exchange.events);
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

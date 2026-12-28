@@ -652,11 +652,13 @@ async fn stream(
             !call.id.is_empty() && !call.name.is_empty(),
             "incomplete tool call"
         );
-        reply.content.push(Content::tool_call(
-            call.id,
-            call.name,
-            serde_json::from_str(&call.args)?,
-        ));
+        // A settled call with malformed JSON is a tool error, not a lost
+        // completion. Keep the text as a string: Pi rejects it against our
+        // object schemas and pairs the error without repairing or running it.
+        let args = serde_json::from_str(&call.args).unwrap_or(Value::String(call.args));
+        reply
+            .content
+            .push(Content::tool_call(call.id, call.name, args));
     }
     let reason = match finish.as_deref() {
         Some("stop") => DoneReason::Stop,
