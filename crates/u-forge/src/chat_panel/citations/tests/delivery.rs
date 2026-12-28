@@ -1,0 +1,288 @@
+use super::*;
+use serde_json::json;
+use u_forge_agent::{WriteAttempt, WriteOperation, WriteStatus};
+
+fn tool(p: &mut ChatPanel, cx: &mut Context<ChatPanel>, name: &str, content: String) {
+    let internal_id = p.messages.len().to_string();
+    p.apply_run_event(
+        ChatRunEvent::ToolCallStart {
+            internal_id: internal_id.clone(),
+            name: name.into(),
+            args_display: "{}".into(),
+        },
+        cx,
+    );
+    p.apply_run_event(
+        ChatRunEvent::ToolResult {
+            internal_id,
+            content,
+        },
+        cx,
+    );
+}
+
+fn script(p: &mut ChatPanel, cx: &mut Context<ChatPanel>, value: serde_json::Value) {
+    tool(
+        p,
+        cx,
+        "run_js",
+        json!({"value":value.to_string(), "committed":[], "refused":[]}).to_string(),
+    );
+}
+
+fn finish(p: &mut ChatPanel, cx: &mut Context<ChatPanel>, answer: &str, streamed: bool) {
+    if streamed {
+        let end = answer.find("\n\nScript sources:").unwrap_or(answer.len());
+        p.apply_run_event(ChatRunEvent::TextDelta(answer[..end].into()), cx);
+        if end < answer.len() {
+            p.apply_run_event(ChatRunEvent::TextDelta(answer[end..].into()), cx);
+        }
+    }
+    p.apply_run_event(
+        ChatRunEvent::Terminal(ChatRunTerminal::Success {
+            full_text: Some(answer.into()),
+        }),
+        cx,
+    );
+}
+
+#[gpui::test]
+fn script_and_search_answers_follow_the_delivered_evidence(cx: &mut TestAppContext) {
+    cx.update(UiTheme::init);
+    for (scripted, streamed) in [(true, true), (true, false), (false, true), (false, false)] {
+        let dir = tempfile::tempdir().unwrap();
+        let graph = Arc::new(KnowledgeGraph::new(dir.path()).unwrap());
+        let pier = echo("Pier");
+        let a = graph.add_object(pier.clone()).unwrap();
+        let b = graph.add_object(echo("Ridge")).unwrap();
+        let panel = open(cx, dir.path(), &graph);
+        panel.update(cx, |p, cx| {
+            p.push_text_message(ChatMessageRole::User, "Which?".into(), cx);
+            p.run_reducer.begin();
+            let answer = if scripted {
+                script(p, cx, json!({"sourceIds":{"Pier":a,"Ridge":b}}));
+                format!("Both.\n\nScript sources:\n- Pier: `{a}`\n- Ridge: `{b}`")
+            } else {
+                let hits = format!(
+                    "FTS search results for \"Echo\" (2 nodes):\n\n\
+                     [1] Echo (place) [id: {a}]\n\n[2] Echo (place) [id: {b}]"
+                );
+                tool(p, cx, "search_fts", hits);
+                format!("Pier [id: {a}] and Ridge [id: {b}]")
+            };
+            graph.delete_object(a).unwrap();
+            graph.add_object(pier).unwrap();
+            if scripted {
+                // An unrelated read does not replace the explicit source map.
+                script(p, cx, json!({"id":a,"name":"Replacement"}));
+            }
+            finish(p, cx, &answer, streamed);
+            let session = p.current_session_id.clone().unwrap();
+            for reload in [false, true] {
+                if reload {
+                    p.new_session(cx);
+                    p.load_session(&session, cx);
+                }
+                for row in [&p.messages[1], p.messages.last().unwrap()] {
+                    let row = row.read(cx);
+                    assert_eq!(p.citation_target(row, a), None);
+                    assert!(p.citation_target(row, b).is_some());
+                }
+                assert_eq!(p.messages.last().unwrap().read(cx).copy_text(), answer);
+            }
+            // An independent turn may cite the replacement.
+            p.push_text_message(ChatMessageRole::User, "Now?".into(), cx);
+            p.run_reducer.begin();
+            finish(p, cx, &format!("Current [id: {a}]"), false);
+            assert!(
+                p.citation_target(p.messages.last().unwrap().read(cx), a)
+                    .is_some()
+            );
+        });
+    }
+}
+
+#[gpui::test]
+fn explicit_script_replacement_and_clear_do_not_inherit_old_claims(cx: &mut TestAppContext) {
+    cx.update(UiTheme::init);
+    let dir = tempfile::tempdir().unwrap();
+    let graph = Arc::new(KnowledgeGraph::new(dir.path()).unwrap());
+    let pier = echo("Pier");
+    let id = graph.add_object(pier.clone()).unwrap();
+    let panel = open(cx, dir.path(), &graph);
+    panel.update(cx, |p, cx| {
+        p.run_reducer.begin();
+        script(p, cx, json!({"sourceIds":{"Old":id}}));
+        graph.delete_object(id).unwrap();
+        graph.add_object(pier).unwrap();
+        script(p, cx, json!({"sourceIds":{"New":id}}));
+        finish(
+            p,
+            cx,
+            &format!("New.\n\nScript sources:\n- New: `{id}`"),
+            true,
+        );
+        assert!(
+            p.citation_target(p.messages.last().unwrap().read(cx), id)
+                .is_some()
+        );
+        p.run_reducer.begin();
+        script(p, cx, json!({"sourceIds":{"New":id}}));
+        script(p, cx, json!({"sourceIds":{}}));
+        // A copied list is no longer grounded in the cleared map.
+        let stale = format!("Old.\n\nScript sources:\n- New: `{id}`");
+        finish(p, cx, &stale, false);
+        let row = p.messages.last().unwrap().read(cx);
+        assert_eq!(row.copy_text(), stale);
+        assert_eq!(p.citation_target(row, id), None);
+    });
+}
+
+#[gpui::test]
+fn unproven_script_replay_cannot_retarget_or_hide_a_fresh_read(cx: &mut TestAppContext) {
+    cx.update(UiTheme::init);
+    let dir = tempfile::tempdir().unwrap();
+    let graph = Arc::new(KnowledgeGraph::new(dir.path()).unwrap());
+    let id = graph.add_object(echo("Replacement")).unwrap();
+    let other = graph.add_object(echo("New item")).unwrap();
+    let panel = open(cx, dir.path(), &graph);
+    panel.update(cx, |p, cx| {
+        p.run_reducer.begin();
+        let envelope = json!({"committed":[
+            {"operation_id":Uuid::new_v4(), "node_id":id, "replayed":true, "edges":[]},
+            {"operation_id":Uuid::new_v4(), "node_id":other, "replayed":false, "edges":[]}
+        ]});
+        tool(p, cx, "run_js", envelope.to_string());
+        script(p, cx, json!({"id":id, "name":"Replacement"}));
+        finish(p, cx, &format!("Ambiguous [id: {id}]"), false);
+        let receipt = p.messages[0].read(cx);
+        assert_eq!(p.citation_target(receipt, id), None);
+        assert!(p.citation_target(receipt, other).is_some());
+        assert!(p.citation_target(p.messages[1].read(cx), id).is_some());
+        assert_eq!(p.citation_target(p.messages[2].read(cx), id), None);
+    });
+}
+
+#[gpui::test]
+fn bound_retry_does_not_reassign_upsert_or_recovery_after_reuse(cx: &mut TestAppContext) {
+    cx.update(UiTheme::init);
+    let dir = tempfile::tempdir().unwrap();
+    let graph = Arc::new(KnowledgeGraph::new(dir.path()).unwrap());
+    let panel = open(cx, dir.path(), &graph);
+    let node = echo("Old pier");
+    let id = node.id;
+    let run = graph.begin_mutation_run(None, true).unwrap();
+    let request = run
+        .request(
+            0,
+            "upsert_node",
+            json!({"object_type":"place","name":node.name}),
+        )
+        .unwrap();
+    let edit = graph.begin_create(node.clone());
+    let deliver = || {
+        graph
+            .commit_mutation(&request, &edit, &CancellationToken::new())
+            .unwrap()
+    };
+    let committed = deliver();
+    assert!(committed.publication.is_some());
+    let op = committed.operation_id;
+    panel.update(cx, |p, cx| {
+        let queue = u_forge_core::queue::InferenceQueueBuilder::new().build();
+        let agent = GraphAgent::new(
+            "http://127.0.0.1:1/v1",
+            graph.clone(),
+            Arc::new(queue),
+            None,
+            "system",
+        )
+        .unwrap();
+        p.set_agent(agent);
+        p.begin_capability_initialization();
+        p.send_turn(
+            "Create Pier".into(),
+            Ok(Some(run.clone())),
+            None,
+            Default::default(),
+            cx,
+        );
+        let created = format!(
+            "Committed {op}. Created node \"Echo [North]\" (place). \
+             node_id: {id}. Fields: /name /object_type"
+        );
+        tool(p, cx, "upsert_node", created);
+        finish(p, cx, "Saved", false);
+        let session = p.current_session_id.clone().unwrap();
+        for replaced in [false, true] {
+            p.new_session(cx);
+            p.load_session(&session, cx);
+            if replaced {
+                graph.delete_object(id).unwrap();
+                let mut replacement = node.clone();
+                replacement.name = "Different pier".into();
+                graph.add_object(replacement).unwrap();
+                p.refresh_citations(cx);
+            }
+            let before = graph.get_object(id).unwrap().unwrap();
+            p.retry_message(p.messages[0].entity_id(), cx);
+            assert_eq!(p.queued_send.as_ref().unwrap().binding.as_ref(), Some(&run));
+            let receipt = deliver();
+            assert_eq!(receipt.operation_id, op);
+            assert!(receipt.publication.is_none());
+            assert_eq!(graph.get_object(id).unwrap().unwrap(), before);
+            let replay =
+                format!("Committed {op} (replay). node_id: {id}. Fields: /name /object_type");
+            tool(p, cx, "upsert_node", replay);
+            p.apply_run_event(ChatRunEvent::TextDelta(format!("Saved [id: {id}]")), cx);
+            let write = WriteAttempt {
+                script_call: None,
+                operation: WriteOperation::UpsertNode,
+                status: WriteStatus::Saved {
+                    operation_id: op.to_string(),
+                    node: id,
+                    edges: vec![],
+                    replayed: Some(true),
+                },
+            };
+            let report = recovery::summarize(vec![write], Some(&graph));
+            assert!(!report.row.details.contains("Different pier"));
+            p.apply_run_event(
+                ChatRunEvent::joined(ChatRunTerminal::Cancelled, Some(report)),
+                cx,
+            );
+            for reload in [false, true] {
+                if reload {
+                    p.new_session(cx);
+                    p.load_session(&session, cx);
+                }
+                let mut links = Vec::new();
+                for row in &p.messages {
+                    let row = row.read(cx);
+                    if row.reference_ids().contains(&id) {
+                        links.push((row.role, p.citation_target(row, id).is_some()));
+                    }
+                }
+                assert!(
+                    links
+                        .iter()
+                        .any(|(role, _)| *role == ChatMessageRole::Assistant)
+                );
+                assert!(
+                    links
+                        .iter()
+                        .any(|(role, _)| *role == ChatMessageRole::ToolCall)
+                );
+                assert!(
+                    links
+                        .iter()
+                        .any(|(role, _)| *role == ChatMessageRole::Recovery)
+                );
+                assert!(
+                    links.iter().all(|(_, available)| *available != replaced),
+                    "{links:?}"
+                );
+            }
+        }
+    });
+}

@@ -189,6 +189,7 @@ impl ChatRunTerminal {
 pub(super) struct ChatRunReducer {
     pub(super) generation: u64,
     pub(super) turn_world: Option<uuid::Uuid>,
+    pub(super) evidence: citations::TurnEvidence,
     terminal: bool,
 }
 
@@ -196,6 +197,7 @@ impl ChatRunReducer {
     pub(super) fn begin(&mut self) {
         self.generation += 1;
         self.turn_world = None;
+        self.evidence = Default::default();
         self.terminal = false;
     }
 
@@ -331,9 +333,9 @@ impl ChatPanel {
     }
 
     // Keep the handle across reasoning: it also suppresses terminal fallback.
-    fn finish_last_answer(&self, cx: &mut App) {
-        if let Some(row) = &self.streaming_assistant
-            && Some(row) == self.messages.last()
+    fn finish_last_answer(&mut self, cx: &mut App) {
+        if let Some(row) = self.streaming_assistant.clone()
+            && Some(&row) == self.messages.last()
         {
             row.update(cx, |row, cx| {
                 row.finish_answer(row.text().len(), cx);

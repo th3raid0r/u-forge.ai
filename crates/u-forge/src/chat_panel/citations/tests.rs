@@ -1,3 +1,5 @@
+mod delivery;
+
 use super::*;
 use crate::chat_history::StoredRole;
 use gpui::TestAppContext;
@@ -160,7 +162,7 @@ fn saved_answer_and_collapsed_tool_keep_exact_incarnations(cx: &mut TestAppConte
             "Again".into(),
             Ok(Some(replacement.begin_mutation_run(None, false).unwrap())),
             None,
-            Vec::new(),
+            Default::default(),
             cx,
         );
         p.apply_run_event(

@@ -1,8 +1,17 @@
 //! Recover entity IDs from the evidence already stored in a chat row. Never
 //! search for a name or scan free text for UUIDs (chunks and operations use them too).
+use super::ReceiptEvidence;
 use serde_json::Value;
 use std::collections::HashSet;
 use u_forge_core::ObjectId;
+
+#[derive(Default)]
+pub(crate) struct ToolEvidence {
+    pub ids: Vec<ObjectId>,
+    pub receipts: Vec<ReceiptEvidence>,
+    // None leaves the last map alone, Some(empty) explicitly clears it.
+    pub sources: Option<Vec<ObjectId>>,
+}
 
 pub(super) fn source_id(entry: &str) -> Option<ObjectId> {
     let (_, id) = entry.rsplit_once(": `")?;
@@ -56,20 +65,44 @@ pub(super) fn answer(text: &str) -> Vec<ObjectId> {
     distinct(ids)
 }
 
-pub(super) fn tool(name: &str, result: &str) -> Vec<ObjectId> {
+#[cfg(test)]
+fn tool(name: &str, result: &str) -> Vec<ObjectId> {
+    tool_evidence(name, result).ids
+}
+
+pub(super) fn tool_evidence(name: &str, result: &str) -> ToolEvidence {
+    let mut evidence = ToolEvidence::default();
     let mut ids = Vec::new();
     match name {
         "run_js" => {
             if let Ok(envelope) = serde_json::from_str::<Value>(result) {
                 if let Some(value) = envelope["value"].as_str() {
                     if let Ok(data) = serde_json::from_str::<Value>(value) {
+                        evidence.sources = data["sourceIds"].as_object().and_then(|map| {
+                            map.values()
+                                .map(|id| ObjectId::parse_str(id.as_str()?).ok())
+                                .collect()
+                        });
                         records(&data, &mut ids);
                     } else {
                         search(value, &mut ids);
                     }
                 }
                 // A failed program can still have committed edits.
-                records(&envelope["committed"], &mut ids);
+                if let Some(committed) = envelope["committed"].as_array() {
+                    for entry in committed {
+                        let mut targets = Vec::new();
+                        records(entry, &mut targets);
+                        ids.extend_from_slice(&targets);
+                        evidence.receipts.push(ReceiptEvidence {
+                            operation: entry["operation_id"]
+                                .as_str()
+                                .and_then(|id| id.parse().ok()),
+                            replayed: entry["replayed"].as_bool(),
+                            ids: targets,
+                        });
+                    }
+                }
             }
         }
         "viewpoint" => {
@@ -78,10 +111,24 @@ pub(super) fn tool(name: &str, result: &str) -> Vec<ObjectId> {
             }
         }
         "search_fts" | "search_semantic" | "search_hybrid" => search(result, &mut ids),
-        "upsert_node" | "upsert_edge" => receipt(name, result, &mut ids),
+        "upsert_node" | "upsert_edge" => {
+            receipt(name, result, &mut ids);
+            if let Some((header, _)) = result
+                .strip_prefix("Committed ")
+                .and_then(|s| s.split_once(". "))
+            {
+                let operation = header.strip_suffix(" (replay)");
+                evidence.receipts.push(ReceiptEvidence {
+                    operation: operation.unwrap_or(header).parse().ok(),
+                    replayed: Some(operation.is_some()),
+                    ids: ids.clone(),
+                });
+            }
+        }
         _ => {}
     }
-    distinct(ids)
+    evidence.ids = distinct(ids);
+    evidence
 }
 
 // Ordinary mutation summaries are text. Only the committed target fields are

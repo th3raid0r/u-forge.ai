@@ -40,6 +40,7 @@ pub(super) fn resolve(
                 attention: true,
                 row: Recovery {
                     earlier: false,
+                    receipts: vec![],
                     summary:
                         "Could not confirm changes. Check the world before repeating any writes."
                             .into(),
@@ -126,6 +127,7 @@ pub(super) fn summarize(writes: Vec<WriteAttempt>, graph: Option<&KnowledgeGraph
         names: HashMap::new(),
         ids: vec![],
     };
+    let mut receipts = Vec::new();
     let mut items = HashSet::new();
     let mut links = HashSet::new();
     let (mut moved, mut removed, mut replayed, mut recovered) = (0, 0, 0, 0);
@@ -139,7 +141,7 @@ pub(super) fn summarize(writes: Vec<WriteAttempt>, graph: Option<&KnowledgeGraph
             .script_call
             .map(|call| format!("Script call {call} · "))
             .unwrap_or_default();
-        let (node, edges, replay) = match write.status {
+        let (operation_id, node, edges, replay) = match write.status {
             WriteStatus::Refused(reason) => {
                 problems.push(format!("{source}{} refused: {reason}", action(op)));
                 continue;
@@ -153,9 +155,18 @@ pub(super) fn summarize(writes: Vec<WriteAttempt>, graph: Option<&KnowledgeGraph
                 node,
                 edges,
                 replayed,
-                ..
-            } => (node, edges, replayed),
+                operation_id,
+            } => (operation_id, node, edges, replayed),
         };
+        receipts.push(crate::chat_message::ReceiptEvidence {
+            operation: operation_id.parse().ok(),
+            replayed: replay,
+            ids: if edges.is_empty() {
+                vec![node]
+            } else {
+                edges.iter().flat_map(|key| [key.from, key.to]).collect()
+            },
+        });
         let prefix = match replay {
             Some(true) => {
                 replayed += 1;
@@ -177,6 +188,9 @@ pub(super) fn summarize(writes: Vec<WriteAttempt>, graph: Option<&KnowledgeGraph
                 ""
             }
         };
+        // A replay may refer to a deleted incarnation. Its saved link, not
+        // today's UUID lookup, supplies the name when still available.
+        targets.graph = graph.filter(|_| replay == Some(false));
         let what = if edges.is_empty() {
             targets.item(node)
         } else {
@@ -242,6 +256,7 @@ pub(super) fn summarize(writes: Vec<WriteAttempt>, graph: Option<&KnowledgeGraph
         attention,
         row: Recovery {
             earlier: false,
+            receipts,
             summary: lines.join("\n"),
             details: details.join("\n"),
             ids: targets.ids,

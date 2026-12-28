@@ -1051,14 +1051,16 @@ impl ChatPanel {
 
         // A retry replaces the answer, not writes that already happened. Keep
         // only this turn's host reports, never a later user's or macro's.
-        let earlier = self.messages[user_idx + 1..]
+        let mut earlier = citations::RetryHistory::default();
+        for row in self.messages[user_idx + 1..]
             .iter()
             .map(|message| message.read(cx))
             .take_while(|message| {
                 !matches!(message.role, ChatMessageRole::User | ChatMessageRole::Macro)
             })
-            .filter_map(|row| Some((row.earlier_recovery()?, row.citations.clone())))
-            .collect();
+        {
+            earlier.remember(row);
+        }
         self.messages.truncate(user_idx);
         self.reset_transcript(cx);
 
@@ -1113,7 +1115,7 @@ impl ChatPanel {
                 graph.begin_mutation_run(selection.read(cx).selected_node_id, true)
             })
             .transpose();
-        self.send_turn(text, binding, None, Vec::new(), cx);
+        self.send_turn(text, binding, None, Default::default(), cx);
     }
 
     fn turn_history(&self, cx: &App) -> Vec<HistoryMessage> {
@@ -1141,10 +1143,7 @@ impl ChatPanel {
         text: String,
         binding: anyhow::Result<Option<MutationRun>>,
         script: Option<ScriptMacro>,
-        earlier: Vec<(
-            crate::chat_message::Recovery,
-            Option<crate::chat_history::CitationBindings>,
-        )>,
+        earlier: citations::RetryHistory,
         cx: &mut Context<Self>,
     ) {
         self.history_dropdown_open = false;
@@ -1177,7 +1176,7 @@ impl ChatPanel {
             ChatMessageRole::User
         };
         let user = self.push_text_message(role, text.clone(), cx);
-        for (report, citations) in earlier {
+        for (report, citations) in self.run_reducer.evidence.retry(earlier) {
             let row = cx.new(|cx| {
                 let mut row = ChatMessageView::new_recovery(report, cx);
                 row.citations = citations;

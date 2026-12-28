@@ -38,12 +38,23 @@ pub(crate) enum ChatMessageRole {
     ToolCall,
 }
 
+/// Operation IDs distinguish repeated delivery from fresh evidence of the
+/// same UUID. None for an old or incomplete receipt with no usable identity.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub(crate) struct ReceiptEvidence {
+    pub operation: Option<uuid::Uuid>,
+    pub replayed: Option<bool>,
+    pub ids: Vec<u_forge_core::ObjectId>,
+}
+
 /// Only the host constructs this row. Store its references alongside its text
 /// so reopening a conversation does not require parsing model or script output.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Recovery {
     #[serde(default)]
     pub earlier: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub receipts: Vec<ReceiptEvidence>,
     pub summary: String,
     pub details: String,
     pub ids: Vec<u_forge_core::ObjectId>,
@@ -76,6 +87,7 @@ pub(crate) struct ChatMessageView {
     live_answer: bool,
     // Parse delivered evidence once, not per frame or token.
     references: std::cell::OnceCell<Vec<u_forge_core::ObjectId>>,
+    tool_evidence: std::cell::OnceCell<references::ToolEvidence>,
 }
 
 impl ChatMessageView {
@@ -101,6 +113,7 @@ impl ChatMessageView {
             body_click_pending: false,
             recovery: None,
             body,
+            tool_evidence: Default::default(),
             references: Default::default(),
             answer: None,
             live_answer: false,
@@ -126,6 +139,7 @@ impl ChatMessageView {
             body_click_pending: false,
             recovery: None,
             body: None,
+            tool_evidence: Default::default(),
             references: Default::default(),
             answer: None,
             live_answer: false,
@@ -153,6 +167,7 @@ impl ChatMessageView {
             StoredRole::Recovery => {
                 let report = serde_json::from_str(&msg.text).unwrap_or_else(|_| Recovery {
                     earlier: false,
+                    receipts: vec![],
                     summary: "Saved changes could not be read. Check the world before resuming."
                         .into(),
                     details: String::new(),
@@ -225,13 +240,7 @@ impl ChatMessageView {
     pub(crate) fn reference_ids(&self) -> &[u_forge_core::ObjectId] {
         match self.role {
             ChatMessageRole::Recovery => &self.recovery.as_ref().unwrap().ids,
-            ChatMessageRole::ToolCall => {
-                let Some(result) = &self.tool_result else {
-                    return &[];
-                };
-                self.references
-                    .get_or_init(|| references::tool(self.text(), result))
-            }
+            ChatMessageRole::ToolCall => &self.tool_evidence().ids,
             ChatMessageRole::Assistant if !self.live_answer => {
                 let Some(source) = self.answer_source() else {
                     return &[];
@@ -240,6 +249,27 @@ impl ChatMessageView {
             }
             _ => &[],
         }
+    }
+
+    fn tool_evidence(&self) -> &references::ToolEvidence {
+        self.tool_evidence.get_or_init(|| {
+            self.tool_result
+                .as_deref()
+                .map(|result| references::tool_evidence(self.text(), result))
+                .unwrap_or_default()
+        })
+    }
+
+    pub(crate) fn receipts(&self) -> &[ReceiptEvidence] {
+        match self.role {
+            ChatMessageRole::Recovery => &self.recovery.as_ref().unwrap().receipts,
+            ChatMessageRole::ToolCall => &self.tool_evidence().receipts,
+            _ => &[],
+        }
+    }
+
+    pub(crate) fn script_sources(&self) -> Option<&[u_forge_core::ObjectId]> {
+        self.tool_evidence().sources.as_deref()
     }
 
     pub(crate) fn hidden_source(&self, id: u_forge_core::ObjectId) -> Option<String> {
@@ -335,7 +365,7 @@ impl ChatMessageView {
     }
 
     pub(crate) fn set_tool_result(&mut self, result: String, cx: &mut Context<Self>) {
-        self.references.take();
+        self.tool_evidence.take();
         self.citations = None;
         self.tool_result = Some(result);
         cx.notify();

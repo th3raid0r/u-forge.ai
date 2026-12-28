@@ -11,16 +11,125 @@ mod tests;
 
 pub(super) type CitationCache = RefCell<HashMap<(Uuid, ObjectId), Option<String>>>;
 
-impl CitationBindings {
-    fn capture(graph: &KnowledgeGraph, world: Uuid, ids: &[ObjectId]) -> Self {
-        let handles = ids
-            .iter()
-            .filter_map(|&id| Some((id, graph.citation_handle(world, id).ok()??)))
-            .collect();
-        Self {
-            world: Some(world),
-            handles,
+// A missing key means no evidence yet. A present None means unavailable
+// or contradictory evidence: never replace it with a lookup of today's UUID.
+type Observed = HashMap<ObjectId, Option<String>>;
+type Operations = HashMap<(Uuid, ObjectId), Option<String>>;
+
+#[derive(Debug, Default)]
+pub(super) struct TurnEvidence {
+    observed: Observed,
+    sources: Option<Observed>,
+    operations: Operations,
+}
+
+#[derive(Default)]
+pub(super) struct RetryHistory {
+    reports: Vec<(crate::chat_message::Recovery, Option<CitationBindings>)>,
+    operations: Operations,
+}
+
+impl RetryHistory {
+    pub fn remember(&mut self, row: &ChatMessageView) {
+        if let Some(report) = row.earlier_recovery() {
+            self.reports.push((report, row.citations.clone()));
         }
+        for receipt in row.receipts() {
+            if let Some(op) = receipt.operation {
+                for &id in &receipt.ids {
+                    let original = row.citations.as_ref().and_then(|pin| pin.handles.get(&id));
+                    self.operations
+                        .entry((op, id))
+                        .or_insert_with(|| original.cloned());
+                }
+            }
+        }
+    }
+}
+
+fn observe(map: &mut Observed, id: ObjectId, handle: Option<String>) {
+    map.entry(id)
+        .and_modify(|previous| {
+            if *previous != handle {
+                *previous = None;
+            }
+        })
+        .or_insert(handle);
+}
+
+impl TurnEvidence {
+    pub fn retry(
+        &mut self,
+        history: RetryHistory,
+    ) -> Vec<(crate::chat_message::Recovery, Option<CitationBindings>)> {
+        self.operations = history.operations;
+        history.reports
+    }
+
+    fn capture(
+        &mut self,
+        graph: &KnowledgeGraph,
+        world: Uuid,
+        row: &ChatMessageView,
+    ) -> CitationBindings {
+        let mut pins = CitationBindings {
+            world: Some(world),
+            ..Default::default()
+        };
+        let mut writes = Observed::new();
+        for receipt in row.receipts() {
+            for &id in &receipt.ids {
+                let handle = receipt.operation.and_then(|op| {
+                    self.operations
+                        .entry((op, id))
+                        .or_insert_with(|| {
+                            // Only a first publication can establish the identity.
+                            // A replay with no earlier evidence proves no handle.
+                            if receipt.replayed == Some(false) {
+                                graph.citation_handle(world, id).ok().flatten()
+                            } else {
+                                None
+                            }
+                        })
+                        .clone()
+                });
+                observe(&mut writes, id, handle);
+            }
+        }
+
+        for &id in row.reference_ids() {
+            let inherited = if row.role == ChatMessageRole::Assistant {
+                // A successful script replaces the explicit source map, but
+                // unrelated reads cannot change what that map meant.
+                if row.has_script_sources()
+                    && let Some(map) = &self.sources
+                {
+                    Some(map.get(&id).cloned().flatten())
+                } else {
+                    self.observed.get(&id).cloned()
+                }
+            } else {
+                writes.get(&id).cloned()
+            };
+            let handle =
+                inherited.unwrap_or_else(|| graph.citation_handle(world, id).ok().flatten());
+            if row.role == ChatMessageRole::ToolCall {
+                observe(&mut self.observed, id, handle.clone());
+            }
+            if let Some(handle) = handle {
+                pins.handles.insert(id, handle);
+            }
+        }
+        if row.role == ChatMessageRole::ToolCall
+            && let Some(ids) = row.script_sources()
+        {
+            self.sources = Some(
+                ids.iter()
+                    .map(|&id| (id, pins.handles.get(&id).cloned()))
+                    .collect(),
+            );
+        }
+        pins
     }
 }
 
@@ -44,6 +153,7 @@ impl ChatPanel {
     ) -> anyhow::Result<Vec<Entity<ChatMessageView>>> {
         let active = graph.and_then(|graph| graph.world_id().ok());
         let mut origin = session.world_id;
+        let mut evidence = TurnEvidence::default();
         let mut pins = Vec::new();
         let mut pending = Vec::new();
         let mut rows = Vec::new();
@@ -52,6 +162,7 @@ impl ChatPanel {
             rows.push(cx.new(|cx| {
                 let mut row = ChatMessageView::from_stored(stored, cx);
                 if matches!(row.role, ChatMessageRole::User | ChatMessageRole::Macro) {
+                    evidence = TurnEvidence::default();
                     origin = origin_for_turn(
                         session.world_id,
                         row.mutation_run.as_ref().map(MutationRun::world_id),
@@ -66,7 +177,7 @@ impl ChatPanel {
                     && Some(world) == active
                     && !row.reference_ids().is_empty()
                 {
-                    let binding = CitationBindings::capture(graph, world, row.reference_ids());
+                    let binding = evidence.capture(graph, world, &row);
                     pins.push((key, binding));
                     pending.push((index, world));
                 }
@@ -102,18 +213,19 @@ impl ChatPanel {
         origin_for_turn(session, self.run_reducer.turn_world)
     }
 
-    pub(super) fn capture_citations(&self, row: &mut ChatMessageView) {
-        if row.citations.is_some() || row.reference_ids().is_empty() {
+    pub(super) fn capture_citations(&mut self, row: &mut ChatMessageView) {
+        if row.citations.is_some()
+            || (row.reference_ids().is_empty() && row.role != ChatMessageRole::ToolCall)
+        {
             return;
         }
         let Some((graph, _)) = &self.workspace else {
             return;
         };
-        row.citations = Some(
-            self.delivery_origin(graph)
-                .map(|world| CitationBindings::capture(graph, world, row.reference_ids()))
-                .unwrap_or_default(),
-        );
+        row.citations = Some(match self.delivery_origin(graph) {
+            Some(world) => self.run_reducer.evidence.capture(graph, world, row),
+            None => CitationBindings::default(),
+        });
     }
 
     pub(crate) fn refresh_citations(&mut self, cx: &mut Context<Self>) {
