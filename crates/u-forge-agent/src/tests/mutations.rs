@@ -70,7 +70,7 @@ fn lost_host_result_reconciles_only_the_issued_slots() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
-async fn committed_mutations_share_slots_across_host_and_rig_replay() -> anyhow::Result<()> {
+async fn committed_mutations_share_slots_across_host_and_pi_replay() -> anyhow::Result<()> {
     let (graph, _dir, guardian, _, _) = graph_with_edge_contract();
     let (queue, _) = counting_embedding_queue();
     let binding = graph.begin_mutation_run(None, true)?;
@@ -155,21 +155,15 @@ async fn committed_mutations_share_slots_across_host_and_rig_replay() -> anyhow:
             matches!(writes[3].status, crate::WriteStatus::Refused(reason) if reason.contains("direction"))
         );
 
-        // Retry the same sequence with Rig calls on either side of a host call.
+        // Retry the same sequence with Pi calls on either side of a host call.
         let retry = turn();
         let nodes = UpsertNodeTool::new(graph.clone(), queue.clone(), None)
             .during_generation(retry.clone());
         let edges = UpsertEdgeTool::new(graph.clone(), queue.clone(), None)
             .during_generation(retry.clone());
-        let mut ctx = ToolContext::new();
-        assert!(
-            nodes
-                .call(&mut ctx, create.clone())
-                .await?
-                .contains("(replay)")
-        );
+        assert!(nodes.call(create.clone()).await?.contains("(replay)"));
         assert!(edges.upsert(link.try_into()?, None).await?.replayed);
-        assert!(nodes.call(&mut ctx, update).await?.contains("(replay)"));
+        assert!(nodes.call(update).await?.contains("(replay)"));
         assert!(retry.take_pending().is_none());
     }
     let nodes = UpsertNodeTool::new(graph.clone(), queue, None).during_generation(turn());
@@ -204,18 +198,12 @@ async fn host_never_mints_a_grant_or_accepts_delivery_or_ontology_input() -> any
         )
         .is_err()
     );
-    let mut ctx = ToolContext::new();
-    assert!(nodes.call(&mut ctx, create.clone()).await.is_err());
-    assert!(edges.call(&mut ctx, link.clone()).await.is_err());
-    let private = nodes.map_error(crate::ToolError::Diagnostic(
+    assert!(nodes.call(create.clone()).await.is_err());
+    assert!(edges.call(link.clone()).await.is_err());
+    let private = rpi_agent::AgentError::from(crate::ToolError::Diagnostic(
         "private storage detail".into(),
     ));
-    assert!(
-        !private
-            .model_output()
-            .render()
-            .contains("private storage detail")
-    );
+    assert!(!private.to_string().contains("private storage detail"));
     for writable in [None, Some(false), Some(true)] {
         let (nodes, edges) = if let Some(writable) = writable {
             let token = CancellationToken::new();
@@ -256,11 +244,10 @@ async fn assistant_cannot_resolve_imported_text_or_record_a_success_for_it() -> 
     let args = json!({"source":source.id,"target":target,"edge_type":"located_in"});
     let run = graph.begin_mutation_run(Some(source.id), true)?;
     let request = run.request(0, UpsertEdgeTool::NAME, &args)?;
-    let mut ctx = ToolContext::new();
     let delivery = MutationDelivery { run, slot: 0 };
     let queue = Arc::new(InferenceQueueBuilder::new().build());
     let tool = UpsertEdgeTool::new(graph.clone(), queue, None).with_delivery(delivery);
-    let err = tool.call(&mut ctx, args).await.unwrap_err();
+    let err = tool.call(args).await.unwrap_err();
     assert!(err.to_string().contains("Confirm the target ID"), "{err}");
     assert_eq!(graph.get_object(source.id)?.unwrap(), source);
     assert!(graph.get_relationships(source.id)?.is_empty());
@@ -274,7 +261,6 @@ async fn explicit_targets_survive_selection_changes_but_not_deletion_or_revocati
     let run = graph.begin_mutation_run(Some(selected), true).unwrap();
     let queue = Arc::new(InferenceQueueBuilder::new().build());
     let tool = UpsertNodeTool::new(graph.clone(), queue.clone(), None);
-    let mut ctx = ToolContext::new();
     let explicit = json!({"node_id":other.to_string(),"name":"Westhaven","object_type":"location"});
     let delivery = MutationDelivery {
         run: graph.begin_mutation_run(None, false).unwrap(),
@@ -283,7 +269,7 @@ async fn explicit_targets_survive_selection_changes_but_not_deletion_or_revocati
     assert!(
         tool.clone()
             .with_delivery(delivery)
-            .call(&mut ctx, explicit.clone())
+            .call(explicit.clone())
             .await
             .unwrap_err()
             .to_string()
@@ -296,10 +282,7 @@ async fn explicit_targets_survive_selection_changes_but_not_deletion_or_revocati
         run: run.clone(),
         slot: 0,
     };
-    tool.with_delivery(delivery)
-        .call(&mut ctx, explicit)
-        .await
-        .unwrap();
+    tool.with_delivery(delivery).call(explicit).await.unwrap();
     assert_eq!(graph.get_object(other).unwrap().unwrap().name, "Westhaven");
     assert_eq!(
         graph.get_object(selected).unwrap().unwrap().name,
@@ -315,10 +298,7 @@ async fn explicit_targets_survive_selection_changes_but_not_deletion_or_revocati
     let delivery = MutationDelivery { run, slot: 1 };
     let link = UpsertEdgeTool::new(graph.clone(), queue, None).with_delivery(delivery);
     let error = link
-        .call(
-            &mut ctx,
-            json!({"source":selected.to_string(),"target":"Westhaven","edge_type":"protects"}),
-        )
+        .call(json!({"source":selected.to_string(),"target":"Westhaven","edge_type":"protects"}))
         .await
         .unwrap_err();
     assert!(error.to_string().contains("no longer exists"));
@@ -333,7 +313,6 @@ async fn selected_rename_then_edge_uses_only_the_committed_post_image() {
             serde_json::to_string(&graph.begin_mutation_run(Some(guardian), true).unwrap())
                 .unwrap();
         let queue = Arc::new(InferenceQueueBuilder::new().build());
-        let mut ctx = ToolContext::new();
         for attempt in 0..=usize::from(restart) {
             if attempt == 1 {
                 drop(graph);
@@ -346,10 +325,7 @@ async fn selected_rename_then_edge_uses_only_the_committed_post_image() {
             );
             let result = UpsertNodeTool::new(graph.clone(), queue.clone(), None)
                 .during_generation(tools.clone())
-                .call(
-                    &mut ctx,
-                    json!({"node_id":guardian,"name":"Warden","object_type":"character"}),
-                )
+                .call(json!({"node_id":guardian,"name":"Warden","object_type":"character"}))
                 .await
                 .unwrap();
             assert_eq!(result.contains("replay"), attempt == 1);
@@ -364,10 +340,7 @@ async fn selected_rename_then_edge_uses_only_the_committed_post_image() {
             let report = tools.writes.handle(graph.clone());
             let edge = UpsertEdgeTool::new(graph.clone(), queue.clone(), None)
                 .during_generation(tools)
-                .call(
-                    &mut ctx,
-                    json!({"source":guardian,"target":sanctum,"edge_type":"protects"}),
-                )
+                .call(json!({"source":guardian,"target":sanctum,"edge_type":"protects"}))
                 .await;
             if external {
                 assert!(edge.unwrap_err().to_string().contains("changed since"));
@@ -389,7 +362,6 @@ async fn identical_slots_replay_and_distinct_slots_create_even_with_identical_ar
     let (graph, _dir, _, _, _) = graph_with_edge_contract();
     let binding = graph.begin_mutation_run(None, true).unwrap();
     let args = json!({"object_type":"location","name":"Echo"});
-    let mut ctx = ToolContext::new();
     for attempt in 0..2 {
         let tools = crate::stream::AgentTools::new(
             binding.clone(),
@@ -403,7 +375,7 @@ async fn identical_slots_replay_and_distinct_slots_create_even_with_identical_ar
         )
         .during_generation(tools);
         for _ in 0..2 {
-            let result = create.call(&mut ctx, args.clone()).await.unwrap();
+            let result = create.call(args.clone()).await.unwrap();
             assert_eq!(result.contains("replay"), attempt == 1);
             assert!(result.contains("Fields: /name /object_type"));
         }
@@ -420,10 +392,7 @@ async fn identical_slots_replay_and_distinct_slots_create_even_with_identical_ar
     );
     let error = create
         .with_delivery(delivery)
-        .call(
-            &mut ctx,
-            json!({"object_type":"location","name":"Different"}),
-        )
+        .call(json!({"object_type":"location","name":"Different"}))
         .await
         .unwrap_err();
     assert!(error.to_string().contains("different operation"));
@@ -433,7 +402,6 @@ async fn identical_slots_replay_and_distinct_slots_create_even_with_identical_ar
 #[tokio::test]
 async fn edge_replay_uses_committed_identities_and_current_readiness_not_live_names() {
     let (graph, dir, guardian, sanctum, _) = graph_with_edge_contract();
-    let mut ctx = ToolContext::new();
     let delivery = MutationDelivery {
         run: graph.begin_mutation_run(None, true).unwrap(),
         slot: 0,
@@ -442,7 +410,7 @@ async fn edge_replay_uses_committed_identities_and_current_readiness_not_live_na
     let offline = || Arc::new(InferenceQueueBuilder::new().build());
     let saved = UpsertEdgeTool::new(graph.clone(), offline(), None)
         .with_delivery(delivery.clone())
-        .call(&mut ctx, args.clone())
+        .call(args.clone())
         .await
         .unwrap();
     assert!(saved.contains("Keyword search current"));
@@ -454,7 +422,7 @@ async fn edge_replay_uses_committed_identities_and_current_readiness_not_live_na
     let graph = Arc::new(KnowledgeGraph::new(dir.path()).unwrap());
     let replay = UpsertEdgeTool::new(graph.clone(), offline(), None)
         .with_delivery(delivery.clone())
-        .call(&mut ctx, args)
+        .call(args)
         .await
         .unwrap();
     assert!(replay.contains(&format!("{guardian} -[protects]-> {sanctum}")));

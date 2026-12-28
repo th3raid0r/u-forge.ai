@@ -12,7 +12,7 @@ const MODEL: &str = "embed-gemma-300m-FLM";
 const CHECKPOINT: &str = "embed-gemma:300m";
 
 // Each batch reconciles the registered profile before the POST, including
-// the dimension probe. Keep these exchanges on the same listener as Rig.
+// the dimension probe. Keep these exchanges on the same listener as Pi.
 async fn batch(listener: &TcpListener) -> (TcpStream, Value) {
     health(
         listener,
@@ -99,7 +99,7 @@ async fn assert_occupied(listener: &TcpListener, graph: &KnowledgeGraph, queue: 
 }
 
 #[tokio::test]
-async fn rig_and_user_search_during_backfill_hold_the_tail_until_cancelled_http_settles() {
+async fn pi_and_user_search_during_backfill_hold_the_tail_until_cancelled_http_settles() {
     timeout(WAIT, exercise_backfill()).await.unwrap();
 }
 
@@ -184,7 +184,7 @@ async fn exercise_backfill() {
             Some(ChatEvent::TextDelta("checking".into()))
         );
 
-        // Rig's delta doesn't synchronize with the bulk producer. The outer
+        // Pi's delta doesn't synchronize with the bulk producer. The outer
         // timeout bounds this wait; join! keeps driving embed_many until the
         // tail starts behind chat (first batch + admission probe + tail).
         tokio::select! {

@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use rig::tool::{Tool, ToolContext};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use u_forge_core::search::{
@@ -74,7 +73,7 @@ pub struct FtsSearchArgs {
     pub limit: Option<usize>,
 }
 
-/// Rig tool: full-text keyword search over the knowledge graph (SQLite FTS5).
+/// full-text keyword search over the knowledge graph (SQLite FTS5).
 ///
 /// Fast, exact keyword matching. Good for specific names, terms, and phrases.
 /// Results are grouped by node and returned with matching text snippets.
@@ -101,35 +100,10 @@ impl FtsSearchTool {
     }
 }
 
-impl Tool for FtsSearchTool {
-    const NAME: &'static str = validation::FTS_NAME;
+impl FtsSearchTool {
+    pub(crate) const NAME: &'static str = validation::FTS_NAME;
 
-    type Error = ToolError;
-    type Args = serde_json::Value;
-    type Output = String;
-
-    fn map_error(&self, error: Self::Error) -> rig::tool::ToolExecutionError {
-        error.into_rig()
-    }
-
-    fn description(&self) -> String {
-        validation::find(Self::NAME)
-            .expect("FTS tool is present in the catalog")
-            .description
-            .to_string()
-    }
-
-    fn parameters(&self) -> serde_json::Value {
-        validation::find(Self::NAME)
-            .expect("FTS tool is present in the catalog")
-            .parameters()
-    }
-
-    async fn call(
-        &self,
-        _context: &mut ToolContext,
-        raw: Self::Args,
-    ) -> Result<Self::Output, Self::Error> {
+    pub async fn call(&self, raw: serde_json::Value) -> Result<String, ToolError> {
         self.search(raw)
     }
 }
@@ -314,7 +288,7 @@ pub struct SemanticSearchArgs {
     pub limit: Option<usize>,
 }
 
-/// Rig tool: embedding-based semantic search over the knowledge graph.
+/// embedding-based semantic search over the knowledge graph.
 ///
 /// Embeds the query then runs ANN search over stored chunk vectors.
 /// Finds conceptually related content even when keywords don't match.
@@ -359,35 +333,10 @@ impl SemanticSearchTool {
     }
 }
 
-impl Tool for SemanticSearchTool {
-    const NAME: &'static str = validation::SEMANTIC_NAME;
+impl SemanticSearchTool {
+    pub(crate) const NAME: &'static str = validation::SEMANTIC_NAME;
 
-    type Error = ToolError;
-    type Args = serde_json::Value;
-    type Output = String;
-
-    fn map_error(&self, error: Self::Error) -> rig::tool::ToolExecutionError {
-        error.into_rig()
-    }
-
-    fn description(&self) -> String {
-        validation::find(Self::NAME)
-            .expect("semantic tool is present in the catalog")
-            .description
-            .to_string()
-    }
-
-    fn parameters(&self) -> serde_json::Value {
-        validation::find(Self::NAME)
-            .expect("semantic tool is present in the catalog")
-            .parameters()
-    }
-
-    async fn call(
-        &self,
-        _context: &mut ToolContext,
-        raw: Self::Args,
-    ) -> Result<Self::Output, Self::Error> {
+    pub async fn call(&self, raw: serde_json::Value) -> Result<String, ToolError> {
         self.request(raw)?.execute().await
     }
 }
@@ -407,7 +356,7 @@ pub struct HybridSearchArgs {
     pub rerank: Option<bool>,
 }
 
-/// Rig tool: hybrid search combining FTS5, semantic ANN, and optional reranking.
+/// hybrid search combining FTS5, semantic ANN, and optional reranking.
 ///
 /// Returns fully hydrated node results including description, tags,
 /// relationships, and content. Best general-purpose search tool.
@@ -453,35 +402,10 @@ impl HybridSearchTool {
     }
 }
 
-impl Tool for HybridSearchTool {
-    const NAME: &'static str = validation::HYBRID_NAME;
+impl HybridSearchTool {
+    pub(crate) const NAME: &'static str = validation::HYBRID_NAME;
 
-    type Error = ToolError;
-    type Args = serde_json::Value;
-    type Output = String;
-
-    fn map_error(&self, error: Self::Error) -> rig::tool::ToolExecutionError {
-        error.into_rig()
-    }
-
-    fn description(&self) -> String {
-        validation::find(Self::NAME)
-            .expect("hybrid tool is present in the catalog")
-            .description
-            .to_string()
-    }
-
-    fn parameters(&self) -> serde_json::Value {
-        validation::find(Self::NAME)
-            .expect("hybrid tool is present in the catalog")
-            .parameters()
-    }
-
-    async fn call(
-        &self,
-        _context: &mut ToolContext,
-        raw: Self::Args,
-    ) -> Result<Self::Output, Self::Error> {
+    pub async fn call(&self, raw: serde_json::Value) -> Result<String, ToolError> {
         self.request(raw)?.execute().await
     }
 }
@@ -591,7 +515,7 @@ mod tests {
         assert!(hit.rrf_score.is_none() && chunk.fts_score.is_some());
         assert_eq!(chunk.fts_rank, Some(0));
         assert_eq!(
-            tool.call(&mut ToolContext::new(), args).await?,
+            tool.call(args).await?,
             format!(
                 "FTS search results for \"pier?\" (1 nodes):\n\n[1] Echo [North] (location) [id: {}]\n  Chunk: {}\n  Matched content: {}\n\n",
                 hit.id, chunk.id, chunk.content
@@ -612,7 +536,7 @@ mod tests {
         assert_eq!(failed.outcomes.fts.status, SearchStageStatus::Failed);
         assert!(failed.coverage.fts.is_none());
         assert!(matches!(
-            tool.call(&mut ToolContext::new(), invalid.clone()).await,
+            tool.call(invalid.clone()).await,
             Err(ToolError::Diagnostic(_))
         ));
         let hybrid = HybridSearchTool::new(graph, Arc::new(InferenceQueueBuilder::new().build()));
@@ -671,7 +595,7 @@ mod tests {
             assert_eq!(result.hits[0].id, node);
             assert!(result.hits[0].matched_chunks[0].semantic_distance.is_none());
         }
-        let display = semantic.call(&mut ToolContext::new(), args.clone()).await?;
+        let display = semantic.call(args.clone()).await?;
         assert!(display.starts_with(
             "FTS (keyword-only fallback: chat holds the serving slot; semantic and rerank not run)"
         ));

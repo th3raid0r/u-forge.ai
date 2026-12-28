@@ -4,7 +4,7 @@ mod batch;
 mod bindings;
 mod execution;
 mod inventory;
-mod precise;
+pub(crate) mod precise;
 use super::*;
 use crate::{WriteAttempt, WriteOperation, WriteStatus};
 use u_forge_core::{AssistantMode, MutationRun};

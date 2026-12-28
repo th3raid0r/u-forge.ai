@@ -156,7 +156,7 @@ pub(super) async fn drive(
     .await
 }
 
-pub(super) const GRAPH_CODE: &str = concat!(
+pub(crate) const GRAPH_CODE: &str = concat!(
     "Write the async body directly, e.g. `return await graph.read({op:'stats'});` ",
     "If defining main, finish with `return await main();` so the outer body returns evidence. ",
     "Use `return help();` or `return help('graph.read');` for the actual API. ",
