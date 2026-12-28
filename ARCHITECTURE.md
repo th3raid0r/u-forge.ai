@@ -337,6 +337,13 @@ return {actor, links: await graph.related(actor), report: await macro("worldRepo
   A **ref** is a UUID string, a unique hit with that ID, a chosen candidate or a node.
 - `graph.node(ref)` returns the record (including `id`, `name`, `object_type`,
   `schema_name`, `properties` and `version`) or null for a missing owner.
+- `graph.nodes(refs, properties = [])` reads up to 32 owners in one host
+  call, e.g. `await graph.nodes(page.items, ['situations'])`. Returns one
+  `{id,value}` or `{id,error}` per input in order, including duplicates.
+  IDs are canonical (null on invalid UUID); a null **value** means no owner.
+  Values contain name, object_type, schema_name and a properties object with
+  only requested literal keys. Missing keys stay absent; an empty array is
+  still present. Use the row ID for full reads, keyed items and versions.
 - `graph.items(ref, collection)` uses the node you pass or fetches it, then
   reads its object schema for the literal key field. Returns an array of
   `{id, anchor: {collection, key}, value}` with the owner's ID and original
@@ -348,10 +355,20 @@ return {actor, links: await graph.related(actor), report: await macro("worldRepo
   `"out"`, `"in"` or `"self"` relative to ref. Pass `edge.other` to
   `graph.node` to fetch the opposite endpoint. Follow non-null offsets on
   resolve and related (32 rows per page; separate calls aren't a snapshot).
+- `graph.relatedMany(refs, {edge_type?, direction?} = {})` takes the same
+  batch of up to 32 refs and returns the same ordered rows, each value a
+  `graph.related` page. For each non-null next_offset, pass
+  `{id, offset: value.next_offset}` in the next batch. Exact filters apply
+  **after** paging. An empty filtered page can still have a continuation.
+  Check for errors on each row and on the call. Don't count unfinished
+  neighborhoods. Both batch helpers are sequential GM reads; process one
+  inventory page at a time and use smaller batches for large values.
 - `graph.read(args)` decodes the raw read operations: `{op:"stats"}` →
   `{nodes, relationships}` (counts), `{op:"inventory", cursor?}` (above),
   `{op:"exact", name, offset?}`,
   `{op:"node", id}`, `{op:"edges", id, offset?}` (without derived fields),
+  `{op:"nodes", ids, properties?}`, `{op:"edges_many", inputs:[{id,offset?}]}`
+  (without derived fields or filters),
   `{op:"object_schema", name, schema?}` or `{op:"edge_schema", name}`
   (definition or null). These and the helpers above are unprojected GM reads.
   For personal knowledge use **only** `graph.viewpoint({viewpoint_id,
