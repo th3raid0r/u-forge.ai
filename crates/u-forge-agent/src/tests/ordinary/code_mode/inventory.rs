@@ -115,6 +115,109 @@ async fn relationship_pages_stop_on_request_without_claiming_exhaustion() -> any
 
 #[tokio::test]
 #[ignore = "make test-rig-code-mode builds the trusted sibling"]
+async fn visitors_see_empty_and_exact_boundary_pages_once() -> anyhow::Result<()> {
+    use u_forge_core::{Edge, EdgeEdit, EdgeType, ObjectBuilder};
+
+    let dir = TempDir::new()?;
+    let graph = Arc::new(KnowledgeGraph::new(dir.path())?);
+    let sizes = r#"
+        const sizes = [];
+        const complete = await graph.inventoryPages(page => sizes.push(page.items.length));
+        return {sizes, complete};
+    "#;
+    assert_eq!(
+        saved(&graph, sizes).await,
+        json!({"sizes":[0],"complete":true})
+    );
+    let mut ids = vec![];
+    for i in 0..32 {
+        ids.push(ObjectBuilder::custom("actor".into(), format!("Actor {i}")).add_to_graph(&graph)?);
+    }
+    assert_eq!(
+        saved(&graph, sizes).await,
+        json!({"sizes":[32],"complete":true})
+    );
+    let mut edit = graph.begin_patch(ids[0])?;
+    for &id in &ids {
+        edit.edges
+            .push(EdgeEdit::Put(Edge::new(ids[0], id, EdgeType::new("knows"))));
+    }
+    graph.commit_edit(&edit, &CancellationToken::new())?;
+    let result = saved(
+        &graph,
+        r#"
+        const sizes = [];
+        for (const name of ['Actor 0', 'Actor 1']) {
+          const actor = await graph.resolve(name);
+          await graph.relatedPages(actor, page => sizes.push(page.items.length));
+        }
+        return sizes;
+        "#,
+    )
+    .await;
+    assert_eq!(result, json!([32, 1]));
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+async fn page_errors_and_an_inventory_stop_do_not_look_like_exhaustion() -> anyhow::Result<()> {
+    let dir = TempDir::new()?;
+    let graph = Arc::new(discovery::world(dir.path())?);
+    let result = saved(
+        &graph,
+        r#"
+        const hub = await graph.resolve('Admiral');
+        const empty = await graph.resolve('Hidden isolate');
+        const sizes = [];
+        await graph.relatedPages(empty, page => sizes.push(page.items.length));
+        const errors = [];
+        async function check(run) {
+          try { await run(); } catch (error) { errors.push(error.message); }
+        }
+        const visit = () => {};
+        await check(() => graph.relatedPages('00000000-0000-0000-0000-000000000000', visit));
+        const related = graph.related;
+        graph.related = async (id, offset) => {
+          const page = await related(id, offset);
+          if (offset) page.next_offset = offset;
+          return page;
+        };
+        await check(() => graph.relatedPages(hub, visit));
+        const read = graph.inventory;
+        let calls = 0;
+        graph.inventory = cursor => { calls++; return read(cursor); };
+        const stopped = await graph.inventoryPages(async () => false);
+        graph.inventory = async cursor => {
+          const page = await read(cursor);
+          if (cursor) page.next_cursor = cursor;
+          return page;
+        };
+        await check(() => graph.inventoryPages(visit));
+        // Mutation during the final visitor would escape a cursor-only check.
+        let visitedLast = false;
+        graph.inventory = async cursor => {
+          const page = await read(cursor);
+          if (visitedLast) page.revision = 'changed';
+          return page;
+        };
+        await check(() => graph.inventoryPages(page => { visitedLast = !page.next_cursor; }));
+        return {sizes, stopped, calls, errors};
+        "#,
+    )
+    .await;
+    assert_eq!(
+        result,
+        json!({"sizes":[0], "stopped":false, "calls":1, "errors":[
+            "Missing relationship owner", "Invalid or repeated relationship offset",
+            "Invalid or repeated inventory cursor", "Inventory changed"
+        ]})
+    );
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "make test-rig-code-mode builds the trusted sibling"]
 async fn coverage_example_separates_enumeration_reads_and_complete_scores() -> anyhow::Result<()> {
     let dir = TempDir::new()?;
     let graph = Arc::new(discovery::world(dir.path())?);

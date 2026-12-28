@@ -13,6 +13,20 @@
             example: `const page = await graph.inventory();
 return {sample: page.items.slice(0, 3), more: page.items.length > 3 || page.next_cursor !== null};`
         },
+        inventoryPages: {
+            task: "GM read: visit every inventory page, including isolates",
+            args: "visit",
+            returns: "Await visit(page) for each graph.inventory page. Return false from visit to stop (result false). True only after exhaustion and a final revision check. Restart on error, including repeated cursor or changed revision.",
+            example: `let actors = 0;
+try {
+  const exhaustive = await graph.inventoryPages(page => {
+    for (const row of page.items) if (row.object_type === 'actor') actors++;
+  });
+  return {actors, exhaustive};
+} catch (error) {
+  return {actors, exhaustive:false, restart:String(error)};
+}`
+        },
         resolve: {
             task: "GM read: resolve exact name before a lookup or relationship join",
             args: "name, offset = 0",
@@ -177,12 +191,8 @@ if (i >= 0) return await graph.edit({op:'patch',id:n.id,version:n.version,path:'
 const omitted = {missing:0, readFailed:0, notActor:0, linksIncomplete:0};
 const report = {scope:'GM: all nodes; score actors', enumerated:0, read:0,
   eligible:0, scored:0, incidentTotal:0, omitted, exhaustive:false, complete:false};
-let cursor, revision;
 try {
-  do {
-    const page = await graph.inventory(cursor);
-    revision ??= page.revision;
-    if (page.revision !== revision) throw new Error('changed');
+  report.exhaustive = await graph.inventoryPages(async page => {
     for (const row of page.items) {
       report.enumerated++;
       let node;
@@ -192,24 +202,15 @@ try {
       report.read++;
       if (node.object_type !== 'actor') { omitted.notActor++; continue; }
       report.eligible++;
-      let count = 0, offset = 0;
+      let count = 0;
       try {
-        do {
-          const links = await graph.related(node, offset);
-          if (!links) throw new Error('missing');
-          count += links.items.length;
-          offset = links.next_offset;
-        } while (offset !== null);
+        await graph.relatedPages(node, links => { count += links.items.length; });
       } catch { omitted.linksIncomplete++; continue; }
       report.scored++;
       report.incidentTotal += count;
     }
-    cursor = page.next_cursor;
-  } while (cursor !== null);
-  // Also catch changes during scoring on the final page.
-  if ((await graph.inventory()).revision !== revision) throw new Error('changed');
-  report.exhaustive = true;
-  report.complete = report.read === report.enumerated && report.scored === report.eligible;
+  });
+  report.complete = report.exhaustive && report.read === report.enumerated && report.scored === report.eligible;
 } catch {
   report.restart = 'Inventory interrupted or changed; discard partial totals and restart';
 }

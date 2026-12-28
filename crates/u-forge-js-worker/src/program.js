@@ -63,6 +63,26 @@
         read, node,
         nodes: (refs, properties = []) => read({op: "nodes", ids: refs.map(ref => identity(ref, true)), properties}),
         inventory: cursor => read({op: "inventory", cursor}),
+        async inventoryPages(visit) {
+            const seen = new Set();
+            let cursor, revision;
+            do {
+                const page = await graph.inventory(cursor);
+                revision ??= page.revision;
+                if (!revision || page.revision !== revision) throw new Error("Inventory changed");
+                cursor = page.next_cursor;
+                if (cursor !== null) {
+                    if (typeof cursor !== "string" || !cursor || seen.has(cursor)) {
+                        throw new Error("Invalid or repeated inventory cursor");
+                    }
+                    seen.add(cursor);
+                }
+                if (await visit(page) === false) return false;
+            } while (cursor !== null);
+            // The last visitor may itself have read or edited the world.
+            if ((await graph.inventory()).revision !== revision) throw new Error("Inventory changed");
+            return true;
+        },
         viewpoint: structured(tools.viewpoint),
         upsert_node: structured(tools.upsert_node),
         upsert_edge: structured(tools.upsert_edge),

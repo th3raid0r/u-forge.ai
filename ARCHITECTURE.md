@@ -348,6 +348,15 @@ return {actor, links: await graph.related(actor), report: await macro("worldRepo
   is local to the open graph; even index writes can invalidate it. After
   processing the last page, compare a fresh first page's revision with the
   original before combining totals. No transaction spans calls.
+- `await graph.inventoryPages(visit)` and `await graph.relatedPages(ref, visit)`
+  await `visit(page)` before fetching another page. Return `false` from the
+  visitor to stop immediately (result `false`, even on the last page).
+  Only exhaustion returns `true`. A missing owner, invalid or repeated
+  continuation, failed read or visitor error rejects the call. Inventory
+  checks the revision again after the last visit, so do downstream work
+  **inside** the visitor. Restart on inventory failure. Relationship reads
+  alone do not check for concurrent changes. For a runnable incremental
+  count see `help('graph.relatedPages')` or `help('example.coverage')`.
 - `graph.resolve(name, offset = 0)` matches an exact name across types.
   Returns `{outcome, candidates: {items: [{id, object_type}], next_offset}}`.
   Outcome is `"missing"`, `"ambiguous"` or `"unique"` across **all** pages.
