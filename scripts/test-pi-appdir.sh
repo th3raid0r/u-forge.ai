@@ -3,6 +3,8 @@ set -euo pipefail
 
 # Use Cargo's exact outputs, including for a custom target directory.
 root=$(mktemp -d)
+# mktemp can return a relative path for a relative TMPDIR. We cd before launch.
+[[ $root = /* ]] || root="$PWD/$root"
 trap 'rm -rf -- "$root"' EXIT
 profile="$root/Cargo profile"
 app="$root/u-forge.AppDir"
