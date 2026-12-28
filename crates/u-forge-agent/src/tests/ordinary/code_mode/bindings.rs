@@ -86,6 +86,14 @@ async fn saved_bindings_transfer_the_same_unseeded_top_five() -> anyhow::Result<
 
         let top = report["top"].as_array().unwrap();
         assert_eq!(top.len(), 5);
+        assert_eq!(top[0]["incidentEdges"], 35);
+        assert_eq!(top[1]["incidentEdges"], 5);
+        // The two names tie, but only one received both anchored disclosures.
+        for echo in &top[2..4] {
+            let incidents = if echo["recorded"] == "empty" { 1 } else { 3 };
+            assert_eq!(echo["incidentEdges"], incidents);
+        }
+        assert_eq!(top[4]["incidentEdges"], 1);
         assert_eq!(top[0]["recorded"], "absent");
         assert_eq!(top[1]["recorded"], "present");
         let mut echoes = [top[2]["recorded"].as_str(), top[3]["recorded"].as_str()];

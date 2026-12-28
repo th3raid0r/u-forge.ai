@@ -78,10 +78,11 @@ try {
 
       stage = "links";
       const neighbors = new Set();
-      let offset = 0, stanceLinks = 0;
+      let offset = 0, incidentEdges = 0, stanceLinks = 0;
       do {
         const links = await graph.related(node, offset);
         if (!links) throw new Error("missing");
+        incidentEdges += links.items.length;
         for (const link of links.items) {
           if (link.other !== id) neighbors.add(link.other);
           if (link.edge_type === stance) stanceLinks++;
@@ -90,7 +91,7 @@ try {
       } while (offset !== null);
       const distinctNeighbors = neighbors.size;
       const score = distinctNeighbors + 2 * stanceLinks + 3 * liveSituations;
-      scores.push({id, name, distinctNeighbors, stanceLinks, recorded, liveSituations, score});
+      scores.push({id, name, distinctNeighbors, incidentEdges, stanceLinks, recorded, liveSituations, score});
       counts.scored++;
     }
     cursor = page.next_cursor;
