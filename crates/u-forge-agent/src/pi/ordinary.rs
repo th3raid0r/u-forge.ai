@@ -54,14 +54,9 @@ impl Ordinary {
         let agent = &self.agent;
         let token = self.tools.cancellation.clone();
         match self.schema.name.as_str() {
-            validation::LIST_DOCUMENTS => {
-                validation::decode::<validation::ListDocuments>(validation::LIST_DOCUMENTS, args)?;
+            validation::LIST_DOCUMENTS | validation::SEARCH_DOCUMENTS => {
                 let library = agent.documents.as_ref().expect("installed with library");
-                let editions = library
-                    .editions(&token)
-                    .await
-                    .map_err(|_| ToolError::Input("Could not read the PDF library.".into()))?;
-                serde_json::to_string(&editions).map_err(|e| ToolError::Diagnostic(e.to_string()))
+                crate::tools::documents::dispatch(library, &self.schema.name, args, &token).await
             }
             validation::FTS_NAME => {
                 let search = crate::FtsSearchTool::new(agent.graph.clone());

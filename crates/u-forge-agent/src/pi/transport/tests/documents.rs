@@ -1,5 +1,143 @@
 use super::*;
-use u_forge_documents::{Library, Retrieval};
+use u_forge_documents::{
+    Bounds, CancelToken, Header, Import, Library, Passage, Region, Retrieval, Source, TableRow,
+};
+
+fn book(library: &mut Library, title: &str, action: &str) -> Result<Source> {
+    let source = library.stage(title, title.as_bytes())?;
+    let table = TableRow {
+        row: 23,
+        cells: vec!["73".into(), action.into()],
+        header: Header::RepeatedFirstRow(vec!["Roll d100".into(), "Harbor consequence".into()]),
+    };
+    library.publish(
+        &Import {
+            source: source.clone(),
+            pages_done: 2,
+            pages_selected: 2,
+            issues: vec![],
+            passages: vec![Passage {
+                source: source.clone(),
+                item_ref: "#/tables/1".into(),
+                regions: vec![Region {
+                    page_no: 2,
+                    bbox: Bounds {
+                        l: 1.,
+                        t: 2.,
+                        r: 3.,
+                        b: 4.,
+                        coord_origin: "TOPLEFT".into(),
+                    },
+                    charspan: [0, 0],
+                }],
+                headings: vec!["Harbor".into()],
+                text: table.cells.join(" | "),
+                table: Some(table),
+            }],
+        },
+        &CancelToken::new(),
+    )?;
+    Ok(source)
+}
+
+fn corpus() -> Result<(tempfile::TempDir, Retrieval, Source, Source)> {
+    let profile = tempfile::tempdir()?;
+    let mut library = Library::open_in(profile.path())?;
+    let salt = book(&mut library, "Salt", "Open the floodgate")?;
+    let iron = book(&mut library, "Iron", "Seal the vault")?;
+    Ok((profile, library.into(), salt, iron))
+}
+
+#[tokio::test]
+async fn search_one_or_all_preserves_evidence_and_actual_outcomes() -> Result<()> {
+    let (_dir, library, salt, iron) = corpus()?;
+    let search = |i, args| call(i, "search_documents", args);
+    let query = "Roll d100 73";
+    let calls = [
+        search(0, json!({"query":query})),
+        search(
+            1,
+            json!({"query":query,"document_id":salt.document_id,"mode":"semantic"}),
+        ),
+        search(2, json!({"query":"nope"})),
+        search(3, json!({"query":"!!!"})),
+        search(4, json!({"query":query,"document_id":"Salt"})),
+        search(5, json!({"query":query,"document_id":null})),
+    ];
+    let responses = [
+        delta(json!({"tool_calls":calls}), json!("tool_calls")),
+        delta(json!({"content":"Done."}), json!("stop")),
+    ];
+    let exchange = configured_exchange(AssistantMode::Tool, &responses, |agent| {
+        agent.with_documents(library)
+    })
+    .await?;
+    assert!(exchange.outcome.is_ok());
+    assert!(exchange.attempts.is_empty());
+    let mut replies = results(&exchange.requests[1]);
+    let all: Value = serde_json::from_str(replies.next().unwrap())?;
+    assert_eq!(all["scope"], "documents");
+    assert_eq!(all["outcomes"]["fts"]["status"], "applied");
+    assert_eq!(all["fts"]["count"], 2);
+    for (source, action) in [(&salt, "Open the floodgate"), (&iron, "Seal the vault")] {
+        let hit = all["hits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|hit| hit["passage"]["source"] == json!(source))
+            .unwrap();
+        assert!(hit.get("id").is_none());
+        let passage = &hit["passage"];
+        assert_eq!(passage["item_ref"], "#/tables/1");
+        assert_eq!(passage["regions"][0]["page_no"], 2);
+        assert_eq!(passage["table"]["row"], 23);
+        assert_eq!(passage["table"]["cells"], json!(["73", action]));
+        assert_eq!(
+            passage["table"]["header"]["repeated_first_row"][1],
+            "Harbor consequence"
+        );
+    }
+    let scoped: Value = serde_json::from_str(replies.next().unwrap())?;
+    assert_eq!(scoped["requested"], "semantic");
+    assert_eq!(scoped["generation_slot_fallback"], true);
+    assert_eq!(
+        scoped["outcomes"]["standard_semantic"]["status"],
+        "intentionally_skipped"
+    );
+    assert_eq!(scoped["outcomes"]["fts"]["status"], "applied");
+    assert_eq!(scoped["fts"]["count"], 1);
+    assert_eq!(scoped["hits"][0]["passage"]["source"], json!(salt));
+    let empty: Value = serde_json::from_str(replies.next().unwrap())?;
+    assert_eq!(empty["fts"]["count"], 0);
+    assert_eq!(empty["outcomes"]["fts"]["status"], "applied");
+    assert!(replies.next().unwrap().contains("no searchable words"));
+    assert!(replies.next().unwrap().contains("UUID"));
+    assert!(replies.next().unwrap().contains("document_id"));
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn failed_words_query_is_not_an_empty_window() -> Result<()> {
+    let (dir, library, ..) = corpus()?;
+    rusqlite::Connection::open(dir.path().join("documents/library.db"))?
+        .execute_batch("DROP TABLE words")?;
+    let responses = [
+        delta(
+            json!({"tool_calls":[call(0,"search_documents",json!({"query":"73"}))]}),
+            json!("tool_calls"),
+        ),
+        delta(json!({"content":"Done."}), json!("stop")),
+    ];
+    let exchange = configured_exchange(AssistantMode::Tool, &responses, |agent| {
+        agent.with_documents(library)
+    })
+    .await?;
+    let failed: Value = serde_json::from_str(results(&exchange.requests[1]).next().unwrap())?;
+    assert_eq!(failed["outcomes"]["fts"]["status"], "failed");
+    assert!(failed["fts"].is_null());
+    Ok(())
+}
 
 fn results(request: &Value) -> impl Iterator<Item = &str> {
     request["messages"]
