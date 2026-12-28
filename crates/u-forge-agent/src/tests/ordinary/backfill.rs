@@ -149,7 +149,11 @@ async fn exercise_backfill() {
             Value::Null,
         ) + &delta(json!({}), json!("tool_calls"))
             + "data: [DONE]\n\n";
-        reply(&mut socket, "text/event-stream", &body, 0).await;
+        // A complete tool delta and [DONE] still aren't a settled HTTP body.
+        reply(&mut socket, "text/event-stream", &body, 1).await;
+        assert_occupied(&listener, &graph, &queue).await;
+        assert!(run.events.is_empty());
+        socket.write_all(b"\n").await.unwrap();
         assert!(
             matches!(run.events.recv().await, Some(ChatEvent::ToolCallStart {name,..}) if name == "search_hybrid")
         );
@@ -186,12 +190,12 @@ async fn exercise_backfill() {
 
         // Pi's delta doesn't synchronize with the bulk producer. The outer
         // timeout bounds this wait; join! keeps driving embed_many until the
-        // tail starts behind chat (first batch + admission probe + tail).
+        // tail starts behind chat (first batch + two admission probes + tail).
         tokio::select! {
             biased;
             _ = listener.accept() => panic!("tail dispatched before chat HTTP settled"),
             () = async {
-                while queue.stats().counters.started < 3 {
+                while queue.stats().counters.started < 4 {
                     tokio::task::yield_now().await;
                 }
             } => {}
@@ -201,7 +205,7 @@ async fn exercise_backfill() {
         let before = queue.stats().counters;
         assert_eq!(
             (before.started, before.succeeded, before.timed_out),
-            (3, 1, 1)
+            (4, 1, 2)
         );
         let response = search_user_hybrid_response_with_cancellation(
             &graph,
