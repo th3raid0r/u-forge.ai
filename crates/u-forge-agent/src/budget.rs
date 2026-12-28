@@ -6,14 +6,9 @@ use std::hash::{Hash, Hasher};
 use std::sync::{Arc, LazyLock, Mutex};
 
 #[cfg(test)]
-use rig::agent::{
-    AgentHook, CompletionCallAction, CompletionCallEvent, DispatchAction, DispatchEvent,
-    HookContext, OutcomeAction, OutcomeEvent, RequestPatch, StepEventKind,
-};
+use rig::agent::{CompletionCallAction, RequestPatch};
 #[cfg(test)]
 use rig::completion::message::{AssistantContent, Message, UserContent};
-#[cfg(test)]
-use rig::tool::ToolOutput;
 use tiktoken_rs::CoreBPE;
 use u_forge_core::lemonade::{AgentBudgetDiagnostics, chat::HISTORY_OMISSION_NOTICE};
 use u_forge_core::{
@@ -849,27 +844,16 @@ fn fingerprint(tool_name: &str, args: &str) -> Option<String> {
 
 // Only a successful return has a value we can replace. Measure the complete
 // alternative, including the guidance itself, before delivering it to Pi.
-fn script_fallback(
-    output: &serde_json::Value,
-) -> Option<(serde_json::Value, String, TokenEstimate)> {
-    let envelope = output.as_object()?;
-    envelope.get("value")?;
-    let mut reply = serde_json::Value::Object(
-        envelope
-            .iter()
-            .filter(|(key, _)| key.as_str() != "value")
-            .map(|(key, value)| (key.clone(), value.clone()))
-            .collect(),
-    );
+fn script_fallback(mut reply: serde_json::Value) -> Option<(String, TokenEstimate)> {
+    reply.as_object_mut()?.remove("value")?;
     reply["error"] = format!(
         "Script result exceeds 200,000 estimated tokens (model context unknown). {SCRIPT_RESULT_GUIDANCE}"
     )
     .into();
     reply["retry"] = false.into();
-    let output = reply;
-    let text = output.to_string();
+    let text = reply.to_string();
     let estimate = estimate_tokens(&text);
-    (estimate.tokens <= UNKNOWN_WINDOW_SCRIPT_TOKENS).then_some((output, text, estimate))
+    (estimate.tokens <= UNKNOWN_WINDOW_SCRIPT_TOKENS).then_some((text, estimate))
 }
 
 fn stable_hash(value: &str) -> u64 {
@@ -1037,9 +1021,9 @@ impl ContextHook {
             && state.limits.context_tokens == usize::MAX
             && estimate.tokens > UNKNOWN_WINDOW_SCRIPT_TOKENS
         {
-            if let Some((_, text, cost)) = serde_json::from_str(&raw_text)
+            if let Some((text, cost)) = serde_json::from_str(&raw_text)
                 .ok()
-                .and_then(|value| script_fallback(&value))
+                .and_then(script_fallback)
             {
                 raw_text = text;
                 estimate = cost;
@@ -1079,127 +1063,6 @@ impl ContextHook {
         state.diagnostics.estimation_fallback |= estimate.used_fallback;
         state.results.observe(name, success, raw_text);
         rewrite
-    }
-}
-
-#[cfg(test)]
-impl AgentHook for ContextHook {
-    async fn on_completion_call(
-        &self,
-        _context: &HookContext,
-        event: CompletionCallEvent<'_>,
-    ) -> CompletionCallAction {
-        self.completion_call(event.prompt, event.history, event.turn)
-    }
-
-    async fn on_dispatch(&self, _: &HookContext, event: DispatchEvent<'_>) -> DispatchAction {
-        let (Some(name), Some(args)) = (event.tool_name(), event.tool_args()) else {
-            return DispatchAction::proceed();
-        };
-        let estimate = estimate_tokens(args);
-        let mut state = self.lock();
-        state.diagnostics.tool_argument_tokens = state
-            .diagnostics
-            .tool_argument_tokens
-            .saturating_add(estimate.tokens);
-        state.diagnostics.estimation_fallback |= estimate.used_fallback;
-
-        let Some(call_fingerprint) = fingerprint(name, args) else {
-            return DispatchAction::proceed();
-        };
-        let repeated_call_limit = state.limits.repeated_call_limit;
-        if !admit_fingerprint(
-            &mut state.tracked_call,
-            call_fingerprint,
-            repeated_call_limit,
-        ) {
-            let reason = format!(
-                "Agent stopped unchanged `{}` calls after {} allowed repeat(s). \
-                 Change the arguments or continue with a different approach.",
-                name, state.limits.repeated_call_limit
-            );
-            Self::set_termination(&mut state, BudgetTermination::Repeat(reason.clone()));
-            return DispatchAction::stop(reason);
-        }
-        DispatchAction::proceed()
-    }
-
-    async fn on_outcome(&self, _: &HookContext, event: OutcomeEvent<'_>) -> OutcomeAction {
-        if let Some(response) = event.completion() {
-            let estimate =
-                estimate_tokens(&serde_json::to_string(&response.choice).unwrap_or_default());
-            let mut state = self.lock();
-            state.diagnostics.assistant_output_tokens = state
-                .diagnostics
-                .assistant_output_tokens
-                .saturating_add(estimate.tokens);
-            state.diagnostics.estimation_fallback |= estimate.used_fallback;
-        }
-        let (Some(name), Some(args), Some(result)) =
-            (event.tool_name(), event.tool_args(), event.tool_result())
-        else {
-            return OutcomeAction::proceed();
-        };
-        let mut raw_text = result.output().render();
-        let mut estimate = estimate_tokens(&raw_text);
-        let call_fingerprint = fingerprint(name, args);
-        let mutation_progress = validation::is_mutation(name) && result.is_success();
-        let mut action = OutcomeAction::proceed();
-        let mut state = self.lock();
-        if name == "run_js"
-            && state.limits.context_tokens == usize::MAX
-            && estimate.tokens > UNKNOWN_WINDOW_SCRIPT_TOKENS
-        {
-            if let Some((output, text, cost)) = result.output().as_json().and_then(script_fallback)
-            {
-                raw_text = text;
-                estimate = cost;
-                action = OutcomeAction::rewrite_tool_output(&event, ToolOutput::json(output));
-            } else {
-                // Stopping here would suppress the tool row. Keep the original
-                // outcome in chat and stop at the next completion boundary.
-                let reason = "The script reply with receipts and refusals exceeds 200,000 estimated tokens \
-                    (model context unknown). Check saved edits in the tool result. Do not repeat committed writes.";
-                Self::set_termination(&mut state, BudgetTermination::Budget(reason.into()));
-            }
-        }
-
-        // As before, fingerprint the complete delivered reply (including a
-        // fallback error), not a request-local projection.
-        let raw_hash = stable_hash(&raw_text);
-        let repeated_call_limit = state.limits.repeated_call_limit;
-        let repeated_without_progress = call_fingerprint.as_deref().is_some_and(|fingerprint| {
-            record_fingerprint_result(
-                &mut state.tracked_call,
-                fingerprint,
-                raw_hash,
-                mutation_progress,
-                repeated_call_limit,
-            )
-        });
-
-        if repeated_without_progress {
-            let reason = format!(
-                "Agent stopped after `{}` returned the same result for {} allowed repeat(s). \
-                 Change the arguments or continue with a different approach.",
-                name, state.limits.repeated_call_limit
-            );
-            Self::set_termination(&mut state, BudgetTermination::Repeat(reason));
-        }
-
-        state.diagnostics.tool_output_tokens = state
-            .diagnostics
-            .tool_output_tokens
-            .saturating_add(estimate.tokens);
-        state.diagnostics.estimation_fallback |= estimate.used_fallback;
-        state.results.observe(name, result.is_success(), raw_text);
-        action
-    }
-    fn observes(&self, kind: StepEventKind) -> bool {
-        matches!(
-            kind,
-            StepEventKind::CompletionDispatch | StepEventKind::ToolDispatch
-        )
     }
 }
 

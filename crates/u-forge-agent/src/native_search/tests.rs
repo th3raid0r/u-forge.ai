@@ -265,7 +265,7 @@ fn choice(delta: Value, finish: Option<&str>) -> String {
 async fn watch<T>(f: impl Future<Output = T>) -> T {
     timeout(Duration::from_secs(12), f)
         .await
-        .expect("private Rig test barrier expired")
+        .expect("private Pi test barrier expired")
 }
 
 #[tokio::test]

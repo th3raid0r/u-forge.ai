@@ -71,7 +71,7 @@ impl WriteReportHandle {
         !self.log.0.lock().unwrap().is_empty()
     }
 
-    /// Resolve after joining the run, off the UI thread. A dropped Rig future
+    /// Resolve after joining the run, off the UI thread. A dropped Pi future
     /// can leave a blocking script host between publication and delivery.
     /// Never hold the report lock during SQLite I/O or inspect live graph rows.
     pub fn resolve(self) -> Vec<WriteAttempt> {
@@ -107,7 +107,7 @@ impl WriteLog {
         }
     }
 
-    /// Rig dispatches sequentially within a run. Capture the boundary here:
+    /// Pi dispatches sequentially within a run. Capture the boundary here:
     /// each script restarts Bridge numbering, but the run log is append-only.
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     pub(crate) fn script_refusals(
