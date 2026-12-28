@@ -450,6 +450,22 @@ fn check_cancelled_staging(begin: &str, bytes: &[u8]) -> anyhow::Result<()> {
 }
 
 #[test]
+fn reader_blocked_publication_keeps_the_current_edition_on_cancel() -> anyhow::Result<()> {
+    let profile = tempfile::tempdir()?;
+    let mut library = Library::open_in(profile.path())?;
+    let salt = library.stage("Salt", b"Salt")?;
+    library.publish(&extraction(&salt), &CancelToken::new())?;
+    let pending = library.stage_replacement(salt.document_id, "Iron", b"Iron")?;
+    let before = library.editions()?;
+    let stop = cancel_on_contention(&library, profile.path(), "BEGIN; SELECT * FROM editions")?;
+    let result = library.publish(&extraction(&pending), &stop);
+    assert!(stop.is_cancelled());
+    assert!(matches!(result, Err(LibraryError::Cancelled)), "{result:?}");
+    assert_eq!(Library::open_in(profile.path())?.editions()?, before);
+    Ok(())
+}
+
+#[test]
 fn cancelling_while_waiting_for_a_writer_does_not_report_duplicate_success() -> anyhow::Result<()> {
     let profile = tempfile::tempdir()?;
     let mut library = Library::open_in(profile.path())?;

@@ -254,9 +254,11 @@ impl Library {
     pub fn publish(&mut self, import: &Import, cancel: &CancelToken) -> Result<Coverage> {
         check_cancelled(cancel)?;
         let source = &import.source;
+        // As in staging, wait for readers before the last cancellation check:
+        // a replacement also retires the old Words and semantic indexes.
         let tx = self
             .0
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            .transaction_with_behavior(TransactionBehavior::Exclusive)?;
         check_cancelled(cancel)?;
         let edition = editions(&tx, Some(source.document_id))?
             .into_iter()
