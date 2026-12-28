@@ -24,6 +24,12 @@ async fn preflight_requests_one_compatible_mapping_per_concept() -> anyhow::Resu
     let valid = run_saved(&graph, rank_actors(defaults())).await;
     assert_eq!(valid["complete"], true, "{valid}");
 
+    let mut missing = rank_actors(defaults());
+    missing.params.remove("collection");
+    let unresolved = run_saved(&graph, missing).await;
+    assert_eq!(unresolved["concept"], "collection");
+    assert!(unresolved.get("top").is_none());
+
     for (concept, value) in [
         ("collection", json!("tags")),
         ("collection", json!("threads")),
@@ -36,9 +42,12 @@ async fn preflight_requests_one_compatible_mapping_per_concept() -> anyhow::Resu
         ("live", Value::Null),
     ] {
         let mut params = defaults();
-        params[concept] = value;
+        params[concept] = value.clone();
         let result = run_saved(&graph, rank_actors(params)).await;
         assert_eq!(result["concept"], concept, "{result}");
+        if value.is_array() {
+            assert_eq!(result["reason"], "ambiguous");
+        }
         assert_eq!(result["complete"], false);
         assert!(result["request"].as_str().unwrap().contains(concept));
         assert!(result.get("top").is_none());
@@ -75,6 +84,11 @@ async fn saved_bindings_transfer_the_same_unseeded_top_five() -> anyhow::Result<
 
         let top = report["top"].as_array().unwrap();
         assert_eq!(top.len(), 5);
+        assert_eq!(top[0]["recorded"], "absent");
+        assert_eq!(top[1]["recorded"], "present");
+        let mut echoes = [top[2]["recorded"].as_str(), top[3]["recorded"].as_str()];
+        echoes.sort();
+        assert_eq!(echoes, [Some("absent"), Some("empty")]);
         // Both Echo records survive, ordered by UUID; Sailor 1 wins the next tie by name.
         assert!(top[2]["id"].as_str().unwrap() < top[3]["id"].as_str().unwrap());
         for (row, (name, neighbors, stances, live, score)) in top.iter().zip([
@@ -101,6 +115,67 @@ async fn saved_bindings_transfer_the_same_unseeded_top_five() -> anyhow::Result<
         );
         assert_eq!(result["complete"], false);
         assert!(result.get("top").is_none());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+async fn missing_state_is_not_a_live_or_empty_collection() -> anyhow::Result<()> {
+    let dir = TempDir::new()?;
+    let graph = Arc::new(discovery::with_pressures(
+        dir.path(),
+        false,
+        json!([{"issue":"Unresolved"}]),
+    )?);
+    let result = run_saved(&graph, rank_actors(defaults())).await;
+    assert_eq!(result["complete"], false);
+    assert_eq!(result["concept"], "lifecycle");
+    assert!(result["id"].is_string());
+    assert!(result.get("top").is_none());
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "make test-rig-code-mode builds the trusted sibling"]
+async fn interrupted_ranking_withholds_winners_and_identifies_the_read() -> anyhow::Result<()> {
+    let dir = TempDir::new()?;
+    let graph = Arc::new(discovery::world(dir.path())?);
+    for (stage, fault) in [
+        ("schema", "graph.read = () => { throw Error('offline'); };"),
+        ("node", "graph.node = () => null;"),
+        (
+            "links",
+            // Only the disconnected Admiral needs a second page.
+            "const read = graph.related;
+             graph.related = (node, offset) => offset ? null : read(node, offset);",
+        ),
+        (
+            "inventory",
+            "const read = graph.inventory;
+             graph.inventory = cursor => {
+               if (cursor) throw Error('interrupted');
+               return read(cursor);
+             };",
+        ),
+    ] {
+        let mut script = rank_actors(defaults());
+        script.code = format!("{fault}\n{SOURCE}");
+        let result = run_saved(&graph, script).await;
+        assert_eq!(result["complete"], false, "{result}");
+        assert_eq!(result["stage"], stage);
+        assert!(result["restart"].is_string());
+        assert!(result.get("top").is_none());
+        if stage == "inventory" {
+            assert_eq!(result["counts"]["enumerated"], 32);
+        }
+        if stage == "links" {
+            let counts = &result["counts"];
+            assert_eq!(
+                counts["scored"].as_u64().unwrap() + 1,
+                counts["eligible"].as_u64().unwrap()
+            );
+        }
     }
     Ok(())
 }

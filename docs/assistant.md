@@ -104,3 +104,31 @@ Want to follow the links too? Ask the Assistant to run
 match a disclosure to its secret by owner, collection and key. Help describes the
 API; it doesn’t read your world. See the [script reference](../ARCHITECTURE.md#script-graph-api)
 for the full join, pagination and how to return `sourceIds`.
+
+## Reuse a ranking in another world
+
+For a **GM** overview, save [rankActors](examples/rank-actors.js) as the
+JavaScript body in each world. Copy one of these JSON objects into **params**,
+**Save**, reopen the macro and choose **Run**:
+
+- [Situations](examples/situations.json): an actor’s `situations` list holds
+  `issue` text and a `status` of `live` or `retired`. Stances use `stance_toward`.
+- [Threads](examples/threads.json): the same ideas are `threads`, `subject`,
+  `state`, `open` or `closed`, and `feels`.
+
+These are example worlds, **not** the unmodified demo: Asterion declares
+`situations` on places, not actors. Supply one name per concept. The script
+checks the actor’s declared array, item fields, lifecycle enum (if any) and
+a plain actor-to-actor edge rule. It can’t infer meaning from a label or
+verify an unseen free-text value. A missing or ambiguous mapping or an
+unrecognized item state returns a request for clarification, not a ranking.
+
+No search or starting ID is needed. The script scans the GM inventory,
+including isolates, then ranks actors by **distinct other neighbors +
+2 × incident stance links + 3 × recorded live items**. Parallel links and
+reciprocals count separately as links; a self-link counts once and never as
+a neighbor. An absent property and an empty list both contribute no recorded
+items, but the report distinguishes them. Ties sort by name then UUID.
+Change the formula or the five-row cutoff in your copy. If a read fails
+or the inventory changes, discard partial counts and rerun. This is not
+evidence of what any character knows.

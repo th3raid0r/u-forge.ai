@@ -64,9 +64,10 @@ try {
 
       // Absent means no recorded items, not proof that none exist.
       const items = properties[collection];
-      if (items === undefined) counts.absent++;
-      else if (!Array.isArray(items)) return {...mapping("collection", "expected an array"), id};
-      else if (!items.length) counts.empty++;
+      if (items !== undefined && !Array.isArray(items))
+        return {...mapping("collection", "expected an array"), id};
+      const recorded = items === undefined ? "absent" : items.length ? "present" : "empty";
+      if (recorded !== "present") counts[recorded]++;
       let liveSituations = 0;
       for (const item of items ?? []) {
         if (typeof item?.[topic] !== "string" || !item[topic].trim())
@@ -90,15 +91,16 @@ try {
       } while (offset !== null);
       const distinctNeighbors = neighbors.size;
       const score = distinctNeighbors + 2 * stanceLinks + 3 * liveSituations;
-      scores.push({id, name, distinctNeighbors, stanceLinks, liveSituations, score});
+      scores.push({id, name, distinctNeighbors, stanceLinks, recorded, liveSituations, score});
       counts.scored++;
     }
     cursor = page.next_cursor;
   } while (cursor !== null);
   stage = "inventory";
   if ((await graph.inventory()).revision !== revision) throw new Error("changed");
-} catch {
-  return {scope, counts, complete: false, restart: "Check " + stage + " reads and restart"};
+} catch (error) {
+  return {scope, counts, complete: false, stage, reason: String(error),
+    restart: "Discard partial totals and restart"};
 }
 
 const compare = (a, b) => a < b ? -1 : a > b ? 1 : 0;
