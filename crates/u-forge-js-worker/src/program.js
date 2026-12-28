@@ -51,6 +51,14 @@
         }
         return page;
     };
+    const nextOffset = (page, offset) => {
+        if (!page) throw new Error("Missing relationship owner");
+        const next = page.next_offset;
+        if (next !== null && (!Number.isSafeInteger(next) || next <= offset)) {
+            throw new Error("Invalid or repeated relationship offset");
+        }
+        return next;
+    };
     globalThis.graph = {
         read, node,
         nodes: (refs, properties = []) => read({op: "nodes", ids: refs.map(ref => identity(ref, true)), properties}),
@@ -79,6 +87,16 @@
         async related(ref, offset = 0) {
             const id = identity(ref);
             return relative(id, await read({op: "edges", id, offset}));
+        },
+        async relatedPages(ref, visit) {
+            const id = identity(ref);
+            let offset = 0;
+            do {
+                const page = await graph.related(id, offset);
+                offset = nextOffset(page, offset);
+                if (await visit(page) === false) return false;
+            } while (offset !== null);
+            return true;
         },
         async relatedMany(refs, filters) {
             const inputs = refs.map(ref => ({id: identity(ref, true), offset: ref.offset ?? 0}));

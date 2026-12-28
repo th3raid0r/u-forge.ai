@@ -80,6 +80,22 @@ do {
 } while (offset !== null);
 return matches;`
         },
+        relatedPages: {
+            task: "GM read: count matching relationships across pages for one owner",
+            args: "ref, visit",
+            returns: `Await visit(page) for each graph.related page. Return false from visit to stop immediately (result false); true result only on exhaustion. Missing owner, invalid offset or failed read throws. ${ref}`,
+            example: `const actor = await graph.resolve('Rhea Olos');
+if (!actor.id) return actor;
+let outgoing = 0;
+try {
+  const complete = await graph.relatedPages(actor, page => {
+    for (const edge of page.items) if (edge.direction === 'out') outgoing++;
+  });
+  return {outgoing, complete};
+} catch (error) {
+  return {outgoing, complete:false, reason:String(error)};
+}`
+        },
         relatedMany: {
             task: "GM batch read: relationship edges for multiple IDs with per-owner pages",
             args: "refs, {edge_type?, direction?} = {}",

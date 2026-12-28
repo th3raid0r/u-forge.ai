@@ -90,6 +90,31 @@ async fn inventory_discovers_every_gm_identity_without_seeds_or_changing_viewpoi
 
 #[tokio::test]
 #[ignore = "make test-rig-code-mode builds the trusted sibling"]
+async fn relationship_pages_stop_on_request_without_claiming_exhaustion() -> anyhow::Result<()> {
+    let dir = TempDir::new()?;
+    let graph = Arc::new(discovery::world(dir.path())?);
+    let result = saved(
+        &graph,
+        r#"
+        const hub = await graph.resolve('Admiral');
+        const read = graph.related, calls = [];
+        graph.related = (id, offset) => { calls.push(offset); return read(id, offset); };
+        const first = await graph.relatedPages(hub, async () => false);
+        const sizes = [];
+        const all = await graph.relatedPages(hub, page => sizes.push(page.items.length));
+        return {first, all, calls, sizes};
+        "#,
+    )
+    .await;
+    assert_eq!(
+        result,
+        json!({"first":false,"all":true,"calls":[0,0,32],"sizes":[32,3]})
+    );
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "make test-rig-code-mode builds the trusted sibling"]
 async fn coverage_example_separates_enumeration_reads_and_complete_scores() -> anyhow::Result<()> {
     let dir = TempDir::new()?;
     let graph = Arc::new(discovery::world(dir.path())?);
