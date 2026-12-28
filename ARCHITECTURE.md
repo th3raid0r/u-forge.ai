@@ -355,8 +355,8 @@ to connected agents and offline macro runs. Open storage lazily on a blocking
 worker, never at graph startup. Neither the catalog nor the passages are part
 of the system prompt. Tool and plugin-unavailable Hybrid offer `list_documents`
 and `search_documents({query,document_id?,mode?,limit?})`. Omit the UUID for
-an all-books search. Default mode is `fts`, limit 3. `semantic` during answer
-generation reports the skipped stage and falls back to Words.
+an all-books search. Default mode is `fts`, limit 3. `semantic` uses the configured Standard
+queue while Pi awaits the result between model requests.
 
 Code and plugin-ready Hybrid use `help('pdf')` instead of paying for two
 additional direct definitions. `await documents.list()` includes pending
@@ -366,8 +366,8 @@ optional limit to `documents.fts` or `documents.semantic`. These return
 Cite the title, exact revision, item, page and table row with its quote.
 Don't feed a document UUID to graph operations or `sourceIds`.
 
-Only standalone **Run** can submit Standard embeddings here, before answer
-admission. Check the actual stage and per-edition counts; unavailable or
+Standalone **Run** uses the same library profile before answer admission.
+Check the actual stage and per-edition counts; unavailable or
 failed embeddings can still produce Words results. A zero-count applied
 window is different from no window. Check conversion and truncation too.
 `help('example.pdf')` returns a roll lookup that retains completed hits and
@@ -419,8 +419,8 @@ more than a fixed string need a different implementation.
   Assistant scripts use the configured retrieval queues between settled
   model requests. As in standalone macros, semantic-only searches don't
   substitute keywords. Hybrid can retain keyword matches when vectors
-  are unavailable. Check each stage's `outcomes` entry. An applied lane with an exhausted zero-count
-  window is empty. Skipped, unavailable and failed lanes have no window.
+  are unavailable. Check each stage's `outcomes` entry. An applied lane
+  with an exhausted zero-count window is empty. Skipped, unavailable and failed lanes have no window.
   Check `coverage` for truncated chunk or node windows, vector windows
   `at_limit` (there may be more) and `missing_nodes`. A rejected call or
   interruption is not an empty result.

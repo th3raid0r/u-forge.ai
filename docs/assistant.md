@@ -121,8 +121,9 @@ isn't a link to a world record. In **Code** or **Hybrid**, ask for
 a time. Check `incomplete` before drawing conclusions.
 
 For a question **by meaning**, use **Index for Meaning** on Salt first.
-Run a [saved macro](#save-your-own-session-reminder) before asking the
-question. Get the exact `source.document_id` and `revision` using
+Ask the Assistant to search Salt by meaning for “release water?” and
+cite the passage. To try the same search separately, run a
+[saved macro](#save-your-own-session-reminder). Get the exact `source.document_id` and `revision` using
 `return await documents.list();` and put both in **params**. For example:
 
 ```js
@@ -136,8 +137,8 @@ return {title: edition.title, outcomes: r.outcomes, indexed: r.semantic_coverage
 ```
 
 Expand **run_js**. Only `standard_semantic.status: "applied"` confirms a
-meaning search. If the answer model already holds the slot, an Assistant
-script uses Words instead. Words also works offline. If the right row isn't
+meaning search. Missing or failed embeddings fall back to Words, which
+also works offline. If the right row isn't
 among the nearest passages, try `documents.fts` with `"Roll d100 73"`.
 
 Macro results aren't automatically sent with the next question. Type the

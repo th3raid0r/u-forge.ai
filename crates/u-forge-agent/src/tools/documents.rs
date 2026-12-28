@@ -64,17 +64,18 @@ fn failure(error: LibraryError) -> ToolError {
     })
 }
 
-pub(crate) enum Caller<'a> {
+pub(crate) enum Caller {
     Direct,
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     Script,
-    Saved(Option<&'a u_forge_core::queue::InferenceQueue>),
 }
 
 pub(crate) async fn dispatch(
     library: &LibraryHandle,
     name: &str,
     args: Value,
-    caller: Caller<'_>,
+    caller: Caller,
+    standard: Option<&u_forge_core::queue::InferenceQueue>,
     token: &CancellationToken,
 ) -> Result<String, ToolError> {
     if name == validation::LIST_DOCUMENTS {
@@ -100,10 +101,7 @@ pub(crate) async fn dispatch(
     }
     let route = match search.mode {
         Mode::Fts => PassageSearch::Words,
-        Mode::Semantic => match caller {
-            Caller::Saved(queue) => PassageSearch::Semantic(queue),
-            _ => PassageSearch::SemanticDuringGeneration,
-        },
+        Mode::Semantic => PassageSearch::Semantic(standard),
     };
     let evidence = library
         .open()
@@ -117,9 +115,10 @@ pub(crate) async fn dispatch(
         )
         .await
         .map_err(failure)?;
-    match caller {
-        Caller::Direct => Ok(ordinary(&evidence).to_string()),
-        _ => serde_json::to_string(&evidence).map_err(|e| ToolError::Diagnostic(e.to_string())),
+    if matches!(caller, Caller::Direct) {
+        Ok(ordinary(&evidence).to_string())
+    } else {
+        serde_json::to_string(&evidence).map_err(|e| ToolError::Diagnostic(e.to_string()))
     }
 }
 
@@ -136,9 +135,12 @@ fn ordinary(result: &PassageEvidence) -> Value {
             "standard_semantic": result.outcomes.standard_semantic,
         },
         "fts": result.fts,
+        "standard_semantic": result.standard_semantic,
+        "semantic_coverage": result.semantic_coverage,
         "editions": result.editions,
         "hits": result.hits.iter().map(|hit| json!({
-            "rank": hit.rank, "fts_score": hit.fts_score, "passage": hit.passage,
+            "rank": hit.rank, "fts_score": hit.fts_score, "semantic_distance": hit.semantic_distance,
+            "passage": hit.passage,
         })).collect::<Vec<_>>()
     })
 }

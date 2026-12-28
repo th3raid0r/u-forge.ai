@@ -180,7 +180,7 @@ async fn native_document_continuations_discover_editions_then_passages() -> Resu
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "make test-pi-code-mode builds the native plugin"]
-async fn assistant_program_requires_scope_and_reports_words_only() -> Result<()> {
+async fn assistant_program_requires_scope_and_uses_the_library_queue() -> Result<()> {
     let (profile, library, salt, _) = corpus()?;
     let (queue, calls) = crate::tests::counting_embedding_queue();
     library
@@ -191,7 +191,7 @@ async fn assistant_program_requires_scope_and_reports_words_only() -> Result<()>
         r#"
         let error;
         try {{ await documents.fts({{query:'73'}}); }} catch (e) {{ error = String(e); }}
-        const result = await documents.semantic({{document_id:'{}',query:'73'}});
+        const result = await documents.semantic({{document_id:'{}',query:'release water?'}});
         return {{error, result}};"#,
         salt.document_id
     );
@@ -202,10 +202,14 @@ async fn assistant_program_requires_scope_and_reports_words_only() -> Result<()>
         ),
         delta(json!({"content":"Done."}), json!("stop")),
     ];
-    for mode in [AssistantMode::Hybrid, AssistantMode::Code] {
-        let exchange = configured_exchange(mode, &responses, |mut agent| {
-            agent.queue = queue.clone();
-            agent.with_documents(profile.path())
+    for (index, mode) in [AssistantMode::Hybrid, AssistantMode::Code]
+        .into_iter()
+        .enumerate()
+    {
+        let exchange = configured_exchange(mode, &responses, |agent| {
+            let mut agent = agent.with_documents(profile.path());
+            agent.set_document_standard(Some(queue.clone()));
+            agent
         })
         .await?;
         let reply: Value = serde_json::from_str(results(&exchange.requests[1]).next().unwrap())?;
@@ -213,14 +217,12 @@ async fn assistant_program_requires_scope_and_reports_words_only() -> Result<()>
         let data = value(&reply);
         assert!(data["error"].is_string());
         let result = &data["result"];
-        assert_eq!(result["generation_slot_fallback"], true);
-        assert_eq!(
-            result["outcomes"]["standard_semantic"]["status"],
-            "intentionally_skipped"
-        );
-        assert_eq!(result["outcomes"]["fts"]["status"], "applied");
+        assert_eq!(result["generation_slot_fallback"], false);
+        assert_eq!(result["outcomes"]["standard_semantic"]["status"], "applied");
+        assert_eq!(result["outcomes"]["fts"]["status"], "intentionally_skipped");
+        assert!(result["hits"][0]["semantic_distance"].is_number());
         assert_eq!(result["hits"][0]["passage"]["source"], json!(salt));
-        assert_eq!(calls.load(SeqCst), before);
+        assert_eq!(calls.load(SeqCst), before + index + 1);
     }
     Ok(())
 }

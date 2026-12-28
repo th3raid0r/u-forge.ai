@@ -237,7 +237,7 @@ if (i >= 0) return await graph.edit({op:'patch',id:n.id,version:n.version,path:'
             signature: "await documents.list(); await documents.fts({document_id,query,limit?}); await documents.semantic({document_id,query,limit?})",
             returns: "List → [{source:{document_id,revision},title,current,coverage}]. Search current editions only. " +
                 "Each read → {scope:'documents',query_id,requested,outcomes,fts,standard_semantic,editions,semantic_coverage,hits}. " +
-                "Only applied stages have a window {count,limit,end}. Check outcomes and indexed counts. Semantic falls back to Words under generation or unavailable embeddings. " +
+                "Only applied stages have a window {count,limit,end}. Check outcomes and indexed counts. Semantic uses Standard and falls back to Words if unavailable or failed. " +
                 "Cite title, revision and passage (source,item_ref,regions with page_no,headings,text,table); never graph IDs. See help('example.pdf').",
             example: "return await documents.list();"
         };

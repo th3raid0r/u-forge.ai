@@ -159,7 +159,7 @@ impl GraphAgent {
         self
     }
 
-    /// Standalone PDF retrieval follows the active library profile, which
+    /// PDF retrieval follows the active library profile, which
     /// can be replaced or retired independently of the graph/chat binding.
     pub fn set_document_standard(&mut self, queue: Option<Arc<InferenceQueue>>) {
         self.document_standard = queue;
@@ -307,6 +307,7 @@ Public does not mean learned. Distinguish personal facts and connections from at
         Self {
             queue: bind(&self.queue),
             hq_queue: self.hq_queue.as_ref().map(bind),
+            document_standard: self.document_standard.as_ref().map(bind),
             ..self.clone()
         }
     }
