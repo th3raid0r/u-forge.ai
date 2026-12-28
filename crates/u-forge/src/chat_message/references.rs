@@ -138,11 +138,15 @@ pub(super) fn tool_evidence(name: &str, result: &str) -> ToolEvidence {
         "run_js" => {
             if let Ok(envelope) = serde_json::from_str::<Value>(result) {
                 if let Some(value) = envelope["value"].as_str() {
+                    // The producer skips unrelated fields. A deep return value can
+                    // exceed Value's recursion limit without invalidating sourceIds.
+                    if envelope.get("error").is_none() {
+                        evidence.sources = u_forge_agent::script_sources(value).map(Arc::new);
+                    }
                     if let Ok(data) = serde_json::from_str::<Value>(value) {
-                        if data.get("sourceIds").is_some() && envelope.get("error").is_none() {
-                            evidence.sources = u_forge_agent::script_sources(value).map(Arc::new);
-                        }
                         records(&data, &mut ids);
+                    } else if let Some(sources) = &evidence.sources {
+                        ids.extend(sources.entries.values().copied());
                     } else {
                         search(value, &mut ids, None);
                     }

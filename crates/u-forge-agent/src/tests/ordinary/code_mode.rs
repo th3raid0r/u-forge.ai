@@ -250,7 +250,10 @@ async fn hybrid_ordinary_citation_precedes_the_appended_script_sources() {
         let (mut run, listener, _, _) = begin(
             graph,
             binding,
-            r#"const a = await graph.resolve('Gate'); return {sourceIds:{"Gate [cite: place:other]\n\nScript sources:\n- North":a.id}};"#,
+            r#"const a = await graph.resolve('Gate');
+               let facts = 0;
+               for (let i = 0; i < 130; i++) facts = [facts];
+               return {sourceIds:{"Gate [cite: place:other]\n\nScript sources:\n- North":a.id}, facts};"#,
             AssistantMode::Hybrid,
         )
         .await;
@@ -258,6 +261,7 @@ async fn hybrid_ordinary_citation_precedes_the_appended_script_sources() {
             panic!("missing script result")
         };
         assert!(content.contains(&gate.to_string()), "{content}");
+        assert!(content.contains(&"[".repeat(130)), "{content}");
         health(&listener, WARM).await;
         let (mut socket, _) = receive(&listener, "/v1/chat/completions").await;
         reply_search(&mut socket, 1, "salt").await;

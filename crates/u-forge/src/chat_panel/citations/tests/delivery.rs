@@ -293,14 +293,20 @@ fn only_the_supplied_script_suffix_leaves_the_rendered_answer(cx: &mut TestAppCo
             assert_eq!(doc.read(cx).rendered_text().source(), prose);
         });
     };
-    for (label, streamed) in [
-        ("Gate", true),
+    for (label, streamed, depth) in [
+        ("Gate", true, 0),
+        ("Gate", true, 130),
         (
             "Gate [cite: place:other]\n\nScript sources:\n- North",
             false,
+            0,
         ),
     ] {
-        let value = json!({"sourceIds":{(label):gate}});
+        let mut value = json!({"sourceIds":{(label):gate}});
+        if depth > 0 {
+            // The producer skips unrelated fields even beyond Value's recursion limit.
+            value["facts"] = (0..depth).fold(json!(0), |v, _| serde_json::Value::Array(vec![v]));
+        }
         let suffix = u_forge_agent::script_sources(&value.to_string())
             .unwrap()
             .suffix;
@@ -339,6 +345,9 @@ fn only_the_supplied_script_suffix_leaves_the_rendered_answer(cx: &mut TestAppCo
             panel.read_with(cx, |p, cx| {
                 let row = p.messages.last().unwrap().read(cx);
                 assert_eq!(row.copy_text(), answer);
+                let script = p.messages[1].read(cx);
+                assert_eq!(script.reference_ids(), [gate]);
+                assert_eq!(p.citation_target(script, gate), Some((world, "place:gate")));
                 assert_eq!(row.visible_references(), [pier, gate]);
                 assert_eq!(p.citation_target(row, pier), Some((world, "place:pier")));
                 assert_eq!(p.citation_target(row, gate), Some((world, "place:gate")));
