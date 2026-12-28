@@ -39,6 +39,12 @@ fn main() {
         panic!("failed to stage u-forge defaults: {error}");
     }
 
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux")
+        && env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("x86_64")
+    {
+        stage_pi_plugin().expect("failed to stage native Pi Code Mode");
+    }
+
     if ensure_supported_target().is_ok() {
         stage_docling_layout().expect("failed to stage the Docling PDF layout model");
     }
@@ -57,6 +63,40 @@ fn main() {
             "cargo:warning=Embeddable Lemonade is unavailable; u-forge will remain graph-only: {error}"
         );
     }
+}
+
+fn stage_pi_plugin() -> Result<(), Box<dyn Error>> {
+    const LIBRARY: &str = "librpi_codemode.so";
+    let profile_dir = profile_dir()?;
+    let destination = profile_dir.join(LIBRARY);
+    println!("cargo:rerun-if-changed=../../Cargo.lock");
+    println!("cargo:rerun-if-changed=../u-forge-agent/Cargo.toml");
+    println!("cargo:rerun-if-changed={}", destination.display());
+
+    // Stable Cargo only publishes a cdylib at a predictable path for an explicit
+    // build root. Keep its locks separate from the desktop build, and never
+    // guess which of several hashed dependency outputs matches the pin.
+    let dir = profile_dir.join("pi-build");
+    let target = env::var("TARGET")?;
+    let profile = env::var("PROFILE")?;
+    let mut cargo = Command::new(env::var_os("CARGO").ok_or("missing Cargo executable")?);
+    cargo
+        .args(["build", "--frozen", "-p", "rpi-codemode"])
+        .args(["--target", &target])
+        .arg("--target-dir")
+        .arg(&dir)
+        .env("CARGO_BUILD_BUILD_DIR", &dir);
+    if profile == "release" {
+        cargo.arg("--release");
+    }
+    if !cargo.status()?.success() {
+        return Err("building rpi-codemode failed".into());
+    }
+    // Replace rather than overwrite a library mapped by a running desktop.
+    let staging = destination.with_extension(format!("so.tmp-{}", std::process::id()));
+    fs::copy(dir.join(target).join(profile).join(LIBRARY), &staging)?;
+    fs::rename(staging, destination)?;
+    Ok(())
 }
 
 fn stage_docling_layout() -> Result<(), Box<dyn Error>> {

@@ -130,15 +130,6 @@ UI_DRIVER := --locked -p u-forge --features ui-driver --bin ui-driver
 UI_RUNNERS := ui-driver ui-driver-live test-ui-driver test-ui-wayland test-ui-avatar test-ui-viewpoint test-ui-saved-chat test-ui-streaming-chat
 .PHONY: $(UI_RUNNERS) lint-ui-driver pi-plugin
 
-# Cargo publishes the cdylib beside executables only as an explicit root.
-# --workspace rejects external -p specs; the quoted glob selects all members.
-ifeq ($(shell uname -sm),Linux x86_64)
-WORKSPACE_ROOTS := -p '*' -p rpi-codemode
-$(UI_RUNNERS): pi-plugin
-else
-WORKSPACE_ROOTS := --workspace
-endif
-
 pi-plugin:
 	@$(CARGO) build --quiet --locked -p rpi-codemode
 
@@ -173,7 +164,7 @@ lint-ui-driver:
 	$(call run_silent,UI driver lint,$(CI_OFFLINE_ENV) $(CARGO) clippy $(UI_DRIVER) --no-deps -- -D warnings)
 
 build:
-	$(call run_silent,workspace build,$(CARGO) build --locked $(WORKSPACE_ROOTS))
+	$(call run_silent,workspace build,$(CARGO) build --locked --workspace)
 
 # Reserve stdout for the executable path, including with a custom Cargo target directory.
 .PHONY: author-mcp test-author-mcp
@@ -187,7 +178,7 @@ test-author-mcp:
 		env -i PATH=/usr/bin:/bin node scripts/scratch-pi.mjs "$$PI_SDK" "$$server"
 
 release:
-	$(call run_silent,u-forge release build,env -u UFORGE_SKIP_EMBEDDED_LEMONADE -u UFORGE_LEMOND_PATH UFORGE_REQUIRE_EMBEDDED_LEMONADE=1 $(CARGO) build --locked --release -p u-forge -p rpi-codemode)
+	$(call run_silent,u-forge release build,env -u UFORGE_SKIP_EMBEDDED_LEMONADE -u UFORGE_LEMOND_PATH UFORGE_REQUIRE_EMBEDDED_LEMONADE=1 $(CARGO) build --locked --release -p u-forge)
 	$(call run_silent,u-forge AppImage package,bash ./scripts/package-appimage.sh)
 
 clean:
@@ -214,7 +205,7 @@ test-document-pdfs: test-appdir
 
 test-appdir:
 	@[[ "$$(uname -sm)" == "Linux x86_64" ]] || { echo 'test-appdir requires Linux x86_64' >&2; exit 1; }
-	$(call run_tests,AppDir Pi and PDF staging,$(CI_OFFLINE_ENV) bash scripts/test-appdir.sh $(CARGO) build --locked -p u-forge -p u-forge-agent -p u-forge-documents -p rpi-codemode --lib --test pi_appdir --test corpus)
+	$(call run_tests,AppDir Pi and PDF staging,$(CI_OFFLINE_ENV) bash scripts/test-appdir.sh $(CARGO) build --locked -p u-forge -p u-forge-agent -p u-forge-documents --lib --test pi_appdir --test corpus)
 
 .PHONY: test-documents
 test-documents:
@@ -363,8 +354,13 @@ test-owned-pi-search:
 test-owned-pi: PI_CASE = embedded_read_via_provider_factory
 test-owned-pi-asterion: PI_CASE = asterion_via_provider_factory
 test-owned-pi test-owned-pi-asterion:
-	$(call run_silent,stage pinned runtime,env -u UFORGE_SKIP_EMBEDDED_LEMONADE -u UFORGE_LEMOND_PATH UFORGE_REQUIRE_EMBEDDED_LEMONADE=1 $(CARGO) build --locked -p u-forge --lib)
-	$(call run_tests,owned Pi $(PI_CASE),set -o pipefail; plugin="$$($(PI_PLUGIN))" && env -u UFORGE_LEMOND_PATH UFORGE_TEST_PI_PLUGIN="$$plugin" $(CARGO) run -q --locked -p u-forge-core --example with_embedded_lemonade -- $(CARGO) test --locked -p u-forge-agent --lib pi::live::$(PI_CASE) -- --exact --ignored --nocapture)
+	$(call run_tests,owned Pi $(PI_CASE),set -o pipefail; \
+		desktop="$$(env -u UFORGE_SKIP_EMBEDDED_LEMONADE -u UFORGE_LEMOND_PATH UFORGE_REQUIRE_EMBEDDED_LEMONADE=1 \
+			$(CARGO) build --locked -p u-forge --bin u-forge --message-format=json-render-diagnostics | \
+			jq -ser 'first(.[] | select(.target.name == "u-forge" and .executable) | .executable)')" && \
+		env -u UFORGE_LEMOND_PATH UFORGE_TEST_PI_PLUGIN="$$(dirname "$$desktop")/librpi_codemode.so" \
+			$(CARGO) run -q --locked -p u-forge-core --example with_embedded_lemonade -- \
+			$(CARGO) test --locked -p u-forge-agent --lib pi::live::$(PI_CASE) -- --exact --ignored --nocapture)
 
 test-pi-code-mode:
 	$(call run_tests,embedded Pi Code Mode,set -o pipefail; plugin="$$($(PI_PLUGIN))" && $(CI_OFFLINE_ENV) UFORGE_TEST_PI_PLUGIN="$$plugin" $(CARGO) test --locked -p u-forge-agent --lib -- pi::tests:: pi::transport::tests:: --include-ignored --test-threads=1)
