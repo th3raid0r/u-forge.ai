@@ -394,7 +394,7 @@ impl CodeMode {
         }
         // Reuse the normal validation, retrieval and viewpoint projection.
         // Search replies are evidence text, not JSON receipts.
-        let mut context = ToolContext::new();
+        let mut context = ToolContext::new().with_scope(Arc::new(super::ScriptRead));
         let read = match name {
             validation::FTS_NAME => {
                 FtsSearchTool::new(self.graph.clone())
