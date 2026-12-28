@@ -7,7 +7,7 @@ for (const concept of ["collection", "topic", "lifecycle", "live", "retired", "s
   if (Array.isArray(value) && value.length > 1) return mapping(concept, "ambiguous");
   if (typeof value !== "string" || !value.trim()) return mapping(concept, "expected one name");
 }
-const {collection, topic, lifecycle, live, retired, stance} = params;
+const {collection, topic, lifecycle, live, retired, stance, filters = {}} = params;
 if (live === retired) return mapping("retired", "same value as live");
 if (topic === lifecycle) return mapping("lifecycle", "same field as topic");
 
@@ -23,6 +23,35 @@ async function checkActor(schema) {
     if (!kind.Enum.includes(retired)) return mapping("retired", "not in lifecycle enum");
   } else if (kind !== "String") {
     return mapping("lifecycle", "expected a string or enum");
+  }
+}
+
+// One inventory page of owners. Yield only finished neighborhoods.
+async function* countLinks(owners, stance, filters = {}) {
+  let pending = owners.map(owner => ({
+    owner, id: owner.id, offset: 0, neighbors: new Set(), incidentEdges: 0, stanceLinks: 0
+  }));
+  while (pending.length) {
+    const rows = await graph.relatedMany(pending, filters);
+    const next = [];
+    for (const [i, state] of pending.entries()) {
+      const {id, value, error} = rows[i];
+      if (id !== state.id || !value) throw new Error(error ?? "missing links");
+      for (const edge of value.items) {
+        state.incidentEdges++;
+        if (edge.other !== id) state.neighbors.add(edge.other);
+        if (edge.edge_type === stance) state.stanceLinks++;
+      }
+      // Even an empty filtered page can have a continuation.
+      if (value.next_offset !== null) {
+        state.offset = value.next_offset;
+        next.push(state);
+      } else {
+        const {owner, neighbors, incidentEdges, stanceLinks} = state;
+        yield {owner, distinctNeighbors: neighbors.size, incidentEdges, stanceLinks};
+      }
+    }
+    pending = next;
   }
 }
 
@@ -44,21 +73,24 @@ try {
     const page = await graph.inventory(cursor);
     revision ??= page.revision;
     if (page.revision !== revision) throw new Error("changed");
-    for (const row of page.items) {
-      counts.enumerated++;
-      stage = "node";
-      const node = await graph.node(row);
-      if (!node) throw new Error("missing");
+    counts.enumerated += page.items.length;
+    stage = "node";
+    const actors = [];
+    const rows = await graph.nodes(page.items, [collection]);
+    for (const [i, row] of page.items.entries()) {
+      const {id, value: node, error} = rows[i];
+      if (id !== row.id || !node) throw new Error(error ?? "missing node");
       counts.read++;
       if (node.object_type !== "actor") continue;
       counts.eligible++;
-      const {id, name, schema_name, properties} = node;
+      const {name, schema_name, properties} = node;
       // null selects the unbound definition; explicit namespaces are exact.
       if (!checked.has(schema_name)) {
         stage = "schema";
         const problem = await checkActor(schema_name);
         if (problem) return {...problem, id};
         checked.add(schema_name);
+        stage = "node";
       }
 
       // Absent means no recorded items, not proof that none exist.
@@ -75,22 +107,14 @@ try {
         else if (item[lifecycle] !== retired)
           return {...mapping("lifecycle", "missing or unknown state; check live and retired"), id};
       }
+      actors.push({id, name, recorded, liveSituations});
+    }
 
-      stage = "links";
-      const neighbors = new Set();
-      let offset = 0, stanceLinks = 0;
-      do {
-        const links = await graph.related(node, offset);
-        if (!links) throw new Error("missing");
-        for (const link of links.items) {
-          if (link.other !== id) neighbors.add(link.other);
-          if (link.edge_type === stance) stanceLinks++;
-        }
-        offset = links.next_offset;
-      } while (offset !== null);
-      const distinctNeighbors = neighbors.size;
-      const score = distinctNeighbors + 2 * stanceLinks + 3 * liveSituations;
-      scores.push({id, name, distinctNeighbors, stanceLinks, recorded, liveSituations, score});
+    stage = "links";
+    for await (const links of countLinks(actors, stance, filters)) {
+      const {owner, distinctNeighbors, incidentEdges, stanceLinks} = links;
+      const score = distinctNeighbors + 2 * stanceLinks + 3 * owner.liveSituations;
+      scores.push({...owner, distinctNeighbors, incidentEdges, stanceLinks, score});
       counts.scored++;
     }
     cursor = page.next_cursor;
@@ -103,10 +127,10 @@ try {
   stage = "inventory";
   if ((await graph.inventory()).revision !== revision) throw new Error("changed");
 } catch (error) {
-  return {scope, counts, complete: false, stage, reason: String(error),
+  return {scope, filters, counts, complete: false, stage, reason: String(error),
     restart: "Discard partial totals and restart"};
 }
 
 const compare = (a, b) => a < b ? -1 : a > b ? 1 : 0;
 scores.sort((a, b) => b.score - a.score || compare(a.name, b.name) || compare(a.id, b.id));
-return {scope, counts, complete: true, top: scores.slice(0, 5)};
+return {scope, filters, counts, complete: true, top: scores.slice(0, 5)};

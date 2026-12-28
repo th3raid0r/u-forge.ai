@@ -9927,6 +9927,7 @@ dependencies = [
  "tracing-subscriber",
  "u-forge-agent",
  "u-forge-core",
+ "u-forge-documents",
  "u-forge-graph-view",
  "uuid",
 ]
