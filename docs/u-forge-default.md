@@ -11,9 +11,15 @@ own copy and facts.
    (under `$XDG_DATA_HOME` if set). Cargo and packaged builds use the same location.
 2. Choose **File → Import Schema**. Keep the prefilled `v2` directory or
    select it if you previously chose a custom schema.
-3. Choose **Preview**, review the changes, then **Apply definitions**.
-   Version 2 adds relationship choices without importing demo facts or
-   requiring a separate v1 import.
+3. Choose **Preview**. If it says **Definitions only**, choose **Apply
+   definitions** to add the v2 relationship choices. Existing facts stay
+   as they are. You don't need to import v1 first or load any demo data.
+   If the preview lists conflicts, decline, correct the listed facts or
+   definitions and preview again.
+
+This updates the world's rules, not the SQLite file format. [Storage
+upgrades](../ARCHITECTURE.md#opening-and-upgrading-a-world) happen when the
+app opens the database.
 
 Each release gets its own directory. Startup restores a missing release
 directory but leaves edits and deleted files inside existing directories

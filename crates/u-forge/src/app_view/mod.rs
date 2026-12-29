@@ -1721,7 +1721,6 @@ impl AppView {
         self.review_schemas(
             self.state.graph.preview_clear_schemas(),
             "Clear all schemas",
-            None,
             focus,
             cx,
         );
@@ -2281,7 +2280,7 @@ impl AppView {
             crate::startup::import_paths(&self.state.schema_dir, &self.state.data_file).schema_dir;
         self.open_path_picker(
             PathPickerKind::SchemaDir,
-            PickerMode::Directory,
+            PickerMode::Schema,
             "Import Schema",
             &initial.to_string_lossy(),
             window,
@@ -2320,13 +2319,7 @@ impl AppView {
                 this._path_picker_subs.clear();
                 if let Some(previous) = &this.previous_schemas {
                     let preview = this.state.graph.preview_previous_schemas(previous);
-                    this.review_schemas(
-                        preview,
-                        "Return to previous schemas",
-                        None,
-                        focus.clone(),
-                        cx,
-                    );
+                    this.review_schemas(preview, "Return to previous schemas", focus.clone(), cx);
                 }
             },
         );
@@ -2343,17 +2336,7 @@ impl AppView {
                 Some(PathPickerKind::SchemaDir) => {
                     this.path_picker = None;
                     this._path_picker_subs.clear();
-                    let preview = u_forge_core::SchemaIngestion::load_import_directory(&path)
-                        .and_then(|definition| {
-                            this.state.graph.preview_imported_schemas(definition)
-                        });
-                    this.review_schemas(
-                        preview,
-                        "Review schema import",
-                        Some(path),
-                        return_focus.clone(),
-                        cx,
-                    );
+                    this.review_import(path, return_focus.clone(), cx);
                 }
                 Some(kind @ (PathPickerKind::ExportDir | PathPickerKind::WorldExportDir)) => {
                     let handoff = matches!(kind, PathPickerKind::WorldExportDir);
