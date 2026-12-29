@@ -16,7 +16,6 @@ pub(super) struct Filters {
     nodes: HashSet<String>,
     edges: HashSet<String>,
     scroll: gpui::ScrollHandle,
-    view: Option<Arc<RwLock<GraphSnapshot>>>,
 }
 
 #[derive(Clone, Copy)]
@@ -45,14 +44,14 @@ impl GraphCanvas {
     /// The full snapshot is shared with World, Details and search. Use this
     /// view for canvas geometry, including gestures and fitting.
     pub(super) fn displayed(&self) -> &Arc<RwLock<GraphSnapshot>> {
-        self.filters.view.as_ref().unwrap_or(&self.snapshot)
+        self.view.as_ref().unwrap_or(&self.snapshot)
     }
 
     /// Called before publishing a structural change. A filtered drag belongs
     /// only to the compact view until release; the new type may be hidden.
     pub(crate) fn reconcile_snapshot_refresh(&mut self, refreshed: &mut GraphSnapshot) {
         let current = self.snapshot.read();
-        if self.filters.view.is_some() {
+        if self.view.is_some() {
             refreshed.place_new_filtered_nodes(&current, &self.filters.nodes, &self.filters.edges);
         } else {
             self.dragging_node = reconcile_dragged_node(self.dragging_node, &current, refreshed);
@@ -65,9 +64,10 @@ impl GraphCanvas {
             .nodes
             .retain(|t| source.type_counts.contains_key(t));
         self.filters.edges.retain(|t| source.edge_types.contains(t));
-        if self.filters.nodes.is_empty() && self.filters.edges.is_empty() {
+        if self.layout.is_custom() && self.filters.nodes.is_empty() && self.filters.edges.is_empty()
+        {
             drop(source);
-            if let Some(previous) = self.filters.view.take() {
+            if let Some(previous) = self.view.take() {
                 self.dragging_node = reconcile_dragged_node(
                     self.dragging_node,
                     &previous.read(),
@@ -78,10 +78,13 @@ impl GraphCanvas {
         }
         let mut view = source.filtered(&self.filters.nodes, &self.filters.edges);
         drop(source);
+        if let Some(arrange) = self.layout.arrange {
+            arrange(&mut view);
+        }
         let dragging =
             reconcile_dragged_node(self.dragging_node, &self.displayed().read(), &mut view);
         self.dragging_node = dragging;
-        self.filters.view = Some(Arc::new(RwLock::new(view)));
+        self.view = Some(Arc::new(RwLock::new(view)));
     }
 
     pub(super) fn filter_controls(&self, cx: &mut Context<Self>) -> gpui::Div {
@@ -117,7 +120,16 @@ impl GraphCanvas {
             .bg(theme.colors.input_surface)
             .text_color(theme.colors.text)
             .text_size(theme.typography.label)
-            .child(div().flex().flex_none().justify_end().child(toggle));
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .flex_wrap()
+                    .gap_1()
+                    .justify_end()
+                    .child(self.layout_control(cx))
+                    .child(toggle),
+            );
         if !self.filters.open {
             return panel;
         }

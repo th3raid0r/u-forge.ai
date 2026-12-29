@@ -1,5 +1,6 @@
 mod arrows;
 mod filters;
+mod layout;
 mod scene;
 mod viewpoint;
 #[cfg(test)]
@@ -40,6 +41,10 @@ pub(crate) struct GraphCanvas {
     viewpoint_trigger: FocusHandle,
     lens: viewpoint::Lens,
     filters: filters::Filters,
+    layout: layout::Layout,
+    layout_menu: Option<crate::ui::popup::Popup>,
+    /// Filtered or temporarily arranged geometry, never shared with other panels.
+    view: Option<Arc<RwLock<GraphSnapshot>>>,
     avatars: Entity<crate::avatar::Avatars>,
     pub(crate) snapshot: Arc<RwLock<GraphSnapshot>>,
     graph: Arc<KnowledgeGraph>,
@@ -93,6 +98,9 @@ impl GraphCanvas {
             viewpoint_trigger: cx.focus_handle(),
             lens: Default::default(),
             filters: Default::default(),
+            layout: layout::CUSTOM,
+            layout_menu: None,
+            view: None,
             avatars,
             snapshot,
             graph,
@@ -222,7 +230,8 @@ impl GraphCanvas {
     }
 
     fn persist_positions(&self, positions: &[(ObjectId, f32, f32)]) {
-        if positions.is_empty() {
+        // Both drag release and Save All arrive here. Only Custom owns world coordinates.
+        if !self.layout.is_custom() || positions.is_empty() {
             return;
         }
         if let Err(error) = self.graph.save_layout(positions) {
@@ -763,6 +772,7 @@ impl Render for GraphCanvas {
             .child(graph)
             .child(controls)
             .child(filters)
+            .children(self.layout_menu.as_ref().map(|menu| menu.layer(window)))
     }
 }
 
