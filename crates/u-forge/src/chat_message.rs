@@ -168,16 +168,8 @@ impl ChatMessageView {
         row
     }
 
-    pub(crate) fn earlier_recovery(&self) -> Option<Recovery> {
-        // Retry keeps evidence of saved edits (including legacy reports with
-        // IDs but no receipts), not the previous attempt's empty status.
-        let mut report = self
-            .recovery
-            .as_ref()
-            .filter(|report| !report.receipts.is_empty() || !report.ids.is_empty())?
-            .clone();
-        report.earlier = true;
-        Some(report)
+    pub(crate) fn recovery(&self) -> Option<&Recovery> {
+        self.recovery.as_ref()
     }
 
     pub(crate) fn from_stored(

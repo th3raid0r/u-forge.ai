@@ -2,7 +2,7 @@
 //! Pin the handle on delivery, independently of how the dock presents evidence.
 use super::*;
 use crate::chat_history::CitationBindings;
-use std::cell::RefCell;
+use std::{cell::RefCell, collections::HashSet};
 use u_forge_core::ObjectId;
 use uuid::Uuid;
 
@@ -29,12 +29,16 @@ pub(super) struct TurnEvidence {
 #[derive(Default)]
 pub(super) struct RetryHistory {
     reports: Vec<(crate::chat_message::Recovery, Option<CitationBindings>)>,
+    // Tool rows also pin operations, but don't replace a saved report.
+    reported: HashSet<Uuid>,
     operations: Operations,
 }
 
 impl RetryHistory {
     pub fn remember(&mut self, row: &ChatMessageView) {
-        if let Some(report) = row.earlier_recovery() {
+        if let Some(row_report) = row.recovery()
+            && let Some(report) = row_report.saved_changes(&mut self.reported)
+        {
             self.reports.push((report, row.citations.clone()));
         }
         for receipt in row.receipts() {

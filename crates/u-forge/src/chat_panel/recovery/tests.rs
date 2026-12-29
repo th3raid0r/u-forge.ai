@@ -250,6 +250,99 @@ fn retry_replaces_status_only_failure_and_later_turns(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn retry_keeps_saved_edits_once_and_only_the_current_refusal(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let panel = panel(cx, dir.path());
+    let graph = KnowledgeGraph::new(dir.path()).unwrap();
+    let binding = graph.begin_mutation_run(None, true).unwrap();
+    let [crew, pier, mill] = std::array::from_fn(|_| ObjectId::new_v4());
+    let berth = |to| EdgeKey::plain(crew, to, EdgeType::new("moored_at"));
+    let edits = [
+        saved(Op::Patch, crew, vec![], Some(false)),
+        saved(Op::Move, crew, vec![berth(pier), berth(mill)], Some(false)),
+    ];
+    let result = |replay, reason| {
+        let mut writes = edits.to_vec();
+        for write in &mut writes {
+            if let WriteStatus::Saved { replayed, .. } = &mut write.status {
+                *replayed = Some(replay);
+            }
+        }
+        writes.push(WriteAttempt {
+            operation: Op::Link,
+            script_call: Some(3),
+            status: WriteStatus::Refused(reason),
+        });
+        writes.push(WriteAttempt {
+            operation: Op::UpdateLink,
+            script_call: Some(4),
+            status: WriteStatus::Unconfirmed,
+        });
+        ChatRunEvent::joined(
+            ChatRunTerminal::Success { full_text: None },
+            Some(summarize(writes, None)),
+        )
+    };
+    panel.update(cx, |panel, cx| {
+        panel.chat_provider = Some(LemonadeChatProvider::new(
+            "http://127.0.0.1:1/v1",
+            "offline",
+        ));
+        panel.begin_capability_initialization();
+        panel.send_turn(
+            "Move the ferry to the mill and link the new crew.".into(),
+            Ok(Some(binding.clone())),
+            None,
+            Default::default(),
+            cx,
+        );
+        panel.apply_run_event(result(false, "Missing crew."), cx);
+        let session = panel.current_session_id.clone().unwrap();
+        let original = panel.messages[1].read(cx).receipts().to_vec();
+        for reason in ["Missing captain.", "Missing mate."] {
+            panel.retry_message(panel.messages[0].entity_id(), cx);
+            let queued = panel.queued_send.as_ref().unwrap();
+            assert_eq!(queued.binding.as_ref(), Some(&binding));
+            panel.apply_run_event(result(true, reason), cx);
+            panel.new_session(cx);
+            panel.load_session(&session, cx);
+            assert_eq!(panel.messages.len(), 3, "prompt, saves, current report");
+            let earlier = panel.messages[1].read(cx);
+            assert_eq!(earlier.visible_references(), &[crew, pier, mill]);
+            assert_eq!(earlier.receipts().len(), 2);
+            for (receipt, saved) in earlier.receipts().iter().zip(&original) {
+                assert_eq!(receipt.operation, saved.operation);
+                assert_eq!(receipt.replayed, Some(false));
+            }
+            let text = earlier.copy_text();
+            assert!(text.contains("Property edit") && text.contains("Link move"));
+            assert!(!text.contains("refused"), "{text}");
+            assert!(!text.contains("not confirmed"), "{text}");
+            let current = panel.messages[2].read(cx).copy_text();
+            assert!(current.contains(reason) && current.contains("Replayed 2"));
+            assert!(current.contains("not confirmed"));
+        }
+    });
+}
+
+#[test]
+fn retry_keeps_new_saves_alongside_replayed_operations() {
+    let id = ObjectId::new_v4();
+    let replay = saved(Op::Patch, id, vec![], Some(true));
+    let mut reported = HashSet::new();
+    // A replay can be the first evidence we saw after an interrupted delivery.
+    let first = summarize(vec![replay.clone()], None).row;
+    assert!(first.saved_changes(&mut reported).is_some());
+    let next = summarize(vec![replay, saved(Op::Visibility, id, vec![], None)], None).row;
+    let earlier = next.saved_changes(&mut reported).unwrap();
+    assert_eq!(earlier.receipts.len(), 1);
+    assert_eq!(earlier.receipts[0].operation, next.receipts[1].operation);
+    assert!(earlier.details.contains("Visibility change"));
+    assert!(!earlier.details.contains("Property edit"));
+    assert!(next.saved_changes(&mut reported).is_none());
+}
+
+#[gpui::test]
 fn frustration_keeps_partial_answer_edits_and_refusal_after_reopen(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let panel = panel(cx, dir.path());
