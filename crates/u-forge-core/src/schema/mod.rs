@@ -7,7 +7,7 @@ mod definition;
 mod ingestion;
 mod manager;
 mod narrative;
-pub use narrative::{Disclosure, EdgeRule, Endpoint, Outgoing, Visibility};
+pub use narrative::{Disclosure, EdgeRule, Endpoint, Outgoing, ParentDirection, Visibility};
 mod ontology;
 pub mod package;
 mod relationship;

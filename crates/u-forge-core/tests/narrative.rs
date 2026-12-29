@@ -104,6 +104,44 @@ fn fresh_source_matches_loose_and_defines_identity() -> Result<()> {
 }
 
 #[test]
+fn panel_parent_direction_survives_schema_activation_and_reopen() -> Result<()> {
+    use u_forge_core::schema::ParentDirection::{Source, Target};
+    let files = TempDir::new()?;
+    fs::write(
+        files.path().join("place.json"),
+        serde_json::to_vec(&json!({
+            "name":"add_place", "properties":{}, "edgeRules":{
+                "governs":{"endpoints":[{"targetType":"place"}],"parentDirection":"source"},
+                "part_of":{"endpoints":[{"targetType":"place"}],"parentDirection":"target"},
+                "within":{"endpoints":[{"targetType":"place"}]}
+            }
+        }))?,
+    )?;
+    let schema = SchemaIngestion::load_import_directory(files.path())?;
+    let dir = TempDir::new()?;
+    let g = KnowledgeGraph::new(dir.path())?;
+    g.activate_schemas(
+        &g.preview_imported_schemas(schema)?,
+        &CancellationToken::new(),
+    )?;
+    drop(g);
+    let view = KnowledgeGraph::open_existing(dir.path())?.ontology();
+    for (label, expected) in [
+        ("governs", Some(Source)),
+        ("part_of", Some(Target)),
+        ("within", None),
+    ] {
+        let rule = view.edge(label).unwrap().definition.rule.as_ref().unwrap();
+        assert_eq!(rule.parent_direction, expected);
+        assert_eq!(
+            serde_json::to_value(rule)?.get("parentDirection").is_some(),
+            expected.is_some()
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn a_loose_declaration_can_have_a_package_like_filename() -> Result<()> {
     let files = TempDir::new()?;
     fs::write(

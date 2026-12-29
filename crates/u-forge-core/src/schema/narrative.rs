@@ -37,6 +37,14 @@ pub struct Disclosure {
     pub when: Option<String>,
 }
 
+/// Parent end of a plain same-type link for Universe panel presentation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ParentDirection {
+    Source,
+    Target,
+}
+
 /// Grouped by source type. A missing collection selects only the plain owner.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -44,6 +52,8 @@ pub struct EdgeRule {
     pub endpoints: BTreeMap<String, Vec<Endpoint>>,
     pub cardinality: Outgoing,
     pub inverse_label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent_direction: Option<ParentDirection>,
     pub visibility: Option<Visibility>,
     pub disclosure: Option<Disclosure>,
 }
@@ -88,6 +98,7 @@ struct Declaration {
     #[serde(default)]
     description: String,
     inverse_label: Option<String>,
+    parent_direction: Option<ParentDirection>,
     #[serde(default)]
     cardinality: Outgoing,
     #[serde(default)]
@@ -136,6 +147,7 @@ impl SchemaIngestion {
                 endpoints: BTreeMap::new(),
                 cardinality: d.cardinality,
                 inverse_label: d.inverse_label,
+                parent_direction: d.parent_direction,
                 visibility: d.visibility,
                 disclosure: d.disclosure,
             };
