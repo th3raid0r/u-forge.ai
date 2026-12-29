@@ -338,12 +338,28 @@ impl PreparedScene {
         placed: &RTree<LabelBox>,
     ) -> Option<LabelBox> {
         let half = text_size * 0.5 + Vec2::new(3., 1.);
+        let visible = edge.visible_span(Vec2::ZERO, canvas_size)?;
+        // Clipping can move every sample under an icon even when a full-shaft
+        // sample has room for an inward offset. Keep successful placements first.
+        let full = (0., 1.);
+        std::iter::once(visible)
+            .chain((visible != full).then_some(full))
+            .find_map(|span| self.place_edge_label_in_span(edge, half, canvas_size, placed, span))
+    }
+
+    fn place_edge_label_in_span(
+        &self,
+        edge: &Arrow,
+        half: Vec2,
+        canvas_size: Vec2,
+        placed: &RTree<LabelBox>,
+        (start, end): (f32, f32),
+    ) -> Option<LabelBox> {
         let clearance = if edge.emphasis == Availability::Unavailable {
             half + Vec2::splat(super::TICK_RADIUS)
         } else {
             half
         };
-        let (start, end) = edge.visible_span(Vec2::ZERO, canvas_size)?;
         // A zoomed source icon can cover every regular sample. When the shaft
         // leaves the pane, also try its exit from the caption-sized inset.
         let near_exit = (start == 0. && end < 1.)
@@ -511,6 +527,22 @@ mod tests {
             .expect("30 pixels of clear shaft above the source");
         assert!(rect.center.y >= rect.half.y && rect.center.y + rect.half.y < 30.);
         assert!((rect.center.x - edge.from.x).abs() <= rect.half.x + 2.);
+        Ok(())
+    }
+
+    #[test]
+    fn caption_fits_inward_from_a_shaft_along_the_bottom_edge() -> anyhow::Result<()> {
+        let scene = single_link(Vec2::new(-6.5, 19.75), Vec2::new(-80., 19.75), 20.)?;
+        let edge = &scene.edges[0];
+        let canvas = Vec2::splat(800.);
+        let placed = scene.label_obstacles();
+        let rect = scene
+            .place_edge_label(edge, Vec2::new(40., 14.), canvas, &placed)
+            .expect("room above the shaft between the left edge and the source");
+        let point = edge.sample(0.2).0;
+        assert!(point.cmpge(Vec2::ZERO).all() && point.cmple(canvas).all());
+        assert_eq!(rect.center, point - Vec2::Y * (rect.half.y + 2.));
+        assert!(rect.fits(canvas, &placed));
         Ok(())
     }
 
