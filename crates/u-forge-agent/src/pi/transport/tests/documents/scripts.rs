@@ -265,6 +265,7 @@ fn stock() -> Result<(tempfile::TempDir, Arc<KnowledgeGraph>)> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn stock_wire_exposure_and_lookup_costs() -> Result<()> {
     use AssistantMode::{Code, Hybrid, Tool};
+    use u_forge_core::lemonade::ASSISTANT_MIN_CONTEXT;
     let plugin = crate::pi::code_plugin().is_ok();
     let (profile, ..) = corpus()?;
     let (_dir, graph) = stock()?;
@@ -282,6 +283,7 @@ async fn stock_wire_exposure_and_lookup_costs() -> Result<()> {
             continue;
         }
         let native = plugin && mode != Tool;
+        let limit = crate::budget::stock_first_turn_limit(if native { mode } else { Tool });
         for bound in [false, true] {
             let cost = ScriptCost::default();
             let tool = if native {
@@ -303,10 +305,10 @@ async fn stock_wire_exposure_and_lookup_costs() -> Result<()> {
             let mut params = AgentParams {
                 assistant_mode: mode,
                 system_prompt: Some(ChatConfig::default().system_prompt),
-                max_tokens: Some(65_536),
+                max_tokens: Some(ASSISTANT_MIN_CONTEXT as u64),
                 ..Default::default()
             };
-            params.budget.context_tokens = 65_536;
+            params.budget.context_tokens = ASSISTANT_MIN_CONTEXT;
             let exchange = exchange_on(
                 graph.clone(),
                 params,
@@ -348,12 +350,15 @@ async fn stock_wire_exposure_and_lookup_costs() -> Result<()> {
                 (1, text.len())
             };
             println!(
-                "{mode:?} plugin={plugin} bound={bound}: stock={tokens}, starts={starts}, payload_bytes={payload}, visible_bytes={}, visible_tokens={}, args_bytes={}",
+                "{mode:?} plugin={plugin} bound={bound}: stock={tokens}, limit={limit}, starts={starts}, payload_bytes={payload}, visible_bytes={}, visible_tokens={}, args_bytes={}",
                 text.len(),
                 crate::budget::count_tokens(text),
                 tool["function"]["arguments"].as_str().unwrap().len()
             );
-            assert!(tokens <= 4096);
+            assert!(
+                tokens <= limit,
+                "{mode:?} plugin={plugin} bound={bound}: stock={tokens} exceeds limit={limit}"
+            );
             if bound {
                 // Exercise the actual request fitter at a narrow loaded window as well
                 // as accounting against the full (uncompacted) stock preamble above.
