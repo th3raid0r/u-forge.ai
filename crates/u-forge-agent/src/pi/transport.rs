@@ -25,7 +25,7 @@ use u_forge_core::schema::EffectiveOntology;
 #[cfg(test)]
 mod tests;
 
-pub(crate) struct Snapshot {
+pub(super) struct Snapshot {
     pub model: String,
     pub history: Vec<Value>,
     pub params: AgentParams,
@@ -129,18 +129,13 @@ impl Snapshot {
     }
 }
 
-pub(super) enum Route {
-    Ordinary(Box<AgentChat>, Option<tokio::sync::oneshot::Sender<()>>),
-    #[cfg(target_os = "linux")]
-    Staged(Arc<super::staged::Staged>),
-}
-
 /// Poll the producer and Pi together under ChatRunContext. A Stop drops the
 /// factory, the current stream and the prompt together, not a detached task.
 #[cfg(test)]
 pub(super) async fn drive(
     snapshot: Snapshot,
-    route: Route,
+    chat: AgentChat,
+    first_delta: Option<tokio::sync::oneshot::Sender<()>>,
     sink: ChatEventSink,
     tool: Arc<dyn AgentTool>,
 ) -> Result<String> {
@@ -150,9 +145,15 @@ pub(super) async fn drive(
     } else {
         Some(code_plugin()?)
     };
-    drive_with(snapshot, route, &sink, &budget, plugin, |turn| {
-        turn.context.tools.push(tool)
-    })
+    drive_with(
+        snapshot,
+        chat,
+        first_delta,
+        &sink,
+        &budget,
+        plugin,
+        |turn| turn.context.tools.push(tool),
+    )
     .await
 }
 
@@ -240,26 +241,19 @@ impl GraphAgent {
                 None => chat,
             };
             let catalog = self.with_chat_search(&chat);
-            let result = drive_with(
-                snapshot,
-                Route::Ordinary(Box::new(chat), None),
-                &sink,
-                &budget,
-                plugin,
-                |turn| {
-                    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-                    if scripting {
-                        saved::install(turn, &catalog, &tools, budget.clone());
-                        return;
-                    }
-                    ordinary::install(
-                        &mut turn.context.tools,
-                        &catalog,
-                        &tools,
-                        ordinary::Invocation::Tool,
-                    );
-                },
-            )
+            let result = drive_with(snapshot, chat, None, &sink, &budget, plugin, |turn| {
+                #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+                if scripting {
+                    saved::install(turn, &catalog, &tools, budget.clone());
+                    return;
+                }
+                ordinary::install(
+                    &mut turn.context.tools,
+                    &catalog,
+                    &tools,
+                    ordinary::Invocation::Tool,
+                );
+            })
             .await;
             self.finish_indexing(&tools).await;
             finish(result, &budget, &sink).await
@@ -381,7 +375,8 @@ fn observe_calls(turn: &mut Turn, budget: &ContextHook) {
 
 pub(super) async fn drive_with(
     snapshot: Snapshot,
-    mut route: Route,
+    chat: AgentChat,
+    mut first_delta: Option<tokio::sync::oneshot::Sender<()>>,
     sink: &ChatEventSink,
     budget: &ContextHook,
     plugin: Option<Arc<dyn AgentTool>>,
@@ -483,34 +478,16 @@ pub(super) async fn drive_with(
                     partial: Arc::new(reply.clone()),
                 })
                 .await;
-            let reason = match &mut route {
-                #[cfg(target_os = "linux")]
-                Route::Staged(stage) => {
-                    let (reason, usage) = stage
-                        .turn(body, &snapshot, &mut reply)
-                        .await
-                        .map_err(|e| Failure::Provider(format!("{e:#}")))?;
-                    if let Some(usage) = usage {
-                        record_usage(sink, &mut reply, usage).await?;
-                    }
-                    if reason == DoneReason::Stop {
-                        sink.send(ChatEvent::TextDelta(Content::text_only(&reply.content, "")))
-                            .await
-                            .map_err(|e| anyhow::anyhow!("{e:?}"))?;
-                    }
-                    reason
-                }
-                Route::Ordinary(chat, first_delta) => stream(
-                    chat.stream_fitted(body, input),
-                    &mut producer,
-                    &mut reply,
-                    sink,
-                    publish,
-                    first_delta,
-                )
-                .await
-                .map_err(|e| Failure::Provider(format!("{e:#}")))?,
-            };
+            let reason = stream(
+                chat.stream_fitted(body, input),
+                &mut producer,
+                &mut reply,
+                sink,
+                publish,
+                &mut first_delta,
+            )
+            .await
+            .map_err(|e| Failure::Provider(format!("{e:#}")))?;
             budget.observe_assistant(&serde_json::to_string(&reply.content)?);
             for part in &reply.content {
                 if let Content::ToolCall(call) = part {

@@ -425,7 +425,7 @@ impl StreamingTurn {
 }
 
 impl FabricAdmission {
-    #[cfg(any(test, all(target_os = "linux", feature = "native-search-fixture")))]
+    #[cfg(test)]
     pub(crate) fn pending_count(&self) -> usize {
         self.0.state.lock().waiting.len()
     }
@@ -580,8 +580,7 @@ impl FabricAdmission {
             .map(ExclusiveAttempt)
     }
 
-    /// Ordinary generation uses the same bounded bulk bypass as a staged
-    /// generation, but arms each service request separately.
+    /// Generation has bounded bulk bypass and arms each service request separately.
     pub(crate) async fn admit_generation(
         &self,
         claim: FabricClaim,
@@ -621,8 +620,8 @@ impl FabricAdmission {
                     return Err(InferenceError::FabricBusy);
                 }
                 // Use the actual provider claim, not the parent's placement.
-                // Keep the parent locked through transport cleanup. Unlike the
-                // single-use staged bridge, Pi can await several serial stages.
+                // Keep the parent locked through transport cleanup. Pi can
+                // await several serial stages.
                 let id = self
                     .0
                     .state
@@ -901,51 +900,6 @@ impl ExclusiveAttempt {
         });
         Ok(())
     }
-
-    /// Borrow execution from this exact paused chat, on its own fabric. The
-    /// parent stays reserved; this is not admission for a new queue job.
-    pub(crate) fn try_awaited_chat_search(&mut self) -> InferenceResult<AwaitedChatSearch<'_>> {
-        let owner = self.0.owner.clone();
-        let id = {
-            let mut state = owner.0.state.lock();
-            let claims = state
-                .active
-                .get(&self.0.id)
-                .ok_or(InferenceError::FabricUncertain)?
-                .claims
-                .clone();
-            let id = state.try_awaited_child(self.0.id, claims)?;
-            // This acknowledged turn can lend once. Keep its claim active,
-            // but require a new wire terminal before another child can enter.
-            state
-                .active
-                .get_mut(&self.0.id)
-                .expect("live parent")
-                .activity = Activity::Reserved;
-            id
-        };
-        Ok(AwaitedChatSearch {
-            attempt: Self(Lease {
-                owner,
-                id,
-                _parent: None,
-            }),
-            _parent: self,
-        })
-    }
-}
-
-pub(crate) struct AwaitedChatSearch<'a> {
-    attempt: ExclusiveAttempt,
-    // The parent cannot resume, lend again, or release the reservation while
-    // this child's exchange runs (including while it drains).
-    _parent: &'a mut ExclusiveAttempt,
-}
-
-impl AwaitedChatSearch<'_> {
-    pub(crate) fn attempt(&mut self) -> &mut ExclusiveAttempt {
-        &mut self.attempt
-    }
 }
 
 /// A lost exchange invalidates the reservation. Supervised adapters can
@@ -969,12 +923,6 @@ impl DispatchedExclusive<'_> {
 
     pub(crate) fn confirm_quiescent(mut self) {
         self.0.settle(Activity::Reserved);
-    }
-
-    /// Called only for an acknowledged terminal from the exact chat request,
-    /// not another settled exchange such as profile activation.
-    pub(crate) fn confirm_chat_terminal(mut self) {
-        self.0.settle(Activity::Paused);
     }
 }
 

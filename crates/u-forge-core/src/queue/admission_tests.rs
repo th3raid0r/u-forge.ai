@@ -61,8 +61,7 @@ async fn only_current_stream_can_open_the_retained_budget() {
     assert!(charge(25));
     first.streaming(None);
     assert!(!charge(1));
-    turn.confirm_chat_terminal();
-    drop(chat.try_awaited_chat_search().unwrap());
+    turn.confirm_quiescent();
     let (turn, second) = chat.begin_dispatch().unwrap();
     first.streaming(Some("chat"));
     assert!(!charge(1));
@@ -333,37 +332,6 @@ async fn ordinary_search_borrows_only_while_its_exact_parent_is_paused() {
     }
     parent.lock().await.set_chat_paused(false).unwrap();
     assert!(matches!(stage().await, Err(InferenceError::FabricBusy)));
-    drop(parent);
-    assert!(poll!(bulk.as_mut()).is_ready());
-}
-
-#[tokio::test]
-async fn owned_child_requires_a_chat_terminal_and_keeps_bulk_reserved() {
-    let owner = FabricAdmission::default();
-    let token = CancellationToken::new();
-    let mut parent = owner.admit_exclusive(claim("chat"), &token).await.unwrap();
-    parent.begin_dispatch().unwrap().0.confirm_quiescent();
-    assert!(matches!(
-        parent.try_awaited_chat_search(),
-        Err(InferenceError::FabricBusy)
-    ));
-
-    let (turn, _) = parent.begin_dispatch().unwrap();
-    let mut bulk = Box::pin(owner.admit_embedding(claim("bulk"), EmbeddingOrigin::Bulk, &token));
-    assert!(poll!(bulk.as_mut()).is_pending());
-    turn.confirm_chat_terminal();
-
-    let mut child = parent.try_awaited_chat_search().unwrap();
-    let (request, _) = child.attempt().begin_dispatch().unwrap();
-    assert!(poll!(bulk.as_mut()).is_pending());
-    request.confirm_quiescent();
-    drop(child);
-    assert!(poll!(bulk.as_mut()).is_pending());
-    assert!(matches!(
-        parent.try_awaited_chat_search(),
-        Err(InferenceError::FabricBusy)
-    ));
-    parent.begin_dispatch().unwrap().0.confirm_chat_terminal();
     drop(parent);
     assert!(poll!(bulk.as_mut()).is_ready());
 }

@@ -181,8 +181,8 @@ pub struct AgentBudgetDiagnostics {
 /// Appended to the fitted system preamble whenever conversation turns are omitted.
 pub const HISTORY_OMISSION_NOTICE: &str = "[Conversation context: earlier messages were omitted to make room in the active context. This is part of a longer conversation. Ask before assuming missing details.]";
 
-/// Both the Rig fitter and the staged owner protect explicit references,
-/// decisions and outcomes. Only whole turns of plain text may be omitted.
+/// Pi's context fitter protects explicit references, decisions and outcomes.
+/// Only whole turns of plain text may be omitted.
 pub fn disposable_history_text(text: &str) -> bool {
     let cited = text.split('[').skip(1).any(|part| {
         part.strip_prefix("cite: ")

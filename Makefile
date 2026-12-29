@@ -115,15 +115,11 @@ help:
 	@printf '%s\n' '  make inference-fabric            Run live inference baseline (see docs/inference-fabric.md)'
 	@printf '%s\n' '  make inference-fabric-test       Test baseline measurement logic offline'
 	@printf '%s\n' '  make test-owned-embedding        Run private cached CPU embedding proof (see BUILD.md)'
-	@printf '%s\n' '  make test-desktop-cpu-search     Run the private staged desktop Rig search proof'
 	@printf '%s\n' '  make test-desktop-cpu-chat       Run private cached desktop CPU routing proof (see BUILD.md)'
 	@printf '%s\n' '  make test-desktop-cpu-embedding  Run the combined private cached desktop CPU proof'
-	@printf '%s\n' '  make test-native-cpu-turn-seam  Test staged CPU chat and tool/search framing offline'
 	@printf '%s\n' '  make test-pi-code-mode        Test embedded Pi and native Code Mode offline'
 	@printf '%s\n' '  make test-owned-pi            Run a native Pi read on the owned Lemonade fixture'
 	@printf '%s\n' '  make test-owned-pi-asterion   Run native Pi Asterion turns on the owned Lemonade fixture'
-	@printf '%s\n' '  make test-owned-pi-search     Run Pi through the private staged CPU search fixture'
-	@printf '%s\n' '  make test-native-pi-search    Test staged Pi/GraphAgent and its owned CPU transport offline'
 	@printf '%s\n' '  make test-isolated-retirement    Test exact retirement and snapshot lifetime offline'
 
 UI_DRIVER := --locked -p u-forge --features ui-driver --bin ui-driver
@@ -257,7 +253,7 @@ test-ci:
 	$(call run_tests,workspace,$(CI_OFFLINE_ENV) $(WORKSPACE_TESTS) $(CI_LEMONADE_TEST_FILTERS))
 
 # Keep focused shared-fixture targets serial by default.
-test-backend-settings test-native-cpu-turn-seam test-isolated-retirement: TEST_THREADS ?= 1
+test-backend-settings test-isolated-retirement: TEST_THREADS ?= 1
 .PHONY: test-backend-settings
 test-backend-settings:
 ifndef TEST_FILTER
@@ -330,10 +326,6 @@ test-desktop-cpu-chat:
 	$(call run_tests,first-send routing rejection,$(CI_OFFLINE_ENV) $(CARGO) test --offline --locked -p u-forge-core --lib lemonade::chat::direct_admission::tests::policy)
 	$(call run_tests,legacy desktop startup,$(CI_OFFLINE_ENV) $(CARGO) test --offline --locked -p u-forge --lib startup_tests:: -- --test-threads=1)
 
-.PHONY: test-desktop-cpu-search
-test-desktop-cpu-search:
-	$(call run_tests,desktop private staged CPU search,bash scripts/test-desktop-cpu-chat.sh $(CARGO) test --offline --locked -p u-forge --lib desktop_staged_cpu_search -- --ignored --test-threads=1)
-
 .PHONY: test-desktop-cpu-embedding
 test-desktop-cpu-embedding: test-isolated-retirement
 	@test -f "$${UFORGE_CPU_EMBEDDING_GGUF:?set the cached EmbeddingGemma Q8_0 GGUF}"
@@ -341,16 +333,8 @@ test-desktop-cpu-embedding: test-isolated-retirement
 	$(call run_tests,native CPU embedding qualification,$(CI_OFFLINE_ENV) $(CARGO) test --offline --locked -p u-forge-core --lib lemonade::cpu_chat::standard::tests)
 	$(call run_tests,joint mode and embedding admission,$(CI_OFFLINE_ENV) $(CARGO) test --offline --locked -p u-forge-core --lib lemonade::embedding::admitted::tests::joint_tests)
 
-.PHONY: test-native-cpu-turn-seam
-test-native-cpu-turn-seam:
-	$(call run_tests,native CPU chat and awaited tool search,$(CI_OFFLINE_ENV) $(CARGO) test --offline --locked -p u-forge-core --lib lemonade::chat::direct_admission::tests -- --test-threads=$(TEST_THREADS))
-	$(call run_tests,owned admission,$(CI_OFFLINE_ENV) $(CARGO) test --offline --locked -p u-forge-core --lib -- queue::admission lemonade::serving_admission::transport --test-threads=$(TEST_THREADS))
-
 PI_PLUGIN = $(CARGO) test --locked -p u-forge-agent --lib --no-run --message-format=json-render-diagnostics | jq -ser 'first(.[] | select(.target.name == "rpi_codemode") | .filenames[] | select(endswith(".so")))'
-.PHONY: test-pi-code-mode test-owned-pi test-owned-pi-asterion test-owned-pi-search
-test-owned-pi-search:
-	$(call run_tests,private owned Pi search,bash scripts/test-desktop-cpu-chat.sh $(CARGO) test --offline --locked -p u-forge-agent --lib native_search::tests::private_cached_pi_search -- --exact --ignored --nocapture)
-
+.PHONY: test-pi-code-mode test-owned-pi test-owned-pi-asterion
 test-owned-pi: PI_CASE = embedded_read_via_provider_factory
 test-owned-pi-asterion: PI_CASE = asterion_via_provider_factory
 test-owned-pi test-owned-pi-asterion:
@@ -364,10 +348,6 @@ test-owned-pi test-owned-pi-asterion:
 
 test-pi-code-mode:
 	$(call run_tests,embedded Pi Code Mode,set -o pipefail; plugin="$$($(PI_PLUGIN))" && $(CI_OFFLINE_ENV) UFORGE_TEST_PI_PLUGIN="$$plugin" $(CARGO) test --locked -p u-forge-agent --lib -- pi::tests:: pi::transport::tests:: --include-ignored --test-threads=1)
-
-.PHONY: test-native-pi-search
-test-native-pi-search:
-	$(call run_tests,staged native Pi search,$(CI_OFFLINE_ENV) $(CARGO) test --offline --locked -p u-forge-agent --lib native_search::tests::)
 
 .PHONY: test-isolated-retirement
 test-isolated-retirement:
