@@ -122,6 +122,11 @@ impl KnowledgeGraph {
         Self::from_storage(KnowledgeGraphStorage::new(db_path.as_ref())?)
     }
 
+    /// Reopen a saved world without creating a missing directory, file or graph.
+    pub fn open_existing(db_path: &Path) -> Result<Self> {
+        Self::from_storage(KnowledgeGraphStorage::open_existing(db_path)?)
+    }
+
     /// Ordinary profiles follow the verified model. Only explicit programmatic
     /// overrides (e.g. fixed-layout fixtures) pin the storage widths.
     pub fn with_storage_config(config: &StorageConfig) -> Result<Self> {

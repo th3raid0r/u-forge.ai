@@ -45,9 +45,16 @@ sample data, or **Import Schema/World** for your own schema and optional
 data file. **Create a location** saves a randomly named place and opens it
 in Details. If your schema requires more fields, complete the draft and save.
 
+In builds from `main`, you can edit **World name** on the ready screen.
+Relaunch and select the name and folder under **Saved worlds** to resume
+that campaign with its own layout and Assistant history. The three choices
+above the list always start a separate world. To cancel an import and
+return to the list, press Escape before confirming.
+
 For an existing world, choose **File → Import Schema** to
 [preview and apply the latest default rules](docs/u-forge-default.md#update-an-existing-desktop-world)
-without importing sample data.
+without importing sample data. For a [package upgrade](docs/ontology-packages.md#upgrade-an-existing-desktop-world),
+choose the target release file to review any repairs before applying them.
 
 The app prepares local AI in the background. You can queue more chat models
 or turn on **HQ embedding** for a second indexing pass. You can also start

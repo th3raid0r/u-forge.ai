@@ -203,7 +203,14 @@ impl ChatPanel {
             let role = msg.read(cx).role;
             let can_retry = panel.can_retry()
                 && matches!(role, ChatMessageRole::User | ChatMessageRole::Assistant);
-            let show_delete = is_last && !is_streaming;
+            let show_delete = !is_streaming
+                && match role {
+                    ChatMessageRole::User | ChatMessageRole::Macro => is_last,
+                    ChatMessageRole::Assistant | ChatMessageRole::Recovery => true,
+                    ChatMessageRole::Thinking | ChatMessageRole::ToolCall => {
+                        is_last || panel.messages[ix + 1].read(cx).role.starts_turn()
+                    }
+                };
 
             let owner = list_entity.clone();
             let current = msg.downgrade();
@@ -356,11 +363,20 @@ impl ChatPanel {
                             .ghost()
                             .xsmall()
                             .icon(Glyph::Trash)
-                            .tooltip("Delete message")
+                            .tooltip(if role.starts_turn() {
+                                "Delete message"
+                            } else {
+                                "Delete response"
+                            })
                             .on_click(move |_, _, cx| {
                                 del_entity.update(cx, |this, cx| {
-                                    let last = this.messages.len().saturating_sub(1);
-                                    this.delete_message_at(last, cx);
+                                    if this
+                                        .messages
+                                        .get(ix)
+                                        .is_some_and(|m| m.entity_id() == msg_entity_id)
+                                    {
+                                        this.delete_message_at(ix, cx);
+                                    }
                                 });
                             }),
                     );
