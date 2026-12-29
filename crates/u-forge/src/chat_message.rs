@@ -40,6 +40,12 @@ pub(crate) enum ChatMessageRole {
     ToolCall,
 }
 
+impl ChatMessageRole {
+    pub(crate) fn starts_turn(self) -> bool {
+        matches!(self, Self::User | Self::Macro)
+    }
+}
+
 /// Operation IDs distinguish repeated delivery from fresh evidence of the
 /// same UUID. None for an old or incomplete receipt with no usable identity.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -162,10 +168,8 @@ impl ChatMessageView {
         row
     }
 
-    pub(crate) fn earlier_recovery(&self) -> Option<Recovery> {
-        let mut report = self.recovery.clone()?;
-        report.earlier = true;
-        Some(report)
+    pub(crate) fn recovery(&self) -> Option<&Recovery> {
+        self.recovery.as_ref()
     }
 
     pub(crate) fn from_stored(

@@ -28,6 +28,20 @@ impl MigrationPreview {
     pub fn report(&self) -> &MigrationReport {
         &self.report
     }
+
+    /// Resolve the owner against the same facts that were reviewed.
+    pub fn node_name(&self, id: ObjectId) -> Option<&str> {
+        self.activation
+            .facts
+            .nodes
+            .get(&id)
+            .map(|node| node.name.as_str())
+    }
+
+    /// Compare the final proposal with the captured facts, not intermediate steps.
+    pub fn changes_facts(&self) -> bool {
+        self.proposed != self.activation.facts
+    }
 }
 
 #[derive(Debug, Serialize, PartialEq)]

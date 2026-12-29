@@ -31,7 +31,7 @@ impl ChatPanel {
             .iter()
             .find_map(|h| {
                 let m = h.read(cx);
-                if matches!(m.role, ChatMessageRole::User | ChatMessageRole::Macro) {
+                if m.role.starts_turn() {
                     Some(m.text().to_string())
                 } else {
                     None
@@ -149,7 +149,22 @@ impl ChatPanel {
         }
     }
 
-    /// Delete the message at `ix` from the current session.
+    /// Generated rows after this prompt, or around this response fragment.
+    /// Tool calls, reasoning and reports can all exist without a final answer.
+    pub(super) fn response_range(&self, ix: usize, cx: &App) -> std::ops::Range<usize> {
+        let starts_turn = |m: &Entity<ChatMessageView>| m.read(cx).role.starts_turn();
+        let start = self.messages[..=ix]
+            .iter()
+            .rposition(starts_turn)
+            .map_or(0, |i| i + 1);
+        let end = self.messages[start..]
+            .iter()
+            .position(starts_turn)
+            .map_or(self.messages.len(), |i| start + i);
+        start..end
+    }
+
+    /// Delete one response or the trailing prompt.
     ///
     /// No-op while streaming — the last message during streaming is the
     /// in-flight assistant response; allowing delete mid-stream would race
@@ -159,12 +174,20 @@ impl ChatPanel {
             tracing::debug!(ix, "delete_message_at suppressed: stream in progress");
             return;
         }
-        if ix >= self.messages.len() {
+        let Some(message) = self.messages.get(ix) else {
             return;
-        }
-        self.messages.remove(ix);
+        };
+        let range = if message.read(cx).role.starts_turn() {
+            if ix + 1 != self.messages.len() {
+                return;
+            }
+            ix..ix + 1
+        } else {
+            self.response_range(ix, cx)
+        };
+        self.messages.drain(range.clone());
         self.transcript
-            .update(cx, |state, cx| state.splice(ix..ix + 1, 0, cx));
+            .update(cx, |state, cx| state.splice(range, 0, cx));
         self.save_current_session(cx);
         cx.notify();
     }
