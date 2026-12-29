@@ -1,4 +1,4 @@
-# Author a scratch world
+# Author a scratch universe
 
 Use a private test directory, **not** the desktop database. `u-forge-author`
 provides a JSON CLI and a stdio MCP server. Both can inspect rules, read and
@@ -13,7 +13,7 @@ Use `--help` on each binary for launch options. An in-process host should bind
 one trusted root with `WorkspaceBinding` and reopen it per operation. Keep a
 `Session` alive for schema approvals.
 
-## Creating a world
+## Creating a universe
 
 Launch MCP with `--create-workspace NEW_PATH` under an existing parent.
 Startup creates nothing. In Pi codemode inspect `return await api("world_author")`.
@@ -59,7 +59,7 @@ Use `--workspace` for subsequent MCP access. To include the starter's facts,
 
 ## Update saved facts
 
-1. Take `expected_revision` from `status`. It binds the world and all active
+1. Take `expected_revision` from `status`. It binds the universe and all active
    definitions, not the facts. After a change, repeat `types`, `describe` and
    `relationship`. Check `required_in_properties`; supply `name` separately.
    No import coercion or dropping applies.
@@ -115,11 +115,11 @@ requires explicitly reviewed metadata. Verify both keys after commit.
 
 Only `committed` confirms a fact write. Inspect CLI stdout and exit status or
 MCP `isError` and `structuredContent.error`. For a receipt-backed operation
-resend **the original arguments and request ID to the same world**, even after
+resend **the original arguments and request ID to the same universe**, even after
 cancellation. If committed, `replayed` returns those identities without
 writing again. The receipt doesn't describe current facts or index readiness.
 Changed arguments or tools conflict. Without a receipt (`insert`, or `connect`
-without `request_id`), inspect the world instead of replaying.
+without `request_id`), inspect the universe instead of replaying.
 
 On `stale_revision` rediscover definitions; on `stale_fact` reread the row.
 Reconsider the edit before choosing a new ID. Never refresh guards and
@@ -134,7 +134,7 @@ Ask `viewpoint` with `{"viewpoint_id":"<Ivo UUID>","subject_id":"<Mara UUID>"}`.
 Read `speech` separately from properties. See [availability rules](../.rulesdir/schema-system.mdc#viewpoint).
 Don't substitute GM search results.
 
-## Search a scratch world
+## Search a scratch universe
 
 After changes check `search_status`. If `projection_pending`, run
 `refresh_search` and recheck. This builds text and FTS5 offline. Never replay
@@ -145,7 +145,7 @@ For models, start MCP with `--inference` and set `LEMONADE_URL` explicitly
 in its environment. The selected server can be on your LAN. It receives
 queries and text for embedding or reranking; [local execution](manual-routing-policy.md#local-models-only)
 means the model runs on that server. No automatic server probing, downloads
-or residency-limit changes. Optional `--config PATH` selects retrieval settings, not the world
+or residency-limit changes. Optional `--config PATH` selects retrieval settings, not the universe
 or vector width. Use downloaded compatible models. Queries never repair
 indexes; physical counts don't prove [compatibility](embedding-attestation.md).
 
@@ -180,7 +180,7 @@ return await shelter(call, {fts: true, lanes: [], rerank: false})
 
 Launch MCP with `--workspace WORLD --author-schema EXPORT_DIR` or the CLI
 with `--workspace WORLD session --author-schema EXPORT_DIR`. Use an existing
-world and separate trusted output directory. Without the flag schema tools
+universe and separate trusted output directory. Without the flag schema tools
 are disabled. Keep the session alive. The CLI reads one JSON request per
 line, continues after errors and ends on EOF. Substitute each returned ID:
 
@@ -196,7 +196,7 @@ line, continues after errors and ends on EOF. Substitute each returned ID:
 Start pins the base and next consecutive version. Every edit invalidates old
 IDs and approvals. Recover a lost ID with `inspect_draft({})`. A `rules` edit
 replaces the entire [migration list](ontology-packages.md#declared-migrations).
-Validation checks the package; preview checks the actual world.
+Validation checks the package; preview checks the actual universe.
 
 Show both IDs, revision, installed and target identities, steps, affected
 facts, before/after values and conflicts. **Wait for explicit approval of that
@@ -211,7 +211,7 @@ the active release, including older flat installations. Recheck `status` and
 rediscover rules. `export_release` with the new `expected_revision` publishes
 only the active chain. To replay on a matching populated base, launch against
 that directory and pass `exported_sha256` to `start_draft`. Verify the exact
-target and repeat approval in that world.
+target and repeat approval in that universe.
 
 Run `make test-author-mcp PI_SDK=/absolute/path/to/node_modules/@earendil-works/pi-coding-agent`
 with jq and Node 26 for the [disposable Pi smoke](../scripts/scratch-pi.mjs).

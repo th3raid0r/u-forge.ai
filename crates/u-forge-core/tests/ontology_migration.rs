@@ -367,7 +367,7 @@ fn stale_world_release_or_definition_never_inherits_consent() -> Result<()> {
             .apply_migration(&stale, &token)
             .unwrap_err()
             .to_string()
-            .contains("World changed")
+            .contains("Universe changed")
     );
     let stale = preview()?;
     assert!(peer.apply_migration(&stale, &token).is_err());

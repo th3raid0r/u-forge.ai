@@ -123,7 +123,7 @@ only for an explicitly requested existing package or schema directory.
    If the creation reply is lost, check `status` before retrying. Never clear
    an existing path. The launcher reopens the world without a config change.
 
-See [the Pi walkthrough](../../../../docs/scratch-authoring.md#creating-a-world)
+See [the Pi walkthrough](../../../../docs/scratch-authoring.md#creating-a-universe)
 for call shapes and a reproducible check.
 
 For rule changes, get **separate permission** for schema authoring. Register

@@ -442,7 +442,7 @@ async fn desktop_handoff_round_trips_disclosure_and_custody() -> Result<()> {
         assert!(
             error
                 .to_string()
-                .contains("outside the existing world handoff")
+                .contains("outside the existing universe handoff")
         );
         assert!(!nested.exists());
     }
@@ -503,7 +503,7 @@ fn desktop_handoff_does_not_reuse_a_cleared_worlds_retry_ledger() -> Result<()> 
     let error = result
         .err()
         .context("Import reused a cleared world's retry ledger")?;
-    assert!(error.to_string().contains("fresh desktop profile"));
+    assert!(error.to_string().contains("new universe"));
     assert_eq!(graph.world_id()?, original);
     assert_eq!(graph.lookup_mutation(&request)?.unwrap().node, receipt.node);
     assert_eq!(graph.get_stats()?.node_count, 0);

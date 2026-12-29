@@ -18,7 +18,7 @@ own copy and facts.
    definitions and preview again.
 
 This updates the universe's rules, not the SQLite file format. [Storage
-upgrades](../ARCHITECTURE.md#opening-and-upgrading-a-world) happen when the
+upgrades](../ARCHITECTURE.md#opening-and-upgrading-a-universe) happen when the
 app opens the database.
 
 Each release gets its own directory. Startup restores a missing release

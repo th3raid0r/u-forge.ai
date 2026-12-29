@@ -207,7 +207,7 @@ pub(crate) fn preflight_node_properties(
     metadata: &mut ObjectMetadata,
 ) -> Result<(), PreflightRefusal> {
     use u_forge_core::PropertyIssue;
-    const UNKNOWN: &str = "Unknown item type. Check the available world types.";
+    const UNKNOWN: &str = "Unknown item type. Check the available universe types.";
     const SHAPE: &str =
         "Wrong property shape. Check the expected types of fields and list entries.";
     let ontology = graph.ontology();
@@ -529,7 +529,7 @@ pub(crate) fn preflight_edge_contract(
             valid.join(", ")
         };
         return Err(PreflightRefusal::input(
-            "Unknown link type. Check the available world links.",
+            "Unknown link type. Check the available universe links.",
             format!("Unknown edge_type \"{edge_type}\". Valid edge types: {choices}"),
         ));
     }
@@ -538,7 +538,7 @@ pub(crate) fn preflight_edge_contract(
         graph
             .get_object(id)
             .map_err(|error| PreflightRefusal {
-                guidance: "Could not load a link endpoint. Check the world before retrying.",
+                guidance: "Could not load a link endpoint. Check the universe before retrying.",
                 details: ToolError::Diagnostic(format!("Failed to load {role} node: {error:#}")),
             })?
             .ok_or_else(|| {

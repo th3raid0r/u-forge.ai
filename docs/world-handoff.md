@@ -67,7 +67,7 @@ check the `shared_with` edge from Rhea Olos to Bren Kada: her warning did
 not include the device's ownership or origin.
 
 The same connection now serves this universe. Reconnect with `--workspace
-/home/gm/worlds/first` thereafter. Use [refresh_search](scratch-authoring.md#search-a-scratch-world)
+/home/gm/worlds/first` thereafter. Use [refresh_search](scratch-authoring.md#search-a-scratch-universe)
 to build search data; ID lookups and graph traversal work immediately.
 
 ## Send a campaign

@@ -187,7 +187,7 @@ impl Session {
         if let Some(path) = &output {
             anyhow::ensure!(
                 path.is_dir() && !path.starts_with(binding.storage.db_path.canonicalize()?),
-                "Select an existing export directory outside the scratch world"
+                "Select an existing export directory outside the scratch universe"
             );
         }
         Ok(Self {

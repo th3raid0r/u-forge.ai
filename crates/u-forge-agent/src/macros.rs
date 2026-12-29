@@ -35,7 +35,7 @@ impl ScriptMacro {
             },
             Self {
                 name: "worldReport".into(),
-                description: "GM world report: current node and relationship counts".into(),
+                description: "GM universe report: current node and relationship counts".into(),
                 params: Map::new(),
                 code: "return await graph.read({op:'stats'});".into(),
             },

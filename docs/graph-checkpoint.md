@@ -54,7 +54,7 @@ files. Stop writers; exclude concurrent access to the output. Keep
 binds the image digest, pending work and both vector widths. Use only
 trusted local copies: the digest detects changes, not malicious replacement.
 
-Both restore modes verify the image, manifest, [catalog](../ARCHITECTURE.md#opening-and-upgrading-a-world),
+Both restore modes verify the image, manifest, [catalog](../ARCHITECTURE.md#opening-and-upgrading-a-universe),
 widths, pending journal, integrity and foreign keys before publication. They
 preserve IDs, bindings, receipts where present, facts, chunks, layout positions,
 FTS and vector rowids. Neither rebuilds indexes nor certifies model compatibility.

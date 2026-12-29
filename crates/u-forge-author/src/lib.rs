@@ -75,7 +75,7 @@ impl WorkspaceBinding {
 
     pub fn reopen(&self) -> Result<Workspace> {
         let workspace = Workspace::open_configured(&self.storage)?;
-        ensure!(workspace.world == self.world, "Scratch world replaced");
+        ensure!(workspace.world == self.world, "Scratch universe replaced");
         Ok(workspace)
     }
 }
@@ -213,7 +213,7 @@ impl Workspace {
         })?;
         ensure!(
             graph.world_id()?.to_string() == world,
-            "Scratch world ID mismatch"
+            "Scratch universe ID mismatch"
         );
         let mut packages = root.join(PACKAGES);
         let release = graph
@@ -224,10 +224,10 @@ impl Workspace {
                 }
                 Ok(packages.clone())
             })?
-            .context("Scratch world has no activated package")?;
+            .context("Scratch universe has no activated package")?;
         ensure!(
             graph.list_schemas()?.len() == 1,
-            "Unexpected additional namespaces in scratch world"
+            "Unexpected additional namespaces in scratch universe"
         );
         Ok(Self {
             graph,
