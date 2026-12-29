@@ -1,7 +1,7 @@
 //! AppView owns one subscriber and at most one build. Changes during a
 //! build advance a generation, not a queue of tasks or cloned snapshots.
 use super::*;
-use crate::node_panel::TypeGroup;
+use crate::node_panel::Section;
 
 #[derive(Default)]
 pub(super) struct SnapshotRefresh {
@@ -139,7 +139,7 @@ impl AppView {
     fn publish_snapshot(
         &mut self,
         mut snapshot: GraphSnapshot,
-        groups: Vec<TypeGroup>,
+        groups: Vec<Section>,
         patches: HashMap<ObjectId, u_forge_core::GraphEdit>,
         cx: &mut Context<Self>,
     ) {

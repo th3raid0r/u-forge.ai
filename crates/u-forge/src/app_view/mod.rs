@@ -1287,8 +1287,24 @@ impl AppView {
         };
         let node_panel = {
             let _phase = startup.phase("node_panel_construct");
-            cx.new(|cx| NodePanel::new(snapshot_arc.clone(), selection.clone(), cx))
+            cx.new(|cx| {
+                NodePanel::new(
+                    snapshot_arc.clone(),
+                    selection.clone(),
+                    graph.clone(),
+                    &db_path,
+                    cx,
+                )
+            })
         };
+        cx.subscribe(
+            &node_panel,
+            |this, _, visibility: &crate::node_panel::GroupVisibility, cx| {
+                this.graph_canvas
+                    .update(cx, |canvas, cx| canvas.set_groups(visibility.clone(), cx));
+            },
+        )
+        .detach();
 
         // Subscribe to node panel create/delete events.
         let node_sub_create = cx.subscribe(

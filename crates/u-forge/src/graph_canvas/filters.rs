@@ -13,6 +13,7 @@ use std::collections::HashSet;
 #[derive(Default)]
 pub(super) struct Filters {
     pub(super) open: bool,
+    groups: crate::node_panel::GroupVisibility,
     nodes: HashSet<String>,
     edges: HashSet<String>,
     scroll: gpui::ScrollHandle,
@@ -20,7 +21,7 @@ pub(super) struct Filters {
 
 impl Filters {
     fn visible(&self, node: &u_forge_graph_view::NodeView) -> bool {
-        !self.nodes.contains(&node.object_type)
+        !self.nodes.contains(&node.object_type) && self.groups.visible(node.id)
     }
 }
 
@@ -47,6 +48,16 @@ impl Group {
 }
 
 impl GraphCanvas {
+    pub(crate) fn set_groups(
+        &mut self,
+        groups: crate::node_panel::GroupVisibility,
+        cx: &mut Context<Self>,
+    ) {
+        self.filters.groups = groups;
+        self.refresh_filters();
+        cx.notify();
+    }
+
     /// The full snapshot is shared with World, Details and search. Use this
     /// view for canvas geometry, including gestures and fitting.
     pub(super) fn displayed(&self) -> &Arc<RwLock<GraphSnapshot>> {
@@ -74,7 +85,10 @@ impl GraphCanvas {
             .nodes
             .retain(|t| source.type_counts.contains_key(t));
         self.filters.edges.retain(|t| source.edge_types.contains(t));
-        if self.layout.is_custom() && self.filters.nodes.is_empty() && self.filters.edges.is_empty()
+        if self.layout.is_custom()
+            && self.filters.nodes.is_empty()
+            && self.filters.edges.is_empty()
+            && self.filters.groups.all_visible()
         {
             drop(source);
             if let Some(previous) = self.view.take() {
