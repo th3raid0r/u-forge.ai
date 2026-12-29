@@ -904,6 +904,17 @@ impl ContextHook {
     }
 }
 
+#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+pub(crate) fn stock_first_turn_limit(mode: u_forge_core::AssistantMode) -> usize {
+    use u_forge_core::AssistantMode::{Code, Hybrid, Tool};
+
+    let per_capability = u_forge_core::lemonade::ASSISTANT_MIN_CONTEXT / 16;
+    match mode {
+        Tool | Code => per_capability,
+        Hybrid => 2 * per_capability,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1011,7 +1022,6 @@ mod tests {
         use u_forge_core::AssistantMode::{Code, Hybrid, Tool};
         let ordinary = estimate_tool_definitions(&validation::serialized_tool_definitions()?);
         let script = estimate_tool_definitions(&[code_definition()?]);
-        let per_capability = ASSISTANT_MIN_CONTEXT / 16;
         let [tools, hybrid, code] = [Tool, Hybrid, Code].map(|assistant_mode| {
             let params = crate::AgentParams {
                 assistant_mode,
@@ -1024,11 +1034,12 @@ mod tests {
                 hook.include_macros(&crate::ScriptMacro::examples());
                 hook.include_code_mode();
             }
-            let (definitions, limit) = match assistant_mode {
-                Tool => (ordinary, per_capability),
-                Hybrid => (ordinary.plus(script), 2 * per_capability),
-                Code => (script, per_capability),
+            let definitions = match assistant_mode {
+                Tool => ordinary,
+                Hybrid => ordinary.plus(script),
+                Code => script,
             };
+            let limit = stock_first_turn_limit(assistant_mode);
             let prompt = [user("Hello")];
             let (preamble, input, _) = hook
                 .fit_wire(&mut prompt.to_vec(), definitions, false)
