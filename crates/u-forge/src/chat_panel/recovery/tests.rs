@@ -130,6 +130,126 @@ fn stopped_after_publication_keeps_host_evidence_without_tool_result(cx: &mut Te
 }
 
 #[gpui::test]
+fn delete_response_keeps_adjacent_turns_and_the_prompt(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let panel = panel(cx, dir.path());
+    panel.update(cx, |panel, cx| {
+        use ChatMessageRole::*;
+        let first = panel.push_text_message(User, "Who owns the ferry?".into(), cx);
+        let owner = panel.push_text_message(Assistant, "Captain Mara.".into(), cx);
+        let prompt = panel.push_text_message(User, "Why is it moored?".into(), cx);
+        panel.run_reducer.begin();
+        panel.streaming = true;
+        panel.apply_run_event(ChatRunEvent::ReasoningDelta("Check the ledger.".into()), cx);
+        panel.apply_run_event(ChatRunEvent::TextDelta("Let me look.".into()), cx);
+        panel.apply_run_event(
+            ChatRunEvent::ToolCallStart {
+                internal_id: "ledger".into(),
+                name: "search".into(),
+                args_display: r#"{"query":"ferry wages"}"#.into(),
+            },
+            cx,
+        );
+        panel.apply_run_event(
+            ChatRunEvent::ToolResult {
+                internal_id: "ledger".into(),
+                content: "Three months unpaid.".into(),
+            },
+            cx,
+        );
+        panel.apply_run_event(ChatRunEvent::TextDelta("The crew is on strike.".into()), cx);
+        panel.delete_message_at(6, cx);
+        assert_eq!(panel.messages.len(), 7, "cannot delete while streaming");
+        panel.apply_run_event(
+            ChatRunEvent::joined(ChatRunTerminal::Cancelled, Some(summarize(vec![], None))),
+            cx,
+        );
+        let next = panel.push_text_message(Macro, "Check tide tables".into(), cx);
+        let tide = panel.push_text_message(Assistant, "High tide at dawn.".into(), cx);
+        panel.delete_message_at(6, cx);
+        assert_eq!(panel.messages, [first, owner, prompt, next, tide]);
+        let session = panel.current_session_id.as_ref().unwrap();
+        let stored = ChatHistoryStore::open(dir.path())
+            .unwrap()
+            .load_messages(session)
+            .unwrap();
+        assert_eq!(
+            stored,
+            panel
+                .messages
+                .iter()
+                .map(|m| m.read(cx).to_stored())
+                .collect::<Vec<_>>()
+        );
+    });
+}
+
+#[gpui::test]
+fn retry_replaces_status_only_failure_and_later_turns(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let panel = panel(cx, dir.path());
+    panel.update(cx, |panel, cx| {
+        panel.chat_provider = Some(LemonadeChatProvider::new(
+            "http://127.0.0.1:1/v1",
+            "offline",
+        ));
+        panel.begin_capability_initialization();
+        let prompt = "When does the ferry leave?";
+        let graph = KnowledgeGraph::new(dir.path()).unwrap();
+        let binding = graph.begin_mutation_run(None, true).unwrap();
+        panel.send_turn(
+            prompt.into(),
+            Ok(Some(binding)),
+            None,
+            Default::default(),
+            cx,
+        );
+        let refusal = summarize(
+            vec![WriteAttempt {
+                script_call: None,
+                operation: Op::UpsertNode,
+                status: WriteStatus::Refused("Check the timetable."),
+            }],
+            None,
+        );
+        panel.apply_run_event(
+            ChatRunEvent::joined(ChatRunTerminal::Success { full_text: None }, Some(refusal)),
+            cx,
+        );
+        assert_eq!(panel.messages.len(), 2);
+        assert_eq!(panel.messages[1].read(cx).role, ChatMessageRole::Recovery);
+        panel.send_with_text("Who could row us across?".into(), cx);
+        panel.stop_stream(cx);
+        for attempt in ["Fog", "Flood"] {
+            panel.retry_message(panel.messages[0].entity_id(), cx);
+            assert_eq!(panel.queued_send.as_ref().unwrap().text, prompt);
+            assert_eq!(panel.messages.len(), 2, "only prompt and pending response");
+            panel.apply_run_event(
+                ChatRunEvent::joined(
+                    ChatRunTerminal::AgentFailure(attempt.into()),
+                    Some(summarize(vec![], None)),
+                ),
+                cx,
+            );
+            let session = panel.current_session_id.clone().unwrap();
+            panel.new_session(cx);
+            panel.load_session(&session, cx);
+            assert_eq!(panel.messages.len(), 3);
+            assert!(panel.messages[1].read(cx).text().contains(attempt));
+            assert!(
+                panel.messages[2]
+                    .read(cx)
+                    .text()
+                    .contains("No writes attempted")
+            );
+        }
+        panel.delete_message_at(2, cx);
+        assert_eq!(panel.messages.len(), 1);
+        assert_eq!(panel.messages[0].read(cx).text(), prompt);
+    });
+}
+
+#[gpui::test]
 fn frustration_keeps_partial_answer_edits_and_refusal_after_reopen(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let panel = panel(cx, dir.path());

@@ -40,6 +40,12 @@ pub(crate) enum ChatMessageRole {
     ToolCall,
 }
 
+impl ChatMessageRole {
+    pub(crate) fn starts_turn(self) -> bool {
+        matches!(self, Self::User | Self::Macro)
+    }
+}
+
 /// Operation IDs distinguish repeated delivery from fresh evidence of the
 /// same UUID. None for an old or incomplete receipt with no usable identity.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -163,7 +169,13 @@ impl ChatMessageView {
     }
 
     pub(crate) fn earlier_recovery(&self) -> Option<Recovery> {
-        let mut report = self.recovery.clone()?;
+        // Retry keeps evidence of saved edits (including legacy reports with
+        // IDs but no receipts), not the previous attempt's empty status.
+        let mut report = self
+            .recovery
+            .as_ref()
+            .filter(|report| !report.receipts.is_empty() || !report.ids.is_empty())?
+            .clone();
         report.earlier = true;
         Some(report)
     }
