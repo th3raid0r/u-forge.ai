@@ -85,6 +85,16 @@ supports Ivo's rumor. Look for one straight arrow in GM mode and the same
 item link with an unavailable tick when Ivo is pinned. Check both selectors
 under **Mara → Relationships**.
 
+### Universe panel on Wayland
+
+After `make test-ui-wayland`, run `target/debug/ui-driver --wayland-universe`.
+In this [ferry crossing](../crates/u-forge/src/ui_driver/universe.rs), fold
+**Reed County** and check that **Port Rill** stays on the graph. Reopen the
+branch and change the city's **within** relationship to **Salt County** in
+Details. Confirm the replacement and save. The city should appear once under
+Salt County. Both listings of **Mara** should open the same pilot. See
+[the panel controls](u-forge-default.md#browse-the-universe-panel).
+
 ### Edge labels on Wayland
 
 After `make test-ui-wayland`, run `target/debug/ui-driver --wayland-labels`.

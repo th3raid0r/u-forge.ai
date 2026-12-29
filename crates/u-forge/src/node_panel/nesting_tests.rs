@@ -308,4 +308,30 @@ fn active_custom_directions_ignore_display_text_and_recover_cycles(cx: &mut Test
     );
     click_control(cx, "Expand Bellport");
     assert_eq!(items(&panel, cx).len(), 4);
+
+    // A deep branch still has a distinct level and an actionable leaf.
+    let mut parent = bay;
+    for name in [
+        "Outer Islands",
+        "Gannet Isle",
+        "Lantern Point",
+        "Fog Tower",
+        "Bell Room",
+    ] {
+        let child = add(name);
+        graph.connect_objects_str(child, parent, "part_of").unwrap();
+        parent = child;
+    }
+    refresh(&panel, cx);
+    click_control(cx, "Level 8: Bell Room");
+    assert_eq!(
+        panel.read_with(cx, |p, cx| p.selection.read(cx).selected_node_id),
+        Some(parent)
+    );
+    click_control(cx, "Collapse Fog Tower");
+    assert!(
+        !items(&panel, cx)
+            .iter()
+            .any(|(name, _)| name == "Bell Room")
+    );
 }

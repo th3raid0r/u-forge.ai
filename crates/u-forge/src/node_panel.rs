@@ -680,6 +680,14 @@ impl Render for NodePanel {
                                     });
                                 })
                         };
+                        // Keep the row actions reachable in a narrow dock. Once
+                        // indentation runs out of room, show the full level.
+                        const INDENT_STEPS: usize = 5;
+                        let label = if depth > INDENT_STEPS {
+                            format!("Level {}: {name}", depth + 1)
+                        } else {
+                            name
+                        };
                         let title = div()
                             .min_w_0()
                             .flex_1()
@@ -700,14 +708,13 @@ impl Render for NodePanel {
                                     });
                                 },
                             )
-                            .child(div().truncate().child(name.clone()));
+                            .child(div().truncate().child(label.clone()));
                         ListItem::new(("world-item", index))
-                            .accessibility_label(name.clone())
+                            .accessibility_label(label)
                             .selected(is_selected)
                             .aria_selected(is_selected)
-                            .pl(px(
-                                indent + depth.min(5) as f32 * 14. - if branch { 16. } else { 0. }
-                            ))
+                            .pl(px(indent + depth.min(INDENT_STEPS) as f32 * 14.
+                                - if branch { 16. } else { 0. }))
                             .pr_1()
                             .on_mouse_down(
                                 MouseButton::Right,
