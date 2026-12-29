@@ -452,7 +452,7 @@ impl KnowledgeGraphStorage {
         let baseline = migrations::Baseline::read(&conn)?;
         anyhow::ensure!(
             create || baseline != migrations::Baseline::Empty,
-            "Saved world database is empty"
+            "Saved universe database is empty"
         );
         if baseline != migrations::Baseline::Empty {
             standard.read_width(&conn)?;

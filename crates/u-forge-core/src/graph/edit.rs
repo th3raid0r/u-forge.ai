@@ -143,7 +143,7 @@ pub enum EditError {
     NodeChanged(ObjectId),
     #[error("Relationship changed since the edit began: {0:?}")]
     EdgeChanged(EdgeKey),
-    #[error("The active ontology changed; reload the world before editing")]
+    #[error("The active ontology changed; reload the universe before editing")]
     OntologyChanged,
     #[error("Cannot change the subject ID of an edit")]
     WrongSubject,

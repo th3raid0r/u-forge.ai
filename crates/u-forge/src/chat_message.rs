@@ -25,6 +25,7 @@ mod markdown;
 mod references;
 
 use markdown::Answer;
+pub(crate) use markdown::{InlineLink, InlineLinks};
 
 use body::MessageBody;
 
@@ -185,7 +186,7 @@ impl ChatMessageView {
                 let report = serde_json::from_str(&msg.text).unwrap_or_else(|_| Recovery {
                     earlier: false,
                     receipts: vec![],
-                    summary: "Saved changes could not be read. Check the world before resuming."
+                    summary: "Saved changes could not be read. Check the universe before resuming."
                         .into(),
                     details: String::new(),
                     ids: vec![],
@@ -257,8 +258,12 @@ impl ChatMessageView {
 
     pub(crate) fn has_references(&self) -> bool {
         // A symbolic-only answer has no IDs until we bind it to its origin.
-        self.answer_source().is_some_and(|s| s.contains("[cite: "))
-            || !self.reference_ids().is_empty()
+        self.has_answer_handles() || !self.reference_ids().is_empty()
+    }
+
+    fn has_answer_handles(&self) -> bool {
+        !self.inline_destinations().is_empty()
+            || self.answer_source().is_some_and(|s| s.contains("[cite: "))
     }
 
     pub(crate) fn bind_answer_handles(
@@ -266,9 +271,14 @@ impl ChatMessageView {
         bind: impl FnMut(&str) -> Option<u_forge_core::ObjectId>,
     ) -> Option<Vec<u_forge_core::ObjectId>> {
         let source = self.answer_source()?;
-        source
-            .contains("[cite: ")
-            .then(|| references::answer(source, self.supplied_sources.as_deref(), bind))
+        self.has_answer_handles().then(|| {
+            references::answer(
+                source,
+                self.supplied_sources.as_deref(),
+                self.inline_destinations(),
+                bind,
+            )
+        })
     }
 
     pub(crate) fn set_citations(&mut self, pins: crate::chat_history::CitationBindings) {
@@ -287,13 +297,18 @@ impl ChatMessageView {
                 self.references.get_or_init(|| {
                     // Never retry a missing spelling against a later world or
                     // a newly created record. Only the saved pins are eligible.
-                    references::answer(source, self.supplied_sources.as_deref(), |handle| {
-                        self.citations
-                            .as_ref()?
-                            .handles
-                            .iter()
-                            .find_map(|(&id, pin)| (pin == handle).then_some(id))
-                    })
+                    references::answer(
+                        source,
+                        self.supplied_sources.as_deref(),
+                        self.inline_destinations(),
+                        |handle| {
+                            self.citations
+                                .as_ref()?
+                                .handles
+                                .iter()
+                                .find_map(|(&id, pin)| (pin == handle).then_some(id))
+                        },
+                    )
                 })
             }
             _ => &[],
@@ -550,9 +565,9 @@ impl ChatMessageView {
                 rgb(0x1e1e2e),
                 rgba(0x89b4faff),
                 if self.recovery.as_ref().is_some_and(|r| r.earlier) {
-                    "Earlier attempt · World changes"
+                    "Earlier attempt · Universe changes"
                 } else {
-                    "World changes"
+                    "Universe changes"
                 },
                 rgba(0xcdd6f4ff),
             ),

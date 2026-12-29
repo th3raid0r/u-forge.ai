@@ -2,16 +2,16 @@
 
 A checkpoint protects one committed campaign graph, not an application profile.
 It is a recovery input, **not** a working directory. Use a fresh, private local
-path for each checkpoint and each restored world. Never open a checkpoint in the
-desktop, overwrite an existing world, or use a JSONL export or a copy of the
+path for each checkpoint and each restored universe. Never open a checkpoint in the
+desktop, overwrite an existing universe, or use a JSONL export or a copy of the
 live `knowledge.db` as a backup. A committed edit can still be in the WAL.
 
 ## Before a persisted change
 
-1. Use **this checkout** for the entire drill, before opening the world with
+1. Use **this checkout** for the entire drill, before opening the universe with
    the new app. The released v0.1.1 app did not ship the checkpoint tool.
    Run `make test-graph-checkpoint` with cached Cargo dependencies. This
-   exercises only temporary worlds. Save edits and stop writers first.
+   exercises only temporary universes. Save edits and stop writers first.
 2. Set `WORLD` to the directory containing `knowledge.db`. Set `SAVE` and
    `COPY` to two different **nonexistent** paths with existing parents outside
    the source. Use a private local filesystem with space for the checkpoint,
@@ -54,7 +54,7 @@ files. Stop writers; exclude concurrent access to the output. Keep
 binds the image digest, pending work and both vector widths. Use only
 trusted local copies: the digest detects changes, not malicious replacement.
 
-Both restore modes verify the image, manifest, [catalog](../ARCHITECTURE.md#opening-and-upgrading-a-world),
+Both restore modes verify the image, manifest, [catalog](../ARCHITECTURE.md#opening-and-upgrading-a-universe),
 widths, pending journal, integrity and foreign keys before publication. They
 preserve IDs, bindings, receipts where present, facts, chunks, layout positions,
 FTS and vector rowids. Neither rebuilds indexes nor certifies model compatibility.
@@ -64,7 +64,7 @@ retry at a new path. There is no automatic cutover or power-loss guarantee.
 With writers stopped, separately back up `chat_history.db` and its journals,
 `workspace-ui.json` and [portraits](../crates/u-forge/src/avatar.rs) in
 `<db_path>/workspace-avatars/<ObjectId>.png`. Restore these only with the
-matching world. They have no shared snapshot with the graph. **Don't
+matching universe. They have no shared snapshot with the graph. **Don't
 pair newer chat history with a rolled-back graph:** Retry bindings are in chat,
 but receipts for later commits are missing. Also retain any scratch package
 lineage and workspace marker separately. Drafts, source files, profiles,

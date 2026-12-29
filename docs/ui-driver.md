@@ -49,7 +49,7 @@ control doesn't prove its text fits.
 ### Connections on Wayland
 
 After `make test-ui-wayland`, run the same isolated driver with a fixed
-[five-link world](../crates/u-forge/src/ui_driver/viewpoint.rs) and 22 px text:
+[five-link universe](../crates/u-forge/src/ui_driver/viewpoint.rs) and 22 px text:
 
 ```sh
 target/debug/ui-driver --wayland-graph <<'EOF'
@@ -79,7 +79,7 @@ and one straight arrow toward the left Ivo. In **Relationships** scroll to
 see both disclosures and three stances. Unlink the incoming stance and save:
 both linked icons should shrink, with two separate outgoing arrows remaining.
 
-For a world with only an `anchoredEdges` declaration (no narrative rule),
+For a universe with only an `anchoredEdges` declaration (no narrative rule),
 use `target/debug/ui-driver --wayland-anchors` instead. Mara's secret
 supports Ivo's rumor. Look for one straight arrow in GM mode and the same
 item link with an unavailable tick when Ivo is pinned. Check both selectors
@@ -100,7 +100,7 @@ between that pair. Try the toggle again at `resize 800 700`.
 
 `make test-ui-viewpoint` uses the [shipped ontology](../defaults/schemas/u-forge-default/v2/)
 with a [five-item fixture](../crates/u-forge/src/ui_driver/viewpoint.rs), not
-the demo world's facts. In `choose.png` the two Ivos have distinct IDs. In `pinned.png`
+the demo universe's facts. In `choose.png` the two Ivos have distinct IDs. In `pinned.png`
 check the actor silhouettes and place peaks. Caps mark Ivo, Mara and Mill but
 not Yard. Selecting Mara adds a white ring without moving the pin.
 
@@ -145,7 +145,7 @@ placeholder masks a graphics failure.
 Run `make ui-driver-live` interactively for real inference. It uses the
 [owned test runtime](../crates/u-forge-core/examples/with_embedded_lemonade.rs)
 and the normal Lemonade cache (typically `~/.cache/u-forge`), not a running
-server. The world and app settings are still temporary. The runtime can load
+server. The universe and app settings are still temporary. The runtime can load
 models and use your accelerators. Use cached chat and Standard embedding
 models and allow time for startup. The driver connects to the runner's
 server, so Backend Settings calls it **External**. Turn on **Execution
@@ -153,7 +153,7 @@ details** there for the actual session route.
 
 Import the Asterion Station handoff for this prompt. Substitute the absolute
 path to `defaults/example_data/asterion/manifest.json` below. Continue with
-**Open world** once it appears. Check that the dialog closes before opening
+**Open universe** once it appears. Check that the dialog closes before opening
 Search with Ctrl+Shift+F:
 
 ```text
@@ -195,7 +195,7 @@ when the turn finishes. When the button reads **Send**, submit a question:
 
 ```text
 click role:multilinetextinput within=chat-panel
-type What does the world record say about the air recycler on Asterion Station?
+type What does the universe record say about the air recycler on Asterion Station?
 key enter
 frame 3
 find id:send-btn

@@ -1,6 +1,6 @@
 # Architecture
 
-A world is a SQLite graph with its own definitions. **Editing, layout and
+A universe is a SQLite graph with its own definitions. **Editing, layout and
 keyword search must work without a model, server or environment override.**
 The [starter](docs/u-forge-default.md) supplies game vocabulary. Core understands
 keys, visibility and cardinality; it doesn't decide whether a rumor is true.
@@ -20,7 +20,7 @@ keys, visibility and cardinality; it doesn't decide whether a rumor is true.
   CLI and stdio MCP. It doesn't run inside the app or grant the Assistant
   file access. Workspace Rust APIs aren't a published SDK.
 
-## Opening and upgrading a world
+## Opening and upgrading a universe
 
 The [desktop picker](crates/u-forge/src/app_view/desktop.rs) lists
 [profile bookmarks](crates/u-forge/src/startup/worlds.rs) without opening
@@ -56,32 +56,35 @@ hyphens; use `node` and `unnamed` for empty parts. Try `-2`, `-3`, … on
 collision. Renames and retyping do not change it. Deleting a node, including
 via Clear Data or Clear All, nulls the reference but keeps its spelling
 reserved, even if an import later supplies the same UUID. Checkpoints preserve
-this history. Handoffs create facts in the destination world, not a copy of
+this history. Handoffs create facts in the destination universe, not a copy of
 the source's citation namespace.
 
-Pass the originating world UUID to `KnowledgeGraph::citation_handle` and
+Pass the originating universe UUID to `KnowledgeGraph::citation_handle` and
 `resolve_citation_handle`. Resolution is exact and returns a UUID, not a
-permission to read it. A missing or retired handle or a different world
-returns no match. Don't substitute the active world for unknown provenance.
+permission to read it. A missing or retired handle or a different universe
+returns no match. Don't substitute the active universe for unknown provenance.
 
 [Chat history](crates/u-forge/src/chat_history.rs) stores the graph's UUID on
 new sessions, never a path. Older sessions keep a null origin. A saved User
 or Macro mutation run identifies only that turn, up to the next prompt.
-An unbound legacy turn, conflicting origins or a foreign world leave the
-reference readable without a link. Starting a new chat uses the open world.
+An unbound legacy turn, conflicting origins or a foreign universe leave the
+reference readable without a link. Starting a new chat uses the open universe.
 
 Ordinary [search](crates/u-forge-agent/src/tools/search.rs) puts a marker such
 as `[cite: place:echo-north-2]` beside the UUID and matched evidence. Viewpoint
-supplies `handle` on projected identities only. Copy the exact marker into the
-answer; UUIDs remain the arguments for tools. Script reads and `sourceIds` use
-their own existing format.
+supplies `handle` on projected identities only. Cite the exact handle inline
+as `[Echo North](cite:place:echo-north-2)`. For UUID-only evidence use
+`[Echo North](id:UUID)` with the actual record UUID. UUIDs remain the arguments
+for tools. Script reads and `sourceIds` use their own existing format.
 
 [Assistant citations](crates/u-forge/src/chat_panel/citations.rs) preserve the
-world and exact handle alongside each cited UUID, including collapsed tool
-results. `[cite: …]` and `[id: …]` share the named links below the answer.
-Unresolved markers stay readable; reopening never retries a captured miss.
-Copy keeps the original text.
-For attributable legacy UUIDs, pin the first matching world's mapping on load;
+universe and exact handle alongside each cited UUID, including collapsed tool
+results. Kit parses the Markdown destinations before pinning, even for answers
+not yet on screen. The dock links only bound targets and keeps named links
+below the answer for older `[cite: …]` and `[id: …]` markers and script sources
+not already linked inline. Unavailable links keep their label; reopening never
+retries a captured miss. Copy keeps the original text.
+For attributable legacy UUIDs, pin the first matching universe's mapping on load;
 old transcripts have no incarnation information from before that lookup.
 Never rebind an unavailable ID on a later save. Resolve again at activation
 and require the same UUID in the visible graph snapshot before opening Details.
@@ -138,8 +141,8 @@ readback, commit, then publish the view and notify observers. Reopen independent
 handles; their caches and subscriptions aren't shared. Two operations use this
 same boundary for more than definitions:
 
-- Create World can seed the [demo or an explicitly chosen handoff](docs/world-handoff.md)
-  after rechecking a fresh world. Rules, icons and facts commit together.
+- Universe creation can seed the [demo or an explicitly chosen handoff](docs/world-handoff.md)
+  after rechecking a fresh universe. Rules, icons and facts commit together.
 - A [declared migration](docs/ontology-packages.md#declared-migrations) can
   repair facts under explicit approval. Select the target release file in
   **Import Schema** to review that chain. Snapshot import cannot repair facts.
@@ -211,7 +214,7 @@ node upsert and plain-edge upsert. Search is GM context. Viewpoint serializes
 only projected facts; never send canvas rows as a viewpoint answer. Tool
 argument validation precedes typed dispatch and doesn't replace graph checks.
 
-Before admission, bind a writable turn to the world, turn UUID, selected ID
+Before admission, bind a writable turn to the universe, turn UUID, selected ID
 and value digest, complete ontology digest and permission. Persist the binding
 with the user row before sending. Retry reuses it across restart; an unbound
 historical row cannot authorize fresh writes. An explicit UUID never falls
@@ -224,7 +227,7 @@ the actual destination, credentials, admission and wire settlement on every turn
 Usage events count individual completions; a missing report isn't zero usage.
 
 Validated mutations share a zero-based slot
-sequence independent of reads and provider IDs. World, turn and slot identify
+sequence independent of reads and provider IDs. Universe, turn and slot identify
 the delivery. Check receipts before live resolution and again under the writer
 reservation. Commit intent digest and outcome with the edit. Reusing a slot
 for different arguments conflicts. Advance the selected baseline from the
@@ -305,7 +308,7 @@ The shared `[chat]` setting is `assistant_mode = "tool"`, `"hybrid"` or
 Hybrid and Code respectively. Saving application settings writes the new key.
 
 In Asterion Station, try “Which secret did Rhea Olos reference in her
-warning to Bren Kada, and what did she actually say? Check the world records
+warning to Bren Kada, and what did she actually say? Check the universe records
 and cite the relevant IDs. Don't change anything.” Expand **run_js** to
 inspect the program, returned facts and host receipts. Check that the script
 uses the anchored disclosure rather than treating every secret as shared.
@@ -335,15 +338,15 @@ keeping each hit's rank and the query that returned it.
 ### Discover script operations
 
 Inside a script, start with `return help();`. It lists graph helpers and
-declared host tools by task, without reading the world. Search with
+declared host tools by task, without reading the universe. Search with
 `return help('relationship');`, then inspect a full name with
 `return help('graph.related');`. Run the returned `example` as the next
 script body. In Asterion it follows the anchored `shared_with` edge and
 returns the owner ID, secret key, title and recipient ID. An unknown query
 returns alternative names. Examples use sample data, not facts about the
-open world; edit examples perform real writes.
+open universe; edit examples perform real writes.
 
-To explore a GM world without names, run the sample in `help('graph.inventory')`.
+To explore a GM universe without names, run the sample in `help('graph.inventory')`.
 For an exhaustive scan, run the body in `help('example.coverage')` or save
 it as a macro. It counts incident links for actors as an example, not a
 default ranking. It reports distinct IDs enumerated, nodes actually read,
@@ -358,7 +361,7 @@ It counts three distinct actors (not the faction) and cites two. It keeps
 reading after finding the examples, without sending the other records back
 to the model. A missing participant makes the count incomplete.
 
-For the active world's rules, inspect `help('graph.read')` and request the
+For the active universe's rules, inspect `help('graph.read')` and request the
 relevant definition separately, e.g.
 `return await graph.read({op:'edge_schema', name:'targets'});`.
 
@@ -390,13 +393,13 @@ if composing. Reaching Pi's hard limit or Stop can discard the whole return
 value. A list and subsequent searches are independent snapshots.
 See [how to use a passage in a question](docs/assistant.md#ask-about-a-pdf).
 
-### Save and run world macros
+### Save and run universe macros
 
 On a successful **run_js** row, click **Save macro**. Give the script a
 unique name and describe what it does (including writes). Replace literals
 in the JavaScript with e.g. `params.name`, and enter `{"name":"Rhea Olos"}` in
-**params**. **Save** stores the body and JSON defaults in the world's
-`chat_history.db`, keyed by world ID, independently of conversation history.
+**params**. **Save** stores the body and JSON defaults in the universe's
+`chat_history.db`, keyed by universe ID, independently of conversation history.
 Open **Macros** to inspect or edit a script. Neither opening nor saving runs it.
 
 Select **characterBrief** and change the inputs, or **worldReport** for a
@@ -496,7 +499,7 @@ more than a fixed string need a different implementation.
   The result is `{complete, stopped, errors:[{index,id,offset,error}]}`.
   Missing owners, invalid continuations and failed reads leave affected
   inputs incomplete; a failed call affects all inputs still pending.
-  See `help('graph.relatedManyPages')` for a sample, not a world scan.
+  See `help('graph.relatedManyPages')` for a sample, not a universe scan.
 - `graph.read(args)` decodes the raw read operations: `{op:"stats"}` →
   `{nodes, relationships}` (counts), `{op:"inventory", cursor?}` (above),
   `{op:"exact", name, offset?}`,
@@ -551,9 +554,9 @@ a successful script in the current turn replaces any earlier one; other
 reads leave it alone. Return `sourceIds: {}` to clear it. Item keys still
 belong in the answer. A new turn starts without citations.
 
-Click a name below a cited answer or an expanded tool result to open that
-record in **Details**. Hover for the full ID. Links use the current world's
-names and reuse open drafts, even after you reload a conversation offline.
+Click a linked name in the answer, below it or below an expanded tool result
+to open that record in **Details**. Hover for the current name and full ID.
+Links reuse open drafts, even after you reload a conversation offline.
 Missing records stay in the original text without a link. Copy still gives
 you the original message or your selection.
 

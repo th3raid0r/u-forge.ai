@@ -5,9 +5,9 @@ description: Desktop JSONL exchange
 
 # Desktop JSONL exchange
 
-**Import Data** matches names, not identities. Use [Export World](../docs/world-handoff.md#export-and-import-in-the-desktop)
-for portable world handoffs or a [graph checkpoint](../docs/graph-checkpoint.md)
-for recovery. Import a handoff by selecting its manifest during world creation,
+**Import Data** matches names, not identities. Use [Export Universe](../docs/world-handoff.md#export-and-import-in-the-desktop)
+for portable universe handoffs or a [graph checkpoint](../docs/graph-checkpoint.md)
+for recovery. Import a handoff by selecting its manifest during universe creation,
 never its individual streams.
 
 ## Desktop exchange

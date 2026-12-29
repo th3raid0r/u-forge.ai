@@ -110,9 +110,10 @@ impl MutationRequest {
         match &self.binding {
             Binding::Assistant(run) => run.check_world(conn)?,
             Binding::Explicit(id) if *id != world(conn)? => {
-                return Err(
-                    anyhow::anyhow!("World changed; open the original world to retry").into(),
-                );
+                return Err(anyhow::anyhow!(
+                    "Universe changed; open the original universe to retry"
+                )
+                .into());
             }
             Binding::Explicit(_) => {}
         }
@@ -178,7 +179,7 @@ impl MutationRun {
     fn check_world(&self, conn: &Connection) -> Result<()> {
         ensure!(
             self.world == world(conn)?,
-            "World changed; open the original world to retry"
+            "Universe changed; open the original universe to retry"
         );
         ensure!(
             self.writable,

@@ -163,7 +163,8 @@ pub(crate) struct Attempt {
 // the stale version was caught in a script edit or at publication.
 pub(crate) const ITEM_CHANGED: &str =
     "The item changed. Review it and start a new turn for the remaining work.";
-pub(crate) const RULES_CHANGED: &str = "The world rules changed. Reload them and start a new turn.";
+pub(crate) const RULES_CHANGED: &str =
+    "The universe rules changed. Reload them and start a new turn.";
 const RETRY_CONFLICT: &str = "This retry would change an earlier operation. Start a new turn.";
 
 impl Attempt {
@@ -189,7 +190,7 @@ impl Attempt {
         match &result {
             Ok(Some(saved)) => self.finish(WriteStatus::saved(saved, Some(true))),
             Err(EditError::RequestConflict(_)) => self.refuse(RETRY_CONFLICT),
-            Err(_) => self.refuse("Check the original world and whether editing is enabled."),
+            Err(_) => self.refuse("Check the original universe and whether editing is enabled."),
             Ok(None) => {}
         }
         result
@@ -216,10 +217,10 @@ impl Attempt {
                     "A link endpoint no longer exists. Check both items."
                 }
                 EditError::InvalidEdge { .. } | EditError::InvalidOperation(_) => {
-                    "Check the link type, endpoints and anchors against the world rules."
+                    "Check the link type, endpoints and anchors against the universe rules."
                 }
                 EditError::InvalidNode(_) => {
-                    "Check the item type and properties against the world rules."
+                    "Check the item type and properties against the universe rules."
                 }
                 EditError::RequestConflict(_) => RETRY_CONFLICT,
                 EditError::NodeChanged(_) => ITEM_CHANGED,
@@ -231,7 +232,7 @@ impl Attempt {
                 }
                 EditError::OntologyChanged => RULES_CHANGED,
                 EditError::PreexistingViolation { .. } => {
-                    "An existing link violates the world rules. Repair that link first."
+                    "An existing link violates the universe rules. Repair that link first."
                 }
                 EditError::AlreadyExists(_) => {
                     "The item already exists. Check the saved record before editing."

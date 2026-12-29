@@ -8,7 +8,7 @@ use u_forge_core::queue::CancellationToken;
 
 fn command() -> Command {
     let mut cli = Command::new("u-forge-author")
-        .about("Author a scratch world. Pass one JSON object per operation.")
+        .about("Author a scratch universe. Pass one JSON object per operation.")
         .arg(
             Arg::new("workspace")
                 .long("workspace")

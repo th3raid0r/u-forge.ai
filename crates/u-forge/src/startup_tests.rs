@@ -766,7 +766,7 @@ fn onboarding_downloads_the_smallest_chat_then_caches_the_next_without_switching
     let app = server.desktop_with_ownership(&path, LemonadeOwnership::Embedded, cx);
     let (_, cx) = cx.add_window_view(|window, cx| gpui::base::Root::new(app.clone(), window, cx));
     cx.run_until_parked();
-    crate::ui::click_control(cx, "Empty World");
+    crate::ui::click_control(cx, "Empty Universe");
     assert_eq!(server.pulls(), ["Smallest-GGUF"]);
     models
         .iter_mut()
@@ -807,7 +807,7 @@ fn onboarding_retries_initial_defaults_after_discovery_failure(cx: &mut TestAppC
             cx.add_window_view(|window, cx| gpui::base::Root::new(app.clone(), window, cx));
         window.run_until_parked();
         if import {
-            crate::ui::click_control(window, "Import Schema/World");
+            crate::ui::click_control(window, "Import Schema/Universe");
             let saved = AppConfig::load(&path).unwrap();
             let mut newer = saved.data.clone();
             newer.import_file = "newer.jsonl".into();
@@ -824,7 +824,7 @@ fn onboarding_retries_initial_defaults_after_discovery_failure(cx: &mut TestAppC
                 crate::ui::click_control(window, button);
             }
         } else {
-            crate::ui::click_control(window, "Empty World");
+            crate::ui::click_control(window, "Empty Universe");
         }
         window.simulate_keystrokes("escape");
         window.run_until_parked();

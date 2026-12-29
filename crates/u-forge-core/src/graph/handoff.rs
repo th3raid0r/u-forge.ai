@@ -69,7 +69,7 @@ impl Snapshot {
         cancel.check_cancelled()?;
         let ontology = graph.ontology();
         let mut schemas = ontology.definitions();
-        verify(schemas.next().context("Missing world rules")?)?;
+        verify(schemas.next().context("Missing universe rules")?)?;
         ensure!(
             schemas.next().is_none(),
             "Additional namespaces are not portable"
@@ -213,7 +213,7 @@ fn check_desktop_rules(
     expected.updated_at = installed.updated_at;
     ensure!(
         &expected == installed,
-        "World handoff requires a matching saved schema and icons"
+        "Universe handoff requires a matching saved schema and icons"
     );
     Ok(())
 }
@@ -224,7 +224,7 @@ pub(super) fn read_manifest(
 ) -> Result<(Summary, Snapshot, crate::SchemaDefinition)> {
     ensure!(
         is_world_manifest(manifest),
-        "Select the world's manifest.json"
+        "Select the universe's manifest.json"
     );
     let root = std::path::absolute(manifest)?;
     let dir = root.parent().context("Expected a handoff directory")?;
@@ -246,12 +246,12 @@ impl KnowledgeGraph {
             .context("Open the selected export folder")?;
         ensure!(
             !parent.ancestors().any(wire::is_handoff_directory),
-            "Choose a folder outside the existing world handoff"
+            "Choose a folder outside the existing universe handoff"
         );
         let schema = self
             .ontology()
             .schema("imported_schemas")
-            .context("Missing world rules")?;
+            .context("Missing universe rules")?;
         let release = if let Some(source) =
             schema.metadata.get(crate::schema::package::WORLD_SCHEMA)
         {
@@ -351,12 +351,12 @@ pub fn import_world(
         let saved = Snapshot::capture(&reopened, &release, cancel)?;
         ensure!(
             saved.nodes == snapshot.nodes && saved.edges == snapshot.edges,
-            "World readback mismatch"
+            "Universe readback mismatch"
         );
         fs::write(dir.join(MARKER), id.to_string())?;
         ensure!(
             id == reopened.world_id()?,
-            "World identity changed on reopen"
+            "Universe identity changed on reopen"
         );
         Ok(ImportedWorld {
             summary,
@@ -397,10 +397,10 @@ fn publish<T>(
 fn rename_new(from: &Path, to: &Path) -> Result<()> {
     use rustix::fs::{CWD, RenameFlags, renameat_with};
     renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE)
-        .context("Cannot publish world without replacing an existing destination")
+        .context("Cannot publish the universe without replacing an existing destination")
 }
 
 #[cfg(not(target_os = "linux"))]
 fn rename_new(_: &Path, _: &Path) -> Result<()> {
-    anyhow::bail!("World handoff requires atomic no-replace directory publication on Linux")
+    anyhow::bail!("Universe handoff requires atomic no-replace directory publication on Linux")
 }

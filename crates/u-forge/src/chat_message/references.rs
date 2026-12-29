@@ -75,6 +75,7 @@ pub(super) fn legacy_prose(text: &str) -> &str {
 pub(super) fn answer(
     text: &str,
     supplied: Option<&ScriptSources>,
+    inline: &[String],
     mut resolve: impl FnMut(&str) -> Option<ObjectId>,
 ) -> Vec<ObjectId> {
     let mut body = prose(text, supplied);
@@ -108,18 +109,19 @@ pub(super) fn answer(
     }
 
     let mut ids = Vec::new();
-    for marker in body.split('[').skip(1) {
-        let Some((field, _)) = marker.split_once(']') else {
-            continue;
-        };
-        if let Some(handle) = field.strip_prefix("cite: ")
-            && let Some(id) = resolve(handle)
-        {
-            ids.push(id);
-        } else if script_ids.is_empty()
-            && let Some(raw) = field.strip_prefix("id: ")
-        {
-            push(&mut ids, raw);
+    let markers = body.split('[').skip(1).filter_map(|marker| {
+        let (field, _) = marker.split_once(']')?;
+        field.split_once(": ")
+    });
+    // A script list supersedes legacy [id: …] markers, not Markdown links
+    // to records from ordinary tools in the same answer.
+    let markers = markers.filter(|(kind, _)| *kind != "id" || script_ids.is_empty());
+    let links = inline.iter().filter_map(|url| url.split_once(':'));
+    for (kind, value) in markers.chain(links) {
+        match kind {
+            "cite" => ids.extend(resolve(value)),
+            "id" => push(&mut ids, value),
+            _ => {}
         }
     }
     ids.extend(script_ids);
@@ -369,7 +371,7 @@ mod tests {
     use serde_json::json;
 
     fn answer(text: &str) -> Vec<ObjectId> {
-        super::answer(text, None, |_| None)
+        super::answer(text, None, &[], |_| None)
     }
 
     #[test]
@@ -393,7 +395,7 @@ mod tests {
         let label =
             format!("Pier\n\nScript sources:\n- [cite: place:gate] Script sources:\nGate: `{id}`");
         assert_eq!(
-            super::answer(&label, None, |_| panic!("script label")),
+            super::answer(&label, None, &[], |_| panic!("script label")),
             [id]
         );
         let continued = format!("{complete}\nMore about `{id}`");
@@ -411,7 +413,7 @@ mod tests {
             let text = format!("{heading}Pier [cite: place:pier]");
             assert_eq!(prose(&text), text);
             assert_eq!(
-                super::answer(&text, None, |s| (s == "place:pier").then_some(pier)),
+                super::answer(&text, None, &[], |s| (s == "place:pier").then_some(pier)),
                 [pier]
             );
         }
@@ -444,7 +446,7 @@ mod tests {
         );
         assert_eq!(prose(&text), text, "ambiguous legacy prose stays visible");
         assert_eq!(
-            super::answer(&text, None, |handle| {
+            super::answer(&text, None, &[], |handle| {
                 assert_eq!(handle, "place:pier");
                 Some(pier)
             }),

@@ -904,6 +904,17 @@ impl ContextHook {
     }
 }
 
+#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+pub(crate) fn stock_first_turn_limit(mode: u_forge_core::AssistantMode) -> usize {
+    use u_forge_core::AssistantMode::{Code, Hybrid, Tool};
+
+    let per_capability = u_forge_core::lemonade::ASSISTANT_MIN_CONTEXT / 16;
+    match mode {
+        Tool | Code => per_capability,
+        Hybrid => 2 * per_capability,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -990,6 +1001,7 @@ mod tests {
     async fn stock_first_turn_leaves_room_for_work() -> anyhow::Result<()> {
         use u_forge_core::{
             KnowledgeGraph, SchemaIngestion,
+            lemonade::ASSISTANT_MIN_CONTEXT,
             queue::{CancellationToken, InferenceQueueBuilder},
         };
         let dir = tempfile::TempDir::new()?;
@@ -1010,14 +1022,14 @@ mod tests {
         use u_forge_core::AssistantMode::{Code, Hybrid, Tool};
         let ordinary = estimate_tool_definitions(&validation::serialized_tool_definitions()?);
         let script = estimate_tool_definitions(&[code_definition()?]);
-        let costs = [Tool, Hybrid, Code].map(|assistant_mode| {
+        let [tools, hybrid, code] = [Tool, Hybrid, Code].map(|assistant_mode| {
             let params = crate::AgentParams {
                 assistant_mode,
-                max_tokens: Some(65_536),
+                max_tokens: Some(ASSISTANT_MIN_CONTEXT as u64),
                 ..Default::default()
             };
             let mut hook = agent.prepare_budget("Hello", &params);
-            hook.set_loaded_context(65_536);
+            hook.set_loaded_context(ASSISTANT_MIN_CONTEXT);
             if assistant_mode != Tool {
                 hook.include_macros(&crate::ScriptMacro::examples());
                 hook.include_code_mode();
@@ -1027,6 +1039,7 @@ mod tests {
                 Hybrid => ordinary.plus(script),
                 Code => script,
             };
+            let limit = stock_first_turn_limit(assistant_mode);
             let prompt = [user("Hello")];
             let (preamble, input, _) = hook
                 .fit_wire(&mut prompt.to_vec(), definitions, false)
@@ -1037,16 +1050,15 @@ mod tests {
                 wire_tokens(&preamble, &[], &prompt) - FIXTURE_DEFINITIONS.tokens
                     + definitions.tokens
             );
+            let system = count_tokens(&preamble);
+            let cost = system + definitions.tokens;
             println!(
-                "{assistant_mode:?}: system={}, definitions={}, fitted input={input}",
-                count_tokens(&preamble),
+                "{assistant_mode:?}: system={system}, definitions={}, cost={cost}, limit={limit}, fitted input={input}",
                 definitions.tokens
             );
-            count_tokens(&preamble) + definitions.tokens
+            assert!(cost <= limit, "{assistant_mode:?}: cost={cost} exceeds limit={limit}");
+            cost
         });
-        let [tools, hybrid, code] = costs;
-        println!("Stock system + definitions: tool={tools}, hybrid={hybrid}, code={code}");
-        assert!(costs.iter().all(|&cost| cost <= 4096));
         assert!(tools < hybrid && tools < code);
         Ok(())
     }

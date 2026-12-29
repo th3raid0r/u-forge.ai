@@ -75,7 +75,7 @@ impl Worlds {
         };
         if existing && !worlds.bookmarked(&path)? {
             let name = match path.file_name().and_then(|s| s.to_str()) {
-                None | Some("db") => "My world",
+                None | Some("db") => "My universe",
                 Some(name) => name,
             };
             worlds.db.execute(
