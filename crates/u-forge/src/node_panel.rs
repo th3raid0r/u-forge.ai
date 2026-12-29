@@ -1,6 +1,11 @@
 mod group_controls;
 mod groups;
 mod nesting;
+#[cfg(test)]
+mod nesting_tests;
+#[cfg(test)]
+#[path = "ui_driver/universe.rs"]
+mod universe_fixture;
 pub(crate) use groups::GroupVisibility;
 
 use gpui::{
