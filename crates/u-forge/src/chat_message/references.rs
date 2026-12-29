@@ -113,11 +113,14 @@ pub(super) fn answer(
         let (field, _) = marker.split_once(']')?;
         field.split_once(": ")
     });
+    // A script list supersedes legacy [id: …] markers, not Markdown links
+    // to records from ordinary tools in the same answer.
+    let markers = markers.filter(|(kind, _)| *kind != "id" || script_ids.is_empty());
     let links = inline.iter().filter_map(|url| url.split_once(':'));
     for (kind, value) in markers.chain(links) {
         match kind {
             "cite" => ids.extend(resolve(value)),
-            "id" if script_ids.is_empty() => push(&mut ids, value),
+            "id" => push(&mut ids, value),
             _ => {}
         }
     }

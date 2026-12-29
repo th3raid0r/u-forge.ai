@@ -112,9 +112,14 @@ impl TurnEvidence {
 
         let answer = row.bind_answer_handles(|handle| {
             let id = graph.resolve_citation_handle(world, handle).ok()??;
-            // Before binding, a scripted answer's IDs come only from its
-            // appended list. A new incarnation in prose cannot retarget it.
-            if row.has_script_sources() && row.reference_ids().contains(&id) {
+            // A new incarnation in prose cannot retarget a script source.
+            // Legacy lists may not have a corresponding tool map.
+            if row.has_script_sources()
+                && self.sources.as_ref().map_or_else(
+                    || row.reference_ids().contains(&id),
+                    |map| map.contains_key(&id),
+                )
+            {
                 return None;
             }
             pins.handles.insert(id, handle.to_owned());
@@ -130,7 +135,10 @@ impl TurnEvidence {
                 if row.has_script_sources()
                     && let Some(map) = &self.sources
                 {
-                    Some(map.get(&id).cloned().flatten())
+                    // A missing pin in the map is final. Only IDs outside
+                    // the map can inherit independent ordinary evidence.
+                    let pin = map.get(&id).or_else(|| self.observed.get(&id));
+                    Some(pin.cloned().flatten())
                 } else {
                     self.observed.get(&id).cloned()
                 }

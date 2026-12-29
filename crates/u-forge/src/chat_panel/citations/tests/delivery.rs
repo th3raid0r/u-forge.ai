@@ -181,20 +181,42 @@ fn ordinary_echo_links_open_distinct_details_with_independent_tool_fallback(
 
 #[gpui::test]
 fn inline_citations_open_distinct_records_without_repeating_sources(cx: &mut TestAppContext) {
+    check_inline_citations(cx, false);
+}
+
+#[gpui::test]
+fn hybrid_inline_uuids_open_script_and_ordinary_targets(cx: &mut TestAppContext) {
+    check_inline_citations(cx, true);
+}
+
+fn check_inline_citations(cx: &mut TestAppContext, ordinary_write: bool) {
     cx.update(UiTheme::init);
     let dir = tempfile::tempdir().unwrap();
     let graph = Arc::new(KnowledgeGraph::new(dir.path()).unwrap());
     let a = graph.add_object(echo("Iron gate")).unwrap();
     let pier = echo("Salt pier");
-    let b = graph.add_object(pier.clone()).unwrap();
+    let run = graph.begin_mutation_run(None, true).unwrap();
+    let created = graph
+        .commit_mutation(
+            &run.request(0, "upsert_node", ()).unwrap(),
+            &graph.begin_create(pier.clone()),
+            &CancellationToken::new(),
+        )
+        .unwrap();
+    let b = created.node;
     let ferry = graph
         .add_object(ObjectMetadata::new("place".into(), "Ferry".into()))
         .unwrap();
     let panel = open(cx, dir.path(), &graph);
     let (_, cx) =
         cx.add_window_view(|window, cx| gpui::component::Root::new(panel.clone(), window, cx));
+    let destination = if ordinary_write {
+        format!("id:{b}")
+    } else {
+        "cite:place:echo-north-2".into()
+    };
     let prose = format!(
-        "Leave the [pier](cite:place:echo-north-2) before the [gate](id:{a}) closes. \
+        "Leave the [pier]({destination}) before the [gate](id:{a}) closes. \
          `[boat](id:{ferry})`"
     );
     let sources = json!({"sourceIds":{"Gate":a,"Ferry":ferry}});
@@ -208,6 +230,15 @@ fn inline_citations_open_distinct_records_without_repeating_sources(cx: &mut Tes
         p.push_text_message(ChatMessageRole::User, "How do we escape?".into(), cx);
         p.run_reducer.begin();
         script(p, cx, sources);
+        if ordinary_write {
+            let op = created.operation_id;
+            tool(
+                p,
+                cx,
+                "upsert_node",
+                format!("Committed {op}. Created node \"Echo [North]\" (place). node_id: {b}. Fields: /name /object_type"),
+            );
+        }
         finish(p, cx, &answer, true);
         p.current_session_id.clone().unwrap()
     });
@@ -220,7 +251,7 @@ fn inline_citations_open_distinct_records_without_repeating_sources(cx: &mut Tes
         }
         cx.run_until_parked();
         let doc = panel.read_with(cx, |p, cx| {
-            let row = p.messages[2].read(cx);
+            let row = p.messages.last().unwrap().read(cx);
             assert_eq!(row.copy_text(), answer);
             assert_eq!(p.citation_target(row, b).unwrap().1, "place:echo-north-2");
             row.document().unwrap()
