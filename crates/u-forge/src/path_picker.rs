@@ -14,6 +14,7 @@ use gpui::{Context, Entity, EventEmitter, FocusHandle, Task, Window, div, prelud
 pub(crate) enum PickerMode {
     File,
     Directory,
+    Schema,
 }
 
 /// One native prompt per form. Bind the target at launch, not on reply.
@@ -60,7 +61,7 @@ impl BrowseRequest {
         let generation = self.generation;
         let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
             files: matches!(mode, PickerMode::File),
-            directories: matches!(mode, PickerMode::Directory),
+            directories: matches!(mode, PickerMode::Directory | PickerMode::Schema),
             multiple: false,
             prompt: None,
         });
@@ -175,10 +176,28 @@ impl PathPickerModal {
             .when_some(self.description, |d, help| {
                 d.child(div().text_sm().child(help))
             })
+            .when(matches!(self.mode, PickerMode::Schema), |dialog| {
+                dialog
+                    .child(div().text_sm().child("For definitions only, browse for a folder or choose schema.json. For a package upgrade, choose the target .ontology.json file with its earlier releases in the same folder."))
+            })
             .child(path_row(
                 self.path_field.clone(),
                 cx.listener(|this, _, _, cx| this.browse(cx)),
             ))
+            .when(matches!(self.mode, PickerMode::Schema), |dialog| {
+                dialog.child(
+                    Button::new("browse-schema-file")
+                        .label("Choose file…")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.browse.start(
+                                PickerMode::File,
+                                this.path_field.clone(),
+                                cx,
+                                |form| &form.browse,
+                            );
+                        })),
+                )
+            })
             .footer(
                 footer
                     .child(
