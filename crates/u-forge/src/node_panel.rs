@@ -659,7 +659,13 @@ impl Render for NodePanel {
                         ..
                     } => {
                         let is_selected = selected_id == Some(node_id);
-                        let indent = if panel.by_group() { 36. } else { 20. };
+                        let indent = if panel.nesting {
+                            panel.branch_indent()
+                        } else if panel.by_group() {
+                            36.
+                        } else {
+                            20.
+                        };
                         let disclosure = branch
                             .then(|| panel.branch_button(&list_entity, index, node_id, &name));
                         let select_entity = list_entity.clone();
@@ -689,6 +695,9 @@ impl Render for NodePanel {
                             name
                         };
                         let title = div()
+                            // Reserve the same five-unit gutter as the xsmall
+                            // disclosure, so sibling names share a left edge.
+                            .when(panel.nesting && !branch, |title| title.pl_5())
                             .min_w_0()
                             .flex_1()
                             .h(px(24.0))
@@ -713,8 +722,7 @@ impl Render for NodePanel {
                             .accessibility_label(label)
                             .selected(is_selected)
                             .aria_selected(is_selected)
-                            .pl(px(indent + depth.min(INDENT_STEPS) as f32 * 14.
-                                - if branch { 16. } else { 0. }))
+                            .pl(px(indent + depth.min(INDENT_STEPS) as f32 * 14.))
                             .pr_1()
                             .on_mouse_down(
                                 MouseButton::Right,

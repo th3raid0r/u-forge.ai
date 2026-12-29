@@ -90,6 +90,11 @@ impl NodePanel {
         }
     }
 
+    /// One step inside the type heading, including under a named group.
+    pub(super) fn branch_indent(&self) -> f32 {
+        if self.by_group() { 32. } else { 20. }
+    }
+
     pub(super) fn branch_button(
         &self,
         panel: &Entity<Self>,
@@ -145,14 +150,13 @@ impl NodePanel {
             Some(group) => format!("{group}: actor: {title}"),
             None => format!("actor: {title}"),
         };
-        let indent = if group.is_some() { 20. } else { 8. };
         let heading = Heading::Affiliation { group, faction };
         let owner = panel.clone();
         dock_list_row(
             ListItem::new(("universe-affiliation", index))
                 .accessibility_label(label.clone())
                 .secondary_selected(self.cursor_index == Some(index))
-                .pl(px(indent + 12.))
+                .pl(px(self.branch_indent()))
                 .child(
                     Button::new(("universe-affiliation-toggle", index))
                         .ghost()

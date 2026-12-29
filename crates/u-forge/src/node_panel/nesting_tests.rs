@@ -74,6 +74,25 @@ fn branches_follow_saved_edits_local_members_and_duplicate_towns(cx: &mut TestAp
     let salt = id("Salt County");
     let (panel, cx) = open(cx, dir.path(), graph.clone());
     let selection = panel.read_with(cx, |p, _| p.selection.clone());
+    let assert_indented = |cx: &mut VisualTestContext, heading: &str, branch: &str| {
+        cx.update(|window, _| {
+            let controls = gpui::base::test_support::snapshots(window);
+            let left = |label| {
+                controls
+                    .iter()
+                    .find(|el| el.role() == Some(gpui::Role::Button) && el.label() == Some(label))
+                    .unwrap()
+                    .bounds()
+                    .origin
+                    .x
+            };
+            assert!(
+                left(branch) > left(heading),
+                "{branch} must sit inside {heading}"
+            );
+        });
+    };
+    assert_indented(cx, "rule (2)", "Collapse True AI");
     let before = items(&panel, cx);
     assert_eq!(
         &before[4..],
@@ -117,6 +136,7 @@ fn branches_follow_saved_edits_local_members_and_duplicate_towns(cx: &mut TestAp
     moved.swap(7, 8);
     assert_eq!(items(&panel, cx), moved);
     click_control(cx, "Groups");
+    assert_indented(cx, "Default: rule (2)", "Collapse True AI in Default");
     click_control(cx, "New group name");
     cx.simulate_input("Coastal patrol");
     click_control(cx, "Create group");
