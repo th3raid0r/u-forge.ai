@@ -2,13 +2,47 @@
 #[cfg(test)]
 mod tests;
 use super::*;
+use gpui::base::TestSupportExt as _;
 use gpui::component::{
-    Selectable, Sizable,
+    Icon, Selectable, Sizable,
     button::{Button, ButtonVariants},
     checkbox::Checkbox,
     scroll::ScrollableElement,
+    tooltip::Tooltip,
 };
 use std::collections::HashSet;
+
+pub(super) fn connection_badge(
+    node: &scene::NodeCmd,
+    name: &str,
+    cx: &gpui::App,
+) -> gpui::AnyElement {
+    let count = node.hidden_connections;
+    let noun = if count == 1 {
+        "connection"
+    } else {
+        "connections"
+    };
+    let explanation = format!("{name}: {count} {noun} hidden by node filters");
+    let theme = crate::UiTheme::get(cx);
+    div()
+        .id(SharedString::from(format!("graph-hidden-{}", node.id)))
+        .role(gpui::Role::Image)
+        .aria_label(explanation.clone())
+        .tooltip(move |window, cx| Tooltip::new(explanation.clone()).build(window, cx))
+        .flex()
+        .items_center()
+        .gap_1()
+        .px_1()
+        .rounded_md()
+        .bg(theme.colors.elevated_surface)
+        .text_color(theme.colors.text)
+        .text_size(theme.typography.label)
+        .child(Icon::new(gpui::assets::IconName::EyeOff).small())
+        .child(count.to_string())
+        .test_support()
+        .into_any_element()
+}
 
 #[derive(Default)]
 pub(super) struct Filters {

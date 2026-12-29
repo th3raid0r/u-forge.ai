@@ -112,17 +112,36 @@ fn hidden_connections_count_enabled_arrows_once_across_node_filters(cx: &mut gpu
         (ferry, "reports to", chief),
         (chief, "pays", ferry),
     ] {
-        graph
-            .connect_objects(from, to, EdgeType::new(kind))
-            .unwrap();
+        graph.connect_objects_str(from, to, kind).unwrap();
     }
-    let (_, canvas, cx) = open_group_workspace(graph, dir.path(), cx);
+    graph
+        .save_layout(&[(ferry, 0., 0.), (landing, -170., 90.), (chief, 1200., 0.)])
+        .unwrap();
+    let (_, canvas, cx) = open_group_workspace(graph.clone(), dir.path(), cx);
     let check = |cx: &mut gpui::VisualTestContext, count| {
-        canvas.read_with(cx, |c, _| {
-            let view = c.displayed().read();
-            assert_eq!(view.hidden_connections[view.id_to_idx[&ferry]], count);
+        cx.run_until_parked();
+        cx.update(|window, _| {
+            let badges: Vec<_> = gpui::base::test_support::snapshots(window)
+                .into_iter()
+                .filter(|el| {
+                    el.label()
+                        .is_some_and(|s| s.ends_with("hidden by node filters"))
+                })
+                .collect();
+            if count == 0 {
+                assert!(badges.is_empty(), "{badges:?}");
+            } else {
+                assert_eq!(badges.len(), 1);
+                let expected = format!("Ferrymaster: {count} connections hidden by node filters");
+                assert_eq!(badges[0].label(), Some(expected.as_str()));
+                assert!(badges[0].visible());
+            }
         });
     };
+    // The chief is offscreen, not filtered.
+    check(cx, 0);
+    click_control(cx, "Edge labels");
+    check(cx, 0);
     click_control(cx, "Groups");
     click_control(cx, "New group name");
     cx.simulate_input("Ferry strike");
@@ -136,14 +155,26 @@ fn hidden_connections_count_enabled_arrows_once_across_node_filters(cx: &mut gpu
     click_control(cx, "Graph type filters");
     click_control(cx, "Nodes: place");
     check(cx, 4);
-    click_control(cx, "Links: pays");
-    check(cx, 3);
     click_control(cx, "Show Ferry strike on graph");
     check(cx, 2);
     click_control(cx, "Nodes: place");
     check(cx, 0);
     click_control(cx, "Links: pays");
     check(cx, 0);
+    click_control(cx, "Hide Ferry strike on graph");
+    check(cx, 3);
+    click_control(cx, "Links: pays");
+    click_control(cx, "Move Harbor Chief to group");
+    click_control(cx, "Default");
+    check(cx, 2);
+    graph.connect_objects_str(ferry, landing, "owns").unwrap();
+    canvas.update(cx, |c, cx| {
+        *c.snapshot.write() = build_snapshot(&graph).unwrap();
+        c.refresh_viewpoint(&graph, cx);
+        c.select_layout(TEMPORARY, cx);
+        c.zoom = 0.2;
+    });
+    check(cx, 3);
 }
 
 #[gpui::test]

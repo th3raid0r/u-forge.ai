@@ -22,6 +22,8 @@ pub(super) struct NodeCmd {
     pub(super) selected: bool,
     pub(super) emphasis: Availability,
     pub(super) likely: bool,
+    pub(super) hidden_connections: usize,
+    pub(super) id: u_forge_core::ObjectId,
 }
 
 /// A text primitive (node label, etc.) in screen space.
@@ -157,6 +159,8 @@ pub(super) fn prepare_scene(
             selected: is_selected,
             emphasis,
             likely: lens.is_some_and(|view| view.likely.contains(&node.id)),
+            hidden_connections: snapshot.hidden_connections[idx],
+            id: node.id,
         });
 
         if lod == LodLevel::Full {
@@ -279,7 +283,7 @@ impl NodeCmd {
 
 impl PreparedScene {
     pub(super) fn label_obstacles(&self) -> RTree<LabelBox> {
-        if self.labels.is_empty() {
+        if self.labels.is_empty() && self.nodes.iter().all(|node| node.hidden_connections == 0) {
             return RTree::new();
         }
         let mut boxes: Vec<_> = self.nodes.iter().map(NodeCmd::clearance).collect();
@@ -409,6 +413,36 @@ impl PreparedScene {
         } else {
             offset().or_else(inline)
         }
+    }
+
+    /// Keep the count next to its own icon, above the Viewpoint cap when
+    /// possible. Prefer crossing a shaft to covering a head or item marker.
+    pub(super) fn place_badge(
+        &self,
+        node: &NodeCmd,
+        size: Vec2,
+        canvas: Vec2,
+        placed: &RTree<LabelBox>,
+    ) -> LabelBox {
+        let icon = node.clearance();
+        let half = size * 0.5;
+        let gap = icon.half + half + Vec2::splat(2.);
+        let above = icon.center - Vec2::Y * gap.y;
+        [
+            above,
+            icon.center + Vec2::X * gap.x,
+            icon.center - Vec2::X * gap.x,
+            icon.center + Vec2::Y * gap.y,
+        ]
+        .into_iter()
+        .map(|center| LabelBox { center, half })
+        .filter(|rect| rect.fits(canvas, placed))
+        .min_by_key(|rect| !self.offset_is_clear(*rect))
+        // Even a crowded view must distinguish filtered nodes from isolates.
+        .unwrap_or(LabelBox {
+            center: above,
+            half,
+        })
     }
 
     /// Prefer a caption below the icon. Slide it along that row to clear
@@ -767,6 +801,36 @@ mod tests {
     }
 
     #[test]
+    fn hidden_item_links_count_each_selector_but_not_self_loops_or_disabled_types()
+    -> anyhow::Result<()> {
+        let temp = TempDir::new()?;
+        let graph = KnowledgeGraph::new(temp.path())?;
+        let [mara, ivo, stranger, ..] = super::super::viewpoint_fixture::connections(&graph)?;
+        let full = build_snapshot(&graph)?;
+        let view = Viewpoint::read(&graph, stranger)?;
+        let viewport = Viewport::new(Vec2::ZERO, Vec2::splat(800.), 1.)?;
+        for (hide, disabled, expected) in [
+            (ivo, None, 3), // two disclosures plus the incoming stance
+            (ivo, Some("shared_with"), 1),
+            (ivo, Some("stance_toward"), 2),
+            (mara, None, 3),
+        ] {
+            let snap = full.filtered(
+                |n| n.id != hide,
+                &disabled.into_iter().map(str::to_owned).collect(),
+            );
+            for lens in [None, Some(&view)] {
+                let scene =
+                    prepare_scene(&snap, &viewport, None, 1., lens, &Default::default(), true);
+                let other = if hide == ivo { mara } else { ivo };
+                let node = scene.nodes.iter().find(|n| n.id == other).unwrap();
+                assert_eq!(node.hidden_connections, expected);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn filtered_viewpoint_keeps_only_enabled_directed_items_and_their_degrees() -> anyhow::Result<()>
     {
         let temp = TempDir::new()?;
@@ -786,6 +850,7 @@ mod tests {
                 let scene =
                     prepare_scene(&snap, &viewport, None, 1., view, &Default::default(), true);
                 assert_eq!(scene.nodes.len(), 4);
+                assert!(scene.nodes.iter().all(|n| n.hidden_connections == 0));
                 assert_eq!(scene.edges.len(), count);
                 assert!(scene.edges.iter().all(|arrow| arrow.item == item));
                 let right = viewport.world_to_screen(Vec2::new(180., 0.));

@@ -554,12 +554,31 @@ impl Render for GraphCanvas {
                             .collect::<Vec<_>>();
                         let edge_labels = show_edge_labels
                             && viewport.lod_level() == u_forge_graph_view::LodLevel::Full;
-                        Some((commands, legend, edge_labels))
+                        let mut placed = commands.label_obstacles();
+                        let mut badges = Vec::new();
+                        for node in commands.nodes.iter().filter(|n| n.hidden_connections > 0) {
+                            let name = &snap.nodes[snap.id_to_idx[&node.id]].name;
+                            let mut badge = filters::connection_badge(node, name, cx);
+                            let extent =
+                                badge.layout_as_root(gpui::AvailableSpace::min_size(), window, cx);
+                            let size = Vec2::new(extent.width.into(), extent.height.into());
+                            let rect = commands.place_badge(node, size, canvas_size, &placed);
+                            placed.insert(rect);
+                            let offset = rect.center - rect.half;
+                            badge.prepaint_at(
+                                bounds.origin + point(px(offset.x), px(offset.y)),
+                                window,
+                                cx,
+                            );
+                            badges.push(badge);
+                        }
+                        Some((commands, legend, edge_labels, badges, placed))
                     },
                     move |bounds, scene, window, cx| {
                         let colors = crate::UiTheme::get(cx).colors;
                         window.paint_quad(fill(bounds, colors.app_surface));
-                        let Some((commands, legend_types, edge_labels)) = scene else {
+                        let Some((commands, legend_types, edge_labels, badges, mut placed)) = scene
+                        else {
                             return;
                         };
                         let ox = f32::from(bounds.origin.x);
@@ -578,6 +597,9 @@ impl Render for GraphCanvas {
                         }
                         paint_edges(window, bounds.origin, &commands.edges, &colors);
 
+                        for mut badge in badges {
+                            badge.paint(window, cx);
+                        }
                         for node in &commands.nodes {
                             let r = px(node.radius);
                             let c = point(px(node.center.x + ox), px(node.center.y + oy));
@@ -682,7 +704,6 @@ impl Render for GraphCanvas {
                                     },
                                 )
                             });
-                        let mut placed = commands.label_obstacles();
                         if let Some((_, rect)) = &legend {
                             placed.insert(*rect);
                         }
