@@ -115,6 +115,17 @@ fn stopped_after_publication_keeps_host_evidence_without_tool_result(cx: &mut Te
                 .text()
                 .contains("this attempt")
         );
+
+        // Retry again: only the actual save belongs to the earlier attempt.
+        panel.retry_message(panel.messages[0].entity_id(), cx);
+        let saved = ChatHistoryStore::open(dir.path())
+            .unwrap()
+            .load_messages(&session)
+            .unwrap();
+        assert_eq!(saved.len(), 2, "do not carry forward a no-writes status");
+        assert_eq!(saved[0].mutation_run.as_ref(), Some(&binding));
+        assert_eq!(panel.messages[1].read(cx).visible_references(), &[id]);
+        panel.stop_stream(cx);
     });
 }
 
