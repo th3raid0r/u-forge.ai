@@ -105,6 +105,73 @@ pub(super) fn embedding_probe(server: &crate::startup_tests::FakeLemonade, model
 }
 
 #[gpui::test]
+fn incomplete_discovery_respects_reopened_assistant_zoom(cx: &mut gpui::TestAppContext) {
+    use crate::app_view::{AppView, DockState, Launch, PanelId};
+    use gpui::AppContext;
+
+    cx.update(|cx| {
+        crate::UiTheme::init(cx);
+        // Disable background I/O; drive the production completion handler below.
+        cx.set_global(crate::GraphOnlyDriver);
+    });
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path();
+    let config = Arc::new(AppConfig::load(&path.join("config.toml")).unwrap());
+    let graph = u_forge_core::KnowledgeGraph::new(path).unwrap();
+    u_forge_core::ObjectBuilder::location("Stormwatch Beacon".into())
+        .add_to_graph(&graph)
+        .unwrap();
+    drop(graph);
+    let mut dock = DockState::default();
+    dock.toggle_zoom(PanelId::Assistant);
+    for (launch, reopened) in [(Launch::Automatic, false), (Launch::Open, true)] {
+        dock.save(&DockState::state_path(path)).unwrap();
+        let startup = StartupTimeline::default();
+        let world = crate::startup::reopen_world(path, &startup).unwrap();
+        let view = cx.new(|cx| {
+            AppView::workspace(
+                world.snapshot,
+                world.graph,
+                Default::default(),
+                Default::default(),
+                config.clone(),
+                Arc::new(tokio::runtime::Runtime::new().unwrap()),
+                startup,
+                None,
+                path.to_owned(),
+                launch,
+                cx,
+            )
+        });
+        let (_, window) =
+            cx.add_window_view(|window, cx| gpui::component::Root::new(view.clone(), window, cx));
+        window.update(|window, cx| {
+            view.update(cx, |app, cx| {
+                assert_eq!(app.dock_state.zoomed_panel(), Some(PanelId::Assistant));
+                let metadata = super::LemonadeMetadata {
+                    connection: Arc::new(
+                        LemonadeConnection::external("http://localhost:13305/v1").unwrap(),
+                    ),
+                    embedded: None,
+                    catalog: LemonadeServerCatalog::default(),
+                    downloads: Ok(serde_json::json!([])),
+                };
+                app.apply_lemonade_metadata(metadata, cx);
+                assert!(!app.setup_panel.read(cx).is_complete());
+                if reopened {
+                    assert_eq!(app.dock_state.zoomed_panel(), Some(PanelId::Assistant));
+                    assert!(!app.backend_tab);
+                    app.open_backend_settings(window, cx);
+                }
+                assert!(app.backend_tab);
+                assert_eq!(app.dock_state.zoomed_panel(), None);
+            });
+            window.remove_window();
+        });
+    }
+}
+
+#[gpui::test]
 fn retrieval_delay_keeps_queued_chat_unless_newer_discovery_revokes_it(
     cx: &mut gpui::TestAppContext,
 ) {

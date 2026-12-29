@@ -14,7 +14,7 @@ use gpui::{
 use u_forge_core::{SchemaIngestion, schema::SchemaDefinition};
 
 mod onboarding;
-pub(crate) use onboarding::StartWorld;
+pub(crate) use onboarding::{OpenBlank, OpenSaved, StartWorld};
 
 use crate::{
     editable::{TextChanged, TextFieldView},
@@ -234,7 +234,7 @@ impl WorldSetupModal {
     }
 
     fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy && self.page == WorldSetupPage::Handoff {
+        if self.cancel_picker(cx) || self.busy && self.page == WorldSetupPage::Handoff {
             return;
         }
         if self.dialog.close(window, cx) {

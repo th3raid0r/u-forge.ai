@@ -95,8 +95,6 @@ impl UserPaths {
             .with_context(|| format!("creating {}", self.config_dir.display()))?;
         std::fs::create_dir_all(&self.data_dir)
             .with_context(|| format!("creating {}", self.data_dir.display()))?;
-        std::fs::create_dir_all(&self.db_dir)
-            .with_context(|| format!("creating {}", self.db_dir.display()))?;
         std::fs::create_dir_all(self.cache_dir.join("lemonade"))
             .with_context(|| format!("creating {}", self.cache_dir.display()))?;
 

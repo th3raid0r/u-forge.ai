@@ -13,9 +13,8 @@ for rules without facts. Desktop **Import Data** is a different reader.
    containing `manifest.json`, both fact streams, and the ontology with its icons.
    Keep the directory together and export beside it, not into it. Only saved
    edits are included.
-2. Start the desktop with a fresh profile. On the same machine, use separate
-   `XDG_CONFIG_HOME` and `XDG_DATA_HOME` directories as in the
-   [Linux launch example](../README.md#run-on-linux) to leave the original intact.
+2. Relaunch the desktop. Import creates a separate world, even in the same
+   profile. To resume the original instead, select it under **Saved worlds**.
    Choose **Import Schema/World → Import World Handoff…**, select the export’s
    `manifest.json`, then choose **Import World → Open world**. The rules and
    facts load together, without a separate schema selection. This is not a merge.

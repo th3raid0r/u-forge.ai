@@ -1,5 +1,8 @@
 mod cpu_routing;
+mod desktop;
 pub(crate) use cpu_routing::LIMITATIONS as CPU_ROUTING_LIMITATIONS;
+pub use desktop::Desktop;
+use desktop::Launch;
 mod lemonade;
 pub(crate) use lemonade::enable_hq_device;
 mod onboarding;
@@ -238,6 +241,7 @@ pub struct AppView {
     backend_tab: bool,
     application_tab: bool,
     first_run: bool,
+    reopened: bool,
     bootstrap: onboarding::Bootstrap,
     pub(crate) world_setup: Option<Entity<WorldSetupModal>>,
     _world_setup_subs: Vec<Subscription>,
@@ -1223,9 +1227,39 @@ impl AppView {
         initial_lemonade_connection: Option<Arc<LemonadeConnection>>,
         cx: &mut Context<Self>,
     ) -> Self {
+        let path = app_config.storage.db_path.clone();
+        Self::workspace(
+            snapshot,
+            graph,
+            data_file,
+            schema_dir,
+            app_config,
+            tokio_rt,
+            startup,
+            initial_lemonade_connection,
+            path,
+            Launch::Automatic,
+            cx,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn workspace(
+        snapshot: GraphSnapshot,
+        graph: Arc<KnowledgeGraph>,
+        data_file: std::path::PathBuf,
+        schema_dir: std::path::PathBuf,
+        app_config: Arc<AppConfig>,
+        tokio_rt: Arc<tokio::runtime::Runtime>,
+        startup: StartupTimeline,
+        initial_lemonade_connection: Option<Arc<LemonadeConnection>>,
+        db_path: std::path::PathBuf,
+        launch: Launch,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let _phase = startup.phase("app_view_construct");
         let snapshot_arc = Arc::new(RwLock::new(snapshot));
-        let workspace_state_path = DockState::state_path(&app_config.storage.db_path);
+        let workspace_state_path = DockState::state_path(&db_path);
         let dock_state = DockState::load(&workspace_state_path);
         let ui_font_size = app_config.ui.font_size;
         let ui_interface_size = app_config.ui.interface_size;
@@ -1238,7 +1272,7 @@ impl AppView {
             let _phase = startup.phase("selection_model_construct");
             cx.new(|_cx| SelectionModel::new(snapshot_arc.clone()))
         };
-        let avatars = cx.new(|cx| crate::avatar::Avatars::open(&app_config.storage.db_path, cx));
+        let avatars = cx.new(|cx| crate::avatar::Avatars::open(&db_path, cx));
         let graph_canvas = {
             let _phase = startup.phase("graph_canvas_construct");
             cx.new(|cx| {
@@ -1319,7 +1353,6 @@ impl AppView {
                 this.open_dirty_tab_confirmation(event.0, cx);
             },
         );
-        let db_path = app_config.storage.db_path.clone();
         let assistant_zoomed = dock_state.zoomed_panel() == Some(PanelId::Assistant);
         let model_owner = cx.weak_entity();
         let chat_panel = {
@@ -1456,9 +1489,11 @@ impl AppView {
             async {}
         });
 
-        let first_run = !state.schema_loaded && state.snapshot.read().nodes.is_empty();
+        let reopened = matches!(launch, Launch::Open);
+        let first_run = !reopened && !state.schema_loaded && state.snapshot.read().nodes.is_empty();
         let mut view = Self {
             first_run,
+            reopened,
             bootstrap: onboarding::Bootstrap::default(),
             state,
             graph_canvas,
@@ -1668,7 +1703,11 @@ impl AppView {
         }));
 
         view.refresh_native_menus(cx);
-        if first_run {
+        if let Launch::Create(modal) = launch {
+            let owner = cx.weak_entity();
+            modal.update(cx, |form, _| form.attach(owner, db_path));
+            view.attach_world_setup(modal, cx);
+        } else if first_run {
             view.open_world_setup(cx);
         }
         // Only a brand-new local profile waits for the world choice. Keep
@@ -1721,7 +1760,6 @@ impl AppView {
         self.review_schemas(
             self.state.graph.preview_clear_schemas(),
             "Clear all schemas",
-            None,
             focus,
             cx,
         );
@@ -2031,7 +2069,7 @@ impl AppView {
     }
 
     fn open_world_setup(&mut self, cx: &mut Context<Self>) {
-        if self.state.schema_loaded || self.world_setup.is_some() {
+        if self.reopened || self.state.schema_loaded || self.world_setup.is_some() {
             return;
         }
         let paths = crate::startup::import_paths(&self.state.schema_dir, &self.state.data_file);
@@ -2044,10 +2082,14 @@ impl AppView {
                 cx,
             );
             if self.first_run {
-                form.first_launch(owner, cx);
+                form.first_launch(owner, self.startup.clone(), cx);
             }
             form
         });
+        self.attach_world_setup(modal, cx);
+    }
+
+    fn attach_world_setup(&mut self, modal: Entity<WorldSetupModal>, cx: &mut Context<Self>) {
         let create = cx.subscribe(
             &modal,
             |this: &mut Self, _modal, request: &WorldCreateRequested, cx| {
@@ -2283,7 +2325,7 @@ impl AppView {
             crate::startup::import_paths(&self.state.schema_dir, &self.state.data_file).schema_dir;
         self.open_path_picker(
             PathPickerKind::SchemaDir,
-            PickerMode::Directory,
+            PickerMode::Schema,
             "Import Schema",
             &initial.to_string_lossy(),
             window,
@@ -2322,13 +2364,7 @@ impl AppView {
                 this._path_picker_subs.clear();
                 if let Some(previous) = &this.previous_schemas {
                     let preview = this.state.graph.preview_previous_schemas(previous);
-                    this.review_schemas(
-                        preview,
-                        "Return to previous schemas",
-                        None,
-                        focus.clone(),
-                        cx,
-                    );
+                    this.review_schemas(preview, "Return to previous schemas", focus.clone(), cx);
                 }
             },
         );
@@ -2345,17 +2381,7 @@ impl AppView {
                 Some(PathPickerKind::SchemaDir) => {
                     this.path_picker = None;
                     this._path_picker_subs.clear();
-                    let preview = u_forge_core::SchemaIngestion::load_import_directory(&path)
-                        .and_then(|definition| {
-                            this.state.graph.preview_imported_schemas(definition)
-                        });
-                    this.review_schemas(
-                        preview,
-                        "Review schema import",
-                        Some(path),
-                        return_focus.clone(),
-                        cx,
-                    );
+                    this.review_import(path, return_focus.clone(), cx);
                 }
                 Some(kind @ (PathPickerKind::ExportDir | PathPickerKind::WorldExportDir)) => {
                     let handoff = matches!(kind, PathPickerKind::WorldExportDir);

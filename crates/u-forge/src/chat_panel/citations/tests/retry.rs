@@ -41,8 +41,10 @@ fn legacy_recovery(cx: &mut TestAppContext, scenario: Scenario) {
     let session = store.create_session("Legacy", None).unwrap();
     // Pre-upgrade host reports had IDs but no receipts or citation sidecar.
     let report = serde_json::json!({
-        "earlier": false, "summary": "Saved this attempt: 2 items · 0 links.",
-        "details": "Item save: Pier\nItem save: Hill", "ids": [pier, hill]
+        "earlier": false,
+        "summary": "Saved this attempt: 2 items · 0 links.\nLink addition refused: Missing endpoint.",
+        "details": "Item save: Pier\nItem save: Hill\nScript call 4 · Link update: not confirmed.",
+        "ids": [pier, hill]
     });
     let messages = [
         StoredChatMessage {
@@ -170,6 +172,8 @@ fn legacy_recovery(cx: &mut TestAppContext, scenario: Scenario) {
         let row = p.messages[1].read(cx);
         assert!(row.copy_text().contains("Earlier attempt"));
         assert!(row.copy_text().contains("Item save: Pier"));
+        assert!(!row.copy_text().contains("refused"));
+        assert!(!row.copy_text().contains("not confirmed"));
         assert_eq!(
             p.citation_target(row, hill),
             Some((world, "place:echo-north-2"))

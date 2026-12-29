@@ -22,6 +22,13 @@ keys, visibility and cardinality; it doesn't decide whether a rumor is true.
 
 ## Opening and upgrading a world
 
+The [desktop picker](crates/u-forge/src/app_view/desktop.rs) lists
+[profile bookmarks](crates/u-forge/src/startup/worlds.rs) without opening
+graphs. A new setup uses its own directory. Reopening uses
+`KnowledgeGraph::open_existing`: no directory creation, SQLite CREATE or
+empty baseline initialization. Construct the graph, dock state, avatars
+and Assistant history for the same directory. Settings remain profile-wide.
+
 `KnowledgeGraph::new` takes a **directory** containing `knowledge.db`.
 [Checkpoint before opening older data](docs/graph-checkpoint.md). The opener
 can upgrade the file. An empty database starts at the frozen baseline.
@@ -117,7 +124,7 @@ Never union fields from competing bindings. Capture one view per draft, import
 or Assistant run; enforce the [selected contract](.rulesdir/schema-system.mdc)
 again at write time. A release ID alone can't detect other namespace changes.
 
-**Import Schema** previews replacement of `imported_schemas` and removal of
+**Import Schema** with a folder or snapshot previews replacement of `imported_schemas` and removal of
 the `default` placeholder together. Review collisions, changed bindings and
 incompatible facts. Correct conflicts explicitly and preview again. **Clear
 Schema** removes rules, not lore; **Clear Data** keeps rules. **Preview previous**
@@ -134,7 +141,8 @@ same boundary for more than definitions:
 - Create World can seed the [demo or an explicitly chosen handoff](docs/world-handoff.md)
   after rechecking a fresh world. Rules, icons and facts commit together.
 - A [declared migration](docs/ontology-packages.md#declared-migrations) can
-  repair facts under explicit approval. Desktop snapshot import cannot.
+  repair facts under explicit approval. Select the target release file in
+  **Import Schema** to review that chain. Snapshot import cannot repair facts.
 
 [Desktop JSONL](.rulesdir/json-data-formats.mdc) is a separate, name-matching,
 partially recoverable exchange. It isn't a transaction over the whole file.
