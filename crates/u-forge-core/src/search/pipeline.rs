@@ -10,14 +10,13 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::fmt::Write as _;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use tracing::{debug, info, warn};
-use uuid::Uuid;
 
 use super::{
-    ConnectedNode, GraphHit, GraphSearchEvidence, GraphSearchMode, HybridSearchConfig,
-    MatchedChunk, NodeSearchResult, SearchCaller, SearchCoverage, SearchResponse, SearchSources,
-    SearchStageOutcome, SearchStageOutcomes, SearchWindow, WindowEnd, fts5_sanitize,
+    ConnectedNode, HybridSearchConfig, MatchedChunk, NodeSearchResult, SearchCaller,
+    SearchCoverage, SearchResponse, SearchSources, SearchStageOutcome, SearchStageOutcomes,
+    SearchWindow, WindowEnd, fts5_sanitize,
 };
 use crate::error::{
     EmbeddingDimensionMismatch, EmbeddingLaneChanged, EmbeddingSpaceMismatch,
@@ -311,24 +310,23 @@ impl SemanticLane {
 }
 
 fn retrieve_fts(request: &SearchRequest<'_>) -> RetrievalStageResult {
-    let lane = RetrievalLane::Fts;
     if request.config.alpha == 1.0 {
         debug!("FTS5 stage skipped (alpha = 1.0)");
         return RetrievalStageResult::empty(
-            lane,
+            RetrievalLane::Fts,
             SearchStageOutcome::skipped("FTS5 disabled by pure-semantic mode"),
         );
     }
 
-    debug!(
-        query_bytes = request.query.len(),
-        limit = request.config.fts_limit,
-        "Running FTS5 search"
-    );
-    fts_stage(request.graph, request.query, request.config.fts_limit).unwrap_or_else(|error| {
+    keywords(request.graph, request.query, request.config.fts_limit)
+}
+
+fn keywords(graph: &KnowledgeGraph, query: &str, limit: usize) -> RetrievalStageResult {
+    debug!(query_bytes = query.len(), limit, "Running FTS5 search");
+    fts_stage(graph, query, limit).unwrap_or_else(|error| {
         warn!(%error, "FTS5 search failed; retaining other search paths");
         RetrievalStageResult::empty(
-            lane,
+            RetrievalLane::Fts,
             SearchStageOutcome::failed(
                 "FTS5 retrieval failed; other available results were retained",
             ),
@@ -371,90 +369,28 @@ fn fts_stage(graph: &KnowledgeGraph, query: &str, limit: usize) -> Result<Retrie
     ))
 }
 
-/// The keyword tool ranks by first matching chunk, not total RRF per node.
-/// Keep every match within its original four-chunks-per-requested-node pool.
-pub fn search_fts_evidence(
+/// Words needs neither an inference runtime nor a fake queue. Use the same
+/// candidate selection, fusion and hydration as the multi-lane search.
+pub(super) fn words(
     graph: &KnowledgeGraph,
     query: &str,
-    limit: usize,
-) -> Result<GraphSearchEvidence> {
-    let chunk_limit = limit.saturating_mul(4);
-    let fts = fts_stage(graph, query, chunk_limit).unwrap_or_else(|error| {
-        warn!(%error, "FTS5 search failed");
-        RetrievalStageResult::empty(
-            RetrievalLane::Fts,
-            SearchStageOutcome::failed("FTS search failed"),
-        )
-    });
-    assemble_fts(graph, query, limit, fts)
-}
-
-fn assemble_fts(
-    graph: &KnowledgeGraph,
-    query: &str,
-    limit: usize,
-    fts: RetrievalStageResult,
-) -> Result<GraphSearchEvidence> {
-    let query_id = Uuid::new_v4();
-    let mut groups = Vec::<(Candidate, Vec<MatchedChunk>)>::new();
-    let mut positions = HashMap::new();
-    for row in fts.evidence {
-        let index = *positions.entry(row.owner.id).or_insert_with(|| {
-            groups.push((row.owner, Vec::new()));
-            groups.len() - 1
-        });
-        groups[index].1.push(MatchedChunk {
-            id: row.chunk_id,
-            token_count: crate::text::count_tokens(&row.content).max(1),
-            content: row.content,
-            score: None,
-            fts_rank: Some(row.rank),
-            fts_score: row.fts_score,
-            semantic_rank: None,
-            semantic_distance: None,
-            hq_semantic_rank: None,
-            hq_semantic_distance: None,
-        });
-    }
-    let nodes = SearchWindow::take(&mut groups, limit);
-    let mut hits = Vec::with_capacity(nodes.count);
-    for (owner, chunks) in groups {
-        if let Some((node, handle)) = graph
-            .storage
-            .cited_node(owner.id)
-            .context("Node hydration failed")?
-            && handle == owner.handle
-        {
-            hits.push(GraphHit::new(
-                query_id,
-                hits.len() + 1,
-                node,
-                handle,
-                chunks,
-            ));
-        }
-    }
+    config: &HybridSearchConfig,
+    cancellation: &CancellationToken,
+) -> Result<SearchResponse> {
+    cancellation.check_cancelled()?;
+    let fts = keywords(graph, query, config.fts_limit);
     let disabled = SearchStageOutcome::skipped("disabled by keyword-only search");
-    Ok(GraphSearchEvidence {
-        query_id,
-        query: query.to_string(),
-        requested: GraphSearchMode::Fts,
-        generation_slot_fallback: false,
-        outcomes: SearchStageOutcomes {
-            fts: fts.outcome,
-            standard_semantic: disabled.clone(),
-            high_quality_semantic: disabled.clone(),
-            reranking: disabled,
-        },
-        coverage: SearchCoverage {
-            fts: fts.window,
-            standard_semantic: None,
-            high_quality_semantic: None,
-            nodes,
-            missing_nodes: nodes.count - hits.len(),
-        },
-        hits,
-    })
+    rank(
+        graph,
+        query,
+        config.into(),
+        cancellation,
+        [
+            fts,
+            RetrievalStageResult::empty(RetrievalLane::StandardSemantic, disabled.clone()),
+            RetrievalStageResult::empty(RetrievalLane::HighQualitySemantic, disabled),
+        ],
+    )
 }
 
 async fn retrieve_semantic(
@@ -869,12 +805,6 @@ async fn rerank_nodes(
     mut results: Vec<NodeSearchResult>,
     service_unavailable: bool,
 ) -> Result<RerankStageResult> {
-    if !request.config.rerank {
-        return Ok(RerankStageResult {
-            results,
-            outcome: SearchStageOutcome::skipped("reranking disabled by configuration"),
-        });
-    }
     if results.is_empty() {
         return Ok(RerankStageResult {
             results,
@@ -1105,49 +1035,61 @@ async fn assemble(
     standard: RetrievalStageResult,
     high_quality: RetrievalStageResult,
 ) -> Result<SearchResponse> {
+    let blocked = standard.blocked_by == Some(RetrievalBlock::AdmissionDenied)
+        || high_quality.blocked_by == Some(RetrievalBlock::AdmissionDenied);
+    let mut response = rank(
+        request.graph,
+        request.query,
+        request.config,
+        &request.cancellation,
+        [fts, standard, high_quality],
+    )?;
+    if request.config.rerank {
+        let reranked = rerank_nodes(&request, response.results, blocked).await?;
+        request.check_cancelled()?;
+        response.results = reranked.results;
+        response.outcomes.reranking = reranked.outcome;
+    }
+    Ok(response)
+}
+
+fn rank(
+    graph: &KnowledgeGraph,
+    query: &str,
+    config: NormalizedSearchConfig,
+    cancellation: &CancellationToken,
+    [fts, standard, high_quality]: [RetrievalStageResult; 3],
+) -> Result<SearchResponse> {
     fts.log_candidates();
     standard.log_candidates();
     high_quality.log_candidates();
 
-    request.check_cancelled()?;
-    let fused = fuse_ranked_evidence([&fts, &standard, &high_quality], request.config);
+    cancellation.check_cancelled()?;
+    let fused = fuse_ranked_evidence([&fts, &standard, &high_quality], config);
     log_fused_chunks(&fused);
     let mut ranked_nodes = aggregate_nodes(fused);
-    let nodes = SearchWindow::take(&mut ranked_nodes, request.config.limit);
-    log_aggregated_nodes(&ranked_nodes, request.config.limit);
+    let nodes = SearchWindow::take(&mut ranked_nodes, config.limit);
+    log_aggregated_nodes(&ranked_nodes, config.limit);
 
-    request.check_cancelled()?;
-    let hydrated = hydrate_nodes(request.graph, ranked_nodes)?;
+    cancellation.check_cancelled()?;
+    let results = hydrate_nodes(graph, ranked_nodes)?;
+    cancellation.check_cancelled()?;
 
-    request.check_cancelled()?;
-    let reranked = rerank_nodes(
-        &request,
-        hydrated,
-        standard.blocked_by == Some(RetrievalBlock::AdmissionDenied)
-            || high_quality.blocked_by == Some(RetrievalBlock::AdmissionDenied),
-    )
-    .await?;
-    request.check_cancelled()?;
-
-    debug!(
-        results = reranked.results.len(),
-        "Returning staged hybrid-search response"
-    );
     Ok(SearchResponse {
-        query: request.query.to_string(),
+        query: query.to_string(),
         coverage: SearchCoverage {
             fts: fts.window,
             standard_semantic: standard.window,
             high_quality_semantic: high_quality.window,
             nodes,
-            missing_nodes: nodes.count - reranked.results.len(),
+            missing_nodes: nodes.count - results.len(),
         },
-        results: reranked.results,
+        results,
         outcomes: SearchStageOutcomes {
             fts: fts.outcome,
             standard_semantic: standard.outcome,
             high_quality_semantic: high_quality.outcome,
-            reranking: reranked.outcome,
+            reranking: SearchStageOutcome::skipped("reranking disabled by configuration"),
         },
     })
 }
@@ -1423,7 +1365,21 @@ mod tests {
         let replaced = graph.get_object(fts.evidence[0].owner.id)?.unwrap();
         graph.delete_object(replaced.id)?;
         graph.add_object(replaced)?;
-        let result = assemble_fts(&graph, "Harbor", 2, fts)?;
+        let request = HybridSearchConfig::default().words(Some(2));
+        let empty =
+            |lane| RetrievalStageResult::empty(lane, SearchStageOutcome::skipped("keyword-only"));
+        let result = rank(
+            &graph,
+            "Harbor",
+            (&request.config).into(),
+            &CancellationToken::new(),
+            [
+                fts,
+                empty(RetrievalLane::StandardSemantic),
+                empty(RetrievalLane::HighQualitySemantic),
+            ],
+        )?
+        .into_evidence(request.requested, false);
         assert_eq!(result.coverage.nodes.count, 2);
         assert_eq!(result.coverage.missing_nodes, 1);
         assert_eq!(result.hits.len(), 1);

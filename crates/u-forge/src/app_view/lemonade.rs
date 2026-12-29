@@ -25,7 +25,7 @@ use u_forge_core::{
 };
 
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
-mod saved_pdf;
+mod saved_macros;
 #[cfg(test)]
 mod startup_selection_tests;
 
@@ -1547,7 +1547,7 @@ impl AppView {
             self.active_routes = Some(routes);
             self.state
                 .replace_embedding_queues(queue.clone(), hq_queue.clone());
-            self.set_library_standard(Some(queue.clone()), cx);
+            self.set_library_queues(Some(queue.clone()), hq_queue.clone(), cx);
             self.state.retrieval_status = retrieval_status.map(|mut status| {
                 for issue in &self.acquisition_issues {
                     status.push(' ');

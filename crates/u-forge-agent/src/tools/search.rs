@@ -3,9 +3,8 @@ use std::sync::Arc;
 use schemars::JsonSchema;
 use serde::Deserialize;
 use u_forge_core::search::{
-    GraphSearchEvidence, GraphSearchMode, HybridSearchConfig, NodeSearchResult, SearchResponse,
-    SearchStageOutcomes, SearchStageStatus, search_fts_evidence,
-    search_hybrid_response_with_cancellation,
+    GraphSearchEvidence, GraphSearchMode, GraphSearchRequest, HybridSearchConfig, NodeSearchResult,
+    SearchCaller, SearchResponse, SearchStageOutcomes, SearchStageStatus,
 };
 use u_forge_core::{
     KnowledgeGraph,
@@ -80,7 +79,7 @@ pub(crate) fn append_evidence(output: &mut String, id: ChunkId, content: &str) {
 #[serde(deny_unknown_fields)]
 pub struct FtsSearchArgs {
     pub query: String,
-    /// Default 5.
+    /// Default: saved count.
     pub limit: Option<usize>,
 }
 
@@ -91,6 +90,7 @@ pub struct FtsSearchArgs {
 #[derive(Clone)]
 pub struct FtsSearchTool {
     graph: Arc<KnowledgeGraph>,
+    settings: HybridSearchConfig,
     format: ReadFormat,
 }
 
@@ -98,6 +98,7 @@ impl FtsSearchTool {
     pub fn new(graph: Arc<KnowledgeGraph>) -> Self {
         Self {
             graph,
+            settings: HybridSearchConfig::default(),
             format: ReadFormat::Ordinary,
         }
     }
@@ -110,13 +111,14 @@ impl FtsSearchTool {
     /// The same validated keyword read as the ordinary tool, before display.
     pub fn evidence(&self, raw: serde_json::Value) -> Result<GraphSearchEvidence, ToolError> {
         let args: FtsSearchArgs = validation::decode(Self::NAME, raw)?;
-        let response = search_fts_evidence(&self.graph, &args.query, args.limit.unwrap_or(5))?;
+        let request = self.settings.words(args.limit);
+        let response = request.run_words(&self.graph, &args.query, &CancellationToken::new())?;
         if response.outcomes.fts.status == SearchStageStatus::IntentionallySkipped {
             return Err(ToolError::Input(
                 "Query contains no searchable terms after removing punctuation.".to_string(),
             ));
         }
-        Ok(response)
+        Ok(response.into_evidence(request.requested, false))
     }
 }
 
@@ -188,6 +190,7 @@ struct RankedSearchContext {
     queue: Arc<InferenceQueue>,
     hq_queue: Option<Arc<InferenceQueue>>,
     cancellation: CancellationToken,
+    settings: HybridSearchConfig,
     progress: Option<Progress>,
 }
 
@@ -198,6 +201,7 @@ impl RankedSearchContext {
             queue,
             hq_queue: None,
             cancellation: CancellationToken::new(),
+            settings: HybridSearchConfig::default(),
             progress: None,
         }
     }
@@ -208,52 +212,37 @@ impl RankedSearchContext {
     }
 }
 
-/// Intentional protocol differences between semantic-only and hybrid tools.
-enum RankedSearchMode {
-    Semantic {
-        limit: usize,
-    },
-    Hybrid {
-        limit: usize,
-        alpha: f32,
-        rerank: bool,
-    },
-}
-
-impl RankedSearchMode {
-    fn label(&self) -> &'static str {
-        match self {
-            Self::Semantic { .. } => "Semantic",
-            Self::Hybrid { .. } => "Hybrid",
+impl crate::GraphAgent {
+    pub(crate) fn fts_search(&self) -> FtsSearchTool {
+        FtsSearchTool {
+            graph: self.graph.clone(),
+            settings: self.search_config,
+            format: ReadFormat::Ordinary,
         }
     }
 
-    fn tool_name(&self) -> &'static str {
-        match self {
-            Self::Semantic { .. } => validation::SEMANTIC_NAME,
-            Self::Hybrid { .. } => validation::HYBRID_NAME,
+    fn ranked_search_context(&self) -> RankedSearchContext {
+        RankedSearchContext {
+            graph: self.graph.clone(),
+            queue: self.queue.clone(),
+            hq_queue: self.hq_queue.clone(),
+            settings: self.search_config,
+            cancellation: CancellationToken::new(),
+            progress: None,
         }
     }
 
-    fn config(&self) -> HybridSearchConfig {
-        match *self {
-            Self::Semantic { limit } => HybridSearchConfig {
-                alpha: 1.0,
-                semantic_limit: limit.saturating_mul(4),
-                rerank: false,
-                limit,
-                ..HybridSearchConfig::default()
-            },
-            Self::Hybrid {
-                limit,
-                alpha,
-                rerank,
-            } => HybridSearchConfig {
-                limit,
-                alpha: alpha.clamp(0.0, 1.0),
-                rerank,
-                ..HybridSearchConfig::default()
-            },
+    pub(crate) fn hybrid_search(&self) -> HybridSearchTool {
+        HybridSearchTool {
+            context: self.ranked_search_context(),
+            format: ReadFormat::Ordinary,
+        }
+    }
+
+    pub(crate) fn semantic_search(&self) -> SemanticSearchTool {
+        SemanticSearchTool {
+            context: self.ranked_search_context(),
+            format: ReadFormat::Ordinary,
         }
     }
 }
@@ -261,37 +250,38 @@ impl RankedSearchMode {
 struct RankedSearchRequest<'a> {
     context: &'a RankedSearchContext,
     query: String,
-    mode: RankedSearchMode,
+    request: GraphSearchRequest,
 }
 
 impl RankedSearchRequest<'_> {
     async fn retrieve(&self) -> anyhow::Result<SearchResponse> {
-        let config = self.mode.config();
-        search_hybrid_response_with_cancellation(
-            &self.context.graph,
-            &self.context.queue,
-            self.context.hq_queue.as_deref(),
-            &self.query,
-            &config,
-            self.context.cancellation.clone(),
-        )
-        .await
+        self.request
+            .run(
+                &self.context.graph,
+                &self.context.queue,
+                self.context.hq_queue.as_deref(),
+                &self.query,
+                self.context.cancellation.clone(),
+                SearchCaller::Unbound,
+            )
+            .await
     }
 
     async fn evidence(self) -> anyhow::Result<GraphSearchEvidence> {
-        let requested = match self.mode {
-            RankedSearchMode::Semantic { .. } => GraphSearchMode::Semantic,
-            RankedSearchMode::Hybrid { alpha, rerank, .. } => {
-                GraphSearchMode::Hybrid { alpha, rerank }
-            }
-        };
-        Ok(self.retrieve().await?.into_evidence(requested, false))
+        Ok(self
+            .retrieve()
+            .await?
+            .into_evidence(self.request.requested, false))
     }
 
     async fn execute(self, format: ReadFormat) -> Result<String, ToolError> {
-        let label = self.mode.label();
+        let (label, tool) = match self.request.requested {
+            GraphSearchMode::Semantic => ("Semantic", validation::SEMANTIC_NAME),
+            GraphSearchMode::Hybrid { .. } => ("Hybrid", validation::HYBRID_NAME),
+            GraphSearchMode::Fts => unreachable!("keyword display is synchronous"),
+        };
         let response = self.retrieve().await.map_err(|error| {
-            tracing::error!(tool = self.mode.tool_name(), %error, "ranked search tool failed");
+            tracing::error!(tool, %error, "ranked search tool failed");
             ToolError::Diagnostic(format!("{label} search failed: {error:#}"))
         })?;
         if let Some(progress) = &self.context.progress {
@@ -322,13 +312,21 @@ impl RankedSearchRequest<'_> {
                 }
             }
         }
-        format_search_response(
+        let fallback = !response.results.is_empty()
+            && self
+                .request
+                .used_words_after_empty_meaning(&response.outcomes);
+        let mut display = format_search_response(
             label,
             &response.query,
             response.results,
             &response.outcomes,
             format,
-        )
+        )?;
+        if fallback {
+            display.push_str("No meaning matches; showing keyword matches.\n");
+        }
+        Ok(display)
     }
 }
 
@@ -339,7 +337,7 @@ impl RankedSearchRequest<'_> {
 #[serde(deny_unknown_fields)]
 pub struct SemanticSearchArgs {
     pub query: String,
-    /// Default 5.
+    /// Default: saved count.
     pub limit: Option<usize>,
 }
 
@@ -387,9 +385,7 @@ impl SemanticSearchTool {
         Ok(RankedSearchRequest {
             context: &self.context,
             query: args.query,
-            mode: RankedSearchMode::Semantic {
-                limit: args.limit.unwrap_or(5),
-            },
+            request: self.context.settings.meaning(args.limit),
         })
     }
 
@@ -415,11 +411,11 @@ impl SemanticSearchTool {
 #[serde(deny_unknown_fields)]
 pub struct HybridSearchArgs {
     pub query: String,
-    /// Default 3.
+    /// Default: saved count.
     pub limit: Option<usize>,
-    /// Keyword (0) to semantic (1); default 0.5.
+    /// Saved weight: keyword (0) to semantic (1).
     pub alpha: Option<f32>,
-    /// Default true if available.
+    /// Default: saved setting.
     pub rerank: Option<bool>,
 }
 
@@ -466,11 +462,10 @@ impl HybridSearchTool {
         Ok(RankedSearchRequest {
             context: &self.context,
             query: args.query,
-            mode: RankedSearchMode::Hybrid {
-                limit: args.limit.unwrap_or(3),
-                alpha: args.alpha.unwrap_or(0.5),
-                rerank: args.rerank.unwrap_or(true),
-            },
+            request: self
+                .context
+                .settings
+                .best_match(args.limit, args.alpha, args.rerank),
         })
     }
 
@@ -650,9 +645,13 @@ mod tests {
         let result = tool.evidence(args.clone())?;
         assert_eq!(result.coverage.nodes.end, WindowEnd::Truncated);
         assert_eq!(result.coverage.fts.unwrap().end, WindowEnd::Exhausted);
+        assert_eq!(
+            result.coverage.fts.unwrap().limit,
+            HybridSearchConfig::default().fts_limit
+        );
         let hit = &result.hits[0];
         let chunk = &hit.matched_chunks[0];
-        assert!(hit.rrf_score.is_none() && chunk.fts_score.is_some());
+        assert!(hit.rrf_score.is_some() && chunk.fts_score.is_some());
         assert_eq!(chunk.fts_rank, Some(0));
         assert_eq!(
             tool.call(args).await?,
@@ -742,26 +741,89 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn ranked_search_modes_preserve_tool_specific_configuration() {
-        let semantic = RankedSearchMode::Semantic { limit: 7 }.config();
-        assert_eq!(semantic.alpha, 1.0);
-        assert_eq!(semantic.semantic_limit, 28);
-        assert!(!semantic.rerank);
-        assert_eq!(semantic.limit, 7);
-
-        let hybrid = RankedSearchMode::Hybrid {
-            limit: 4,
-            alpha: 2.0,
-            rerank: false,
+    #[tokio::test]
+    async fn saved_full_meaning_weight_falls_back_only_for_implicit_best_match()
+    -> anyhow::Result<()> {
+        let dir = TempDir::new()?;
+        let graph = Arc::new(KnowledgeGraph::new(dir.path())?);
+        let id = ObjectBuilder::location("Beacon Point".into()).add_to_graph(&graph)?;
+        graph.add_text_chunk(
+            id,
+            "The lighthouse keeper has vanished.".into(),
+            ChunkType::UserNote,
+        )?;
+        let mut agent = crate::GraphAgent::graph_only(graph)?;
+        agent.set_search_config(HybridSearchConfig {
+            alpha: 1.0,
+            fts_limit: 15,
+            limit: 2,
+            ..Default::default()
+        });
+        let query = json!({"query":"lighthouse"});
+        let (queue, _) = crate::tests::counting_embedding_queue();
+        for (standard, status) in [
+            (None, SearchStageStatus::Unavailable),
+            (Some(queue), SearchStageStatus::Applied),
+        ] {
+            agent.set_graph_queues(standard, None);
+            let best = agent.hybrid_search().evidence(query.clone()).await?;
+            assert_eq!(best.hits[0].id, id);
+            assert_eq!(best.coverage.fts.unwrap().limit, 15);
+            assert_eq!(best.coverage.nodes.limit, 2);
+            assert_eq!(best.coverage.nodes.count, 1);
+            assert_eq!(best.outcomes.standard_semantic.status, status);
+            let window = best.coverage.standard_semantic;
+            if status == SearchStageStatus::Applied {
+                let empty = window.unwrap();
+                assert_eq!((empty.count, empty.end), (0, WindowEnd::Exhausted));
+                let text = agent.hybrid_search().call(query.clone()).await?;
+                assert!(text.contains("showing keyword matches"), "{text}");
+            } else {
+                assert_eq!(window, None);
+            }
+            for only in [
+                agent.semantic_search().evidence(query.clone()).await?,
+                agent
+                    .hybrid_search()
+                    .evidence(json!({"query":"lighthouse","alpha":1}))
+                    .await?,
+            ] {
+                assert!(only.hits.is_empty());
+                assert!(only.coverage.fts.is_none());
+                assert_eq!(only.coverage.standard_semantic, window);
+            }
         }
-        .config();
-        assert_eq!(hybrid.alpha, 1.0);
+        Ok(())
+    }
+
+    #[test]
+    fn ranked_search_modes_preserve_saved_candidates_and_explicit_overrides() {
+        let settings = HybridSearchConfig {
+            alpha: 0.8,
+            rerank: true,
+            fts_limit: 15,
+            semantic_limit: 35,
+            limit: 6,
+            hq_semantic_boost: 2.5,
+        };
+        assert_eq!(settings.best_match(None, None, None).config, settings);
         assert_eq!(
-            hybrid.semantic_limit,
-            HybridSearchConfig::default().semantic_limit
+            settings.meaning(Some(7)).config,
+            HybridSearchConfig {
+                alpha: 1.0,
+                rerank: false,
+                limit: 7,
+                ..settings
+            }
         );
-        assert!(!hybrid.rerank);
-        assert_eq!(hybrid.limit, 4);
+        assert_eq!(
+            settings.best_match(Some(4), Some(2.0), Some(false)).config,
+            HybridSearchConfig {
+                alpha: 1.0,
+                rerank: false,
+                limit: 4,
+                ..settings
+            }
+        );
     }
 }

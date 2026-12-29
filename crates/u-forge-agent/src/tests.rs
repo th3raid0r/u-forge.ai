@@ -495,9 +495,9 @@ fn agent_reasoning_policy_omits_default_and_sends_explicit_states() {
 }
 
 #[tokio::test]
-async fn keyword_tool_returns_the_best_node_and_its_best_chunk_first() {
+async fn keyword_tool_returns_the_best_node_and_its_best_chunk_first() -> anyhow::Result<()> {
     use super::tools::FtsSearchTool;
-    use u_forge_core::{ChunkType, ObjectBuilder};
+    use u_forge_core::{ChunkType, HybridSearchConfig, ObjectBuilder};
 
     let dir = TempDir::new().unwrap();
     let graph = Arc::new(KnowledgeGraph::new(dir.path()).unwrap());
@@ -507,7 +507,8 @@ async fn keyword_tool_returns_the_best_node_and_its_best_chunk_first() {
     let archive = ObjectBuilder::location("Archive".into())
         .add_to_graph(&graph)
         .unwrap();
-    // Put the best chunk beyond the tool's four candidates for a one-node request.
+    // Archive's last note is the strongest single match, but Words sums
+    // chunk scores by node. City needs all three matches to win.
     let [city_best, _, _, _, archive_best] = [
         (city, "The Vault stands by the river"),
         (city, "A long walk to the Vault from the old gate"),
@@ -526,24 +527,49 @@ async fn keyword_tool_returns_the_best_node_and_its_best_chunk_first() {
         ids[0]
     });
 
-    let tool = FtsSearchTool::new(graph);
+    let tool = FtsSearchTool::new(graph.clone());
+    let expected = [
+        (city, city_best, Some(1), 3),
+        (archive, archive_best, Some(0), 2),
+    ];
+    let citations = [
+        format!(
+            "[1] City (location) [id: {city}] [cite: location:city]\n  Chunk: {city_best}\n  Matched content: The Vault stands by the river\n\n"
+        ),
+        format!(
+            "[2] Archive (location) [id: {archive}] [cite: location:archive]\n  Chunk: {archive_best}\n  Matched content: Vault Vault Vault\n\n"
+        ),
+    ];
     for limit in [1, 2] {
-        let output = tool
-            .call(json!({"query": "Vault?", "limit": limit}))
-            .await
-            .unwrap();
-        let best = format!(
-            "[1] Archive (location) [id: {archive}] [cite: location:archive]\n  Chunk: {archive_best}\n  Matched content: Vault Vault Vault\n"
-        );
-        assert!(output.contains(&best), "{output}");
-        assert_eq!(output.matches("Matched content:").count(), limit);
-        if limit == 2 {
-            let next = format!(
-                "[2] City (location) [id: {city}] [cite: location:city]\n  Chunk: {city_best}\n  Matched content: The Vault stands by the river\n"
-            );
-            assert!(output.contains(&next), "{output}");
+        let request = HybridSearchConfig::default().words(Some(limit));
+        let words = request
+            .run_words(&graph, "Vault?", &CancellationToken::new())?
+            .into_evidence(request.requested, false);
+        let args = json!({"query": "Vault?", "limit": limit});
+        let evidence = tool.evidence(args.clone())?;
+        assert_eq!(evidence.coverage, words.coverage);
+        assert_eq!(words.coverage.fts.unwrap().count, 5);
+        assert_eq!(words.coverage.nodes.limit, limit);
+        for result in [&words, &evidence] {
+            let ranked: Vec<_> = result
+                .hits
+                .iter()
+                .map(|hit| {
+                    let best = &hit.matched_chunks[0];
+                    (hit.id, best.id, best.fts_rank, hit.matched_chunks.len())
+                })
+                .collect();
+            assert_eq!(ranked, expected[..limit]);
         }
+        assert_eq!(
+            tool.call(args).await?,
+            format!(
+                "FTS search results for \"Vault?\" ({limit} nodes):\n\n{}",
+                citations[..limit].concat()
+            )
+        );
     }
+    Ok(())
 }
 
 #[test]
