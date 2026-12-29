@@ -72,15 +72,18 @@ reference readable without a link. Starting a new chat uses the open world.
 
 Ordinary [search](crates/u-forge-agent/src/tools/search.rs) puts a marker such
 as `[cite: place:echo-north-2]` beside the UUID and matched evidence. Viewpoint
-supplies `handle` on projected identities only. Copy the exact marker into the
-answer; UUIDs remain the arguments for tools. Script reads and `sourceIds` use
-their own existing format.
+supplies `handle` on projected identities only. Cite the exact handle inline
+as `[Echo North](cite:place:echo-north-2)`. For UUID-only evidence use
+`[Echo North](id:UUID)` with the actual record UUID. UUIDs remain the arguments
+for tools. Script reads and `sourceIds` use their own existing format.
 
 [Assistant citations](crates/u-forge/src/chat_panel/citations.rs) preserve the
 world and exact handle alongside each cited UUID, including collapsed tool
-results. `[cite: …]` and `[id: …]` share the named links below the answer.
-Unresolved markers stay readable; reopening never retries a captured miss.
-Copy keeps the original text.
+results. Kit parses the Markdown destinations before pinning, even for answers
+not yet on screen. The dock links only bound targets and keeps named links
+below the answer for older `[cite: …]` and `[id: …]` markers and script sources
+not already linked inline. Unavailable links keep their label; reopening never
+retries a captured miss. Copy keeps the original text.
 For attributable legacy UUIDs, pin the first matching world's mapping on load;
 old transcripts have no incarnation information from before that lookup.
 Never rebind an unavailable ID on a later save. Resolve again at activation
@@ -551,9 +554,9 @@ a successful script in the current turn replaces any earlier one; other
 reads leave it alone. Return `sourceIds: {}` to clear it. Item keys still
 belong in the answer. A new turn starts without citations.
 
-Click a name below a cited answer or an expanded tool result to open that
-record in **Details**. Hover for the full ID. Links use the current world's
-names and reuse open drafts, even after you reload a conversation offline.
+Click a linked name in the answer, below it or below an expanded tool result
+to open that record in **Details**. Hover for the current name and full ID.
+Links reuse open drafts, even after you reload a conversation offline.
 Missing records stay in the original text without a link. Copy still gives
 you the original message or your selection.
 

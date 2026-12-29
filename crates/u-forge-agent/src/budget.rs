@@ -990,6 +990,7 @@ mod tests {
     async fn stock_first_turn_leaves_room_for_work() -> anyhow::Result<()> {
         use u_forge_core::{
             KnowledgeGraph, SchemaIngestion,
+            lemonade::ASSISTANT_MIN_CONTEXT,
             queue::{CancellationToken, InferenceQueueBuilder},
         };
         let dir = tempfile::TempDir::new()?;
@@ -1010,22 +1011,23 @@ mod tests {
         use u_forge_core::AssistantMode::{Code, Hybrid, Tool};
         let ordinary = estimate_tool_definitions(&validation::serialized_tool_definitions()?);
         let script = estimate_tool_definitions(&[code_definition()?]);
-        let costs = [Tool, Hybrid, Code].map(|assistant_mode| {
+        let per_capability = ASSISTANT_MIN_CONTEXT / 16;
+        let [tools, hybrid, code] = [Tool, Hybrid, Code].map(|assistant_mode| {
             let params = crate::AgentParams {
                 assistant_mode,
-                max_tokens: Some(65_536),
+                max_tokens: Some(ASSISTANT_MIN_CONTEXT as u64),
                 ..Default::default()
             };
             let mut hook = agent.prepare_budget("Hello", &params);
-            hook.set_loaded_context(65_536);
+            hook.set_loaded_context(ASSISTANT_MIN_CONTEXT);
             if assistant_mode != Tool {
                 hook.include_macros(&crate::ScriptMacro::examples());
                 hook.include_code_mode();
             }
-            let definitions = match assistant_mode {
-                Tool => ordinary,
-                Hybrid => ordinary.plus(script),
-                Code => script,
+            let (definitions, limit) = match assistant_mode {
+                Tool => (ordinary, per_capability),
+                Hybrid => (ordinary.plus(script), 2 * per_capability),
+                Code => (script, per_capability),
             };
             let prompt = [user("Hello")];
             let (preamble, input, _) = hook
@@ -1037,16 +1039,15 @@ mod tests {
                 wire_tokens(&preamble, &[], &prompt) - FIXTURE_DEFINITIONS.tokens
                     + definitions.tokens
             );
+            let system = count_tokens(&preamble);
+            let cost = system + definitions.tokens;
             println!(
-                "{assistant_mode:?}: system={}, definitions={}, fitted input={input}",
-                count_tokens(&preamble),
+                "{assistant_mode:?}: system={system}, definitions={}, cost={cost}, limit={limit}, fitted input={input}",
                 definitions.tokens
             );
-            count_tokens(&preamble) + definitions.tokens
+            assert!(cost <= limit, "{assistant_mode:?}: cost={cost} exceeds limit={limit}");
+            cost
         });
-        let [tools, hybrid, code] = costs;
-        println!("Stock system + definitions: tool={tools}, hybrid={hybrid}, code={code}");
-        assert!(costs.iter().all(|&cost| cost <= 4096));
         assert!(tools < hybrid && tools < code);
         Ok(())
     }

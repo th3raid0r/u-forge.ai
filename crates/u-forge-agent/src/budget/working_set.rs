@@ -206,7 +206,8 @@ impl ContextHook {
             if citing {
                 text.push_str(
                     "\nSource IDs captured for this answer. The app will append them. \
-                    Give the requested facts and item keys without UUIDs or a sources section. \
+                    Give the requested facts and item keys without a sources section. \
+                    Use UUIDs only in id: link destinations, not visible text. \
                     If the facts are sufficient, answer now.",
                 );
             }
