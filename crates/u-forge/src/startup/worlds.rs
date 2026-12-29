@@ -50,23 +50,33 @@ impl Worlds {
         let path = destination(&path);
         // An inaccessible path is still a useful bookmark: selecting it reports the error.
         let existing = path.join("knowledge.db").try_exists().unwrap_or(true);
-        if existing {
+        let worlds = Self {
+            db,
+            directory: data.join("worlds"),
+            configured: (!blank && !existing).then(|| path.clone()),
+        };
+        if existing && !worlds.bookmarked(&path)? {
             let name = match path.file_name().and_then(|s| s.to_str()) {
                 None | Some("db") => "My world",
                 Some(name) => name,
             };
-            db.execute(
+            worlds.db.execute(
                 "INSERT INTO worlds(path,name)
                  SELECT ?1,?2 WHERE NOT EXISTS (SELECT 1 FROM pending_setup WHERE path=?1)
                  ON CONFLICT(path) DO NOTHING",
                 params![path.to_string_lossy(), name],
             )?;
         }
-        Ok(Self {
-            db,
-            directory: data.join("worlds"),
-            configured: (!blank && !existing).then_some(path),
-        })
+        Ok(worlds)
+    }
+
+    // Fallback bookmarks retain the spelling of XDG_DATA_HOME, which can
+    // itself be a symlink. Compare them just like configured destinations.
+    fn bookmarked(&self, path: &Path) -> Result<bool> {
+        Ok(self
+            .list()?
+            .iter()
+            .any(|world| world.path == path || destination(&world.path) == path))
     }
 
     pub fn list(&self) -> Result<Vec<SavedWorld>> {
@@ -88,7 +98,7 @@ impl Worlds {
     pub fn allocate(&self) -> Result<PathBuf> {
         // A legacy workspace can outlive its graph, even before it has a bookmark.
         if let Some(path) = &self.configured
-            && !self.list()?.iter().any(|world| world.path == *path)
+            && !self.bookmarked(path)?
             && !path.join("chat_history.db").try_exists()?
             && !crate::dock_state::DockState::state_path(path).try_exists()?
         {
@@ -208,6 +218,41 @@ mod tests {
         assert_eq!(rows[0].path, port);
         assert_eq!(KnowledgeGraph::open_existing(&port)?.world_id()?, original);
         assert_eq!(rows[1], station);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fallback_bookmark_survives_a_symlinked_data_home() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let data = home.path().join("share");
+        std::os::unix::fs::symlink(home.path(), &data)?;
+        let worlds = Worlds::load(&data, Path::new(""))?;
+        let port = SavedWorld {
+            name: "Salt Harbour".into(),
+            path: worlds.allocate()?,
+        };
+        let original = KnowledgeGraph::new(&port.path)?.world_id()?;
+        worlds.remember(&port)?;
+        let away = home.path().join("away");
+        std::fs::rename(&port.path, &away)?;
+
+        let worlds = Worlds::load(&data, &port.path)?;
+        let station = SavedWorld {
+            name: "Asterion Station".into(),
+            path: worlds.allocate()?,
+        };
+        assert!(!port.path.exists());
+        assert_ne!(KnowledgeGraph::new(&station.path)?.world_id()?, original);
+        worlds.remember(&station)?;
+
+        std::fs::rename(away, &port.path)?;
+        let rows = Worlds::load(&data, &port.path)?.list()?;
+        assert_eq!(rows, [port, station]);
+        assert_eq!(
+            KnowledgeGraph::open_existing(&rows[0].path)?.world_id()?,
+            original
+        );
         Ok(())
     }
 
