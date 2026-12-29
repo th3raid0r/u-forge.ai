@@ -38,8 +38,16 @@ async fn owned_graph_evidence_via_provider_factory() -> anyhow::Result<()> {
     }
     let indexing = trace.take();
     assert_eq!(indexing.request_items.iter().sum::<usize>(), 2);
-    let tool = SemanticSearchTool::new(graph, queue);
-    let args = json!({"query":query,"limit":2});
+    let mut agent = crate::GraphAgent::graph_only(graph.clone())?;
+    agent.set_graph_queues(Some(queue.clone()), None);
+    let settings = HybridSearchConfig {
+        semantic_limit: 25,
+        limit: 2,
+        ..Default::default()
+    };
+    agent.set_search_config(settings);
+    let tool = agent.semantic_search();
+    let args = json!({"query":query});
     let before = tool.evidence(args.clone()).await?;
     let lookup = trace.take();
     assert_eq!(lookup.request_items, [1]);
@@ -71,6 +79,46 @@ async fn owned_graph_evidence_via_provider_factory() -> anyhow::Result<()> {
         "before admission: {} CPU, indexing {:?}, query {:?}, {:?}, records {records:?}, distances {distances:?}",
         model_id, indexing.request_items, lookup.request_items, before.outcomes
     );
+
+    #[cfg(target_arch = "x86_64")]
+    {
+        let panel = settings
+            .meaning(None)
+            .run(
+                &graph,
+                &queue,
+                None,
+                query,
+                CancellationToken::new(),
+                SearchCaller::User,
+            )
+            .await?;
+        let script = super::script::ScriptSearch::new(&agent, CancellationToken::new());
+        let page: serde_json::Value = serde_json::from_str(
+            &script
+                .call(json!({"mode":"semantic", "query":query}))
+                .await?,
+        )?;
+        assert_eq!(before.coverage, panel.coverage);
+        assert_eq!(page["coverage"], json!(before.coverage));
+        assert_eq!(before.coverage.standard_semantic.unwrap().limit, 25);
+        assert_eq!(before.coverage.nodes.limit, 2);
+        for (i, hit) in before.hits.iter().enumerate() {
+            assert_eq!(hit.id, panel.results[i].node.id);
+            assert_eq!(page["hits"][i]["id"], json!(hit.id));
+            assert_eq!(
+                page["hits"][i]["matched_chunks"][0]["id"],
+                json!(hit.matched_chunks[0].id)
+            );
+        }
+        let parity = trace.take();
+        assert_eq!(parity.request_items, [1, 1]);
+        assert!(parity.calls.iter().all(|call| call.succeeded));
+        eprintln!(
+            "panel, tool and script: same ranked IDs, chunks and coverage {:?}",
+            before.coverage
+        );
+    }
 
     // A retained grant with no settled chat request cannot lend execution.
     let cancellation = CancellationToken::new();

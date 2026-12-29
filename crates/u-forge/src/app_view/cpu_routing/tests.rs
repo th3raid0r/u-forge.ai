@@ -432,7 +432,7 @@ fn desktop_native_cpu_embedding_index_and_search(cx: &mut TestAppContext) {
     empty_panel.update(cx, |panel, cx| panel.submit_test_query("watchtower", cx));
     cx.run_until_parked();
     assert!(empty_panel.read_with(cx, |panel, _| {
-        panel.test_used_words_without_standard_semantics() && panel.has_test_result(unindexed)
+        panel.test_standard_semantics_applied() && panel.has_test_result(unindexed)
     }));
     assert_eq!(empty_graph.get_stats().unwrap().embedded_count, 0);
 

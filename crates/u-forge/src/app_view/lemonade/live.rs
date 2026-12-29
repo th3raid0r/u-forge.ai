@@ -91,7 +91,7 @@ impl AppView {
         self.profile_pending = true;
         self.pending_sweep = None;
         self.active_routes = None;
-        self.set_library_standard(None, cx);
+        self.set_library_queues(None, None, cx);
         self.state.embedding_plan.drain();
         self.search_panel.update(cx, |panel, cx| {
             panel.managed_demand = false;
