@@ -1497,7 +1497,8 @@ impl AppView {
             *panel = setup;
             cx.notify();
         });
-        if setup_incomplete && !self.backend_tab && !self.first_run {
+        // Automatic navigation would unzoom the selected world's restored docks.
+        if setup_incomplete && !self.backend_tab && !self.first_run && !self.reopened {
             self.select_preferences(true, cx);
         }
         if !setup_incomplete && !self.state.schema_loaded && !self.first_run {
