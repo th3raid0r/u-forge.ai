@@ -58,7 +58,9 @@ impl GraphCanvas {
         if !Arc::ptr_eq(&self.graph, graph) {
             self.graph = graph.clone();
             self.lens = Lens::default();
+            self.filters = Default::default();
         }
+        self.refresh_filters();
         if let Some(id) = self.lens.pin {
             if !self.snapshot.read().id_to_idx.contains_key(&id) {
                 self.lens = Lens::default();
@@ -424,7 +426,8 @@ impl GraphCanvas {
         } else if pinned.is_some() {
             panel = panel.child("Reading viewpoint…");
         }
-        if !snap.item_links.is_empty() && !self.lens.inspecting {
+        drop(snap);
+        if !self.displayed().read().item_links.is_empty() && !self.lens.inspecting {
             panel = panel.child(legend_row(
                 Availability::Background,
                 true,

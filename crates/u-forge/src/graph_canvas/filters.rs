@@ -1,0 +1,193 @@
+//! Filter choices belong to the canvas, not to the world or the current camera.
+#[cfg(test)]
+mod tests;
+use super::*;
+use gpui::component::{
+    Selectable, Sizable,
+    button::{Button, ButtonVariants},
+    checkbox::Checkbox,
+    scroll::ScrollableElement,
+};
+use std::collections::HashSet;
+
+#[derive(Default)]
+pub(super) struct Filters {
+    pub(super) open: bool,
+    nodes: HashSet<String>,
+    edges: HashSet<String>,
+    scroll: gpui::ScrollHandle,
+    view: Option<Arc<RwLock<GraphSnapshot>>>,
+}
+
+#[derive(Clone, Copy)]
+enum Group {
+    Nodes,
+    Links,
+}
+
+impl Group {
+    fn options(self, snap: &GraphSnapshot) -> &[String] {
+        match self {
+            Self::Nodes => &snap.legend_types,
+            Self::Links => &snap.edge_types,
+        }
+    }
+
+    fn hidden(self, filters: &mut Filters) -> &mut HashSet<String> {
+        match self {
+            Self::Nodes => &mut filters.nodes,
+            Self::Links => &mut filters.edges,
+        }
+    }
+}
+
+impl GraphCanvas {
+    /// The full snapshot is shared with World, Details and search. Use this
+    /// view for canvas geometry, including gestures and fitting.
+    pub(super) fn displayed(&self) -> &Arc<RwLock<GraphSnapshot>> {
+        self.filters.view.as_ref().unwrap_or(&self.snapshot)
+    }
+
+    pub(super) fn refresh_filters(&mut self) {
+        let source = self.snapshot.read();
+        self.filters
+            .nodes
+            .retain(|t| source.type_counts.contains_key(t));
+        self.filters.edges.retain(|t| source.edge_types.contains(t));
+        if self.filters.nodes.is_empty() && self.filters.edges.is_empty() {
+            self.filters.view = None;
+            return;
+        }
+        let mut view = source.filtered(&self.filters.nodes, &self.filters.edges);
+        self.dragging_node = reconcile_dragged_node(self.dragging_node, &source, &mut view);
+        self.filters.view = Some(Arc::new(RwLock::new(view)));
+    }
+
+    pub(super) fn filter_controls(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let theme = crate::UiTheme::get(cx);
+        let hidden = self.filters.nodes.len() + self.filters.edges.len();
+        let toggle = Button::new("graph-filters")
+            .small()
+            .label(if hidden == 0 {
+                "Filters".to_owned()
+            } else {
+                format!("Filters ({hidden} off)")
+            })
+            .accessibility_label("Graph type filters")
+            .tooltip("Show or hide node and link types")
+            .toggled(self.filters.open)
+            .selected(self.filters.open || hidden > 0)
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.filters.open = !this.filters.open;
+                cx.notify();
+            }));
+        let panel = div()
+            .absolute()
+            .top_1()
+            .right_1()
+            .occlude()
+            .max_h(gpui::relative(0.94))
+            .max_w(gpui::relative(0.96))
+            .flex()
+            .flex_col()
+            .gap_1()
+            .p_1()
+            .rounded_md()
+            .bg(theme.colors.input_surface)
+            .text_color(theme.colors.text)
+            .text_size(theme.typography.label)
+            .child(div().flex().flex_none().justify_end().child(toggle));
+        if !self.filters.open {
+            return panel;
+        }
+        let snap = self.snapshot.read();
+        let mut list = div()
+            .id("graph-type-list")
+            .min_h_0()
+            .px_1()
+            .pr_3()
+            .overflow_y_scroll();
+        if snap.nodes.is_empty() {
+            list = list.child("No nodes in this world.");
+        }
+        for (group, title, hidden) in [
+            (Group::Nodes, "Nodes", &self.filters.nodes),
+            (Group::Links, "Links", &self.filters.edges),
+        ] {
+            let types = group.options(&snap);
+            if types.is_empty() {
+                continue;
+            }
+            let mut heading = div()
+                .flex()
+                .items_center()
+                .flex_wrap()
+                .gap_1()
+                .py_1()
+                .child(
+                    div()
+                        .flex_1()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .child(title),
+                );
+            for (label, enabled) in [("All", true), ("None", false)] {
+                heading = heading.child(
+                    Button::new(SharedString::from(format!("graph-group-{title}-{label}")))
+                        .small()
+                        .ghost()
+                        .label(label)
+                        .accessibility_label(format!("{title}: {label}"))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let hidden = group.hidden(&mut this.filters);
+                            hidden.clear();
+                            if !enabled {
+                                hidden.extend(group.options(&this.snapshot.read()).iter().cloned());
+                            }
+                            this.refresh_filters();
+                            cx.notify();
+                        })),
+                );
+            }
+            list = list.child(heading);
+            for kind in types {
+                let name = kind.clone();
+                let check = Checkbox::new(SharedString::from(format!("graph-{title}-{kind}")))
+                    .small()
+                    .label(kind.clone())
+                    .tooltip(kind.clone())
+                    .accessibility_label(format!("{title}: {kind}"))
+                    .checked(!hidden.contains(kind))
+                    .on_change(cx.listener(move |this, checked: &bool, _, cx| {
+                        let hidden = group.hidden(&mut this.filters);
+                        if *checked {
+                            hidden.remove(&name);
+                        } else {
+                            hidden.insert(name.clone());
+                        }
+                        this.refresh_filters();
+                        cx.notify();
+                    }));
+                let mut row = div().flex().gap_1().items_center().py_0p5();
+                if matches!(group, Group::Nodes) {
+                    let marker = snap.type_marker(kind);
+                    let icon = snap.legend_icons.get(kind).cloned();
+                    row = row.child(
+                        canvas(
+                            |_, _, _| (),
+                            move |bounds, _, window, _| {
+                                paint_world_icon(window, bounds, marker, icon.as_deref());
+                            },
+                        )
+                        .size_4()
+                        .flex_none(),
+                    );
+                }
+                list = list.child(row.child(check));
+            }
+        }
+        panel.w(gpui::rems(14.)).child(
+            list.track_scroll(&self.filters.scroll)
+                .vertical_scrollbar(&self.filters.scroll),
+        )
+    }
+}
