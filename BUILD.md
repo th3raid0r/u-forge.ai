@@ -146,9 +146,8 @@ server is needed.
   optionally `UFORGE_CPU_TMPDIR` to scratch space. `make test-desktop-cpu-chat`
   checks Settings, first send, drain and rollback. Add `UFORGE_CPU_EMBEDDING_GGUF`
   for `make test-desktop-cpu-embedding`.
-- With the chat inputs, `make test-owned-pi-search` exercises the staged keyword-only tool route,
-  not a UI feature. `make test-native-cpu-turn-seam`, `make test-native-pi-search`
-  and `make test-isolated-retirement` use offline fixtures.
+- `make test-native-cpu-turn-seam` and `make test-isolated-retirement` use
+  offline fixtures.
 - `make test-owned-chat` and `make test-owned-embedding` instead take the
   original Ubuntu x64 archives (`lemonade-embeddable-2026.51.5-ubuntu-x64.tar.gz`
   and `llama-b12973-bin-ubuntu-x64.tar.gz`). Set `UFORGE_CHAT_PROOF_ROUTER_ARCHIVE`,

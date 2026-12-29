@@ -121,8 +121,6 @@ help:
 	@printf '%s\n' '  make test-pi-code-mode        Test embedded Pi and native Code Mode offline'
 	@printf '%s\n' '  make test-owned-pi            Run a native Pi read on the owned Lemonade fixture'
 	@printf '%s\n' '  make test-owned-pi-asterion   Run native Pi Asterion turns on the owned Lemonade fixture'
-	@printf '%s\n' '  make test-owned-pi-search     Run Pi through the private staged CPU search fixture'
-	@printf '%s\n' '  make test-native-pi-search    Test staged Pi/GraphAgent and its owned CPU transport offline'
 	@printf '%s\n' '  make test-isolated-retirement    Test exact retirement and snapshot lifetime offline'
 
 UI_DRIVER := --locked -p u-forge --features ui-driver --bin ui-driver
@@ -342,10 +340,7 @@ test-native-cpu-turn-seam:
 	$(call run_tests,owned admission,$(CI_OFFLINE_ENV) $(CARGO) test --offline --locked -p u-forge-core --lib -- queue::admission lemonade::serving_admission::transport --test-threads=$(TEST_THREADS))
 
 PI_PLUGIN = $(CARGO) test --locked -p u-forge-agent --lib --no-run --message-format=json-render-diagnostics | jq -ser 'first(.[] | select(.target.name == "rpi_codemode") | .filenames[] | select(endswith(".so")))'
-.PHONY: test-pi-code-mode test-owned-pi test-owned-pi-asterion test-owned-pi-search
-test-owned-pi-search:
-	$(call run_tests,private owned Pi search,bash scripts/test-desktop-cpu-chat.sh $(CARGO) test --offline --locked -p u-forge-agent --lib native_search::tests::private_cached_pi_search -- --exact --ignored --nocapture)
-
+.PHONY: test-pi-code-mode test-owned-pi test-owned-pi-asterion
 test-owned-pi: PI_CASE = embedded_read_via_provider_factory
 test-owned-pi-asterion: PI_CASE = asterion_via_provider_factory
 test-owned-pi test-owned-pi-asterion:
@@ -359,10 +354,6 @@ test-owned-pi test-owned-pi-asterion:
 
 test-pi-code-mode:
 	$(call run_tests,embedded Pi Code Mode,set -o pipefail; plugin="$$($(PI_PLUGIN))" && $(CI_OFFLINE_ENV) UFORGE_TEST_PI_PLUGIN="$$plugin" $(CARGO) test --locked -p u-forge-agent --lib -- pi::tests:: pi::transport::tests:: --include-ignored --test-threads=1)
-
-.PHONY: test-native-pi-search
-test-native-pi-search:
-	$(call run_tests,staged native Pi search,$(CI_OFFLINE_ENV) $(CARGO) test --offline --locked -p u-forge-agent --lib native_search::tests::)
 
 .PHONY: test-isolated-retirement
 test-isolated-retirement:
