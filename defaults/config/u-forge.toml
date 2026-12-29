@@ -12,6 +12,8 @@ interface_size = 20.0
 # Reveal low-level runtime diagnostics and maintenance controls in the app.
 show_advanced_controls = false
 window_controls_left = false
+# Show containment branches and actor affiliations in both Universe views.
+nest_universe_rows = true
 
 [storage]
 # Directory containing knowledge.db.
