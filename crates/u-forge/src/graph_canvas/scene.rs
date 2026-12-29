@@ -61,13 +61,7 @@ impl IconSizes<'_> {
         if !self.by_connections {
             return self.base();
         }
-        let degree = match self.lens {
-            Some(view) => view
-                .nodes
-                .get(&self.snapshot.nodes[index].id)
-                .map_or(0, |n| n.incident.len()),
-            None => self.snapshot.connections[index],
-        } as f32;
+        let degree = self.snapshot.connections[index] as f32;
         // One link keeps the original size. Isolates retain 80% and even
         // very large hubs stay below 2.8 times the base radius.
         self.base() * (0.8 + 2. * degree / (degree + 9.))
@@ -437,6 +431,44 @@ mod tests {
             );
         }
         assert!(snap.item_links.iter().all(|k| k.from == a && k.to == b));
+        Ok(())
+    }
+
+    #[test]
+    fn filtered_viewpoint_keeps_only_enabled_directed_items_and_their_degrees() -> anyhow::Result<()>
+    {
+        let temp = TempDir::new()?;
+        let graph = KnowledgeGraph::new(temp.path())?;
+        let [a, b, ..] = super::super::viewpoint_fixture::connections(&graph)?;
+        let full = build_snapshot(&graph)?;
+        let lens = Viewpoint::read(&graph, b)?;
+        let viewport = Viewport::new(Vec2::ZERO, Vec2::splat(800.), 1.)?;
+        for (hidden, count, item) in [("stance_toward", 2, true), ("shared_with", 3, false)] {
+            let snap = full.filtered(&Default::default(), &[hidden.to_owned()].into());
+            assert_eq!(snap.connections[snap.id_to_idx[&a]], count);
+            assert_eq!(
+                snap.connections[snap.id_to_idx[&b]],
+                if item { 2 } else { 1 }
+            );
+            for view in [None, Some(&lens)] {
+                let scene =
+                    prepare_scene(&snap, &viewport, None, 1., view, &Default::default(), true);
+                assert_eq!(scene.nodes.len(), 4);
+                assert_eq!(scene.edges.len(), count);
+                assert!(scene.edges.iter().all(|arrow| arrow.item == item));
+                let right = viewport.world_to_screen(Vec2::new(180., 0.));
+                if item {
+                    assert!(
+                        scene
+                            .edges
+                            .iter()
+                            .all(|arrow| arrow.to.distance(right) < 30.)
+                    );
+                } else {
+                    assert!(scene.edges.iter().any(|arrow| arrow.from == right));
+                }
+            }
+        }
         Ok(())
     }
 
