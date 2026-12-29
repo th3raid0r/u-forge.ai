@@ -193,7 +193,6 @@ impl RTreeObject for LabelBox {
 }
 
 impl LabelBox {
-    #[cfg(test)]
     fn overlaps(self, other: Self) -> bool {
         (self.center - other.center)
             .abs()
@@ -423,29 +422,56 @@ impl PreparedScene {
         size: Vec2,
         canvas: Vec2,
         placed: &RTree<LabelBox>,
+        overlays: &[Option<LabelBox>],
     ) -> LabelBox {
         let icon = node.clearance();
         let half = size * 0.5;
         let gap = icon.half + half + Vec2::splat(2.);
-        // Slide along each side at the pane boundary. A partially visible
-        // node can still fit both its badge above and its name below.
-        let aligned = icon.center.max(half).min(canvas - half);
-        let above = Vec2::new(aligned.x, icon.center.y - gap.y);
-        [
-            above,
-            Vec2::new(icon.center.x + gap.x, aligned.y),
-            Vec2::new(icon.center.x - gap.x, aligned.y),
-            Vec2::new(aligned.x, icon.center.y + gap.y),
-        ]
-        .into_iter()
-        .map(|center| LabelBox { center, half })
-        .filter(|rect| rect.fits(canvas, placed))
-        .min_by_key(|rect| !self.offset_is_clear(*rect))
-        // Even a crowded view must distinguish filtered nodes from isolates.
-        .unwrap_or(LabelBox {
-            center: above,
+        // Just below a panel the badge can be taller than the icon. Align
+        // their tops before taking the space normally used by the name.
+        let shift = (half.y - icon.half.y).max(0.);
+        let sides = [
+            -Vec2::Y * gap.y,
+            Vec2::X * gap.x,
+            -Vec2::X * gap.x,
+            Vec2::new(gap.x, shift),
+            Vec2::new(-gap.x, shift),
+            Vec2::Y * gap.y,
+        ];
+        let corners = [
+            Vec2::new(gap.x, -gap.y),
+            -gap,
+            gap,
+            Vec2::new(-gap.x, gap.y),
+        ];
+        let candidate = |offset: Vec2| LabelBox {
+            center: (icon.center + offset).min(canvas - half).max(half),
             half,
-        })
+        };
+        let blocked = |rect: LabelBox| overlays.iter().flatten().any(|panel| rect.overlaps(*panel));
+        // Try diagonals only when neighboring marks block every side.
+        for offsets in [sides.as_slice(), corners.as_slice()] {
+            let mut crossing = None;
+            for rect in offsets.iter().copied().map(candidate) {
+                if !blocked(rect) && rect.fits(canvas, placed) {
+                    if self.offset_is_clear(rect) {
+                        return rect;
+                    }
+                    crossing.get_or_insert(rect);
+                }
+            }
+            if let Some(rect) = crossing {
+                return rect;
+            }
+        }
+        // A saturated view may require overlapping another graph mark.
+        // Stay in the pane and protect the owning icon and controls first.
+        sides
+            .into_iter()
+            .chain(corners)
+            .map(candidate)
+            .min_by_key(|rect| (rect.overlaps(icon), blocked(*rect)))
+            .unwrap()
     }
 
     /// Prefer a caption below the icon. Slide it along that row to clear
@@ -804,6 +830,36 @@ mod tests {
     }
 
     #[test]
+    fn badge_fits_diagonally_between_isolates_at_the_top_edge() -> anyhow::Result<()> {
+        let mut scene = single_link(Vec2::ZERO, Vec2::new(1000., 0.), 1.)?;
+        scene.edges.clear();
+        let mut isolate = scene.nodes[0].clone();
+        isolate.radius = 8.;
+        let canvas = Vec2::splat(800.);
+        for (x, dx, dy) in [(400., 30., 26.), (600., 22., 22.)] {
+            let owner = Vec2::new(x, 9.);
+            scene.nodes = [Vec2::ZERO, -Vec2::X * dx, Vec2::X * dx, Vec2::Y * dy]
+                .map(|offset| NodeCmd {
+                    center: owner + offset,
+                    hidden_connections: usize::from(offset == Vec2::ZERO),
+                    ..isolate.clone()
+                })
+                .into();
+            let placed = scene.label_obstacles();
+            let size = Vec2::new(35., 23.);
+            let badge = scene.place_badge(&scene.nodes[0], size, canvas, &placed, &[]);
+            assert!(
+                badge.fits(canvas, &placed),
+                "{owner}: badge at {}",
+                badge.center
+            );
+            let gap = (badge.center - owner).abs() - badge.half;
+            assert!(gap.max_element() <= isolate.radius + 2., "{owner}: {gap}");
+        }
+        Ok(())
+    }
+
+    #[test]
     fn badge_keeps_clear_of_caps_and_leaves_the_name_room_at_pane_edges() -> anyhow::Result<()> {
         let mut scene = single_link(Vec2::ZERO, Vec2::new(1000., 0.), 1.)?;
         scene.edges.clear();
@@ -816,7 +872,7 @@ mod tests {
             node.center = center;
             scene.nodes[0] = node.clone();
             let mut placed = scene.label_obstacles();
-            let badge = scene.place_badge(&node, Vec2::new(44., 24.), size, &placed);
+            let badge = scene.place_badge(&node, Vec2::new(44., 24.), size, &placed, &[]);
             assert!(badge.fits(size, &placed));
             placed.insert(badge);
             let name = scene

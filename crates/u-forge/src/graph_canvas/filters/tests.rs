@@ -99,6 +99,88 @@ fn open_group_workspace<'a>(
     (panel, canvas, cx)
 }
 
+fn filtered_isolate(
+    cx: &mut gpui::TestAppContext,
+) -> (
+    tempfile::TempDir,
+    Entity<GraphCanvas>,
+    &mut gpui::VisualTestContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let graph = Arc::new(KnowledgeGraph::new(dir.path()).unwrap());
+    let mara = add(&graph, "actor", "Mara");
+    let landing = add(&graph, "place", "Salt Landing");
+    graph.connect_objects_str(mara, landing, "guards").unwrap();
+    graph
+        .save_layout(&[(mara, 0., 0.), (landing, 100., 0.)])
+        .unwrap();
+    let (canvas, cx) = open_canvas(graph, cx);
+    click_control(cx, "Graph type filters");
+    click_control(cx, "Nodes: place");
+    (dir, canvas, cx)
+}
+
+fn pan_isolate(
+    canvas: &Entity<GraphCanvas>,
+    center: Point<Pixels>,
+    cx: &mut gpui::VisualTestContext,
+) {
+    canvas.update(cx, |c, cx| {
+        let pan = c.canvas_bounds.get().center() - center;
+        c.camera = Vec2::new(pan.x.into(), pan.y.into());
+        cx.notify();
+    });
+    cx.run_until_parked();
+}
+
+fn mara_badge(cx: &mut gpui::VisualTestContext) -> Bounds<Pixels> {
+    cx.update(|window, _| {
+        gpui::base::test_support::snapshots(window)
+            .into_iter()
+            .find(|el| el.label() == Some("Mara: 1 connection hidden by node filters"))
+            .unwrap()
+            .bounds()
+    })
+}
+
+#[gpui::test]
+fn badge_follows_the_open_and_closed_filter_panel(cx: &mut gpui::TestAppContext) {
+    let (_dir, canvas, cx) = filtered_isolate(cx);
+    let panel = cx.debug_bounds("graph-filter-panel").unwrap();
+    let center = point(panel.center().x, panel.bottom() + px(11.));
+    pan_isolate(&canvas, center, cx);
+    assert!(!mara_badge(cx).intersects(&panel));
+    click_control(cx, "Graph type filters");
+    assert!(mara_badge(cx).intersects(&panel), "space above Mara freed");
+    click_control(cx, "Graph type filters");
+    assert!(!mara_badge(cx).intersects(&panel));
+}
+
+#[gpui::test]
+fn badge_clears_both_viewpoint_panel_sizes(cx: &mut gpui::TestAppContext) {
+    let (_dir, canvas, cx) = filtered_isolate(cx);
+    click_control(cx, "Graph type filters");
+    for width in [960., 360.] {
+        cx.simulate_resize(size(px(width), px(720.)));
+        cx.run_until_parked();
+        let panel = cx.debug_bounds("graph-viewpoint-panel").unwrap();
+        let center = point(panel.center().x, panel.bottom() + px(10.));
+        pan_isolate(&canvas, center, cx);
+        assert!(!mara_badge(cx).intersects(&panel), "width {width}");
+    }
+}
+
+#[gpui::test]
+fn badge_clears_the_single_row_type_legend(cx: &mut gpui::TestAppContext) {
+    let (_dir, canvas, cx) = filtered_isolate(cx);
+    click_control(cx, "Graph type filters");
+    let pane = canvas.read_with(cx, |c, _| c.canvas_bounds.get());
+    // 160px wide, inset by 8px. Only the actor row remains.
+    let left = pane.right() - px(168.);
+    pan_isolate(&canvas, point(left - px(10.), pane.bottom() - px(19.)), cx);
+    assert!(mara_badge(cx).right() <= left);
+}
+
 #[gpui::test]
 fn hidden_connections_count_enabled_arrows_once_across_node_filters(cx: &mut gpui::TestAppContext) {
     let dir = tempfile::tempdir().unwrap();

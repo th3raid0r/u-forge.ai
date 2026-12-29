@@ -157,6 +157,7 @@ impl GraphCanvas {
                 cx.notify();
             }));
         let panel = div()
+            .debug_selector(|| "graph-filter-panel".into())
             .absolute()
             .top_1()
             .right_1()
