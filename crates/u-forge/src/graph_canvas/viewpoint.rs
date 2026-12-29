@@ -400,7 +400,14 @@ impl GraphCanvas {
                     .min_h_0()
                     .overflow_y_scroll();
                 if let Some(evidence) = likelihood(view, subject) {
-                    list = list.child(div().mb_2().text_color(theme.colors.accent).child(evidence));
+                    list = list.child(
+                        div()
+                            .mb_2()
+                            .when(view.likely.contains(&subject), |row| {
+                                row.text_color(theme.colors.accent)
+                            })
+                            .child(evidence),
+                    );
                 }
                 for (index, (cue, content, identities)) in
                     explain(view, subject).into_iter().enumerate()

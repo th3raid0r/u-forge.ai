@@ -126,12 +126,13 @@ impl Viewpoint {
                 },
             );
         }
-        // Follow available relationships in either direction. Attributed speech
-        // is direct evidence, not permission to traverse the underlying row.
+        // Only public links count toward proximity, in either direction.
+        // The pin's own private rows and attributed speech remain direct
+        // evidence, not shortcuts to other subjects.
         let neighbors: HashSet<_> = nodes[&id]
             .incident
             .iter()
-            .filter(|key| links[*key].cue.row.availability == Availability::Connected)
+            .filter(|key| links[*key].cue.row.basis == Basis::Direct)
             .map(|key| other_end(key, id))
             .collect();
         let mut likely = Vec::new();

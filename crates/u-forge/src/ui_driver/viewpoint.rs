@@ -116,6 +116,80 @@ pub fn connections(graph: &KnowledgeGraph) -> Result<[ObjectId; 4]> {
     Ok([a, b, c, isolated])
 }
 
+/// Put Ash Hamlet closer to Salvor on screen than the ferry he lives near.
+/// The five ports trade with Smyrno and relay cargo around the coast.
+pub fn trade_routes(graph: &KnowledgeGraph) -> Result<[ObjectId; 6]> {
+    graph.activate_schemas(
+        &graph.preview_imported_schemas(starter_schema()?)?,
+        &CancellationToken::new(),
+    )?;
+    let salvor = add(graph, 1, "actor", "Salvor Hardin", json!({"role":"mayor"}))?;
+    let talla = add(graph, 2, "actor", "Talla Reed", json!({"role":"courier"}))?;
+    let orrin = add(
+        graph,
+        3,
+        "actor",
+        "Orrin Pike",
+        json!({
+            "role":"customs clerk",
+            "objectives":[{"id":"raid","aim":"Seize the untaxed wool before market day."}],
+            "secrets":[{"id":"bribe","title":"Missing tariffs","fact":"I pocketed the ferry tolls."}]
+        }),
+    )?;
+    let mut positions = vec![(salvor, 0., 0.), (talla, 250., 110.), (orrin, -150., 10.)];
+    let mut place = |name: &str, kind: &str, x, y| -> Result<_> {
+        let id = add(
+            graph,
+            positions.len() + 1,
+            "place",
+            name,
+            json!({"kind":kind}),
+        )?;
+        positions.push((id, x, y));
+        Ok(id)
+    };
+    let gate = place("Tidegate", "walled town", 5., -95.)?;
+    let landing = place("Ferry Landing", "river crossing", 150., -125.)?;
+    let pass = place("Wool Pass", "mountain pass", 140., 155.)?;
+    let hamlet = place("Ash Hamlet", "sheep farming village", 75., 65.)?;
+    let smyrno = place("Kingdom of Smyrno", "island kingdom", -130., 170.)?;
+    let ports = [
+        place("Glass Bay", "glassworks", -240., 85.)?,
+        place("Herring Point", "fish market", -255., 215.)?,
+        place("Salt Quay", "salt pans", -130., 275.)?,
+        place("Red Wharf", "dyeworks", 0., 235.)?,
+        place("Greenhaven", "timber yards", -45., 100.)?,
+    ];
+    for (from, to) in [(salvor, gate), (talla, pass), (orrin, ports[0])] {
+        graph.connect_objects_str(from, to, "located_at")?;
+    }
+    for edge in [
+        Edge::new(landing, gate, EdgeType::new("connects_to"))
+            .with_metadata("route".into(), "The ferry runs only on the ebb.".into()),
+        Edge::new(pass, hamlet, EdgeType::new("connects_to"))
+            .with_metadata("route".into(), "Drovers’ road".into()),
+        Edge::new(orrin, salvor, EdgeType::new("shared_with"))
+            .with_from_anchor(EdgeAnchor::new("secrets", "bribe"))
+            .with_metadata("message".into(), "The toll chest is empty.".into()),
+        Edge::new(orrin, hamlet, EdgeType::new("targets"))
+            .with_from_anchor(EdgeAnchor::new("objectives", "raid")),
+        Edge::new(talla, salvor, EdgeType::new("stance_toward")).with_metadata(
+            "stance".into(),
+            "Distrusts the mayor’s tax collectors.".into(),
+        ),
+    ] {
+        graph.apply_mutation(GraphMutation::UpsertEdge(edge))?;
+    }
+    for port in ports {
+        graph.connect_objects_str(port, smyrno, "connects_to")?;
+    }
+    for pair in ports.windows(2) {
+        graph.connect_objects_str(pair[0], pair[1], "connects_to")?;
+    }
+    graph.save_layout(&positions)?;
+    Ok([salvor, talla, orrin, landing, smyrno, hamlet])
+}
+
 pub fn seed(graph: &KnowledgeGraph) -> Result<[ObjectId; 5]> {
     let [mara, ivo, stranger] = actors(graph)?;
     let mill = add(graph, 4, "place", "Mill", json!({}))?;

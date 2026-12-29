@@ -101,14 +101,23 @@ between that pair. Try the toggle again at `resize 800 700`.
 `make test-ui-viewpoint` uses the [shipped ontology](../defaults/schemas/u-forge-default/v2/)
 with a [five-item fixture](../crates/u-forge/src/ui_driver/viewpoint.rs), not
 the demo universe's facts. In `choose.png` the two Ivos have distinct IDs. In `pinned.png`
-check the actor silhouettes and place peaks. Caps mark Ivo, Mara and Mill but
-not Yard. Selecting Mara adds a white ring without moving the pin.
+check the actor silhouettes and place peaks. Gold caps mark Ivo, Mara and Mill.
+Yard, two links from Ivo, gets a short blue cap. Selecting Mara adds a white ring without moving the pin.
 
 Compare [the highlighted tip](u-forge-default.md#tell-one-person) in `why.png`
 and `narrow.png` with `private.png` after scrolling. The other Ivo in
 `stranger.png` has no tip. Turning Viewpoint off keeps selection and lines.
 After the driver removes the disclosure, `unlinked.png` should still show
 Mara's notes but not the tip.
+
+For a larger universe run `target/debug/ui-driver --wayland-likely` after
+`make test-ui-wayland`. Pin **Salvor Hardin** and hover over **Likely**. Of ten
+public subjects, the five highlights start with **Kingdom of Smyrno** (five
+public routes) and **Ferry Landing** (two links via Tidegate). Click **Ash
+Hamlet** on the canvas and open **Why?**. Its one public road doesn't make
+the shortlist, despite Orrin's private objective. Pin **Talla Reed** instead:
+the hamlet is now two links away via Wool Pass. Hiding `connects_to` in
+**Filters** changes the drawing, not this evidence.
 
 ## Drive it yourself
 
