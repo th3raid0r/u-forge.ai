@@ -97,15 +97,10 @@ impl GraphSnapshot {
 
     fn visible_layout(
         &self,
-        hidden_nodes: &HashSet<String>,
+        visible: impl Fn(&NodeView) -> bool,
         hidden_edges: &HashSet<String>,
     ) -> (Vec<NodeView>, Vec<EdgeView>, HashMap<ObjectId, usize>) {
-        let nodes: Vec<_> = self
-            .nodes
-            .iter()
-            .filter(|n| !hidden_nodes.contains(&n.object_type))
-            .cloned()
-            .collect();
+        let nodes: Vec<_> = self.nodes.iter().filter(|n| visible(n)).cloned().collect();
         let id_to_idx: HashMap<_, _> = nodes.iter().enumerate().map(|(i, n)| (n.id, i)).collect();
         let edges: Vec<_> = self
             .edges
@@ -124,8 +119,12 @@ impl GraphSnapshot {
 
     /// Derive a compact canvas without rearranging Custom positions. A filter
     /// change or a metadata patch doesn't introduce any new nodes.
-    pub fn filtered(&self, hidden_nodes: &HashSet<String>, hidden_edges: &HashSet<String>) -> Self {
-        let (nodes, edges, id_to_idx) = self.visible_layout(hidden_nodes, hidden_edges);
+    pub fn filtered(
+        &self,
+        visible: impl Fn(&NodeView) -> bool,
+        hidden_edges: &HashSet<String>,
+    ) -> Self {
+        let (nodes, edges, id_to_idx) = self.visible_layout(visible, hidden_edges);
         let item_links: Vec<_> = self
             .item_links
             .iter()
@@ -167,7 +166,7 @@ impl GraphSnapshot {
     pub fn place_new_filtered_nodes(
         &mut self,
         previous: &Self,
-        hidden_nodes: &HashSet<String>,
+        visible: impl Fn(&NodeView) -> bool,
         hidden_edges: &HashSet<String>,
     ) {
         let mut new_ids = HashSet::new();
@@ -178,14 +177,14 @@ impl GraphSnapshot {
             }
             if let Some(&old) = previous.id_to_idx.get(&node.id) {
                 self.move_node(index, previous.nodes[old].position);
-            } else if !hidden_nodes.contains(&node.object_type) {
+            } else if visible(node) {
                 new_ids.insert(node.id);
             }
         }
         if new_ids.is_empty() {
             return;
         }
-        let (mut nodes, edges, _) = self.visible_layout(hidden_nodes, hidden_edges);
+        let (mut nodes, edges, _) = self.visible_layout(visible, hidden_edges);
         // Fix already displayed nodes for this placement only. Don't promote
         // generated positions to saved anchors in either snapshot.
         let fixed = nodes
@@ -709,12 +708,12 @@ mod tests {
             ObjectBuilder::custom("omen".into(), "The Red Tide".into()).add_to_graph(&graph)?;
         graph.save_layout(&[(guild, 9000., 50.), (tide, 10., 5.)])?;
         let previous = build_snapshot(&graph)?;
-        let hidden = HashSet::from(["faction".to_owned()]);
+        let visible = |node: &NodeView| node.id != guild;
         let mara = ObjectBuilder::character("Mara".into()).add_to_graph(&graph)?;
         graph.connect_objects(mara, guild, EdgeType::new("member_of"))?;
         let mut full = build_snapshot(&graph)?;
-        full.place_new_filtered_nodes(&previous, &hidden, &HashSet::new());
-        let view = full.filtered(&hidden, &HashSet::new());
+        full.place_new_filtered_nodes(&previous, visible, &HashSet::new());
+        let view = full.filtered(visible, &HashSet::new());
         assert_eq!(view.legend_types, ["character", "omen"]);
         assert_eq!(view.connections, [0, 0]);
         assert!(view.edges.is_empty());
@@ -730,7 +729,7 @@ mod tests {
         assert!(!graph.load_layout()?.contains_key(&mara));
 
         full.record_saved_positions(&[(mara, 82., -47.)]);
-        let restored = full.filtered(&HashSet::new(), &HashSet::from(["member_of".to_owned()]));
+        let restored = full.filtered(|_| true, &HashSet::from(["member_of".to_owned()]));
         assert!(restored.edges.is_empty());
         assert_eq!(restored.connections, [0; 3]);
         for (id, x, y) in [(mara, 82., -47.), (guild, 9000., 50.)] {

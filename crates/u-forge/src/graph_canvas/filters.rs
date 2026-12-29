@@ -18,6 +18,12 @@ pub(super) struct Filters {
     scroll: gpui::ScrollHandle,
 }
 
+impl Filters {
+    fn visible(&self, node: &u_forge_graph_view::NodeView) -> bool {
+        !self.nodes.contains(&node.object_type)
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Group {
     Nodes,
@@ -52,7 +58,11 @@ impl GraphCanvas {
     pub(crate) fn reconcile_snapshot_refresh(&mut self, refreshed: &mut GraphSnapshot) {
         let current = self.snapshot.read();
         if self.view.is_some() {
-            refreshed.place_new_filtered_nodes(&current, &self.filters.nodes, &self.filters.edges);
+            refreshed.place_new_filtered_nodes(
+                &current,
+                |n| self.filters.visible(n),
+                &self.filters.edges,
+            );
         } else {
             self.dragging_node = reconcile_dragged_node(self.dragging_node, &current, refreshed);
         }
@@ -76,7 +86,7 @@ impl GraphCanvas {
             }
             return;
         }
-        let mut view = source.filtered(&self.filters.nodes, &self.filters.edges);
+        let mut view = source.filtered(|n| self.filters.visible(n), &self.filters.edges);
         drop(source);
         if let Some(arrange) = self.layout.arrange {
             arrange(&mut view);
