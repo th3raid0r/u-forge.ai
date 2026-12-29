@@ -59,7 +59,10 @@ impl GraphCanvas {
             return;
         }
         let mut view = source.filtered(&self.filters.nodes, &self.filters.edges);
-        self.dragging_node = reconcile_dragged_node(self.dragging_node, &source, &mut view);
+        drop(source);
+        // During metadata-only updates the active drag lives in the displayed
+        // view, not in the shared snapshot's saved Custom coordinates.
+        self.reconcile_snapshot_refresh(&mut view);
         self.filters.view = Some(Arc::new(RwLock::new(view)));
     }
 

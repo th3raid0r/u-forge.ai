@@ -95,6 +95,10 @@ fn filter_hide_restore_fit_drag_and_save_all(cx: &mut gpui::TestAppContext) {
     let end = center + point(px(30.), px(20.));
     cx.simulate_mouse_down(center, MouseButton::Left, mods);
     cx.simulate_mouse_move(end, Some(MouseButton::Left), mods);
+    // A metadata-only notification does not replace the shared snapshot.
+    // Preserve the transient position in the filtered view until release.
+    canvas.update(cx, |c, cx| c.refresh_viewpoint(&graph, cx));
+    cx.run_until_parked();
     cx.simulate_mouse_up(end, MouseButton::Left, mods);
     cx.run_until_parked();
     assert_eq!(
