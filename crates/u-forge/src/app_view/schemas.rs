@@ -13,36 +13,38 @@ impl AppView {
         focus: FocusHandle,
         cx: &mut Context<Self>,
     ) {
-        let preview = match result {
-            Ok(preview) => preview,
-            Err(error) => {
-                self.state.data_status = Some(format!("Schema preview failed: {error:#}"));
-                cx.notify();
-                return;
-            }
-        };
-        let blocked = !preview.conflicts().is_empty();
-        let mut message = if blocked {
-            format!(
-                "Activation blocked. Decline, correct the schema files or manually edit these facts under the current rules, then preview again.\n{}",
+        let mut message = match &result {
+            Err(error) => format!(
+                "Cannot preview these rules. Check the selected files and preview again.\n{error:#}"
+            ),
+            Ok(preview) if !preview.conflicts().is_empty() => format!(
+                "These rules conflict with existing facts. This import cannot repair them. Edit the listed facts under the current rules or correct the definitions, then preview again.\n{}",
                 preview.conflicts().join("\n")
-            )
-        } else {
-            "Only definitions change. Returning to previous rules will not undo lore edits. Save a copy of the original schema files for use after restart. Open drafts and Assistant runs may need to be restarted.".to_owned()
+            ),
+            Ok(_) => "Definitions only. Existing facts need no repairs and will not change. Returning to previous rules won’t undo edits. Keep the original files for use after restart. You may need to reopen drafts or restart Assistant runs.".to_owned(),
         };
-        if !preview.has_imported_schemas() {
-            message.push_str("\nNo imported schemas will remain. Data import will be unavailable.");
+        if let Ok(preview) = &result {
+            if !preview.has_imported_schemas() {
+                message.push_str(
+                    "\nNo imported schemas will remain. Data import will be unavailable.",
+                );
+            }
+            message.push('\n');
+            message.push_str(&preview.changes().join("\n"));
         }
         if let Some(path) = &directory {
             message.push_str(&format!("\nFrom {}", path.display()));
         }
-        message.push('\n');
-        message.push_str(&preview.changes().join("\n"));
+        let applicable = result.ok().filter(|p| p.conflicts().is_empty());
         let modal = cx.new(|_| {
             let modal =
                 ConfirmationModal::new(title.into(), message, "Apply definitions".into(), focus)
                     .with_cancel_label("Decline");
-            if blocked { modal.cancel_only() } else { modal }
+            if applicable.is_none() {
+                modal.cancel_only()
+            } else {
+                modal
+            }
         });
         let cancelled = cx.subscribe(&modal, |this, _, _: &ConfirmationCancelled, cx| {
             this.confirmation = None;
@@ -51,7 +53,7 @@ impl AppView {
             cx.notify();
         });
         self._confirmation_subs = vec![cancelled];
-        if !blocked {
+        if let Some(preview) = applicable {
             let accepted = cx.subscribe(&modal, move |this, _, _: &ConfirmationAccepted, cx| {
                 this.confirmation = None;
                 this._confirmation_subs.clear();
