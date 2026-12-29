@@ -67,6 +67,8 @@ pub struct GraphSnapshot {
     /// at snapshot build time so renderers can draw the color legend without
     /// iterating `nodes` every paint frame.
     pub legend_types: Vec<String>,
+    /// Sorted relationship labels in use, including display-only item links.
+    pub edge_types: Vec<String>,
     markers: HashMap<String, crate::TypeMarker>,
     /// Only show a type-wide symbol when its label is unambiguous.
     pub legend_icons: HashMap<String, Arc<NodeIcon>>,
@@ -269,12 +271,14 @@ pub fn build_snapshot(graph: &KnowledgeGraph) -> Result<GraphSnapshot> {
 
     // Convert edges — skip any referencing unknown nodes
     let mut connections = vec![0; nodes.len()];
+    let mut edge_types = HashSet::new();
     let mut item_links = Vec::new();
     let edges: Vec<EdgeView> = raw_edges
         .into_iter()
         .filter_map(|e| {
             let src = *id_to_idx.get(&e.from)?;
             let tgt = *id_to_idx.get(&e.to)?;
+            edge_types.insert(e.edge_type.as_str().to_owned());
             connections[src] += 1;
             if tgt != src {
                 connections[tgt] += 1;
@@ -340,6 +344,7 @@ pub fn build_snapshot(graph: &KnowledgeGraph) -> Result<GraphSnapshot> {
         connections,
         spatial_index,
         legend_types,
+        edge_types: sorted_types(edge_types),
         markers,
         legend_icons,
         id_to_idx,
@@ -474,9 +479,13 @@ fn build_legend(nodes: &[NodeView]) -> (Vec<String>, HashMap<String, usize>) {
     for n in nodes {
         *type_counts.entry(n.object_type.clone()).or_insert(0) += 1;
     }
-    let mut legend_types: Vec<String> = type_counts.keys().cloned().collect();
-    legend_types.sort_by_cached_key(|a| (a.to_lowercase(), a.clone()));
-    (legend_types, type_counts)
+    (sorted_types(type_counts.keys().cloned()), type_counts)
+}
+
+fn sorted_types(types: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut types: Vec<_> = types.into_iter().collect();
+    types.sort_by_cached_key(|a| (a.to_lowercase(), a.clone()));
+    types
 }
 
 #[cfg(test)]

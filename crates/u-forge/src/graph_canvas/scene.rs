@@ -398,6 +398,7 @@ mod tests {
         assert!(snap.edges.is_empty());
         assert_eq!(snap.connections, [1, 1]);
         assert_eq!(snap.item_links, [key]);
+        assert_eq!(snap.edge_types, ["supports"]);
         let viewport = Viewport::new(Vec2::ZERO, Vec2::splat(500.), 1.)?;
         for lens in [None, Some(&view)] {
             let scene = prepare_scene(&snap, &viewport, None, 1., lens, &Default::default(), true);
@@ -416,6 +417,8 @@ mod tests {
         let view = Viewpoint::read(&graph, b)?;
         assert_eq!(snap.edges.len(), 3, "only ordinary layout springs");
         assert_eq!(snap.item_links.len(), 2);
+        assert_eq!(snap.legend_types, ["actor"]);
+        assert_eq!(snap.edge_types, ["shared_with", "stance_toward"]);
         for (id, count) in ids.into_iter().zip([5, 3, 1, 0]) {
             let draft = graph.begin_patch(id)?;
             let details = draft.original().unwrap().edges();
