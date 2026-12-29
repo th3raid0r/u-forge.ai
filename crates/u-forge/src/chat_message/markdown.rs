@@ -416,7 +416,11 @@ impl ChatMessageView {
         }
         let mut table = StyleRefinement::default();
         table.overflow.x = Some(Overflow::Scroll);
-        let style = TextViewStyle::from_theme(&gpui::base::Theme::global(cx)).with_table(table);
+        let colors = crate::UiTheme::get(cx).colors;
+        let style = TextViewStyle::from_theme(&gpui::base::Theme::global(cx))
+            .with_link(colors.accent.into())
+            .with_link_hover(colors.focus.into())
+            .with_table(table);
         let row = cx.weak_entity();
         let links = answer.links.clone();
         let tooltips = links.clone();
