@@ -282,7 +282,8 @@ impl Author {
         self.run(move |w| w.insert(input)).await
     }
 
-    /// Read available context by ID, not beliefs. Speech is attributed, not the private source. Omit subject for neighborhood.
+    /// Read available context by ID, not beliefs. Speech is attributed, not the private source.
+    /// Omit subject for all available evidence, including public background.
     #[tool]
     async fn viewpoint(&self, Parameters(input): Parameters<Viewpoint>) -> CallToolResult {
         self.run(move |w| w.viewpoint(input)).await

@@ -15,7 +15,7 @@ pub struct ViewpointArgs {
     /// UUID of the person whose evidence to consider.
     #[schemars(regex(pattern = UUID_PATTERN))]
     pub viewpoint_id: String,
-    /// Subject UUID. Omit for the immediate neighborhood.
+    /// Subject UUID. Omit for all available evidence, including public background.
     #[schemars(regex(pattern = UUID_PATTERN))]
     pub subject_id: Option<String>,
     /// Resume at next_offset from the same question. Default 0.

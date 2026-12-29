@@ -151,7 +151,7 @@ return rows.map(({id,value,error}) => value
         viewpoint: {
             task: "Projected evidence: personal knowledge, speech and relationships",
             args: "{viewpoint_id, subject_id?, offset?, limit?}",
-            returns: "One object with UUIDs, offset starts at 0, positive limit. {records:[{kind,cue,...}],next_offset}; identity, property, relationship or speech (message, when). Empty if no visible evidence. Follow next_offset until null. Do not supplement with GM facts.",
+            returns: "One object with UUIDs, offset starts at 0, positive limit. Omit subject_id for all available evidence, including public background beyond direct connections. Background does not prove involvement. {records:[{kind,cue,...}],next_offset}; identity, property, relationship or speech (message, when). Empty if no visible evidence. Follow next_offset until null. Do not supplement with GM facts.",
             example: `const sender = await graph.resolve('Rhea Olos'), viewer = await graph.resolve('Bren Kada');
 if (!sender.id || !viewer.id) return {sender, viewer};
 return await graph.viewpoint({viewpoint_id:viewer.id, subject_id:sender.id});`

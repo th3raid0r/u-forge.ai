@@ -129,8 +129,11 @@ async fn pi_sends_only_projected_evidence_back_to_the_model() {
         for rule in ["call viewpoint", "prior answers", "Mara told Ivo", "unknown, not false"] {
             assert!(guidance.contains(rule), "{guidance}");
         }
-        let args = w.args(w.link.to);
+        let args = json!({"viewpoint_id":w.link.to});
         let expected = w.read(args.clone()).await.unwrap();
+        assert!(expected.to_string().contains("actor:ivo-2"));
+        assert!(expected.to_string().contains(TIP));
+        assert!(!expected.to_string().contains("west bank"));
         let response = delta(json!({"role":"assistant","tool_calls":[call(0, "viewpoint", args)]}), Value::Null)
             + &delta(json!({}), json!("tool_calls")) + "data: [DONE]\n\n";
         reply(&mut socket, "text/event-stream", &response, 0).await;
@@ -195,17 +198,22 @@ async fn switches_by_id_and_tracks_canvas_without_changing_gm_search() -> anyhow
 }
 
 #[tokio::test]
-async fn pages_complete_neighborhood_records_and_rejects_invalid_calls() -> anyhow::Result<()> {
+async fn pages_all_available_records_and_rejects_invalid_calls() -> anyhow::Result<()> {
     let w = World::new()?;
     let id = w.link.to;
     let page = w.read(json!({"viewpoint_id":id})).await?;
-    assert!(!page.to_string().contains(&w.stranger.to_string()));
-    assert!(!page.to_string().contains("actor:ivo-2"));
+    let records = page["records"].as_array().unwrap();
+    let stranger = records
+        .iter()
+        .find(|r| r["kind"] == "identity" && r["subject"]["id"] == json!(w.stranger))
+        .unwrap();
+    assert_eq!(stranger["subject"]["handle"], "actor:ivo-2");
+    assert_eq!(stranger["cue"]["basis"], "public");
     let tool = ViewpointTool::new(w.graph.clone(), CancellationToken::new()).for_script();
     let plain = tool.call(json!({"viewpoint_id":id})).await?;
     assert!(!plain.contains("\"handle\"") && plain.contains(TIP));
+    assert!(plain.contains(&w.stranger.to_string()));
     assert!(page.to_string().contains(TIP));
-    let records = page["records"].as_array().unwrap();
     for (offset, expected) in records.iter().enumerate() {
         let part = w
             .read(json!({"viewpoint_id":id,"limit":1,"offset":offset}))
