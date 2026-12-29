@@ -119,6 +119,52 @@ impl Targets {
     }
 }
 
+impl Recovery {
+    /// Rebuild the earlier row from saved writes, never from the attempt's status.
+    pub(super) fn saved_changes(&self, reported: &mut HashSet<uuid::Uuid>) -> Option<Self> {
+        let mut receipts = Vec::new();
+        let mut details = Vec::new();
+        if self.receipts.is_empty() {
+            if self.ids.is_empty() {
+                return None;
+            }
+            // Legacy reports predate receipts. Keep their original labels up to
+            // the first host problem, without matching text inside item names.
+            details.extend(self.details.lines().take_while(|line| {
+                !line.split_once(": ").is_some_and(|(action, value)| {
+                    action.ends_with(" refused") || value == "not confirmed."
+                })
+            }));
+        } else {
+            // summarize writes one line per receipt, then any extra problems.
+            // Keep the first evidence even if it arrived on a replay after Stop.
+            let mut lines = self.details.lines();
+            for receipt in &self.receipts {
+                let line = lines.next();
+                if receipt.operation.is_none_or(|op| reported.insert(op)) {
+                    receipts.push(receipt.clone());
+                    details.extend(line);
+                }
+            }
+            if receipts.is_empty() {
+                return None;
+            }
+        }
+        Some(Self {
+            earlier: true,
+            summary: if receipts.is_empty() {
+                "Saved changes.".into()
+            } else {
+                format!("{}.", count(receipts.len(), "saved write"))
+            },
+            receipts,
+            details: details.join("\n"),
+            // The numbered references in the saved lines use this exact order.
+            ids: self.ids.clone(),
+        })
+    }
+}
+
 pub(super) fn summarize(writes: Vec<WriteAttempt>, graph: Option<&KnowledgeGraph>) -> Report {
     let mut targets = Targets::default();
     let world = graph.and_then(|graph| graph.world_id().ok());

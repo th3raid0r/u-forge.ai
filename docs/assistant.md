@@ -58,9 +58,14 @@ use **Show details** to inspect individual changes. A refused link can
 appear alongside saved items. If a change is unconfirmed, check the world
 before repeating it.
 
-**Retry** reuses the original turn. Earlier reports stay with the request;
-a replay isn’t another change. To finish just the missing part, send a new
-message naming the saved records and the remaining edit.
+**Retry** reuses the original prompt and replaces the response and all later
+turns. Reports of saved changes from that prompt stay with it; a replay isn’t
+another change. To finish just the missing part, send a new message naming
+the saved records and the remaining edit.
+
+**Delete response** removes the answer, thinking, tool calls and status reports
+for that prompt. It keeps the prompt and other turns. Neither action undoes
+saved changes to the world.
 
 ## Run the same lookup with a different name
 
