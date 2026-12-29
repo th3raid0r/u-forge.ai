@@ -37,10 +37,9 @@ async fn saved_settings_match_panel_tool_and_script_rankings() -> anyhow::Result
         u_forge_core::ingest::embed_all_chunks(&graph, &queue, lane).await?;
     }
     let path = dir.path().join("settings.toml");
-    let mut agent = Arc::new(
-        GraphAgent::graph_only(graph.clone())?
-            .with_graph_queues(queue.clone(), Some(queue.clone())),
-    );
+    let mut agent = GraphAgent::graph_only(graph.clone())?;
+    agent.set_graph_queues(Some(queue.clone()), Some(queue.clone()));
+    let mut agent = Arc::new(agent);
     let binding = graph.begin_mutation_run(None, false)?;
     let tools = AgentTools::new(binding.clone(), graph.ontology(), CancellationToken::new());
     for (fts_limit, semantic_limit, limit, alpha, boost) in

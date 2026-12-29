@@ -761,13 +761,11 @@ mod tests {
         });
         let query = json!({"query":"lighthouse"});
         let (queue, _) = crate::tests::counting_embedding_queue();
-        for (agent, status) in [
-            (agent.clone(), SearchStageStatus::Unavailable),
-            (
-                agent.with_graph_queues(queue, None),
-                SearchStageStatus::Applied,
-            ),
+        for (standard, status) in [
+            (None, SearchStageStatus::Unavailable),
+            (Some(queue), SearchStageStatus::Applied),
         ] {
+            agent.set_graph_queues(standard, None);
             let best = agent.hybrid_search().evidence(query.clone()).await?;
             assert_eq!(best.hits[0].id, id);
             assert_eq!(best.coverage.fts.unwrap().limit, 15);

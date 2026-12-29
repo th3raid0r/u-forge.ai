@@ -38,8 +38,8 @@ async fn owned_graph_evidence_via_provider_factory() -> anyhow::Result<()> {
     }
     let indexing = trace.take();
     assert_eq!(indexing.request_items.iter().sum::<usize>(), 2);
-    let mut agent =
-        crate::GraphAgent::graph_only(graph.clone())?.with_graph_queues(queue.clone(), None);
+    let mut agent = crate::GraphAgent::graph_only(graph.clone())?;
+    agent.set_graph_queues(Some(queue.clone()), None);
     let settings = HybridSearchConfig {
         semantic_limit: 25,
         limit: 2,

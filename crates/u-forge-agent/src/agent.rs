@@ -164,15 +164,16 @@ impl GraphAgent {
         self.document_standard = queue;
     }
 
-    /// Saved programs can use active retrieval even without a chat provider.
-    pub fn with_graph_queues(
-        mut self,
-        standard: Arc<InferenceQueue>,
+    /// A saved program snapshots active retrieval at Run, even if the chat
+    /// connection outlived the last available graph workers.
+    pub fn set_graph_queues(
+        &mut self,
+        standard: Option<Arc<InferenceQueue>>,
         hq: Option<Arc<InferenceQueue>>,
-    ) -> Self {
-        self.queue = standard;
+    ) {
+        self.queue = standard
+            .unwrap_or_else(|| Arc::new(u_forge_core::queue::InferenceQueueBuilder::new().build()));
         self.hq_queue = hq;
-        self
     }
 
     /// Local saved programs need graph authority, not an answer model or endpoint.
