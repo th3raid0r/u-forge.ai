@@ -249,10 +249,9 @@ Public does not mean learned. Distinguish personal facts and connections from at
         let mut preamble = budget::compose_preamble(base_prompt, &self.tool_guidance, "");
         if params.assistant_mode != AssistantMode::Code {
             preamble.push_str(
-                "\nCite records inline with readable Markdown links, not a separate list. \
-                 Example: for [cite: place:port-2] write [Port](cite:place:port-2). \
-                 Copy the exact search or viewpoint handle, including suffixes; match duplicate names by evidence and never guess. \
-                 For records with only a UUID use [Name](id:UUID) with the exact ID. Use UUIDs for tool arguments.",
+                "\nLink names inline, not separately: [Port](cite:place:port-2) or UUID-only [Name](id:UUID). \
+                 Copy search/viewpoint handles with suffixes or UUIDs exactly. Match duplicates by evidence; never guess. \
+                 Use UUIDs for tool arguments.",
             );
         }
         budget::ContextHook::new(
