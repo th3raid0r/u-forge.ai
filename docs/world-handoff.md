@@ -1,6 +1,6 @@
-# Hand a world to another GM
+# Hand a universe to another GM
 
-Use **world handoff** for a playable copy of a committed campaign.
+Use **universe handoff** for a playable copy of a committed campaign.
 It preserves distinct identities even when items share a
 display name. It includes private facts. **Do not send this to players as a redacted view.**
 Use [checkpoints](graph-checkpoint.md) for recovery and [ontology packages](ontology-packages.md)
@@ -8,15 +8,16 @@ for rules without facts. Desktop **Import Data** is a different reader.
 
 ## Export and import in the desktop
 
-1. Choose **File → Export World…**.
-   Pick an existing folder. The desktop creates a new `world_…` directory there
+1. Choose **File → Export Universe…**.
+   Pick an existing folder and choose **Export Universe**. The desktop creates
+   a new `world_…` directory there
    containing `manifest.json`, both fact streams, and the ontology with its icons.
    Keep the directory together and export beside it, not into it. Only saved
    edits are included.
-2. Relaunch the desktop. Import creates a separate world, even in the same
-   profile. To resume the original instead, select it under **Saved worlds**.
-   Choose **Import Schema/World → Import World Handoff…**, select the export’s
-   `manifest.json`, then choose **Import World → Open world**. The rules and
+2. Relaunch the desktop. Import creates a separate universe, even in the same
+   profile. To resume the original instead, select it under **Saved universes**.
+   Choose **Import Schema/Universe → Import Universe Handoff…**, select the export’s
+   `manifest.json`, then choose **Import Universe → Open universe**. The rules and
    facts load together, without a separate schema selection. This is not a merge.
 
 ## Edit a copy
@@ -28,18 +29,18 @@ Save and import the copy. No checksums, counts, version bump or earlier
 schema are needed. Keep one JSON object per line in the fact files.
 The manifest lists the files, not their contents.
 
-To change only the rules of an existing world, use **File → Import Schema**
+To change only the rules of an existing universe, use **File → Import Schema**
 and choose the `ontology` directory or enter the path to `schema.json`.
-Review and apply the changes. Editing a file doesn't change an open world.
+Review and apply the changes. Editing a file doesn't change an open universe.
 If a change would invalidate a saved fact, the preview identifies the conflict.
 
 ## Try Asterion Station
 
-**Demo World** opens [Asterion Station](../defaults/example_data/asterion/), a
+**Demo Universe** opens [Asterion Station](../defaults/example_data/asterion/), a
 15-item campaign with 36 relationships. The station's air is running out,
-and Bren Kada has heard only part of what Rhea Olos knows. **Demo World**
+and Bren Kada has heard only part of what Rhea Olos knows. **Demo Universe**
 saves the rules, icons, and facts together.
-Choose **Empty World** to start with just the rules. Existing worlds do not change.
+Choose **Empty Universe** to start with just the rules. Existing universes do not change.
 
 To try the handoff workflow, select `manifest.json` from the complete
 Asterion directory. The desktop seeds a copy under
@@ -65,7 +66,7 @@ to Meridian Extraction Holdings and `carried_by` to Nix Copperwake. Then
 check the `shared_with` edge from Rhea Olos to Bren Kada: her warning did
 not include the device's ownership or origin.
 
-The same connection now serves this world. Reconnect with `--workspace
+The same connection now serves this universe. Reconnect with `--workspace
 /home/gm/worlds/first` thereafter. Use [refresh_search](scratch-authoring.md#search-a-scratch-world)
 to build search data; ID lookups and graph traversal work immediately.
 
@@ -83,7 +84,7 @@ to verify a transfer, checksum the archive you send, not the manifest.
 
 Neither tool is enabled by default. No tool argument selects a file, changes
 permissions or allows overwriting. Import replaces the blank creation tools,
-not an existing world. Check `status` if the import reply was lost. For a lost
+not an existing universe. Check `status` if the import reply was lost. For a lost
 export reply inspect the published directory and manifest; choose a different
 new destination for a new export. Never retry by deleting an existing path.
 
@@ -101,7 +102,7 @@ history. Preserve UUIDs, bindings, timestamps, local visibility choices,
 [directed keys](../ARCHITECTURE.md#editing-facts), selectors and metadata.
 
 MCP import creates a new workspace identity, revision and empty retry ledger.
-In the desktop, the fresh profile supplies the destination identity. Neither
+In the desktop, the new universe supplies the destination identity. Neither
 reader imports physical rows, layout, derived indexes, chats, attachments,
 credentials or configuration. Authored text and citations remain intact.
 
@@ -120,10 +121,10 @@ reordered records and normal JSON whitespace.
   buffers bounded streams and typed facts; benchmark streaming figures are
   not its peak memory.
 - Validate bindings, facts, metadata and both endpoints against the
-  included rules before accepting the staged world.
+  included rules before accepting the staged universe.
 - Desktop import checks for a blank graph and an empty write-retry ledger under
   the writer reservation, then commits definitions and facts together. Clearing
-  a campaign does not discard its receipts; use a fresh profile for a handoff.
+  a campaign does not discard its receipts; start a new universe for a handoff.
   Search indexing follows the commit.
 - Export and MCP import build beside the destination in an owner-only directory
   (0700). Keep the absolute workspace path short enough for SQLite (under 512 bytes

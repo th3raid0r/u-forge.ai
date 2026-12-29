@@ -1,10 +1,10 @@
-# The default world schema
+# The default universe schema
 
-**Empty World** uses the [standalone rules](../defaults/schemas/u-forge-default/v2/schema.json)
-without sample data. **Demo World** uses [Asterion Station](world-handoff.md#try-asterion-station)'s
+**Empty Universe** uses the [standalone rules](../defaults/schemas/u-forge-default/v2/schema.json)
+without sample data. **Demo Universe** uses [Asterion Station](world-handoff.md#try-asterion-station)'s
 own copy and facts.
 
-## Update an existing desktop world
+## Update an existing desktop universe
 
 1. Launch the new build. It copies the rules to
    `~/.local/share/u-forge/defaults/schemas/u-forge-default/v2/schema.json`
@@ -17,14 +17,14 @@ own copy and facts.
    If the preview lists conflicts, decline, correct the listed facts or
    definitions and preview again.
 
-This updates the world's rules, not the SQLite file format. [Storage
+This updates the universe's rules, not the SQLite file format. [Storage
 upgrades](../ARCHITECTURE.md#opening-and-upgrading-a-world) happen when the
 app opens the database.
 
 Each release gets its own directory. Startup restores a missing release
 directory but leaves edits and deleted files inside existing directories
 alone. To get a clean copy, move the entire `v2` directory aside and restart.
-Starting the app does not change the definitions saved in your world.
+Starting the app does not change the definitions saved in your universe.
 
 ## Update a managed workspace
 
@@ -34,7 +34,7 @@ For an existing **managed v1 workspace**, use the separate
 Start a [schema session](scratch-authoring.md#schema-sessions) against a
 copy of that directory. Pass version `2` and the successor file's top-level
 `sha256` as `exported_sha256` to `start_draft`. Preview the single step and
-approve it in that workspace. The demo and new world exports don't use this
+approve it in that workspace. The demo and new universe exports don't use this
 directory or need a checksum.
 
 ## Assemble a rule

@@ -1,9 +1,9 @@
 # Ontology releases
 
-Use a package to distribute **rules and artwork**, a [world handoff](world-handoff.md)
+Use a package to distribute **rules and artwork**, a [universe handoff](world-handoff.md)
 for an editable campaign, and a [checkpoint](graph-checkpoint.md)
 for recovery. These have independent versions. A release number is neither the
-SQLite layout nor a concurrency guard for the active world.
+SQLite layout nor a concurrency guard for the active universe.
 
 ## Publish a lineage
 
@@ -44,7 +44,7 @@ and down, and omit the closing point. Repeated vertices select stroked detail
 instead of a filled silhouette. A dangling binding is invalid. Icons belong to
 the selected namespace, not lore or search. The package resolver returns a
 diamond for an unbound type. On the desktop, types without artwork get geometric
-markers from the world palette. Shared headings use the same fallback rather
+markers from the universe palette. Shared headings use the same fallback rather
 than guessing artwork for ambiguous labels.
 
 To install canvas icons on the desktop, use **Apply definitions** with an
@@ -83,7 +83,7 @@ keys, review and populate each item by owner, then require keys in the next
 release. A top-level default cannot assign distinct nested IDs. Don't infer
 links from the updated text.
 
-## Upgrade an existing desktop world
+## Upgrade an existing desktop universe
 
 1. [Save a checkpoint](graph-checkpoint.md) before applying repairs. Keep
    the original package files together. Choose **File → Import Schema →
@@ -93,7 +93,7 @@ links from the updated text.
    installs directly. For matching loose rules the preview asks you to adopt
    the package's legacy starting version as part of approval. A standalone
    snapshot or initial v1 imported **as a folder** isn't a package installation.
-   If the versions don't match, use a [compatible definitions import](u-forge-default.md#update-an-existing-desktop-world)
+   If the versions don't match, use a [compatible definitions import](u-forge-default.md#update-an-existing-desktop-universe)
    or ask the author for an upgrade matching your current rules.
 3. The preview lists each step, but only the final result is saved.
    **Apply package** changes rules and version without rewriting facts, even
@@ -101,14 +101,14 @@ links from the updated text.
    **Apply repairs** also changes existing facts. For example, moving
    `shade` to `color` keeps the old value; filling a missing `count` with
    `0` leaves existing counts alone. Rules and repairs commit together.
-   **Decline** or Escape leaves the world alone.
+   **Decline** or Escape leaves the universe alone.
 4. A conflict stops the entire upgrade, even if the first step would work.
    Correct the listed facts under the current rules or ask the author for a
    compatible release. Restore any missing original files and preview again.
    After a package change, **Preview previous** isn't available. To undo
    repairs, restore your checkpoint.
 
-## Apply to a world
+## Apply to a universe
 
 Take a pre-migration checkpoint and keep the package chain separately. Use a
 [schema session](scratch-authoring.md#schema-sessions) or the [core migration API](../crates/u-forge-core/src/graph/activation/migration.rs).

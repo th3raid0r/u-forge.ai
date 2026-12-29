@@ -3,7 +3,7 @@
 Rhea Olos keeps more than one secret. The `shared_with` link to Bren Kada
 selects just one, and the words she spoke are not the full secret.
 
-Start with [Demo World](../README.md#start-a-world). To check the disclosure
+Start with [Demo Universe](../README.md#start-a-universe). To check the disclosure
 by hand, open **Rhea Olos → Relationships** and follow **Shared with** to Bren.
 You can do that without a model. To have the Assistant follow the same trail, choose
 a tool-capable chat model in **File → Backend Settings**. Review
@@ -23,7 +23,7 @@ controls the reply length, not the context window.
 Open **File → Settings…** with `Ctrl+,`. Under **Assistant**, choose a mode:
 
 - **Tool** lets the model call individual graph and PDF tools without scripts.
-  It has the smallest startup prompt on the example world.
+  It has the smallest startup prompt on the example universe.
 - **Hybrid** (default) also lets it write short JavaScript programs when
   the [native Pi plugin](../BUILD.md#native-pi-code-mode-linux-x86_64) is ready.
 - **Code** requires a successful script for every answer. If the model
@@ -33,7 +33,7 @@ For this walkthrough, select **Code** and save. Changes apply to your next
 message or retry, not a turn that’s already queued or running.
 
 > Which secret did Rhea Olos reference in her warning to Bren Kada, and
-> what did she actually say? Check the world records and cite the relevant
+> what did she actually say? Check the universe records and cite the relevant
 > IDs. Don’t change anything.
 
 1. Click a linked name such as **Rhea Olos** or **Bren Kada** in the answer
@@ -54,9 +54,9 @@ message or retry, not a turn that’s already queued or running.
 ## Resume an interrupted edit
 
 **Stop** ends the turn without undoing saved work. After Stop or the tool
-limit, check **World changes**. Open the numbered names in **Details** and
+limit, check **Universe changes**. Open the numbered names in **Details** and
 use **Show details** to inspect individual changes. A refused link can
-appear alongside saved items. If a change is unconfirmed, check the world
+appear alongside saved items. If a change is unconfirmed, check the universe
 before repeating it.
 
 **Retry** reuses the original prompt and replaces the response and all later
@@ -66,13 +66,13 @@ the saved records and the remaining edit.
 
 **Delete response** removes the answer, thinking, tool calls and status reports
 for that prompt. It keeps the prompt and other turns. Neither action undoes
-saved changes to the world.
+saved changes to the universe.
 
 ## Run the same lookup with a different name
 
 Open **Assistant → Macros → characterBrief**. This built-in script looks
 up an exact name and returns the record’s properties. Read it before you
-run it: other scripts can change the world.
+run it: other scripts can change the universe.
 
 - Leave `{"name":"Rhea Olos"}` in **params**, choose **Run**, then expand
   **run_js**. Both objectives are there. The lookup returns Rhea’s record,
@@ -82,9 +82,9 @@ run it: other scripts can change the world.
 - Try **worldReport** with `{}`. A fresh Asterion Station has **15 nodes
   and 36 relationships**.
 
-**Run** uses your inputs for one turn against the current world, without
+**Run** uses your inputs for one turn against the current universe, without
 asking the model to answer again. **Save** stores the script and defaults
-for this world without running it.
+for this universe without running it.
 
 ## Save your own session reminder
 
@@ -108,7 +108,7 @@ and `decide-truth` are both active. Try a different actor’s name for their goa
 Want to follow the links too? Ask the Assistant to run
 `return help('graph.related');` in Code Mode. The example shows how to
 match a disclosure to its secret by owner, collection and key. Help describes the
-API; it doesn’t read your world. See the [script reference](../ARCHITECTURE.md#script-graph-api)
+API; it doesn’t read your universe. See the [script reference](../ARCHITECTURE.md#script-graph-api)
 for the full join, pagination and how to return `sourceIds`.
 
 ## Ask about a PDF
@@ -118,11 +118,11 @@ in **File → PDF Library**. For an exact lookup, try the Salt and Iron samples
 and ask in **Tool** mode:
 
 > Compare roll 73 in Salt and Iron. Search the PDFs for “Roll d100 73”.
-> Quote each row with its book, revision and page. Don't edit the world.
+> Quote each row with its book, revision and page. Don't edit the universe.
 
 Expect “Open the floodgate” in Salt and “Seal the vault” in Iron, both on
 page 2. Check the cited book and page in **PDF Library**. A PDF reference
-isn't a link to a world record. In **Code** or **Hybrid**, ask for
+isn't a link to a universe record. In **Code** or **Hybrid**, ask for
 `return help('example.pdf');` and run the example to compare books one at
 a time. Check `incomplete` before drawing conclusions.
 
@@ -155,12 +155,12 @@ editor first and extract only the passage you want to send.
 
 Then ask, for example: “Using this Salt passage, how would opening the
 floodgate affect the harbor district? Suggest two consequences without
-changing the world.” Check the answer against the source page.
+changing the universe.” Check the answer against the source page.
 
-## Reuse a ranking in another world
+## Reuse a ranking in another universe
 
 For a **GM** overview, save [rankActors](examples/rank-actors.js) as the
-JavaScript body in each world. Copy one of these JSON objects into **params**,
+JavaScript body in each universe. Copy one of these JSON objects into **params**,
 **Save**, reopen the macro and choose **Run**:
 
 - [Situations](examples/situations.json): an actor’s `situations` list holds
@@ -168,7 +168,7 @@ JavaScript body in each world. Copy one of these JSON objects into **params**,
 - [Threads](examples/threads.json): the same ideas are `threads`, `subject`,
   `state`, `open` or `closed`, and `feels`.
 
-These are example worlds, **not** the unmodified demo: Asterion declares
+These are example universes, **not** the unmodified demo: Asterion declares
 `situations` on places, not actors. Supply one name per concept. The script
 checks the actor’s declared array, item fields, lifecycle enum (if any) and
 a plain actor-to-actor edge rule. It can’t infer meaning from a label or
@@ -184,7 +184,7 @@ in your copy. These are GM counts, not evidence of what any character knows.
 
 ### Count neighbors and links together
 
-Take Lantern A in the [test world](../crates/u-forge-core/tests/support/discovery.rs).
+Take Lantern A in the [test universe](../crates/u-forge-core/tests/support/discovery.rs).
 A shared two different secrets with B. B has a stance toward A, and A has
 stances toward itself and C. Each directed link counts once at each end,
 even with parallel anchors or a reciprocal. A self-link counts just once,
@@ -197,7 +197,7 @@ To count only outgoing disclosures, add this entry to the Situations params:
 `"filters": {"direction":"out", "edge_type":"shared_with"}`. A now has one neighbor,
 two incidents and zero matching stances. The live situation still counts.
 Omit either filter for a wider scope: `direction` is `in`, `out` or `self`
-relative to the owner; `edge_type` is the exact label in this world. Omit
+relative to the owner; `edge_type` is the exact label in this universe. Omit
 both for all links. Compare results with the same scope and filters.
 
 To reuse just `countLinks`, copy that function from [rankActors](examples/rank-actors.js).
