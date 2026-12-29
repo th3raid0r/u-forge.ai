@@ -229,35 +229,46 @@ pub(super) fn route(
             });
         }
     };
-    if let Some(view) = sizes.lens {
-        for (key, link) in &view.links {
-            if let (Some(&a), Some(&b)) =
-                (snap.id_to_idx.get(&key.from), snap.id_to_idx.get(&key.to))
-            {
-                // Speech is not evidence that the underlying row is visible.
-                add(a, b, link.cue.row.availability, key.is_anchored());
-            }
+    // The lens supplies cues, not an independent set of arrows. Use the full
+    // directed key: speech is not evidence that the underlying row is visible.
+    for edge in &snap.edges {
+        let (a, b) = (edge.source_idx, edge.target_idx);
+        if !visible[a] && !visible[b] {
+            continue;
         }
-    } else {
-        for edge in &snap.edges {
-            add(
-                edge.source_idx,
-                edge.target_idx,
-                Availability::Background,
-                false,
+        let emphasis = if let Some(view) = sizes.lens {
+            let key = u_forge_core::EdgeKey::plain(
+                snap.nodes[a].id,
+                snap.nodes[b].id,
+                u_forge_core::EdgeType::new(&edge.edge_type),
             );
-        }
-        for key in &snap.item_links {
-            add(
-                snap.id_to_idx[&key.from],
-                snap.id_to_idx[&key.to],
-                Availability::Background,
-                true,
-            );
-        }
+            let Some(link) = view.links.get(&key) else {
+                continue;
+            };
+            link.cue.row.availability
+        } else {
+            Availability::Background
+        };
+        add(a, b, emphasis, false);
+    }
+    for key in &snap.item_links {
+        let emphasis = if let Some(view) = sizes.lens {
+            let Some(link) = view.links.get(key) else {
+                continue;
+            };
+            link.cue.row.availability
+        } else {
+            Availability::Background
+        };
+        add(
+            snap.id_to_idx[&key.from],
+            snap.id_to_idx[&key.to],
+            emphasis,
+            true,
+        );
     }
     // Keep the item path nearest its marker. Identical cues are interchangeable,
-    // so the result is independent of Viewpoint's hash iteration order.
+    // so the result is independent of the input order.
     links.sort_unstable_by_key(|l| {
         (
             l.source == l.target,
