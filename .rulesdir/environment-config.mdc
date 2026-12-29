@@ -25,9 +25,12 @@ but doesn't repair individual files in an existing directory. The revision
 saved paths or open a world.
 
 - An existing `knowledge.db` at `[storage].db_path` is listed under **Saved
-  worlds**. New campaigns get individual directories under `worlds/`; their
-  names and paths are stored in `worlds.db`. Selecting a row doesn't rewrite
-  the configured path. Obsolete dimension keys don't select vector widths.
+  worlds**. A fresh configured directory is used for the next new campaign.
+  If it is blank, already used or bookmarked (even offline), new campaigns
+  get individual directories under `worlds/`. A blank setting still finds a
+  legacy `knowledge.db` in the working directory. Names and paths are stored
+  in `worlds.db`; selecting a row doesn't rewrite the configured path.
+  Obsolete dimension keys don't select vector widths.
   See [index repair](../docs/embedding-attestation.md#explicit-index-repair).
 - `[data].schema_dir` and `import_file` prefill setup and import. Seeded Eel Gate
   and Asterion paths resolve to the current per-user schema and no initial

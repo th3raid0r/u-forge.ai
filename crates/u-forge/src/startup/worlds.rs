@@ -11,6 +11,7 @@ pub(crate) struct SavedWorld {
 pub(crate) struct Worlds {
     db: Connection,
     directory: PathBuf,
+    configured: Option<PathBuf>,
 }
 
 impl Worlds {
@@ -19,11 +20,26 @@ impl Worlds {
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS worlds (path TEXT PRIMARY KEY, name TEXT NOT NULL)",
         )?;
-        // Include pre-picker profiles and changes made in Settings. An inaccessible
-        // path is still a useful bookmark: selecting it reports the actual error.
-        let path = std::path::absolute(configured)?;
-        if path.join("knowledge.db").try_exists().unwrap_or(true) {
-            let path = path.canonicalize().unwrap_or(path);
+        // Legacy storage joined "knowledge.db" to the setting, so a blank
+        // setting could already have a graph in the working directory.
+        let blank = configured.as_os_str().is_empty();
+        let path = if blank {
+            std::env::current_dir()?
+        } else {
+            std::path::absolute(configured)?
+        };
+        // Resolve aliases even when the last component is an offline bookmark.
+        let path = path
+            .ancestors()
+            .find_map(|dir| {
+                let mut resolved = dir.canonicalize().ok()?;
+                resolved.extend(path.strip_prefix(dir).ok()?);
+                Some(resolved)
+            })
+            .unwrap_or(path);
+        // An inaccessible path is still a useful bookmark: selecting it reports the error.
+        let existing = path.join("knowledge.db").try_exists().unwrap_or(true);
+        if existing {
             let name = match path.file_name().and_then(|s| s.to_str()) {
                 None | Some("db") => "My world",
                 Some(name) => name,
@@ -36,6 +52,7 @@ impl Worlds {
         Ok(Self {
             db,
             directory: data.join("worlds"),
+            configured: (!blank && !existing).then_some(path),
         })
     }
 
@@ -56,6 +73,18 @@ impl Worlds {
     // Reserve a distinct directory even if two launches race or a bookmarked
     // folder is offline. Never choose a destination by counting files on disk.
     pub fn allocate(&self) -> Result<PathBuf> {
+        if let Some(path) = &self.configured
+            && !self.list()?.iter().any(|world| world.path == *path)
+        {
+            std::fs::create_dir_all(path)?;
+            // An empty destination can already exist. Claim the file atomically
+            // so another launch can't open the same world as a new campaign.
+            match File::create_new(path.join("knowledge.db")) {
+                Ok(_) => return Ok(path.clone()),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
         std::fs::create_dir_all(&self.directory)?;
         Ok(tempfile::Builder::new()
             .prefix("world-")
@@ -75,6 +104,53 @@ impl Worlds {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn blank_database_setting_keeps_saved_worlds_accessible() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let data = home.path();
+        let port = data.join("Salt Harbour");
+        let original = KnowledgeGraph::new(&port)?.world_id()?;
+        Worlds::load(data, &port)?;
+        let worlds = Worlds::load(data, Path::new(""))?;
+        let saved = &worlds.list()?[0];
+        assert_eq!(saved.path, port);
+        assert_eq!(
+            KnowledgeGraph::open_existing(&saved.path)?.world_id()?,
+            original
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn fresh_database_setting_is_used_once_even_if_the_world_goes_missing() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let data = home.path();
+        let port = data.join("Salt Harbour");
+        let original = KnowledgeGraph::new(&port)?.world_id()?;
+        Worlds::load(data, &port)?;
+        let coast = data.join("Campaigns/Storm Coast");
+        let worlds = Worlds::load(data, &coast)?;
+        assert!(!coast.exists());
+        let other_launch = Worlds::load(data, &coast)?;
+        let path = worlds.allocate()?;
+        assert_eq!(path, coast);
+        assert_ne!(other_launch.allocate()?, coast);
+        let second = KnowledgeGraph::new(&path)?.world_id()?;
+        assert_ne!(second, original);
+        worlds.remember(&SavedWorld {
+            name: "Storm Coast".into(),
+            path,
+        })?;
+        std::fs::rename(&coast, data.join("away"))?;
+        let worlds = Worlds::load(data, &coast)?;
+        let third = KnowledgeGraph::new(&worlds.allocate()?)?.world_id()?;
+        assert_ne!(third, second);
+        assert_ne!(third, original);
+        assert!(!coast.exists());
+        assert_eq!(worlds.list()?.len(), 2);
+        Ok(())
+    }
 
     #[test]
     fn saved_worlds_include_configured_and_unavailable_paths_once() -> Result<()> {
