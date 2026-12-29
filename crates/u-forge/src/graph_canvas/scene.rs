@@ -232,7 +232,7 @@ impl Arrow {
         })
     }
 
-    fn visible_span(&self, canvas: Vec2) -> Option<(f32, f32)> {
+    fn visible_span(&self, min: Vec2, max: Vec2) -> Option<(f32, f32)> {
         let mut first = 1_f32;
         let mut last = 0_f32;
         'segment: for (start, from, end, to) in self.segments() {
@@ -241,13 +241,13 @@ impl Arrow {
             for axis in 0..2 {
                 let delta = to[axis] - from[axis];
                 if delta == 0. {
-                    if from[axis] < 0. || from[axis] > canvas[axis] {
+                    if from[axis] < min[axis] || from[axis] > max[axis] {
                         continue 'segment;
                     }
                     continue;
                 }
-                let a = -from[axis] / delta;
-                let b = (canvas[axis] - from[axis]) / delta;
+                let a = (min[axis] - from[axis]) / delta;
+                let b = (max[axis] - from[axis]) / delta;
                 enter = enter.max(a.min(b));
                 exit = exit.min(a.max(b));
             }
@@ -343,11 +343,20 @@ impl PreparedScene {
         } else {
             half
         };
-        let (start, end) = edge.visible_span(canvas_size)?;
+        let (start, end) = edge.visible_span(Vec2::ZERO, canvas_size)?;
+        // A zoomed source icon can cover every regular sample. When the shaft
+        // leaves the pane, also try its exit from the caption-sized inset.
+        let near_exit = (start == 0. && end < 1.)
+            .then_some(half + Vec2::ONE)
+            .into_iter()
+            .filter_map(|inset| edge.visible_span(inset, canvas_size - inset))
+            .map(|(_, t)| t);
         let samples = [0.5, 0.65, 0.35, 0.8, 0.2]
             .into_iter()
-            .filter_map(|fraction| {
-                let (point, tangent) = edge.sample(start + fraction * (end - start));
+            .map(|fraction| start + fraction * (end - start))
+            .chain(near_exit)
+            .filter_map(|t| {
+                let (point, tangent) = edge.sample(t);
                 // Chords only estimate the interval. Attach to the real curve in the pane.
                 if !point.cmpge(Vec2::ZERO).all() || !point.cmple(canvas_size).all() {
                     return None;
@@ -476,6 +485,32 @@ mod tests {
             assert!(rect.center.x >= rect.half.x && rect.center.x < edge.to.x);
             assert!((rect.center.y - edge.to.y).abs() <= rect.half.y + 2.);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn zoomed_caption_fits_between_source_and_right_edge() -> anyhow::Result<()> {
+        let scene = single_link(Vec2::new(6.5, 0.), Vec2::new(80., 0.), 20.)?;
+        let edge = &scene.edges[0];
+        let canvas = Vec2::splat(800.);
+        let rect = scene
+            .place_edge_label(edge, Vec2::new(40., 14.), canvas, &scene.label_obstacles())
+            .expect("70 pixels of clear shaft to the right of the source");
+        assert!(rect.center.x - rect.half.x > 730. && rect.center.x + rect.half.x <= canvas.x);
+        assert!((rect.center.y - edge.from.y).abs() <= rect.half.y + 2.);
+        Ok(())
+    }
+
+    #[test]
+    fn zoomed_caption_fits_between_source_and_top_edge() -> anyhow::Result<()> {
+        let scene = single_link(Vec2::new(0., -27.), Vec2::new(0., -99.), 10.)?;
+        let edge = &scene.edges[0];
+        let canvas = Vec2::splat(800.);
+        let rect = scene
+            .place_edge_label(edge, Vec2::new(40., 14.), canvas, &scene.label_obstacles())
+            .expect("30 pixels of clear shaft above the source");
+        assert!(rect.center.y >= rect.half.y && rect.center.y + rect.half.y < 30.);
+        assert!((rect.center.x - edge.from.x).abs() <= rect.half.x + 2.);
         Ok(())
     }
 
