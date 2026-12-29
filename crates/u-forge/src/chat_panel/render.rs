@@ -2,6 +2,7 @@
 //! execution and persistence state transitions.
 
 use super::*;
+use crate::chat_message::{InlineLink, InlineLinks};
 use crate::ui::components::{dock_list_row, power_help, power_icon, row_with_action};
 use gpui::assets::IconName as Glyph;
 use gpui::base::ElementExt as _;
@@ -129,6 +130,7 @@ impl ChatPanel {
         &self,
         message: &ChatMessageView,
         panel: &Entity<Self>,
+        inline: &mut InlineLinks,
         cx: &App,
     ) -> Option<gpui::Div> {
         let ids = message.visible_references();
@@ -153,7 +155,6 @@ impl ChatPanel {
                         .hidden_source(id)
                         .map(|source| div().child(source).into_any_element());
                 };
-                let handle = handle.to_owned();
                 let name = if message.role == ChatMessageRole::Recovery {
                     format!("#{} {}", index + 1, node.name)
                 } else {
@@ -161,6 +162,34 @@ impl ChatPanel {
                 };
                 let label = format!("Open {} · {id} in Details", node.name);
                 let panel = panel.downgrade();
+                let open = {
+                    let handle = handle.to_owned();
+                    move |cx: &mut App| {
+                        let _ = panel
+                            .update(cx, |panel, cx| panel.open_reference(world, &handle, id, cx));
+                    }
+                };
+                let mut linked = false;
+                for url in message.inline_destinations() {
+                    if url.strip_prefix("cite:") == Some(handle)
+                        || url
+                            .strip_prefix("id:")
+                            .and_then(|s| u_forge_core::ObjectId::parse_str(s).ok())
+                            == Some(id)
+                    {
+                        inline.insert(
+                            url.clone(),
+                            InlineLink {
+                                label: label.clone(),
+                                open: Arc::new(open.clone()),
+                            },
+                        );
+                        linked = true;
+                    }
+                }
+                if linked {
+                    return None;
+                }
                 Some(
                     Button::new(format!("chat-reference-{id}"))
                         .link()
@@ -169,11 +198,7 @@ impl ChatPanel {
                         .label(name)
                         .accessibility_label(label.clone())
                         .tooltip(label)
-                        .on_click(move |_, _, cx| {
-                            let _ = panel.update(cx, |panel, cx| {
-                                panel.open_reference(world, &handle, id, cx)
-                            });
-                        })
+                        .on_click(move |_, _, cx| open(cx))
                         .into_any_element(),
                 )
             })
@@ -223,6 +248,8 @@ impl ChatPanel {
                     }
                 });
             };
+            let mut inline = InlineLinks::new();
+            let references = panel.reference_links(msg.read(cx), &list_entity, &mut inline, cx);
             let on_mouse = begin_selection.clone();
             let mut row = div()
                 .id(("msg-row", ix))
@@ -255,7 +282,10 @@ impl ChatPanel {
                 } else {
                     msg.clone().into_any_element()
                 })
-                .children(panel.reference_links(msg.read(cx), &list_entity, cx));
+                .children(references);
+            if !msg.read(cx).inline_destinations().is_empty() {
+                msg.update(cx, |message, _| message.set_inline_links(inline));
+            }
 
             // Right-click anywhere on the row to open the context menu.
             // Resolve copy text at click time (not render time) so an active
@@ -284,7 +314,7 @@ impl ChatPanel {
                 let del_entity = list_entity.clone();
                 let retry_entity = list_entity.clone();
 
-                let msg_entity_id = panel.messages[ix].entity_id();
+                let msg_entity_id = msg.entity_id();
                 let msg_for_copy = msg.clone();
 
                 let bubble_bg = match role {

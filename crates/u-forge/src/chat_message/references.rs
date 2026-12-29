@@ -75,6 +75,7 @@ pub(super) fn legacy_prose(text: &str) -> &str {
 pub(super) fn answer(
     text: &str,
     supplied: Option<&ScriptSources>,
+    inline: &[String],
     mut resolve: impl FnMut(&str) -> Option<ObjectId>,
 ) -> Vec<ObjectId> {
     let mut body = prose(text, supplied);
@@ -118,6 +119,17 @@ pub(super) fn answer(
             ids.push(id);
         } else if script_ids.is_empty()
             && let Some(raw) = field.strip_prefix("id: ")
+        {
+            push(&mut ids, raw);
+        }
+    }
+    for url in inline {
+        if let Some(handle) = url.strip_prefix("cite:")
+            && let Some(id) = resolve(handle)
+        {
+            ids.push(id);
+        } else if script_ids.is_empty()
+            && let Some(raw) = url.strip_prefix("id:")
         {
             push(&mut ids, raw);
         }
@@ -369,7 +381,7 @@ mod tests {
     use serde_json::json;
 
     fn answer(text: &str) -> Vec<ObjectId> {
-        super::answer(text, None, |_| None)
+        super::answer(text, None, &[], |_| None)
     }
 
     #[test]
@@ -393,7 +405,7 @@ mod tests {
         let label =
             format!("Pier\n\nScript sources:\n- [cite: place:gate] Script sources:\nGate: `{id}`");
         assert_eq!(
-            super::answer(&label, None, |_| panic!("script label")),
+            super::answer(&label, None, &[], |_| panic!("script label")),
             [id]
         );
         let continued = format!("{complete}\nMore about `{id}`");
@@ -411,7 +423,7 @@ mod tests {
             let text = format!("{heading}Pier [cite: place:pier]");
             assert_eq!(prose(&text), text);
             assert_eq!(
-                super::answer(&text, None, |s| (s == "place:pier").then_some(pier)),
+                super::answer(&text, None, &[], |s| (s == "place:pier").then_some(pier)),
                 [pier]
             );
         }
@@ -444,7 +456,7 @@ mod tests {
         );
         assert_eq!(prose(&text), text, "ambiguous legacy prose stays visible");
         assert_eq!(
-            super::answer(&text, None, |handle| {
+            super::answer(&text, None, &[], |handle| {
                 assert_eq!(handle, "place:pier");
                 Some(pier)
             }),

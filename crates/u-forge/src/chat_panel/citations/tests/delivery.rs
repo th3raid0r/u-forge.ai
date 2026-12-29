@@ -180,6 +180,77 @@ fn ordinary_echo_links_open_distinct_details_with_independent_tool_fallback(
 }
 
 #[gpui::test]
+fn inline_citations_open_distinct_records_without_repeating_sources(cx: &mut TestAppContext) {
+    cx.update(UiTheme::init);
+    let dir = tempfile::tempdir().unwrap();
+    let graph = Arc::new(KnowledgeGraph::new(dir.path()).unwrap());
+    let a = graph.add_object(echo("Iron gate")).unwrap();
+    let b = graph.add_object(echo("Salt pier")).unwrap();
+    let ferry = graph
+        .add_object(ObjectMetadata::new("place".into(), "Ferry".into()))
+        .unwrap();
+    let panel = open(cx, dir.path(), &graph);
+    let (_, cx) =
+        cx.add_window_view(|window, cx| gpui::component::Root::new(panel.clone(), window, cx));
+    let prose = format!(
+        "Leave the [pier](cite:place:echo-north-2) before the [gate](id:{a}) closes. \
+         `[boat](id:{ferry})`"
+    );
+    let sources = json!({"sourceIds":{"Gate":a,"Ferry":ferry}});
+    let answer = format!(
+        "{prose}{}",
+        u_forge_agent::script_sources(&sources.to_string())
+            .unwrap()
+            .suffix
+    );
+    let session = panel.update(cx, |p, cx| {
+        p.push_text_message(ChatMessageRole::User, "How do we escape?".into(), cx);
+        p.run_reducer.begin();
+        script(p, cx, sources);
+        finish(p, cx, &answer, true);
+        p.current_session_id.clone().unwrap()
+    });
+    for reopen in [false, true] {
+        if reopen {
+            panel.update(cx, |p, cx| {
+                p.new_session(cx);
+                p.load_session(&session, cx);
+            });
+        }
+        cx.run_until_parked();
+        let doc = panel.read_with(cx, |p, cx| {
+            let row = p.messages[2].read(cx);
+            assert_eq!(row.copy_text(), answer);
+            assert_eq!(p.citation_target(row, b).unwrap().1, "place:echo-north-2");
+            row.document().unwrap()
+        });
+        cx.update(|window, _| {
+            let button = |id| {
+                gpui::base::test_support::find(window, &[], &format!("chat-reference-{id}").into())
+            };
+            assert!(button(a).is_none() && button(b).is_none());
+            assert!(button(ferry).unwrap().visible(), "code is not a link");
+        });
+        doc.update(cx, |doc, cx| doc.set_hit_testable(true, cx));
+        cx.run_until_parked();
+        for (label, id) in [("pier", b), ("gate", a)] {
+            let point = doc.read_with(cx, |doc, _| {
+                assert_eq!(doc.rendered_text().source(), prose);
+                doc.bounds_for_source_offset(prose.find(label).unwrap() + 2, Default::default())
+                    .unwrap()
+                    .center()
+            });
+            cx.simulate_click(point, Default::default());
+            cx.run_until_parked();
+            panel.read_with(cx, |p, cx| {
+                let selection = p.workspace.as_ref().unwrap().1.read(cx);
+                assert_eq!(selection.selected_node_id, Some(id));
+            });
+        }
+    }
+}
+
+#[gpui::test]
 fn delayed_ordinary_results_do_not_rebind_reused_uuids(cx: &mut TestAppContext) {
     cx.update(UiTheme::init);
     let dir = tempfile::tempdir().unwrap();

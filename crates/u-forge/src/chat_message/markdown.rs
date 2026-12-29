@@ -4,6 +4,7 @@ use gpui::base::text::{
     MarkdownExtensions, MarkdownNode, MarkdownParseContext, MarkdownPlugin, RangeHighlight,
     RenderedText, SelectionFormat, TextView, TextViewState, TextViewStyle, markdown_ast::Node,
 };
+use gpui::component::tooltip::Tooltip;
 use gpui::{AnyElement, Image, ImageFormat, ImageSource, Overflow, StyleRefinement, Subscription};
 use std::ops::Range;
 use std::sync::{
@@ -29,8 +30,54 @@ impl MarkdownPlugin for ImagePresence {
     }
 }
 
+// Delivery can precede the first layout (or the row may never be mounted).
+// Ask Kit's own Markdown parser which destinations to pin, once at completion.
+// In particular a code sample is not evidence and cannot hide a script link.
+#[derive(Clone, Default)]
+struct CitationDestinations(Arc<parking_lot::Mutex<Vec<String>>>);
+
+impl MarkdownPlugin for CitationDestinations {
+    fn name(&self) -> &str {
+        "chat-citation-destinations"
+    }
+
+    fn parse(&self, node: &Node, _: &MarkdownParseContext<'_>) -> Option<MarkdownNode> {
+        if let Node::Link(link) = node
+            && !link.children.is_empty()
+            && (link.url.starts_with("cite:") || link.url.starts_with("id:"))
+        {
+            self.0.lock().push(link.url.clone());
+        }
+        None
+    }
+}
+
+fn destinations(prose: &str) -> Vec<String> {
+    if !prose.contains("](") || !(prose.contains("cite:") || prose.contains("id:")) {
+        return Vec::new();
+    }
+    let urls = CitationDestinations::default();
+    let extensions = MarkdownExtensions::default()
+        .raw_html(false)
+        .plugin(urls.clone());
+    if gpui::base::text::editor_host::parse_markdown(prose, Arc::new(extensions)).is_err() {
+        return Vec::new();
+    }
+    std::mem::take(&mut *urls.0.lock())
+}
+
+#[derive(Clone)]
+pub(crate) struct InlineLink {
+    pub label: String,
+    pub open: Arc<dyn Fn(&mut App) + Send + Sync>,
+}
+
+pub(crate) type InlineLinks = std::collections::HashMap<String, InlineLink>;
+
 #[derive(Default)]
 pub(super) struct Answer {
+    destinations: Vec<String>,
+    links: Arc<InlineLinks>,
     /// Prose before this range goes to Markdown; diagnostics after it stay literal.
     /// The intervening script citations are presented as links only.
     sources: Range<usize>,
@@ -157,6 +204,16 @@ pub(super) fn restored_answer_end(text: &str) -> usize {
 }
 
 impl ChatMessageView {
+    pub(crate) fn inline_destinations(&self) -> &[String] {
+        self.answer.as_ref().map_or(&[], |a| &a.destinations)
+    }
+
+    pub(crate) fn set_inline_links(&mut self, links: InlineLinks) {
+        if let Some(answer) = &mut self.answer {
+            answer.links = Arc::new(links);
+        }
+    }
+
     pub(crate) fn has_script_sources(&self) -> bool {
         self.answer
             .as_ref()
@@ -228,6 +285,9 @@ impl ChatMessageView {
         self.live_answer = false;
         if self.answer.is_none() {
             self.prepare_answer(end);
+        }
+        if let Some(answer) = &mut self.answer {
+            answer.destinations = destinations(&self.text[..answer.sources.start]);
         }
         self.sync_literal_sources(cx);
         cx.notify();
@@ -359,6 +419,9 @@ impl ChatMessageView {
         table.overflow.x = Some(Overflow::Scroll);
         let style = TextViewStyle::from_theme(&gpui::base::Theme::global(cx)).with_table(table);
         let row = cx.weak_entity();
+        let links = answer.links.clone();
+        let tooltips = links.clone();
+        let actions = links.clone();
         let view = TextView::new(answer.document.as_ref()?)
             .style(style)
             .selectable(true)
@@ -383,8 +446,17 @@ impl ChatMessageView {
             )
             .markdown_raw_html(false)
             .plugin(answer.images.clone())
-            .link(|_, _| None)
-            .on_link_click(|_, _, _, _| {})
+            .link(move |link, _| links.contains_key(link.url.as_str()).then(|| link.clone()))
+            .link_tooltip(move |url, window, cx| {
+                Tooltip::new(tooltips[url.as_str()].label.clone()).build(window, cx)
+            })
+            .on_link_click(move |url, event, _, cx| {
+                if !event.is_right_click()
+                    && let Some(link) = actions.get(url.as_str())
+                {
+                    (link.open)(cx);
+                }
+            })
             .image_source(placeholder);
         // Base's default Copy trims the window selection, losing code indentation.
         let mut content = div()

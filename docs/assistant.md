@@ -36,9 +36,10 @@ message or retry, not a turn that’s already queued or running.
 > what did she actually say? Check the world records and cite the relevant
 > IDs. Don’t change anything.
 
-1. Click **Rhea Olos** or **Bren Kada** below the answer to open **Details**.
-   Hover over a name for its full ID. The links still work in saved
-   conversations offline if the records still exist.
+1. Click a linked name such as **Rhea Olos** or **Bren Kada** in the answer
+   to open **Details**. Script sources not linked in the text appear below it.
+   Hover over a link for the full ID. Saved links work offline if the records
+   still exist.
 2. Expand **run_js**. Look for the `shared_with` link **from** Rhea’s
    `secrets` entry with key `pocketed-bug` **to** Bren. The stored message is
    “Someone is listening.” In **Viewpoint**, Bren can see that warning, not
