@@ -69,18 +69,15 @@ impl GraphCanvas {
     pub(crate) fn reconcile_snapshot_refresh(&mut self, refreshed: &mut GraphSnapshot) {
         let current = self.snapshot.read();
         if self.view.is_some() {
-            refreshed.place_new_filtered_nodes(
-                &current,
-                |n| self.filters.visible(n),
-                &self.filters.edges,
-            );
+            refreshed.retain_custom_positions(&current);
         } else {
             self.dragging_node = reconcile_dragged_node(self.dragging_node, &current, refreshed);
         }
     }
 
     pub(super) fn refresh_filters(&mut self) {
-        let source = self.snapshot.read();
+        let mut source = self.snapshot.write();
+        source.place_pending_nodes(|n| self.filters.visible(n), &self.filters.edges);
         self.filters
             .nodes
             .retain(|t| source.type_counts.contains_key(t));
@@ -90,13 +87,9 @@ impl GraphCanvas {
             && self.filters.edges.is_empty()
             && self.filters.groups.all_visible()
         {
-            drop(source);
             if let Some(previous) = self.view.take() {
-                self.dragging_node = reconcile_dragged_node(
-                    self.dragging_node,
-                    &previous.read(),
-                    &mut self.snapshot.write(),
-                );
+                self.dragging_node =
+                    reconcile_dragged_node(self.dragging_node, &previous.read(), &mut source);
             }
             return;
         }

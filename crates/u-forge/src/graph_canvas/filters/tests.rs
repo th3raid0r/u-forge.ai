@@ -1,4 +1,5 @@
 use super::*;
+use crate::node_panel::{GroupVisibility, NodePanel};
 use crate::ui::click_control;
 use u_forge_core::{EdgeType, ObjectBuilder};
 use u_forge_graph_view::build_snapshot;
@@ -43,9 +44,15 @@ const TEMPORARY: layout::Layout = layout::Layout {
     }),
 };
 
-#[gpui::test]
-fn universe_groups_filter_geometry_not_custom_or_viewpoint(cx: &mut gpui::TestAppContext) {
-    use crate::node_panel::{GroupVisibility, NodePanel};
+fn open_group_workspace<'a>(
+    graph: Arc<KnowledgeGraph>,
+    directory: &std::path::Path,
+    cx: &'a mut gpui::TestAppContext,
+) -> (
+    Entity<NodePanel>,
+    Entity<GraphCanvas>,
+    &'a mut gpui::VisualTestContext,
+) {
     struct Workspace(Entity<NodePanel>, Entity<GraphCanvas>);
     impl Render for Workspace {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -58,28 +65,6 @@ fn universe_groups_filter_geometry_not_custom_or_viewpoint(cx: &mut gpui::TestAp
     }
 
     cx.update(crate::UiTheme::init);
-    let dir = tempfile::tempdir().unwrap();
-    let graph = Arc::new(KnowledgeGraph::new(dir.path()).unwrap());
-    let schema = super::super::viewpoint_fixture::starter_schema().unwrap();
-    graph
-        .activate_schemas(
-            &graph.preview_imported_schemas(schema).unwrap(),
-            &u_forge_core::queue::CancellationToken::new(),
-        )
-        .unwrap();
-    let mara = add(&graph, "actor", "Mara");
-    let landing = add(&graph, "place", "Salt Pier");
-    let shrine = add(&graph, "place", "Flood Shrine");
-    graph
-        .connect_objects(mara, landing, EdgeType::new("located_at"))
-        .unwrap();
-    graph
-        .connect_objects(landing, shrine, EdgeType::new("connects_to"))
-        .unwrap();
-    graph
-        .save_layout(&[(mara, 0., 0.), (landing, -2200., 0.), (shrine, 100., 0.)])
-        .unwrap();
-    let saved = graph.load_layout().unwrap();
     let snapshot = Arc::new(RwLock::new(build_snapshot(&graph).unwrap()));
     let selection = cx.new(|_| SelectionModel::new(snapshot.clone()));
     let panel = cx.new(|cx| {
@@ -87,7 +72,7 @@ fn universe_groups_filter_geometry_not_custom_or_viewpoint(cx: &mut gpui::TestAp
             snapshot.clone(),
             selection.clone(),
             graph.clone(),
-            dir.path(),
+            directory,
             cx,
         )
     });
@@ -111,6 +96,35 @@ fn universe_groups_filter_geometry_not_custom_or_viewpoint(cx: &mut gpui::TestAp
     let (_, cx) =
         cx.add_window_view(|window, cx| gpui::component::Root::new(workspace, window, cx));
     cx.simulate_resize(size(px(1200.), px(740.)));
+    (panel, canvas, cx)
+}
+
+#[gpui::test]
+fn universe_groups_filter_geometry_not_custom_or_viewpoint(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let graph = Arc::new(KnowledgeGraph::new(dir.path()).unwrap());
+    let schema = super::super::viewpoint_fixture::starter_schema().unwrap();
+    graph
+        .activate_schemas(
+            &graph.preview_imported_schemas(schema).unwrap(),
+            &u_forge_core::queue::CancellationToken::new(),
+        )
+        .unwrap();
+    let mara = add(&graph, "actor", "Mara");
+    let landing = add(&graph, "place", "Salt Pier");
+    let shrine = add(&graph, "place", "Flood Shrine");
+    graph
+        .connect_objects(mara, landing, EdgeType::new("located_at"))
+        .unwrap();
+    graph
+        .connect_objects(landing, shrine, EdgeType::new("connects_to"))
+        .unwrap();
+    graph
+        .save_layout(&[(mara, 0., 0.), (landing, -2200., 0.), (shrine, 100., 0.)])
+        .unwrap();
+    let saved = graph.load_layout().unwrap();
+    let (_, canvas, cx) = open_group_workspace(graph.clone(), dir.path(), cx);
+    let selection = canvas.read_with(cx, |c, _| c.selection.clone());
     canvas.update(cx, |c, cx| c.pin_actor(mara, cx));
     cx.run_until_parked();
     let (center, lens) = canvas.read_with(cx, |c, _| {
@@ -170,12 +184,98 @@ fn universe_groups_filter_geometry_not_custom_or_viewpoint(cx: &mut gpui::TestAp
     canvas.update(cx, |c, _| {
         let mut fresh = build_snapshot(&graph).unwrap();
         c.reconcile_snapshot_refresh(&mut fresh);
-        *snapshot.write() = fresh;
+        *c.snapshot.write() = fresh;
         c.refresh_filters();
         assert!(c.displayed_position(crew).unwrap().length() < 1000.);
         assert!(c.displayed_position(mara).is_some());
         assert!(c.displayed_position(landing).is_none());
         assert!(Arc::ptr_eq(&lens, c.lens.view.as_ref().unwrap()));
+    });
+    assert_eq!(graph.load_layout().unwrap(), saved);
+}
+
+#[gpui::test]
+fn first_reveal_by_move_ignores_hidden_default_anchor(cx: &mut gpui::TestAppContext) {
+    check_first_reveal(cx, true);
+}
+
+#[gpui::test]
+fn first_reveal_by_eye_ignores_hidden_neighbour(cx: &mut gpui::TestAppContext) {
+    check_first_reveal(cx, false);
+}
+
+fn check_first_reveal(cx: &mut gpui::TestAppContext, move_to_strike: bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let graph = Arc::new(KnowledgeGraph::new(dir.path()).unwrap());
+    let pier = add(&graph, "place", "Salt Pier");
+    let shrine = add(&graph, "place", "Flood Shrine");
+    let (near, far) = if move_to_strike {
+        (pier, shrine)
+    } else {
+        (shrine, pier)
+    };
+    graph
+        .save_layout(&[(near, 0., 0.), (far, 9000., 0.)])
+        .unwrap();
+    let saved = graph.load_layout().unwrap();
+    let (panel, canvas, cx) = open_group_workspace(graph.clone(), dir.path(), cx);
+    click_control(cx, "Groups");
+    click_control(cx, "New group name");
+    cx.simulate_input("Ferry strike");
+    click_control(cx, "Create group");
+    click_control(cx, "Move Salt Pier to group");
+    click_control(cx, "Ferry strike");
+    click_control(cx, "Hide Default on graph");
+    if !move_to_strike {
+        click_control(cx, "Hide Ferry strike on graph");
+    }
+
+    let mara = add(&graph, "actor", "Mara");
+    if !move_to_strike {
+        graph
+            .connect_objects(mara, pier, EdgeType::new("located_at"))
+            .unwrap();
+    }
+    let mut fresh = build_snapshot(&graph).unwrap();
+    let sections = NodePanel::build_groups(&fresh);
+    canvas.update(cx, |c, cx| {
+        c.reconcile_snapshot_refresh(&mut fresh);
+        *c.snapshot.write() = fresh;
+        c.refresh_viewpoint(&graph, cx);
+        assert_eq!(c.displayed_position(mara), None);
+    });
+    panel.update(cx, |p, cx| p.refresh_groups(sections, cx));
+    cx.run_until_parked();
+    if move_to_strike {
+        click_control(cx, "Move Mara to group");
+        click_control(cx, "Ferry strike");
+    } else {
+        click_control(cx, "Show Default on graph");
+    }
+    let placed = canvas.update(cx, |c, cx| {
+        c.fit_graph(cx);
+        let position = c.displayed_position(mara).unwrap();
+        assert!(position.length() < 1000., "placed at {position:?}");
+        assert_eq!(c.camera, position * 0.5);
+        let view = c.displayed().read();
+        assert!(view.edges.is_empty());
+        assert_eq!(view.node_at_position(Vec2::new(9000., 0.), 1.), None);
+        for (id, point) in [(mara, position), (near, Vec2::ZERO)] {
+            assert_eq!(view.node_at_position(point, 0.), Some(view.id_to_idx[&id]));
+        }
+        position
+    });
+    click_control(
+        cx,
+        if move_to_strike {
+            "Show Default on graph"
+        } else {
+            "Show Ferry strike on graph"
+        },
+    );
+    canvas.read_with(cx, |c, _| {
+        assert_eq!(c.displayed_position(mara), Some(placed));
+        assert_eq!(c.displayed_position(far), Some(Vec2::new(9000., 0.)));
     });
     assert_eq!(graph.load_layout().unwrap(), saved);
 }

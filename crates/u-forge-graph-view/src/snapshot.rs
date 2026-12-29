@@ -84,6 +84,8 @@ pub struct GraphSnapshot {
     pub type_counts: HashMap<String, usize>,
     /// Only positions actually persisted to the world, never generated geometry.
     saved_positions: HashMap<ObjectId, (f32, f32)>,
+    /// Unsaved arrivals whose full-graph seed has never been displayed.
+    pending_placement: HashSet<ObjectId>,
 }
 
 impl GraphSnapshot {
@@ -155,33 +157,42 @@ impl GraphSnapshot {
             type_counts,
             id_to_idx,
             saved_positions,
+            pending_placement: HashSet::new(),
             // Never reassign a color or icon because another type was hidden.
             markers: self.markers.clone(),
             legend_icons: self.legend_icons.clone(),
         }
     }
 
-    /// On structural publication, retain existing Custom geometry (even for
-    /// hidden nodes), but place new nodes using only visible neighbours.
-    pub fn place_new_filtered_nodes(
+    /// Retain Custom geometry across a filtered refresh. A node that arrived
+    /// hidden can survive several rebuilds before its first placement.
+    pub fn retain_custom_positions(&mut self, previous: &Self) {
+        for index in 0..self.nodes.len() {
+            let id = self.nodes[index].id;
+            if self.saved_positions.contains_key(&id) {
+                continue;
+            }
+            if let Some(&old) = previous.id_to_idx.get(&id)
+                && !previous.pending_placement.contains(&id)
+            {
+                self.move_node(index, previous.nodes[old].position);
+            } else {
+                self.pending_placement.insert(id);
+            }
+        }
+    }
+
+    /// Place each arrival once, using the graph eligible at first reveal.
+    pub fn place_pending_nodes(
         &mut self,
-        previous: &Self,
         visible: impl Fn(&NodeView) -> bool,
         hidden_edges: &HashSet<String>,
     ) {
-        let mut new_ids = HashSet::new();
-        for index in 0..self.nodes.len() {
-            let node = &self.nodes[index];
-            if self.saved_positions.contains_key(&node.id) {
-                continue;
-            }
-            if let Some(&old) = previous.id_to_idx.get(&node.id) {
-                self.move_node(index, previous.nodes[old].position);
-            } else if visible(node) {
-                new_ids.insert(node.id);
-            }
-        }
-        if new_ids.is_empty() {
+        if !self
+            .pending_placement
+            .iter()
+            .any(|id| visible(&self.nodes[self.id_to_idx[id]]))
+        {
             return;
         }
         let (mut nodes, edges, _) = self.visible_layout(visible, hidden_edges);
@@ -189,12 +200,12 @@ impl GraphSnapshot {
         // generated positions to saved anchors in either snapshot.
         let fixed = nodes
             .iter()
-            .filter(|n| !new_ids.contains(&n.id))
+            .filter(|n| !self.pending_placement.contains(&n.id))
             .map(|n| (n.id, n.position.into()))
             .collect();
         apply_saved_and_layout_new_nodes(&mut nodes, &edges, &fixed);
         for node in nodes {
-            if !new_ids.contains(&node.id) {
+            if !self.pending_placement.contains(&node.id) {
                 continue;
             }
             // A filtered seed can reuse a hidden node's centre. Reserve retained
@@ -208,12 +219,12 @@ impl GraphSnapshot {
             while self
                 .spatial_index
                 .locate_within_distance(position.to_array(), 1.)
-                .any(|entry| !new_ids.contains(&entry.data))
+                .any(|entry| !self.pending_placement.contains(&entry.data))
             {
                 position.y -= step;
             }
             self.move_node(self.id_to_idx[&node.id], position);
-            new_ids.remove(&node.id);
+            self.pending_placement.remove(&node.id);
         }
     }
 
@@ -222,6 +233,7 @@ impl GraphSnapshot {
         for &(id, x, y) in positions {
             if let Some(&index) = self.id_to_idx.get(&id) {
                 self.move_node(index, Vec2::new(x, y));
+                self.pending_placement.remove(&id);
                 self.saved_positions.insert(id, (x, y));
             }
         }
@@ -476,6 +488,7 @@ pub fn build_snapshot(graph: &KnowledgeGraph) -> Result<GraphSnapshot> {
         legend_types,
         edge_types,
         saved_positions,
+        pending_placement: HashSet::new(),
         markers,
         legend_icons,
         id_to_idx,
@@ -712,7 +725,8 @@ mod tests {
         let mara = ObjectBuilder::character("Mara".into()).add_to_graph(&graph)?;
         graph.connect_objects(mara, guild, EdgeType::new("member_of"))?;
         let mut full = build_snapshot(&graph)?;
-        full.place_new_filtered_nodes(&previous, visible, &HashSet::new());
+        full.retain_custom_positions(&previous);
+        full.place_pending_nodes(visible, &HashSet::new());
         let view = full.filtered(visible, &HashSet::new());
         assert_eq!(view.legend_types, ["character", "omen"]);
         assert_eq!(view.connections, [0, 0]);
