@@ -269,6 +269,10 @@ async fn hybrid_ordinary_citation_precedes_the_appended_script_sources() {
         reply_search(&mut socket, 1, "salt").await;
         health(&listener, WARM).await;
         let (mut socket, request) = receive(&listener, "/v1/chat/completions").await;
+        let preamble = request["messages"][0]["content"].as_str().unwrap();
+        assert!(preamble.contains("[Mara](id:UUID)"));
+        assert!(!preamble.contains("without UUIDs"));
+        assert!(preamble.contains("Use UUIDs only in id: link destinations, not visible text."));
         let search = request["messages"].as_array().unwrap().last().unwrap()["content"]
             .as_str()
             .unwrap();
