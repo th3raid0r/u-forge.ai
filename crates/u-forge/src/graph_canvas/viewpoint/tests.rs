@@ -232,6 +232,118 @@ fn double_click_requires_two_clicks_on_the_same_actor(cx: &mut gpui::TestAppCont
 }
 
 #[gpui::test]
+fn likely_highlights_follow_the_pin_not_filters_or_the_camera(cx: &mut gpui::TestAppContext) {
+    cx.update(crate::UiTheme::init);
+    let dir = tempfile::tempdir().unwrap();
+    let graph = Arc::new(KnowledgeGraph::new(dir.path()).unwrap());
+    let [salvor, talla, orrin, landing, smyrno, hamlet] =
+        super::super::viewpoint_fixture::trade_routes(&graph).unwrap();
+    let snapshot = Arc::new(RwLock::new(build_snapshot(&graph).unwrap()));
+    let selection = cx.new(|_| SelectionModel::new(snapshot.clone()));
+    let canvas = cx.new(|cx| {
+        GraphCanvas::new(
+            snapshot.clone(),
+            graph.clone(),
+            selection.clone(),
+            cx.new(|_| Default::default()),
+            cx,
+        )
+    });
+    let (_, cx) =
+        cx.add_window_view(|window, cx| gpui::component::Root::new(canvas.clone(), window, cx));
+    cx.simulate_resize(size(px(1000.), px(800.)));
+    canvas.update(cx, |c, cx| c.pin(salvor, cx));
+    cx.run_until_parked();
+    let view = |cx: &mut gpui::VisualTestContext| {
+        canvas.read_with(cx, |c, _| c.lens.view.clone().unwrap())
+    };
+    let lens = view(cx);
+    assert_eq!(lens.likely.len(), 5);
+    assert_eq!(&lens.likely[..2], &[smyrno, landing]);
+    assert_eq!(lens.nodes[&orrin].cue.identity.basis, Basis::Disclosure);
+    assert!(!lens.likely.contains(&orrin));
+    assert_eq!(explain(&lens, orrin)[0].0.basis, Basis::Disclosure);
+    assert_eq!(
+        likelihood(&lens, smyrno).unwrap(),
+        "Likely #1 of 5\n5 public links"
+    );
+    assert!(
+        likelihood(&lens, landing)
+            .unwrap()
+            .contains("two links away via Tidegate")
+    );
+    // Orrin targets the hamlet privately. Neither his disclosure nor Talla's
+    // private stance toward Salvor is a route to their respective towns.
+    assert_eq!(lens.nodes[&hamlet].incident.len(), 2);
+    assert_eq!(
+        likelihood(&lens, hamlet).unwrap(),
+        "Public · outside the shortlist\n1 public link"
+    );
+    for name in ["Glass Bay", "Wool Pass"] {
+        let town = lens.nodes.values().find(|n| n.object.name == name).unwrap();
+        assert_eq!(town.familiarity.via, None);
+    }
+
+    // Pick the omitted hamlet right next to Salvor on the GM canvas.
+    let center = canvas.read_with(cx, |c, _| c.canvas_bounds.get().center());
+    cx.simulate_click(center + point(px(75.), px(65.)), gpui::Modifiers::none());
+    cx.run_until_parked();
+    click_control(cx, "Why?");
+    assert_eq!(
+        selection.read_with(cx, |s, _| s.selected_node_id),
+        Some(hamlet)
+    );
+    assert!(
+        explain(&view(cx), hamlet)
+            .iter()
+            .any(|(cue, text, _)| cue.basis == Basis::Public && text.contains("Drovers’ road"))
+    );
+    click_control(cx, "Hide");
+    graph
+        .save_layout(&[(hamlet, 800., 600.), (landing, 10., 20.)])
+        .unwrap();
+    *snapshot.write() = build_snapshot(&graph).unwrap();
+    click_control(cx, "Graph type filters");
+    click_control(cx, "Links: connects_to");
+    click_control(cx, "Nodes: actor");
+    click_control(cx, "Graph type filters");
+    canvas.update(cx, |c, cx| {
+        c.camera = Vec2::new(-50., 60.);
+        c.zoom = 1.25;
+        c.pin(salvor, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(view(cx).likely, lens.likely);
+    canvas.read_with(cx, |c, _| {
+        let snap = c.displayed().read();
+        assert!(snap.edges.is_empty());
+        let viewport = c.viewport(Vec2::new(1000., 800.)).unwrap();
+        let scene = prepare_scene(
+            &snap,
+            &viewport,
+            None,
+            1.,
+            c.lens.view.as_deref(),
+            &Default::default(),
+            true,
+        );
+        assert_eq!(scene.nodes.iter().filter(|n| n.likely).count(), 5);
+    });
+    click_control(cx, &format!("Choose viewpoint: Salvor Hardin · {salvor}"));
+    click_control(cx, "Talla Reed");
+    let switched = view(cx);
+    assert_eq!(switched.id, talla);
+    assert_eq!(&switched.likely[..2], &[smyrno, hamlet]);
+    assert!(
+        likelihood(&switched, hamlet)
+            .unwrap()
+            .contains("via Wool Pass")
+    );
+    assert!(!switched.likely.contains(&landing));
+    assert_eq!(switched.nodes[&orrin].cue.identity.basis, Basis::Public);
+}
+
+#[gpui::test]
 fn pin_inspect_switch_unlink_and_clear(cx: &mut gpui::TestAppContext) {
     cx.update(|cx| {
         crate::UiTheme::init(cx);
