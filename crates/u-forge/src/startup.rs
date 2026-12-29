@@ -1,6 +1,8 @@
 //! Startup timeline and the synchronous application bootstrap shared by the
 //! desktop binary and startup regression tests.
 
+pub(crate) mod worlds;
+
 use std::{
     collections::HashSet,
     fs::File,

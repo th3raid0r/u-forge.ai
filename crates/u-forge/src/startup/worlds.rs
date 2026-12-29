@@ -1,0 +1,113 @@
+//! Profile-local directory bookmarks. Listing them never opens a campaign.
+use super::*;
+use rusqlite::{Connection, params};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SavedWorld {
+    pub name: String,
+    pub path: PathBuf,
+}
+
+pub(crate) struct Worlds {
+    db: Connection,
+    directory: PathBuf,
+}
+
+impl Worlds {
+    pub fn load(data: &Path, configured: &Path) -> Result<Self> {
+        let db = Connection::open(data.join("worlds.db"))?;
+        db.execute_batch(
+            "CREATE TABLE IF NOT EXISTS worlds (path TEXT PRIMARY KEY, name TEXT NOT NULL)",
+        )?;
+        // Include pre-picker profiles and changes made in Settings. An inaccessible
+        // path is still a useful bookmark: selecting it reports the actual error.
+        let path = std::path::absolute(configured)?;
+        if path.join("knowledge.db").try_exists().unwrap_or(true) {
+            let path = path.canonicalize().unwrap_or(path);
+            let name = match path.file_name().and_then(|s| s.to_str()) {
+                None | Some("db") => "My world",
+                Some(name) => name,
+            };
+            db.execute(
+                "INSERT INTO worlds(path,name) VALUES (?1,?2) ON CONFLICT(path) DO NOTHING",
+                params![path.to_string_lossy(), name],
+            )?;
+        }
+        Ok(Self {
+            db,
+            directory: data.join("worlds"),
+        })
+    }
+
+    pub fn list(&self) -> Result<Vec<SavedWorld>> {
+        let mut query = self
+            .db
+            .prepare("SELECT name,path FROM worlds ORDER BY rowid")?;
+        Ok(query
+            .query_map([], |row| {
+                Ok(SavedWorld {
+                    name: row.get(0)?,
+                    path: PathBuf::from(row.get::<_, String>(1)?),
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    // Reserve a distinct directory even if two launches race or a bookmarked
+    // folder is offline. Never choose a destination by counting files on disk.
+    pub fn allocate(&self) -> Result<PathBuf> {
+        std::fs::create_dir_all(&self.directory)?;
+        Ok(tempfile::Builder::new()
+            .prefix("world-")
+            .tempdir_in(&self.directory)?
+            .keep())
+    }
+
+    pub fn remember(&self, world: &SavedWorld) -> Result<()> {
+        self.db.execute(
+            "INSERT INTO worlds(path,name) VALUES (?1,?2) ON CONFLICT(path) DO UPDATE SET name=excluded.name",
+            params![world.path.to_string_lossy(), world.name],
+        )?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saved_worlds_include_configured_and_unavailable_paths_once() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let data = home.path();
+        let port = data.join("Salt Harbour");
+        assert!(Worlds::load(data, &port)?.list()?.is_empty());
+        let original = KnowledgeGraph::new(&port)?.world_id()?;
+        let worlds = Worlds::load(data, &port)?;
+        assert_eq!(
+            worlds.list()?,
+            [SavedWorld {
+                name: "Salt Harbour".into(),
+                path: port.clone()
+            }]
+        );
+        let station = SavedWorld {
+            name: "Asterion Station".into(),
+            path: worlds.allocate()?,
+        };
+        assert_ne!(KnowledgeGraph::new(&station.path)?.world_id()?, original);
+        worlds.remember(&station)?;
+        drop(worlds);
+        std::fs::rename(&port, data.join("away"))?;
+        let worlds = Worlds::load(data, &station.path)?;
+        let list = worlds.list()?;
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[1], station);
+        let timeline = StartupTimeline::default();
+        assert!(reopen_world(&list[0].path, &timeline).is_err());
+        assert!(!port.exists());
+        assert!(reopen_world(&list[1].path, &timeline).is_ok());
+        assert_eq!(worlds.list()?, list);
+        Ok(())
+    }
+}
