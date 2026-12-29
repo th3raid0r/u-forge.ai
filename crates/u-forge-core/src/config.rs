@@ -1210,6 +1210,10 @@ pub struct UiConfig {
     /// convention and keeps minimize, maximize, and close on the right.
     #[serde(default)]
     pub window_controls_left: bool,
+
+    /// Show containment branches and actor affiliations in both Universe lists.
+    #[serde(default = "default_true")]
+    pub nest_universe_rows: bool,
 }
 
 impl UiConfig {
@@ -1229,6 +1233,7 @@ impl Default for UiConfig {
             interface_size: Self::default_interface_size(),
             show_advanced_controls: false,
             window_controls_left: false,
+            nest_universe_rows: true,
         }
     }
 }
@@ -2494,6 +2499,23 @@ mod tests {
         assert_eq!(reloaded.ui.interface_size, 24.0);
         assert!(reloaded.ui.show_advanced_controls);
         assert!(reloaded.ui.window_controls_left);
+    }
+
+    #[test]
+    fn universe_panel_nesting_defaults_on_and_round_trips_in_settings() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let path = temp.path().join("config.toml");
+        std::fs::write(&path, "[ui]\nfont_size = 17.0\n")?;
+        let config = AppConfig::load(&path)?;
+        assert!(config.ui.nest_universe_rows);
+        let mut next = config.clone();
+        next.ui.nest_universe_rows = false;
+        config.persist_settings(&next)?;
+        let flat = AppConfig::load(&path)?;
+        assert!(!flat.ui.nest_universe_rows);
+        flat.persist_settings(&config)?;
+        assert!(AppConfig::load(&path)?.ui.nest_universe_rows);
+        Ok(())
     }
 
     #[test]
