@@ -45,6 +45,68 @@ fn start_gated(
 }
 
 #[gpui::test]
+fn search_tools_use_the_settings_saved_at_send_not_at_discovery(cx: &mut TestAppContext) {
+    cx.update(UiTheme::init);
+    let dir = tempfile::tempdir().unwrap();
+    let graph = Arc::new(KnowledgeGraph::new(dir.path()).unwrap());
+    for name in ["Ferry landing", "Ferry tollhouse"] {
+        ObjectBuilder::location(name.into())
+            .add_to_graph(&graph)
+            .unwrap();
+    }
+    graph.refresh_search(&CancellationToken::new()).unwrap();
+    let panel = open(cx, dir.path(), &graph);
+    let server = FakeLemonade::configured();
+    let turns = server.hold_turns();
+    let mut config = AppConfig::default();
+    config.chat.search_limit = 1;
+    config.chat.assistant_mode = AssistantMode::Tool;
+    panel.update(cx, |p, _| {
+        p.set_request_config(Arc::new(config.clone()));
+        p.begin_capability_initialization();
+    });
+    for count in [1, 2] {
+        let resume = start_gated(cx, &panel, &server, &graph, "Where can we board the ferry?");
+        if count == 1 {
+            config.chat.search_limit = 2;
+            panel.update(cx, |p, cx| {
+                p.set_request_config(Arc::new(config.clone()));
+                p.finish_capability_initialization(cx);
+            });
+        }
+        let next = || turns.recv_timeout(Duration::from_secs(5)).unwrap();
+        let call = json!({"index":0,"id":"search","type":"function",
+            "function":{"name":"search_fts","arguments":json!({"query":"ferry"}).to_string()}});
+        next()
+            .reply
+            .send(response(
+                json!({"role":"assistant","tool_calls":[call]}),
+                "tool_calls",
+            ))
+            .unwrap();
+        let continuation = next();
+        let messages = continuation.request["messages"].as_array().unwrap();
+        let hits = messages.last().unwrap()["content"].as_str().unwrap();
+        assert_eq!(hits.matches("[cite: ").count(), count, "{hits}");
+        continuation
+            .reply
+            .send(response(
+                json!({"role":"assistant","content":"At the landing."}),
+                "stop",
+            ))
+            .unwrap();
+        let (rt, run) = panel.read_with(cx, |p, _| {
+            (p.tokio_rt.clone(), p.stream_completion.clone().unwrap())
+        });
+        rt.block_on(async { tokio::time::timeout(Duration::from_secs(8), run).await })
+            .unwrap()
+            .unwrap();
+        resume.send(()).unwrap();
+        cx.run_until_parked();
+    }
+}
+
+#[gpui::test]
 fn delayed_multiline_search_keeps_the_supplied_incarnations(cx: &mut TestAppContext) {
     cx.update(UiTheme::init);
     for name in ["search_fts", "search_hybrid"] {
