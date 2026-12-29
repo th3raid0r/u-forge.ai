@@ -66,6 +66,13 @@ impl HybridSearchConfig {
 }
 
 impl GraphSearchRequest {
+    /// For display only: an empty but successful Meaning search led to Words.
+    pub fn used_words_after_empty_meaning(self, outcomes: &super::SearchStageOutcomes) -> bool {
+        self.fallback_to_words
+            && outcomes.standard_semantic.status == SearchStageStatus::Applied
+            && outcomes.fts.status == SearchStageStatus::Applied
+    }
+
     /// Synchronous entry for keyword tools running on a blocking worker.
     pub fn run_words(
         self,
@@ -102,13 +109,6 @@ impl GraphSearchRequest {
         ))
         .await?;
         if self.fallback_to_words && response.results.is_empty() {
-            let semantic = &mut response.outcomes.standard_semantic;
-            if semantic.status == SearchStageStatus::Applied {
-                semantic.status = SearchStageStatus::Unavailable;
-                response.coverage.standard_semantic = None;
-                semantic.diagnostic =
-                    Some("No usable standard semantic results; showing keyword matches.".into());
-            }
             let lexical = self
                 .config
                 .words(None)

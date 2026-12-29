@@ -598,7 +598,12 @@ impl SearchPanel {
                 panel.search_cancellation = None;
                 match result {
                     Ok(mut completed) => {
-                        panel.degradation_hint = degradation_hint(&completed.outcomes);
+                        panel.degradation_hint =
+                            degradation_hint(&completed.outcomes).or_else(|| {
+                                (!completed.matches.is_empty()
+                                    && request.used_words_after_empty_meaning(&completed.outcomes))
+                                .then(|| "No Meaning matches. Showing Words instead.".into())
+                            });
                         if panel.degradation_hint.is_some() {
                             tracing::warn!(
                                 outcomes = ?completed.outcomes,

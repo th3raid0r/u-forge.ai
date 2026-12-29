@@ -312,13 +312,21 @@ impl RankedSearchRequest<'_> {
                 }
             }
         }
-        format_search_response(
+        let fallback = !response.results.is_empty()
+            && self
+                .request
+                .used_words_after_empty_meaning(&response.outcomes);
+        let mut display = format_search_response(
             label,
             &response.query,
             response.results,
             &response.outcomes,
             format,
-        )
+        )?;
+        if fallback {
+            display.push_str("No meaning matches; showing keyword matches.\n");
+        }
+        Ok(display)
     }
 }
 
@@ -752,20 +760,40 @@ mod tests {
             ..Default::default()
         });
         let query = json!({"query":"lighthouse"});
-        let best = agent.hybrid_search().evidence(query.clone()).await?;
-        assert_eq!(best.hits[0].id, id);
-        assert_eq!(best.coverage.fts.unwrap().limit, 15);
-        assert_eq!(best.coverage.nodes.limit, 2);
-        assert_eq!(best.coverage.nodes.count, 1);
-        for only in [
-            agent.semantic_search().evidence(query).await?,
-            agent
-                .hybrid_search()
-                .evidence(json!({"query":"lighthouse","alpha":1}))
-                .await?,
+        let (queue, _) = crate::tests::counting_embedding_queue();
+        for (agent, status) in [
+            (agent.clone(), SearchStageStatus::Unavailable),
+            (
+                agent.with_graph_queues(queue, None),
+                SearchStageStatus::Applied,
+            ),
         ] {
-            assert!(only.hits.is_empty());
-            assert!(only.coverage.fts.is_none());
+            let best = agent.hybrid_search().evidence(query.clone()).await?;
+            assert_eq!(best.hits[0].id, id);
+            assert_eq!(best.coverage.fts.unwrap().limit, 15);
+            assert_eq!(best.coverage.nodes.limit, 2);
+            assert_eq!(best.coverage.nodes.count, 1);
+            assert_eq!(best.outcomes.standard_semantic.status, status);
+            let window = best.coverage.standard_semantic;
+            if status == SearchStageStatus::Applied {
+                let empty = window.unwrap();
+                assert_eq!((empty.count, empty.end), (0, WindowEnd::Exhausted));
+                let text = agent.hybrid_search().call(query.clone()).await?;
+                assert!(text.contains("showing keyword matches"), "{text}");
+            } else {
+                assert_eq!(window, None);
+            }
+            for only in [
+                agent.semantic_search().evidence(query.clone()).await?,
+                agent
+                    .hybrid_search()
+                    .evidence(json!({"query":"lighthouse","alpha":1}))
+                    .await?,
+            ] {
+                assert!(only.hits.is_empty());
+                assert!(only.coverage.fts.is_none());
+                assert_eq!(only.coverage.standard_semantic, window);
+            }
         }
         Ok(())
     }
