@@ -14,6 +14,24 @@ pub(crate) struct Worlds {
     configured: Option<PathBuf>,
 }
 
+// Resolve existing symlinks before applying "..". Even when a missing
+// component prevents canonicalizing the whole path, e.g. new/../Harbour,
+// creation must compare and use the same destination as the bookmark.
+fn destination(absolute: &Path) -> PathBuf {
+    let mut path = PathBuf::new();
+    for part in absolute.components() {
+        if part == std::path::Component::ParentDir {
+            path.pop();
+        } else {
+            path.push(part);
+            if let Ok(real) = path.canonicalize() {
+                path = real;
+            }
+        }
+    }
+    path
+}
+
 impl Worlds {
     pub fn load(data: &Path, configured: &Path) -> Result<Self> {
         let db = Connection::open(data.join("worlds.db"))?;
@@ -28,15 +46,7 @@ impl Worlds {
         } else {
             std::path::absolute(configured)?
         };
-        // Resolve aliases even when the last component is an offline bookmark.
-        let path = path
-            .ancestors()
-            .find_map(|dir| {
-                let mut resolved = dir.canonicalize().ok()?;
-                resolved.extend(path.strip_prefix(dir).ok()?);
-                Some(resolved)
-            })
-            .unwrap_or(path);
+        let path = destination(&path);
         // An inaccessible path is still a useful bookmark: selecting it reports the error.
         let existing = path.join("knowledge.db").try_exists().unwrap_or(true);
         if existing {
@@ -73,8 +83,11 @@ impl Worlds {
     // Reserve a distinct directory even if two launches race or a bookmarked
     // folder is offline. Never choose a destination by counting files on disk.
     pub fn allocate(&self) -> Result<PathBuf> {
+        // A legacy workspace can outlive its graph, even before it has a bookmark.
         if let Some(path) = &self.configured
             && !self.list()?.iter().any(|world| world.path == *path)
+            && !path.join("chat_history.db").try_exists()?
+            && !crate::dock_state::DockState::state_path(path).try_exists()?
         {
             std::fs::create_dir_all(path)?;
             // An empty destination can already exist. Claim the file atomically
@@ -149,6 +162,33 @@ mod tests {
         assert_ne!(third, original);
         assert!(!coast.exists());
         assert_eq!(worlds.list()?.len(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn missing_bookmark_cannot_be_reclaimed_through_a_missing_parent() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let data = home.path();
+        let port = data.join("campaigns/Harbour");
+        let original = KnowledgeGraph::new(&port)?.world_id()?;
+        Worlds::load(data, &port)?;
+        let away = data.join("away");
+        std::fs::rename(&port, &away)?;
+        let alias = data.join("campaigns/new/../Harbour");
+        let worlds = Worlds::load(data, &alias)?;
+        let station = SavedWorld {
+            name: "Asterion Station".into(),
+            path: worlds.allocate()?,
+        };
+        assert!(!port.exists());
+        assert_ne!(KnowledgeGraph::new(&station.path)?.world_id()?, original);
+        worlds.remember(&station)?;
+        std::fs::rename(away, &port)?;
+        let rows = Worlds::load(data, &alias)?.list()?;
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].path, port);
+        assert_eq!(KnowledgeGraph::open_existing(&port)?.world_id()?, original);
+        assert_eq!(rows[1], station);
         Ok(())
     }
 

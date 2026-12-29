@@ -99,6 +99,48 @@ fn first_run_dismissal_retries_the_same_unlisted_world(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+fn missing_legacy_graph_keeps_its_chat_and_layout_out_of_a_new_demo(cx: &mut TestAppContext) {
+    let home = profile(cx);
+    let data = home.path();
+    let port = data.join("Salt Harbour");
+    let original = KnowledgeGraph::new(&port).unwrap().world_id().unwrap();
+    ChatHistoryStore::open(&port)
+        .unwrap()
+        .create_session("The midnight ferry", Some(original))
+        .unwrap();
+    let mut dock = DockState::default();
+    dock.activate_panel(PanelId::Assistant);
+    dock.save(&DockState::state_path(&port)).unwrap();
+    let graph = port.join("knowledge.db");
+    let away = data.join("away");
+    std::fs::rename(&graph, &away).unwrap();
+    {
+        let (desktop, window) = launch(data, cx);
+        click_control(window, "Demo World");
+        click_control(window, "Start exploring");
+        assert!(!graph.exists());
+        desktop.read_with(window, |desktop, cx| {
+            let app = desktop.workspace.as_ref().unwrap().read(cx);
+            assert!(!app.dock_state.is_panel_active(PanelId::Assistant));
+            assert_eq!(app.state.graph.get_all_objects().unwrap().len(), 15);
+        });
+        window.update(|window, _| window.remove_window());
+    }
+    std::fs::rename(away, graph).unwrap();
+    let (desktop, window) = launch(data, cx);
+    let rows = desktop.read_with(window, |desktop, _| desktop.worlds.list().unwrap());
+    assert_eq!(rows.len(), 2);
+    let restored = rows.iter().find(|row| row.path == port).unwrap();
+    click_control(window, &open_label(restored));
+    desktop.read_with(window, |desktop, cx| {
+        let app = desktop.workspace.as_ref().unwrap().read(cx);
+        assert_eq!(app.state.graph.world_id().unwrap(), original);
+        assert!(app.dock_state.is_panel_active(PanelId::Assistant));
+    });
+    click_control(window, "Conversation history: The midnight ferry");
+}
+
+#[gpui::test]
 fn saved_worlds_cancel_create_and_reopen_the_selected_workspace(cx: &mut TestAppContext) {
     let home = profile(cx);
     let data = home.path();
