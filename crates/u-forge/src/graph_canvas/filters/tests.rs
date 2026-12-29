@@ -100,6 +100,53 @@ fn open_group_workspace<'a>(
 }
 
 #[gpui::test]
+fn hidden_connections_count_enabled_arrows_once_across_node_filters(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let graph = Arc::new(KnowledgeGraph::new(dir.path()).unwrap());
+    let ferry = add(&graph, "actor", "Ferrymaster");
+    let landing = add(&graph, "place", "Salt Landing");
+    let chief = add(&graph, "actor", "Harbor Chief");
+    for (from, kind, to) in [
+        (ferry, "works at", landing),
+        (ferry, "inspects", landing),
+        (ferry, "reports to", chief),
+        (chief, "pays", ferry),
+    ] {
+        graph
+            .connect_objects(from, to, EdgeType::new(kind))
+            .unwrap();
+    }
+    let (_, canvas, cx) = open_group_workspace(graph, dir.path(), cx);
+    let check = |cx: &mut gpui::VisualTestContext, count| {
+        canvas.read_with(cx, |c, _| {
+            let view = c.displayed().read();
+            assert_eq!(view.hidden_connections[view.id_to_idx[&ferry]], count);
+        });
+    };
+    click_control(cx, "Groups");
+    click_control(cx, "New group name");
+    cx.simulate_input("Ferry strike");
+    click_control(cx, "Create group");
+    for name in ["Salt Landing", "Harbor Chief"] {
+        click_control(cx, &format!("Move {name} to group"));
+        click_control(cx, "Ferry strike");
+    }
+    click_control(cx, "Hide Ferry strike on graph");
+    check(cx, 4);
+    click_control(cx, "Graph type filters");
+    click_control(cx, "Nodes: place");
+    check(cx, 4);
+    click_control(cx, "Links: pays");
+    check(cx, 3);
+    click_control(cx, "Show Ferry strike on graph");
+    check(cx, 2);
+    click_control(cx, "Nodes: place");
+    check(cx, 0);
+    click_control(cx, "Links: pays");
+    check(cx, 0);
+}
+
+#[gpui::test]
 fn universe_groups_filter_geometry_not_custom_or_viewpoint(cx: &mut gpui::TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let graph = Arc::new(KnowledgeGraph::new(dir.path()).unwrap());
