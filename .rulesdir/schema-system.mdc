@@ -1,10 +1,10 @@
 ---
-description: World definitions, validation, directed relationships and viewpoint
+description: Universe definitions, validation, directed relationships and viewpoint
 ---
 
-# World schemas
+# Universe schemas
 
-A world chooses its vocabulary. [u-forge-default](../docs/u-forge-default.md)
+A universe chooses its vocabulary. [u-forge-default](../docs/u-forge-default.md)
 supplies the starter's actors, places and rules. Core enforces declarations,
 not the truth of a claim or the outcome of a game.
 

@@ -31,6 +31,7 @@ use scene::{IconSizes, prepare_scene};
 const EDGE_BATCH_SIZE: usize = 500;
 const RING_SCALE: f32 = 1.45;
 const ANCHOR_RADIUS: f32 = 4.;
+const TICK_RADIUS: f32 = 5.;
 // Portrait geometry, in multiples of the displayed icon radius.
 const AVATAR_CORNER: f32 = 0.4;
 const BADGE_OFFSET: f32 = 0.55;
@@ -53,6 +54,7 @@ pub(crate) struct GraphCanvas {
     camera: Vec2,
     zoom: f32,
     by_connections: bool,
+    show_edge_labels: bool,
     /// True when the user is panning the canvas (drag on empty space).
     panning: bool,
     /// Identity of the node being dragged, if any.
@@ -108,6 +110,7 @@ impl GraphCanvas {
             camera: Vec2::ZERO,
             zoom: 1.0,
             by_connections: true,
+            show_edge_labels: true,
             panning: false,
             dragging_node: None,
             first_click: None,
@@ -334,7 +337,7 @@ fn paint_edges(
                 builder.line_to(at(b));
                 if edge.emphasis == Availability::Unavailable {
                     let (mid, tangent) = edge.sample(0.5);
-                    let tick = tangent.normalize_or_zero().perp() * 5.;
+                    let tick = tangent.normalize_or_zero().perp() * TICK_RADIUS;
                     builder.move_to(at(mid - tick));
                     builder.line_to(at(mid + tick));
                 }
@@ -369,6 +372,7 @@ impl Render for GraphCanvas {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let zoom = self.zoom;
         let by_connections = self.by_connections;
+        let show_edge_labels = self.show_edge_labels;
         let camera = self.camera;
         let snapshot = self.displayed().clone();
         let show_legend = !self.filters.open;
@@ -548,12 +552,14 @@ impl Render for GraphCanvas {
                                 )
                             })
                             .collect::<Vec<_>>();
-                        Some((commands, legend))
+                        let edge_labels = show_edge_labels
+                            && viewport.lod_level() == u_forge_graph_view::LodLevel::Full;
+                        Some((commands, legend, edge_labels))
                     },
                     move |bounds, scene, window, cx| {
                         let colors = crate::UiTheme::get(cx).colors;
                         window.paint_quad(fill(bounds, colors.app_surface));
-                        let Some((commands, legend_types)) = scene else {
+                        let Some((commands, legend_types, edge_labels)) = scene else {
                             return;
                         };
                         let ox = f32::from(bounds.origin.x);
@@ -618,14 +624,14 @@ impl Render for GraphCanvas {
 
                         paint_anchors(window, bounds.origin, &commands.edges, &colors);
 
-                        // ── Node labels ──────────────────────────────────────────────
+                        // ── Graph labels ─────────────────────────────────────────────
                         let text_system = window.text_system().clone();
                         let sys_font: Font = font(".SystemUIFont");
-                        let shape = |text: String, font_size| {
+                        let shape = |text: String, font_size, color| {
                             let run = TextRun {
                                 len: text.len(),
                                 font: sys_font.clone(),
-                                color: Hsla::from(colors.text),
+                                color: Hsla::from(color),
                                 background_color: None,
                                 underline: None,
                                 strikethrough: None,
@@ -656,7 +662,7 @@ impl Render for GraphCanvas {
                                 let lines = legend_types
                                     .into_iter()
                                     .map(|(name, marker, icon)| {
-                                        let line = shape(name, label_size);
+                                        let line = shape(name, label_size, colors.text);
                                         entry_h =
                                             entry_h.max(f32::from(line.ascent + line.descent));
                                         (line, marker, icon)
@@ -687,16 +693,46 @@ impl Render for GraphCanvas {
                                 half,
                             });
                         }
-                        for (index, label) in commands.labels.iter().enumerate() {
-                            if label.content.is_empty() {
+                        // Place node names first so switching captions never displaces them.
+                        let caption_size = crate::UiTheme::get(cx)
+                            .typography
+                            .caption
+                            .to_pixels(window.rem_size());
+                        let names = commands
+                            .labels
+                            .iter()
+                            .map(|label| (&label.content, px(label.size), colors.text, None));
+                        let labelled = if edge_labels {
+                            commands.edges.as_slice()
+                        } else {
+                            &[]
+                        };
+                        let captions = labelled.iter().map(|edge| {
+                            let color = if edge.emphasis == Availability::Connected {
+                                colors.warning
+                            } else {
+                                colors.text_muted
+                            };
+                            (&edge.edge_type, caption_size, color, Some(edge))
+                        });
+                        for (index, (text, size_px, color, edge)) in
+                            names.chain(captions).enumerate()
+                        {
+                            if text.is_empty() {
                                 continue;
                             }
-                            let shaped = shape(label.content.clone(), px(label.size));
+                            let shaped = shape(text.clone(), size_px, color);
                             let line_height = shaped.ascent + shaped.descent;
                             let text_size = Vec2::new(shaped.width.into(), line_height.into());
-                            let Some(rect) =
-                                commands.place_label(index, text_size, canvas_size, &placed)
-                            else {
+                            let rect = match edge {
+                                Some(edge) => {
+                                    commands.place_edge_label(edge, text_size, canvas_size, &placed)
+                                }
+                                None => {
+                                    commands.place_label(index, text_size, canvas_size, &placed)
+                                }
+                            };
+                            let Some(rect) = rect else {
                                 continue;
                             };
                             placed.insert(rect);

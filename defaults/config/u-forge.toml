@@ -18,7 +18,7 @@ window_controls_left = false
 db_path = "./data/db"
 
 [data]
-# Start with rules only. Demo World has its own manifest and schema.
+# Start with rules only. Demo Universe has its own manifest and schema.
 import_file = ""
 schema_dir = "./defaults/schemas/u-forge-default/v2"
 

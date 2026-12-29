@@ -32,7 +32,7 @@ impl Destination {
             Self::New(creation) => Ok(creation),
             Self::Bound(_) => Err(Issue::new(
                 "already_created",
-                "World already created; check status",
+                "Universe already created; check status",
             )),
         }
     }
@@ -64,7 +64,7 @@ impl Author {
                 Destination::New(_) => {
                     return Err(Issue::new(
                         "not_created",
-                        "Create or import the host-selected world first",
+                        "Create or import the host-selected universe first",
                     ));
                 }
             };
@@ -212,7 +212,7 @@ impl Author {
         Self::blocking(move || lock(&destination)?.pending()?.validate(input)).await
     }
 
-    /// Create an empty world at the host-selected new destination using the validated package.
+    /// Create an empty universe at the host-selected new destination using the validated package.
     #[tool]
     async fn create_world(&self, Parameters(input): Parameters<CreateWorld>) -> CallToolResult {
         let destination = self.destination.clone();
@@ -481,7 +481,7 @@ async fn main() -> anyhow::Result<()> {
         .arg(
             Arg::new("workspace")
                 .long("workspace")
-                .help("Open an existing scratch world")
+                .help("Open an existing scratch universe")
                 .required_unless_present("create-workspace")
                 .value_parser(value_parser!(PathBuf)),
         )
@@ -489,7 +489,7 @@ async fn main() -> anyhow::Result<()> {
             Arg::new("create-workspace")
                 .long("create-workspace")
                 .value_name("NEW_PATH")
-                .help("Allow MCP to create one new scratch world here")
+                .help("Allow MCP to create one new scratch universe here")
                 .conflicts_with_all(["workspace", "author-schema"])
                 .value_parser(value_parser!(PathBuf)),
         )
@@ -505,7 +505,7 @@ async fn main() -> anyhow::Result<()> {
             .help("Allow export_world to publish all GM facts here once"))
         .arg(Arg::new("import-world").long("import-world").value_name("DIR")
             .requires("create-workspace").value_parser(value_parser!(PathBuf))
-            .help("Enable import_world instead of blank world creation"))
+            .help("Enable import_world instead of blank universe creation"))
         .arg(Arg::new("config").long("config").value_parser(value_parser!(PathBuf))
             .help("Read retrieval and storage dimensions from this u-forge.toml; ignore its db_path"))
         .arg(Arg::new("inference").long("inference").action(ArgAction::SetTrue)

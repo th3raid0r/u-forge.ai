@@ -63,7 +63,7 @@ impl Stall {
     fn explain(self) -> String {
         match self {
             Self::Invalid(name) => format!(
-                "`{name}` failed again. Check its arguments and the world rules in the tool results."
+                "`{name}` failed again. Check its arguments and the universe rules in the tool results."
             ),
             Self::Read => "No new graph evidence. Check the name or ID, or follow the next page instead of repeating the lookup.".into(),
             Self::Write => "No new changes. Check the saved records and request only the missing edit.".into(),

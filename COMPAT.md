@@ -6,7 +6,7 @@ stack. GNOME Wayland and a server-decorated Linux session have been tested;
 GNOME X11 is outside the supported set. Other [source-build targets](BUILD.md)
 aren't part of the packaged release promise.
 
-World editing, navigation, import/export and keyword search need no inference
+Universe editing, navigation, import/export and keyword search need no inference
 hardware or server. [Lemonade capabilities](docs/manual-routing-policy.md)
 depend on the serving machine, installed engines and downloaded models.
 

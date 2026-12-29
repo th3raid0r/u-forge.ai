@@ -211,7 +211,7 @@ pub(crate) fn graph_read(
     let id = |s: &str| ObjectId::parse_str(s).map_err(|_| "invalid UUID");
     match read {
         Read::Stats => {
-            let stats = graph.get_stats().map_err(|_| "world report failed")?;
+            let stats = graph.get_stats().map_err(|_| "universe report failed")?;
             encode(&json!({"nodes":stats.node_count,"relationships":stats.edge_count}))
         }
         Read::Inventory { cursor } => encode(

@@ -512,7 +512,7 @@ impl KnowledgeGraph {
     ) -> Result<(PreviousSchemas, super::handoff::Summary)> {
         ensure!(
             preview.is_bootstrap(),
-            "A starter world requires an empty graph"
+            "A starter universe requires an empty graph"
         );
         let selected = preview
             .after
@@ -535,7 +535,7 @@ impl KnowledgeGraph {
         let preview = self.preview_imported_schemas(rules)?;
         ensure!(
             preview.is_bootstrap(),
-            "Import World requires a fresh desktop profile"
+            "Import the handoff into a new universe"
         );
         Ok((
             self.activate_world_snapshot(&preview, WorldSeed::SelectedHandoff(&seed), token)?,
@@ -580,13 +580,13 @@ impl KnowledgeGraph {
         check_ontology(&tx, &preview.before)?;
         ensure!(
             Facts::read(&tx)? == preview.facts,
-            "World changed; preview again"
+            "Universe changed; preview again"
         );
         if matches!(seed, Some(WorldSeed::SelectedHandoff(_))) {
             ensure!(
                 !tx.prepare("SELECT 1 FROM mutation_receipts LIMIT 1")?
                     .exists([])?,
-                "This profile retains earlier world edits. Import into a fresh desktop profile instead."
+                "This universe retains earlier edits. Import into a new universe instead."
             );
         }
         if Arc::ptr_eq(&preview.before, &preview.after) {

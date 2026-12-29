@@ -186,7 +186,7 @@ impl ChatMessageView {
                 let report = serde_json::from_str(&msg.text).unwrap_or_else(|_| Recovery {
                     earlier: false,
                     receipts: vec![],
-                    summary: "Saved changes could not be read. Check the world before resuming."
+                    summary: "Saved changes could not be read. Check the universe before resuming."
                         .into(),
                     details: String::new(),
                     ids: vec![],
@@ -565,9 +565,9 @@ impl ChatMessageView {
                 rgb(0x1e1e2e),
                 rgba(0x89b4faff),
                 if self.recovery.as_ref().is_some_and(|r| r.earlier) {
-                    "Earlier attempt · World changes"
+                    "Earlier attempt · Universe changes"
                 } else {
-                    "World changes"
+                    "Universe changes"
                 },
                 rgba(0xcdd6f4ff),
             ),

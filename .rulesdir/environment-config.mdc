@@ -22,10 +22,10 @@ The template selects the release directory. Startup restores a missing
 release or Asterion directory even with a current `.defaults-revision` marker,
 but doesn't repair individual files in an existing directory. The revision
 1 and 2 migration still adds missing demo files. Seeding doesn't rewrite
-saved paths or open a world.
+saved paths or open a universe.
 
 - An existing `knowledge.db` at `[storage].db_path` is listed under **Saved
-  worlds**. A fresh configured directory is used for the next new campaign.
+  universes**. A fresh configured directory is used for the next new campaign.
   If it is blank, already used or bookmarked (even offline), new campaigns
   get individual directories under `worlds/`. A blank setting still finds a
   legacy `knowledge.db` in the working directory. Names and paths are stored
@@ -89,4 +89,4 @@ export RUST_LOG=info,u_forge_core::graph::storage=debug,u_forge_core::lemonade::
 
 The final target forwards child logs with both runtime keys redacted. Set
 `log_level` in the owned cache's `config.json` to `"debug"` for more child
-events. Review logs for world data before sharing.
+events. Review logs for universe data before sharing.

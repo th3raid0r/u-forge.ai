@@ -1661,12 +1661,12 @@ impl AppConfig {
                 let current = if item.is_none() {
                     default.as_path()
                 } else {
-                    Path::new(item.as_str().context("invalid world path")?)
+                    Path::new(item.as_str().context("invalid universe path")?)
                 };
                 if current != previous {
                     bail!("data.{key} changed on disk. Reload the profile before saving.");
                 }
-                let text = next.to_str().context("world path is not valid UTF-8")?;
+                let text = next.to_str().context("universe path is not valid UTF-8")?;
                 merge_item(item, &value(text), false);
             }
             Ok(())

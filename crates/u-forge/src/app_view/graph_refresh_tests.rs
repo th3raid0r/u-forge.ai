@@ -227,7 +227,7 @@ fn onboarding_creates_and_opens_a_saved_location_without_ai(cx: &mut TestAppCont
         app.dock_state.toggle_zoom(PanelId::Assistant);
         app.sync_dock_presentational_state(cx);
     });
-    crate::ui::click_control(cx, "Empty World");
+    crate::ui::click_control(cx, "Empty Universe");
     assert!(fixture.graph.get_all_objects().unwrap().is_empty());
     crate::ui::click_control(cx, "Create a location");
     flush_debounce(cx);
@@ -255,7 +255,7 @@ fn onboarding_demo_explores_a_hub_without_creating_an_item(cx: &mut TestAppConte
     let view = fixture.start(build_snapshot(&fixture.graph).unwrap(), cx);
     let (_, cx) = cx.add_window_view(|window, cx| gpui::base::Root::new(view.clone(), window, cx));
     cx.run_until_parked();
-    crate::ui::click_control(cx, "Demo World");
+    crate::ui::click_control(cx, "Demo Universe");
     let nodes = fixture.graph.get_all_objects().unwrap();
     assert_eq!(nodes.len(), 15);
     assert!(nodes.iter().any(|node| node.name == "Rhea Olos"));
@@ -284,10 +284,10 @@ fn file_export_world_writes_an_asterion_handoff_not_jsonl(cx: &mut TestAppContex
     let view = fixture.start(build_snapshot(&fixture.graph).unwrap(), cx);
     let (_, cx) = cx.add_window_view(|window, cx| gpui::base::Root::new(view.clone(), window, cx));
     cx.run_until_parked();
-    click_control(cx, "Demo World");
+    click_control(cx, "Demo Universe");
     click_control(cx, "Start exploring");
     click_control(cx, "File");
-    click_control(cx, "Export World…");
+    click_control(cx, "Export Universe…");
     let out = TempDir::new().unwrap();
     click_control(cx, "Browse for a path");
     cx.simulate_path_prompt_response(|opts| {
@@ -298,8 +298,10 @@ fn file_export_world_writes_an_asterion_handoff_not_jsonl(cx: &mut TestAppContex
     let confirm = cx.update(|window, _| {
         gpui::base::test_support::snapshots(window)
             .into_iter()
-            .find(|el| el.role() == Some(gpui::Role::Button) && el.label() == Some("Export World"))
-            .expect("the handoff action should open the Export World picker")
+            .find(|el| {
+                el.role() == Some(gpui::Role::Button) && el.label() == Some("Export Universe")
+            })
+            .expect("the handoff action should open the Export Universe picker")
             .bounds()
             .center()
     });
@@ -309,7 +311,7 @@ fn file_export_world_writes_an_asterion_handoff_not_jsonl(cx: &mut TestAppContex
         .read_with(cx, |app, _| app.state.data_status.clone())
         .unwrap();
     assert!(
-        status.starts_with("Exported 15 world items, 36 relationships"),
+        status.starts_with("Exported 15 universe items, 36 relationships"),
         "{status}"
     );
     let exports: Vec<_> = std::fs::read_dir(out.path())
@@ -419,7 +421,7 @@ fn status_button_dispatches_once_and_transfers_focus_to_the_visible_dock(cx: &mu
         cx.notify();
     });
     cx.run_until_parked();
-    crate::ui::click_control(cx, "World");
+    crate::ui::click_control(cx, "Universe");
     cx.update(|window, cx| {
         let app = view.read(cx);
         assert!(app.dock_state.is_panel_active(PanelId::World));
@@ -471,7 +473,7 @@ fn narrow_status_bar_keeps_scaled_actions_reachable(cx: &mut TestAppContext) {
         cx.update(|window, _| {
             let controls = gpui::base::test_support::snapshots(window);
             let mut last = gpui::px(0.);
-            for name in ["World", "Search", "Details", "Assistant", "Perf"] {
+            for name in ["Universe", "Search", "Details", "Assistant", "Perf"] {
                 let bounds = controls
                     .iter()
                     .find(|el| el.label() == Some(name))
@@ -593,7 +595,7 @@ fn command_popups_shield_background_and_dispatch_once(cx: &mut TestAppContext) {
     cx.simulate_click(save.bounds().center(), Default::default());
     assert!(view.read_with(cx, |app, _| app.menu.is_some()));
     // Click the status toggle through the backdrop. Only dismissal is allowed.
-    crate::ui::click_control(cx, "World");
+    crate::ui::click_control(cx, "Universe");
     view.read_with(cx, |app, _| {
         assert!(app.menu.is_none());
         assert!(app.dock_state.is_panel_active(PanelId::Search));
@@ -689,7 +691,7 @@ fn clear_data_requires_explicit_activation_and_contains_focus(cx: &mut TestAppCo
                     keystroke: gpui::Keystroke::parse("enter").unwrap(),
                 });
             }
-            "outside" => crate::ui::click_control(cx, "World"),
+            "outside" => crate::ui::click_control(cx, "Universe"),
             label => crate::ui::click_control(cx, label),
         }
         cx.run_until_parked();
@@ -836,7 +838,7 @@ fn root_traversal_skips_clipped_docks_and_contains_dialogs(cx: &mut TestAppConte
     });
     cx.run_until_parked();
     // Reopening setup before world creation must still offer all three paths.
-    crate::ui::click_control(cx, "Import Schema/World");
+    crate::ui::click_control(cx, "Import Schema/Universe");
     let scope = view.read_with(cx, |app, cx| {
         app.world_setup
             .as_ref()
@@ -859,7 +861,7 @@ fn root_traversal_skips_clipped_docks_and_contains_dialogs(cx: &mut TestAppConte
     });
     let mut buttons = [
         "Browse for a path",
-        "Import World Handoff…",
+        "Import Universe Handoff…",
         "Back",
         "Next",
         "Close",

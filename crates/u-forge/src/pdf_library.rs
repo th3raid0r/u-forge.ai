@@ -359,7 +359,7 @@ impl LibraryDialog {
 
     fn books(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         div().flex().flex_col().gap_2()
-            .child("Books are shared across worlds. Words works offline. Index a book with Standard embeddings to search by meaning.")
+            .child("Books are shared across universes. Words works offline. Index a book with Standard embeddings to search by meaning.")
             .when_some(self.replacing.as_ref(), |d, e| {
                 d.child(format!("Replacing {}. Words keeps using this edition until the replacement is complete.", label(e)))
             })

@@ -1233,7 +1233,7 @@ impl ChatPanel {
             let Some(run) = binding else {
                 self.apply_run_event(
                     ChatRunEvent::Terminal(ChatRunTerminal::AgentFailure(
-                        "Cannot run a macro without a world binding.".into(),
+                        "Cannot run a macro without a universe binding.".into(),
                     )),
                     cx,
                 );

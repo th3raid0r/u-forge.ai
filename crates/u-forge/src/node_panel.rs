@@ -295,7 +295,7 @@ impl NodePanel {
             |panel| &mut panel.context_menu,
             |menu| {
                 context_items(
-                    menu.accessibility_label("World"),
+                    menu.accessibility_label("Universe"),
                     scope,
                     ContextActionState::default(),
                     false,
@@ -592,7 +592,7 @@ impl Render for NodePanel {
                     .border_color(rgb(0x313244))
                     .text_color(rgba(0xcdd6f4ff))
                     .text_base()
-                    .child(gpui::component::label::Label::new("World")),
+                    .child(gpui::component::label::Label::new("Universe")),
             )
             .child(list_container);
 

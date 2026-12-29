@@ -1,7 +1,7 @@
 # Import and find PDF passages
 
 `Library::open(&UserPaths)` uses the user's `data_dir/documents/library.db`,
-not a world directory. This SQLite file holds source bytes, editions, passage
+not a universe directory. This SQLite file holds source bytes, editions, passage
 evidence, the Words index and optional passage vectors. It needs neither a model nor a server to reopen,
 search or resolve a citation. `Library::open_in` takes an explicit **profile
 data root** for tests or tools. Keep the library and `PdfImporter` on a
