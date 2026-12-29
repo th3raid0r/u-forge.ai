@@ -224,6 +224,42 @@ impl RenderOnce for WindowTitleBar {
     }
 }
 
+pub(crate) fn frame(
+    app_root: impl IntoElement,
+    controls_left: bool,
+    focus: WindowControlFocusHandles,
+    window: &mut Window,
+) -> gpui::AnyElement {
+    // Component Root owns WindowBorder, including insets and resize hit testing.
+    if !DecorationMode::negotiated(window.window_decorations())
+        .show_title_bar(window.is_fullscreen())
+    {
+        return app_root.into_any_element();
+    }
+    let maximized = window.is_maximized();
+
+    let action_handler: WindowChromeActionHandler = Rc::new(|action, window, _cx| match action {
+        WindowChromeAction::Minimize => window.minimize_window(),
+        WindowChromeAction::ToggleMaximize => window.zoom_window(),
+        WindowChromeAction::Close => window.remove_window(),
+    });
+    let title_bar = WindowTitleBar::new(
+        WindowControlSide::from_left_preference(controls_left),
+        window.window_controls(),
+        maximized,
+        window.is_window_active(),
+        focus,
+        action_handler,
+    );
+    div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .child(title_bar)
+        .child(div().flex_1().min_h_0().child(app_root))
+        .into_any_element()
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DecorationMode {
     Server,

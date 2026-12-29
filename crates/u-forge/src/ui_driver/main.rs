@@ -204,6 +204,28 @@ fn open_workspace(
 fn wayland(scenario: Option<String>) -> Result<()> {
     gpui::application().with_assets(Assets).run(move |cx| {
         let options = u_forge::window_chrome::main_window_options(cx);
+        if scenario.as_deref() == Some("--wayland") {
+            let config = Arc::new(AppConfig::load_user(&packaged_defaults_dir().unwrap()).unwrap());
+            let runtime = Arc::new(tokio::runtime::Runtime::new().unwrap());
+            cx.set_global(GraphOnlyDriver);
+            UiTheme::init(cx);
+            cx.bind_keys(action_key_bindings(cx));
+            let opening = gpui::open_window(options, cx, move |window, cx| {
+                u_forge::app_view::Desktop::open(
+                    config,
+                    runtime,
+                    StartupTimeline::default(),
+                    window,
+                    cx,
+                )
+                .unwrap()
+            });
+            cx.spawn(async move |_| {
+                opening.await.expect("opening Wayland desktop");
+            })
+            .detach();
+            return;
+        }
         let opening =
             open_workspace(cx, options, scenario.as_deref()).expect("preparing Wayland workspace");
         cx.spawn(async move |_| {

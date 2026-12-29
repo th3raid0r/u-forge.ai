@@ -387,6 +387,17 @@ impl KnowledgeGraphStorage {
             EMBEDDING_DIMENSIONS,
             HIGH_QUALITY_EMBEDDING_DIMENSIONS,
             false,
+            true,
+        )
+    }
+
+    pub(crate) fn open_existing(db_path: &Path) -> Result<Self> {
+        Self::open(
+            db_path,
+            EMBEDDING_DIMENSIONS,
+            HIGH_QUALITY_EMBEDDING_DIMENSIONS,
+            false,
+            false,
         )
     }
 
@@ -405,6 +416,7 @@ impl KnowledgeGraphStorage {
             embedding_dimensions,
             high_quality_embedding_dimensions,
             true,
+            true,
         )
     }
 
@@ -413,17 +425,22 @@ impl KnowledgeGraphStorage {
         embedding_dimensions: usize,
         high_quality_embedding_dimensions: usize,
         pinned: bool,
+        create: bool,
     ) -> Result<Self> {
         let total_start = std::time::Instant::now();
         let directory_start = std::time::Instant::now();
-        std::fs::create_dir_all(db_path).context("Failed to create database directory")?;
+        if create {
+            std::fs::create_dir_all(db_path).context("Failed to create database directory")?;
+        }
         let directory_duration_us = directory_start.elapsed().as_micros() as u64;
 
         register_sqlite_vec();
 
         let db_file = db_path.join("knowledge.db");
         let open_start = std::time::Instant::now();
-        let mut conn = Connection::open(&db_file)
+        let mut flags = rusqlite::OpenFlags::default();
+        flags.set(rusqlite::OpenFlags::SQLITE_OPEN_CREATE, create);
+        let mut conn = Connection::open_with_flags(&db_file, flags)
             .with_context(|| format!("Failed to open SQLite database at {db_file:?}"))?;
         let open_duration_us = open_start.elapsed().as_micros() as u64;
 
@@ -433,6 +450,10 @@ impl KnowledgeGraphStorage {
         let mut high_quality =
             VectorLane::HighQuality.descriptor(high_quality_embedding_dimensions, pinned);
         let baseline = migrations::Baseline::read(&conn)?;
+        anyhow::ensure!(
+            create || baseline != migrations::Baseline::Empty,
+            "Saved world database is empty"
+        );
         if baseline != migrations::Baseline::Empty {
             standard.read_width(&conn)?;
             high_quality.read_width(&conn)?;

@@ -987,7 +987,7 @@ impl AppView {
 
     pub(crate) fn do_init_lemonade(&mut self, cx: &mut Context<Self>) {
         // Also guard manual reconnects, not just the initial discovery.
-        #[cfg(feature = "ui-driver")]
+        #[cfg(any(test, feature = "ui-driver"))]
         if cx.has_global::<crate::GraphOnlyDriver>() {
             if !self.state.schema_loaded {
                 self.open_world_setup(cx);
@@ -1497,7 +1497,8 @@ impl AppView {
             *panel = setup;
             cx.notify();
         });
-        if setup_incomplete && !self.backend_tab && !self.first_run {
+        // Automatic navigation would unzoom the selected world's restored docks.
+        if setup_incomplete && !self.backend_tab && !self.first_run && !self.reopened {
             self.select_preferences(true, cx);
         }
         if !setup_incomplete && !self.state.schema_loaded && !self.first_run {
