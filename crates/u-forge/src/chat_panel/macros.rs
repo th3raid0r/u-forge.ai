@@ -124,11 +124,19 @@ impl ChatPanel {
                 agent.clone()
             } else {
                 let _entered = self.tokio_rt.enter();
-                self.bind_libraries(GraphAgent::graph_only(graph.clone())?)
+                let mut runner = GraphAgent::graph_only(graph.clone())?;
+                if let Some(standard) = &self.library_standard {
+                    runner = runner.with_graph_queues(standard.clone(), self.macro_hq.clone());
+                }
+                self.bind_libraries(runner)
             };
             // Snapshot the same Standard route as PDF Library, not the
             // chat agent's graph queue (which may be absent or retired).
-            Arc::make_mut(&mut agent).set_document_standard(self.library_standard.clone());
+            let runner = Arc::make_mut(&mut agent);
+            runner.set_document_standard(self.library_standard.clone());
+            if let Some(config) = &self.request_config {
+                runner.set_search_config((&config.chat).into());
+            }
             self.macro_page = None;
             self.send_turn(
                 title,

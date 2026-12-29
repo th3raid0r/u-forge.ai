@@ -1976,13 +1976,15 @@ impl AppView {
         self.import_task = Some(task);
     }
 
-    fn set_library_standard(
+    fn set_library_queues(
         &self,
         queue: Option<u_forge_core::queue::InferenceQueue>,
+        hq: Option<u_forge_core::queue::InferenceQueue>,
         cx: &mut Context<Self>,
     ) {
         self.chat_panel.update(cx, |panel, _| {
             panel.library_standard = queue.clone().map(Arc::new);
+            panel.macro_hq = hq.map(Arc::new);
         });
         if let Some((dialog, _)) = &self.pdf_library {
             dialog.update(cx, |dialog, cx| dialog.set_standard(queue, cx));

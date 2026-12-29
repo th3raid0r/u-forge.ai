@@ -189,6 +189,7 @@ pub(crate) struct ChatPanel {
     /// When present, messages are routed through the agent loop instead of direct streaming.
     agent: Option<Arc<GraphAgent>>,
     pub(crate) library_standard: Option<Arc<u_forge_core::queue::InferenceQueue>>,
+    pub(crate) macro_hq: Option<Arc<u_forge_core::queue::InferenceQueue>>,
     pub(crate) assistant_mode: AssistantMode,
     request_config: Option<Arc<AppConfig>>,
     workspace: Option<(Arc<KnowledgeGraph>, Entity<SelectionModel>)>,
@@ -501,6 +502,7 @@ impl ChatPanel {
             composer_notice: None,
             agent: None,
             library_standard: None,
+            macro_hq: None,
             assistant_mode: AssistantMode::default(),
             request_config: None,
             macros: Arc::default(),
@@ -1373,13 +1375,17 @@ impl ChatPanel {
                 self.apply_run_event(ChatRunEvent::Terminal(ChatRunTerminal::AgentFailure("No original edit binding. Send a new message instead of retrying this turn.".into())),cx);
                 return;
             };
+            // Use the accepted send's snapshot even if discovery or a later
+            // Save replaced the installed agent or active profile.
+            let mut agent = agent.clone();
             let mut params = model.agent_params(assistant_mode, sampling);
             if let Some(chat) = chat {
+                Arc::make_mut(&mut agent).set_search_config(chat.into());
                 params.system_prompt = Some(chat.system_prompt.clone());
                 params.max_tool_turns = chat.max_tool_turns;
                 params.budget.repeated_call_limit = chat.agent.repeated_call_limit;
             }
-            let (handle, report) = agent.clone().start_bound_reported(
+            let (handle, report) = agent.start_bound_reported(
                 AgentRunRequest {
                     model_id: model.model_id.clone(),
                     prompt: text,

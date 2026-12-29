@@ -164,6 +164,17 @@ impl GraphAgent {
         self.document_standard = queue;
     }
 
+    /// Saved programs can use active retrieval even without a chat provider.
+    pub fn with_graph_queues(
+        mut self,
+        standard: Arc<InferenceQueue>,
+        hq: Option<Arc<InferenceQueue>>,
+    ) -> Self {
+        self.queue = standard;
+        self.hq_queue = hq;
+        self
+    }
+
     /// Local saved programs need graph authority, not an answer model or endpoint.
     pub fn graph_only(graph: Arc<KnowledgeGraph>) -> anyhow::Result<Self> {
         Self::configured(
