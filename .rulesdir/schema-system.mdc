@@ -119,8 +119,11 @@ old name in search; follow the directed link for the current destination.
 rows and hit targets. Ordinary graph reads, searches, edits and exports can
 include secrets. Only the projected `viewpoint` records are suitable answers
 to a viewpoint query. Address the viewpoint and optional subject by UUID.
-Without a subject, a personal query covers the immediate neighborhood. Core
-also supports a public baseline without a viewpoint.
+Without a subject, page through all available facts, including public
+background beyond direct connections. Public background alone doesn't
+establish involvement. A subject narrows the result to that identity, its
+fields and relationships or speech involving it. Core also supports a public
+baseline without a viewpoint.
 
 1. A local override wins over the declared default on a bound top-level field.
    Public means available background; private means available to its owner;
