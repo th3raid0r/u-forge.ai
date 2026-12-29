@@ -162,12 +162,14 @@ impl GraphCanvas {
         let compact = overlay(UiTheme::get(cx))
             .p_1()
             .children(compact_pin)
-            .child(self.sizing_control(cx));
+            .child(self.sizing_control(cx))
+            .child(self.edge_labels_control(cx));
         gpui::container_query(move |size, window, _| {
             let overlay = if panels_fit(size, window) {
                 panel.id("viewpoint-panel")
             } else {
-                compact.id("compact-graph-controls")
+                // Leave the Layout and Filters row clear even with a disabled count.
+                compact.id("compact-graph-controls").top(gpui::rems(2.75))
             };
             div()
                 .relative()
@@ -180,6 +182,18 @@ impl GraphCanvas {
         .absolute()
         .top_0()
         .left_0()
+    }
+
+    fn edge_labels_control(&self, cx: &mut Context<Self>) -> Checkbox {
+        Checkbox::new("graph-edge-labels")
+            .small()
+            .label("Edge labels")
+            .accessibility_label("Edge labels")
+            .checked(self.show_edge_labels)
+            .on_change(cx.listener(|this, checked: &bool, _, cx| {
+                this.show_edge_labels = *checked;
+                cx.notify();
+            }))
     }
 
     fn sizing_control(&self, cx: &mut Context<Self>) -> Checkbox {
@@ -280,7 +294,10 @@ impl GraphCanvas {
                 )
                 .child(off_button(self.viewpoint_trigger.clone(), cx));
         }
-        panel = panel.child(bar).child(self.sizing_control(cx));
+        panel = panel
+            .child(bar)
+            .child(self.sizing_control(cx))
+            .child(self.edge_labels_control(cx));
         if self.lens.choosing {
             let mut actors = snap.nodes.iter().filter(|n| actor(n)).collect::<Vec<_>>();
             actors.sort_by_cached_key(|n| (n.name.to_lowercase(), n.id.to_string()));
@@ -475,6 +492,7 @@ fn legend_row(emphasis: Availability, item: bool, label: &'static str) -> gpui::
             let colors = UiTheme::get(cx).colors;
             let center = point(bounds.left(), bounds.center().y);
             let line = arrows::Arrow {
+                edge_type: String::new(),
                 from: Vec2::new(if item { ANCHOR_RADIUS } else { 0. }, 0.),
                 controls: None,
                 to: Vec2::new(if item { 36. } else { 24. }, 0.),

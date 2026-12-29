@@ -25,7 +25,11 @@ use u_forge_core::AppConfig;
 fn is_wayland(mode: &str) -> bool {
     matches!(
         mode,
-        "--wayland" | "--wayland-graph" | "--wayland-anchors" | "--wayland-words"
+        "--wayland"
+            | "--wayland-graph"
+            | "--wayland-anchors"
+            | "--wayland-words"
+            | "--wayland-labels"
     )
 }
 
@@ -143,7 +147,10 @@ fn open_workspace(
     }
     let config = Arc::new(config);
     let mut prepared = prepare_app(&config, &StartupTimeline::default())?;
-    if scenario == Some("--wayland-words") {
+    if scenario == Some("--wayland-labels") && prepared.snapshot.nodes.is_empty() {
+        ferry_crossing(&prepared.graph)?;
+        prepared.snapshot = u_forge_graph_view::build_snapshot(&prepared.graph)?;
+    } else if scenario == Some("--wayland-words") {
         for description in ["Iron gate", "Salt pier"] {
             u_forge_core::ObjectBuilder::location("Echo [North]".into())
                 .with_description(description.into())
@@ -199,6 +206,50 @@ fn open_workspace(
             )
         })
     }))
+}
+
+/// A quiet stretch for comparing adjacent arrows and a contested ferry landing.
+fn ferry_crossing(graph: &u_forge_core::KnowledgeGraph) -> Result<()> {
+    let mut positions = Vec::new();
+    let mut add = |kind: &str, name: &str, x, y| -> Result<_> {
+        let id =
+            u_forge_core::ObjectBuilder::custom(kind.into(), name.into()).add_to_graph(graph)?;
+        positions.push((id, x, y));
+        Ok(id)
+    };
+    let mara = add("actor", "Mara", -175., -90.)?;
+    let guild = add("faction", "Ferrymen", 135., -90.)?;
+    let pier = add("place", "Salt Pier", -20., 75.)?;
+    let baron = add("actor", "Baron Kel", 235., 105.)?;
+    let bell = add("relic", "Drowned Bell", -175., 155.)?;
+    let crew = add("faction", "Reef Knives", -275., 35.)?;
+    let ivo = add("actor", "Ivo", -105., 50.)?;
+    let shrine = add("place", "Flood Shrine", -70., 205.)?;
+    let ferry = add("relic", "Night Ferry", 90., 145.)?;
+    let customs = add("faction", "Harbor Watch", 270., 5.)?;
+    add("event", "The Eclipse", 5., -180.)?;
+    for (from, to, kind) in [
+        (mara, guild, "leads"),
+        (mara, guild, "owes"),
+        (guild, mara, "protects"),
+        (guild, pier, "leases"),
+        (baron, guild, "taxes"),
+        (baron, customs, "commands"),
+        (customs, pier, "patrols"),
+        (crew, ivo, "bribes"),
+        (crew, bell, "seeks"),
+        (ivo, pier, "guards"),
+        (ivo, shrine, "tends"),
+        (shrine, bell, "houses"),
+        (bell, ferry, "summons"),
+        (guild, ferry, "operates"),
+        (ferry, pier, "docks_at"),
+    ] {
+        graph.connect_objects_str(from, to, kind)?;
+    }
+    graph.save_layout(&positions)?;
+    graph.refresh_search(&u_forge_core::queue::CancellationToken::new())?;
+    Ok(())
 }
 
 fn wayland(scenario: Option<String>) -> Result<()> {

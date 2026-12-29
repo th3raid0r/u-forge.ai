@@ -4,8 +4,8 @@ use super::{
     arrows::{self, Arrow},
 };
 use glam::Vec2;
-use rstar::{AABB, RTree, RTreeObject};
-use std::sync::Arc;
+use rstar::{AABB, RTree, RTreeObject, primitives::Line};
+use std::{cell::OnceCell, sync::Arc};
 use u_forge_core::graph::viewpoint::Availability;
 use u_forge_graph_view::viewpoint::Viewpoint;
 use u_forge_graph_view::{GraphSnapshot, LodLevel, TypeMarker, Viewport};
@@ -30,6 +30,8 @@ pub(super) struct TextCmd {
     pub(super) size: f32,
 }
 
+const DIRECT_SCAN_LIMIT: usize = 64;
+
 /// Visible geometry grouped in paint order.
 #[derive(Debug, Clone, Default)]
 pub(super) struct PreparedScene {
@@ -37,6 +39,7 @@ pub(super) struct PreparedScene {
     pub(super) nodes: Vec<NodeCmd>,
     pub(super) edges: Vec<Arrow>,
     pub(super) labels: Vec<TextCmd>,
+    shafts: OnceCell<RTree<Line<[f32; 2]>>>,
 }
 
 /// Screen geometry shared by the spatial query, hit test, and drawing.
@@ -192,17 +195,18 @@ impl LabelBox {
             .all()
     }
 
+    fn fits(self, canvas: Vec2, placed: &RTree<Self>) -> bool {
+        self.center.cmpge(self.half).all()
+            && (self.center + self.half).cmple(canvas).all()
+            && placed
+                .locate_in_envelope_intersecting(self.envelope())
+                .next()
+                .is_none()
+    }
+
     fn crosses(self, edge: &Arrow) -> bool {
-        if edge.controls.is_none() {
-            return self.crosses_segment(edge.from, edge.to);
-        }
-        let mut from = edge.from;
-        (1..=12).any(|i| {
-            let to = edge.sample(i as f32 / 12.).0;
-            let crosses = self.crosses_segment(from, to);
-            from = to;
-            crosses
-        })
+        edge.segments()
+            .any(|(_, from, _, to)| self.crosses_segment(from, to))
     }
 
     fn crosses_segment(self, from: Vec2, to: Vec2) -> bool {
@@ -212,6 +216,47 @@ impl LabelBox {
         let normal = delta.perp();
         offset.abs().cmple(self.half + delta.abs() * 0.5).all()
             && offset.dot(normal).abs() <= self.half.dot(normal.abs())
+    }
+}
+
+impl Arrow {
+    // Use the same short chords for clearance and locating the visible shaft.
+    fn segments(&self) -> impl Iterator<Item = (f32, Vec2, f32, Vec2)> {
+        let steps = if self.controls.is_some() { 12 } else { 1 };
+        let mut start = (0., self.from);
+        (1..=steps).map(move |i| {
+            let t = i as f32 / steps as f32;
+            let to = self.sample(t).0;
+            let (s, from) = std::mem::replace(&mut start, (t, to));
+            (s, from, t, to)
+        })
+    }
+
+    fn visible_span(&self, min: Vec2, max: Vec2) -> Option<(f32, f32)> {
+        let mut first = 1_f32;
+        let mut last = 0_f32;
+        'segment: for (start, from, end, to) in self.segments() {
+            // Clip each chord to the pane, then map back to curve parameters.
+            let (mut enter, mut exit) = (0_f32, 1_f32);
+            for axis in 0..2 {
+                let delta = to[axis] - from[axis];
+                if delta == 0. {
+                    if from[axis] < min[axis] || from[axis] > max[axis] {
+                        continue 'segment;
+                    }
+                    continue;
+                }
+                let a = (min[axis] - from[axis]) / delta;
+                let b = (max[axis] - from[axis]) / delta;
+                enter = enter.max(a.min(b));
+                exit = exit.min(a.max(b));
+            }
+            if enter < exit {
+                first = first.min(start + enter * (end - start));
+                last = last.max(start + exit * (end - start));
+            }
+        }
+        (first < last).then_some((first, last))
     }
 }
 
@@ -244,6 +289,12 @@ impl PreparedScene {
                 center: (min + max) * 0.5,
                 half: (max - min) * 0.5 + Vec2::ONE,
             });
+            if edge.emphasis == Availability::Unavailable {
+                boxes.push(LabelBox {
+                    center: edge.sample(0.5).0,
+                    half: Vec2::splat(super::TICK_RADIUS),
+                });
+            }
             if edge.item {
                 boxes.push(LabelBox {
                     center: edge.from,
@@ -252,6 +303,110 @@ impl PreparedScene {
             }
         }
         RTree::bulk_load(boxes)
+    }
+
+    // Index once per scene, and only if a dense view needs an offset.
+    // Bound exact tests even when many segment envelopes overlap.
+    fn offset_is_clear(&self, rect: LabelBox) -> bool {
+        if self.edges.len() <= DIRECT_SCAN_LIMIT {
+            return !self.edges.iter().any(|edge| rect.crosses(edge));
+        }
+        let segments = self.shafts.get_or_init(|| {
+            RTree::bulk_load(
+                self.edges
+                    .iter()
+                    .flat_map(Arrow::segments)
+                    .map(|(_, from, _, to)| Line::new(from.into(), to.into()))
+                    .collect(),
+            )
+        });
+        segments
+            .locate_in_envelope_intersecting(rect.envelope())
+            .enumerate()
+            .all(|(i, line)| {
+                i < DIRECT_SCAN_LIMIT && !rect.crosses_segment(line.from.into(), line.to.into())
+            })
+    }
+
+    /// Start outside the arc: the directed normal points to opposite sides
+    /// on reciprocal links. Slide along the actual shaft, never the chord.
+    pub(super) fn place_edge_label(
+        &self,
+        edge: &Arrow,
+        text_size: Vec2,
+        canvas_size: Vec2,
+        placed: &RTree<LabelBox>,
+    ) -> Option<LabelBox> {
+        let half = text_size * 0.5 + Vec2::new(3., 1.);
+        let visible = edge.visible_span(Vec2::ZERO, canvas_size)?;
+        // Clipping can move every sample under an icon even when a full-shaft
+        // sample has room for an inward offset. Keep successful placements first.
+        let full = (0., 1.);
+        std::iter::once(visible)
+            .chain((visible != full).then_some(full))
+            .find_map(|span| self.place_edge_label_in_span(edge, half, canvas_size, placed, span))
+    }
+
+    fn place_edge_label_in_span(
+        &self,
+        edge: &Arrow,
+        half: Vec2,
+        canvas_size: Vec2,
+        placed: &RTree<LabelBox>,
+        (start, end): (f32, f32),
+    ) -> Option<LabelBox> {
+        let clearance = if edge.emphasis == Availability::Unavailable {
+            half + Vec2::splat(super::TICK_RADIUS)
+        } else {
+            half
+        };
+        // A zoomed source icon can cover every regular sample. When the shaft
+        // leaves the pane, also try its exit from the caption-sized inset.
+        let near_exit = (start == 0. && end < 1.)
+            .then_some(half + Vec2::ONE)
+            .into_iter()
+            .filter_map(|inset| edge.visible_span(inset, canvas_size - inset))
+            .map(|(_, t)| t);
+        let samples = [0.5, 0.65, 0.35, 0.8, 0.2]
+            .into_iter()
+            .map(|fraction| start + fraction * (end - start))
+            .chain(near_exit)
+            .filter_map(|t| {
+                let (point, tangent) = edge.sample(t);
+                // Chords only estimate the interval. Attach to the real curve in the pane.
+                if !point.cmpge(Vec2::ZERO).all() || !point.cmple(canvas_size).all() {
+                    return None;
+                }
+                Some((point, tangent.try_normalize()?.perp()))
+            });
+        let inline = || {
+            samples
+                .clone()
+                .map(|(center, _)| LabelBox { center, half })
+                .find(|rect| rect.fits(canvas_size, placed))
+        };
+        let offset = || {
+            samples
+                .clone()
+                .flat_map(|(point, normal)| {
+                    let shift = normal * (normal.abs().dot(clearance) + 2.);
+                    [point + shift, point - shift]
+                })
+                .map(|center| LabelBox { center, half })
+                .find(|rect| rect.fits(canvas_size, placed) && self.offset_is_clear(*rect))
+        };
+        // Dense views prefer inline text, but the tick can occupy the whole usable shaft.
+        if self.edges.len() > DIRECT_SCAN_LIMIT {
+            inline().or_else(|| {
+                if edge.emphasis == Availability::Unavailable {
+                    offset()
+                } else {
+                    None
+                }
+            })
+        } else {
+            offset().or_else(inline)
+        }
     }
 
     /// Prefer a caption below the icon. Slide it along that row to clear
@@ -292,14 +447,7 @@ impl PreparedScene {
             }
             LabelBox { center, half }
         })
-        .filter(|b| {
-            b.center.cmpge(half).all()
-                && (b.center + half).cmple(canvas_size).all()
-                && placed
-                    .locate_in_envelope_intersecting(b.envelope())
-                    .next()
-                    .is_none()
-        });
+        .filter(|b| b.fits(canvas_size, placed));
         // In dense views avoid scanning every edge for every candidate.
         // The caption backing still protects text from crossing links.
         if self.nodes.len() > 32 {
@@ -320,6 +468,148 @@ mod tests {
     use tempfile::TempDir;
     use u_forge_core::{EdgeType, KnowledgeGraph, ObjectBuilder};
     use u_forge_graph_view::build_snapshot;
+
+    fn single_link(from: Vec2, to: Vec2, zoom: f32) -> anyhow::Result<PreparedScene> {
+        let temp = TempDir::new()?;
+        let graph = KnowledgeGraph::new(temp.path())?;
+        let mara = ObjectBuilder::character("Mara".into()).add_to_graph(&graph)?;
+        let ivo = ObjectBuilder::character("Ivo".into()).add_to_graph(&graph)?;
+        graph.connect_objects_str(mara, ivo, "trusts")?;
+        graph.save_layout(&[(mara, from.x, from.y), (ivo, to.x, to.y)])?;
+        let snap = build_snapshot(&graph)?;
+        let viewport = Viewport::new(Vec2::ZERO, Vec2::splat(800.), zoom)?;
+        Ok(prepare_scene(
+            &snap,
+            &viewport,
+            None,
+            1.,
+            None,
+            &Default::default(),
+            true,
+        ))
+    }
+
+    #[test]
+    fn caption_uses_the_visible_end_of_a_zoomed_shaft() -> anyhow::Result<()> {
+        let canvas = Vec2::splat(800.);
+        for (distance, zoom) in [(300., 10.), (600., 5.)] {
+            let scene = single_link(-Vec2::X * distance, Vec2::ZERO, zoom)?;
+            let edge = &scene.edges[0];
+            let rect = scene
+                .place_edge_label(edge, Vec2::new(40., 14.), canvas, &scene.label_obstacles())
+                .expect("clear shaft between pane edge and arrowhead");
+            assert!(rect.center.x >= rect.half.x && rect.center.x < edge.to.x);
+            assert!((rect.center.y - edge.to.y).abs() <= rect.half.y + 2.);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn zoomed_caption_fits_between_source_and_right_edge() -> anyhow::Result<()> {
+        let scene = single_link(Vec2::new(6.5, 0.), Vec2::new(80., 0.), 20.)?;
+        let edge = &scene.edges[0];
+        let canvas = Vec2::splat(800.);
+        let rect = scene
+            .place_edge_label(edge, Vec2::new(40., 14.), canvas, &scene.label_obstacles())
+            .expect("70 pixels of clear shaft to the right of the source");
+        assert!(rect.center.x - rect.half.x > 730. && rect.center.x + rect.half.x <= canvas.x);
+        assert!((rect.center.y - edge.from.y).abs() <= rect.half.y + 2.);
+        Ok(())
+    }
+
+    #[test]
+    fn zoomed_caption_fits_between_source_and_top_edge() -> anyhow::Result<()> {
+        let scene = single_link(Vec2::new(0., -27.), Vec2::new(0., -99.), 10.)?;
+        let edge = &scene.edges[0];
+        let canvas = Vec2::splat(800.);
+        let rect = scene
+            .place_edge_label(edge, Vec2::new(40., 14.), canvas, &scene.label_obstacles())
+            .expect("30 pixels of clear shaft above the source");
+        assert!(rect.center.y >= rect.half.y && rect.center.y + rect.half.y < 30.);
+        assert!((rect.center.x - edge.from.x).abs() <= rect.half.x + 2.);
+        Ok(())
+    }
+
+    #[test]
+    fn caption_fits_inward_from_a_shaft_along_the_bottom_edge() -> anyhow::Result<()> {
+        let scene = single_link(Vec2::new(-6.5, 19.75), Vec2::new(-80., 19.75), 20.)?;
+        let edge = &scene.edges[0];
+        let canvas = Vec2::splat(800.);
+        let placed = scene.label_obstacles();
+        let rect = scene
+            .place_edge_label(edge, Vec2::new(40., 14.), canvas, &placed)
+            .expect("room above the shaft between the left edge and the source");
+        let point = edge.sample(0.2).0;
+        assert!(point.cmpge(Vec2::ZERO).all() && point.cmple(canvas).all());
+        assert_eq!(rect.center, point - Vec2::Y * (rect.half.y + 2.));
+        assert!(rect.fits(canvas, &placed));
+        Ok(())
+    }
+
+    #[test]
+    fn partial_icon_cannot_pull_an_offscreen_shaft_caption_into_view() -> anyhow::Result<()> {
+        let scene = single_link(Vec2::new(401.5, -240.), Vec2::new(401.5, 500.), 1.)?;
+        let edge = &scene.edges[0];
+        let canvas = Vec2::splat(800.);
+        assert!(edge.from.x > canvas.x && edge.to.x > canvas.x);
+        assert!(
+            scene
+                .place_edge_label(edge, Vec2::new(40., 14.), canvas, &scene.label_obstacles())
+                .is_none()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn captions_follow_moved_and_filtered_lanes() -> anyhow::Result<()> {
+        let temp = TempDir::new()?;
+        let graph = KnowledgeGraph::new(temp.path())?;
+        let mara = ObjectBuilder::custom("actor".into(), "Mara".into()).add_to_graph(&graph)?;
+        let guild =
+            ObjectBuilder::custom("faction".into(), "Ferrymen".into()).add_to_graph(&graph)?;
+        graph.connect_objects_str(mara, guild, "leads")?;
+        graph.connect_objects_str(mara, guild, "owes")?;
+        graph.connect_objects_str(guild, mara, "protects")?;
+        graph.save_layout(&[(mara, 0., 0.), (guild, 300., 0.)])?;
+        let mut snap = build_snapshot(&graph)?;
+        for (target, zoom, center) in [
+            (Vec2::new(300., 0.), 1., Vec2::new(150., 0.)),
+            (Vec2::new(300., 0.), 10., Vec2::new(300., 0.)),
+            (Vec2::new(-160., 80.), 2., Vec2::new(-80., 40.)),
+        ] {
+            snap.move_node(snap.id_to_idx[&guild], target);
+            let viewport = Viewport::new(center, Vec2::splat(800.), zoom)?;
+            let scene = prepare_scene(&snap, &viewport, None, 1., None, &Default::default(), true);
+            let mut placed = scene.label_obstacles();
+            let source = viewport.world_to_screen(Vec2::ZERO);
+            let normal = target.normalize().perp();
+            let mut offsets = std::collections::HashMap::new();
+            for edge in &scene.edges {
+                let size = Vec2::new(edge.edge_type.len() as f32 * 7., 14.);
+                let rect = scene
+                    .place_edge_label(edge, size, viewport.size(), &placed)
+                    .unwrap();
+                placed.insert(rect);
+                offsets.insert(edge.edge_type.as_str(), (rect.center - source).dot(normal));
+            }
+            assert!(offsets["protects"] < 0.);
+            assert!(offsets["leads"] > 0. && offsets["leads"] < offsets["owes"]);
+        }
+        let filtered = snap.filtered(&Default::default(), &["owes".into()].into());
+        let viewport = Viewport::new(Vec2::ZERO, Vec2::splat(800.), 1.)?;
+        let scene = prepare_scene(
+            &filtered,
+            &viewport,
+            None,
+            1.,
+            None,
+            &Default::default(),
+            true,
+        );
+        assert_eq!(scene.edges.len(), 2);
+        assert!(scene.edges.iter().all(|edge| edge.edge_type != "owes"));
+        Ok(())
+    }
 
     #[test]
     fn displayed_bounds_follow_degree_not_culling_or_zoom() -> anyhow::Result<()> {
@@ -372,6 +662,46 @@ mod tests {
                 assert!(snap.id_to_idx.values().all(|&i| uniform.radius(i) == one));
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn unrelated_edges_do_not_hide_the_caption_beside_an_unavailable_tick() -> anyhow::Result<()> {
+        let temp = TempDir::new()?;
+        let graph = KnowledgeGraph::new(temp.path())?;
+        let link = super::super::viewpoint_fixture::anchored_only(&graph)?;
+        let snap = build_snapshot(&graph)?;
+        let view = Viewpoint::read(&graph, link.to)?;
+        let canvas = Vec2::splat(800.);
+        let viewport = Viewport::new(Vec2::ZERO, canvas, 1.)?;
+        let mut scene = prepare_scene(
+            &snap,
+            &viewport,
+            None,
+            1.,
+            Some(&view),
+            &Default::default(),
+            true,
+        );
+        let edge = scene.edges[0].clone();
+        assert_eq!(edge.emphasis, Availability::Unavailable);
+        // Fill a separate strip of the pane without changing the marked arrow.
+        scene.edges.extend((0..64).map(|i| {
+            let from = Vec2::new(10. + i as f32 * 12., 20.);
+            Arrow {
+                from,
+                to: from + Vec2::Y * 120.,
+                ..edge.clone()
+            }
+        }));
+        let placed = scene.label_obstacles();
+        let rect = scene
+            .place_edge_label(&edge, Vec2::new(50., 14.), canvas, &placed)
+            .expect("room above and below the unavailable link");
+        let tick = edge.sample(0.5).0;
+        assert!((rect.center.x - tick.x).abs() < rect.half.x);
+        let gap = (rect.center.y - tick.y).abs() - rect.half.y;
+        assert!((super::super::TICK_RADIUS..=super::super::TICK_RADIUS + 2.).contains(&gap));
         Ok(())
     }
 
