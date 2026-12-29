@@ -7,15 +7,13 @@ mod tests;
 use std::path::PathBuf;
 
 use gpui::{
-    Context, Entity, EventEmitter, FocusHandle, Focusable, Task, Window,
+    App, Context, Entity, FocusHandle, Focusable, Task, Window,
     component::{
         ActiveTheme, Disableable,
         button::{Button, ButtonVariants},
-        dialog::{Dialog, DialogFooter},
     },
     div,
     prelude::*,
-    px,
 };
 use tokio::{runtime::Handle, sync::watch};
 use u_forge_core::queue::{CancellationToken, InferenceQueue};
@@ -23,14 +21,9 @@ use u_forge_documents::{CancelToken, Edition, Library, PassageMode, PdfImporter,
 
 use crate::{
     editable::TextFieldView,
-    form_dialog::FormDialog,
     path_picker::{BrowseRequest, PickerMode, path_row},
 };
 use import::{Request, complete, coverage, label};
-
-#[derive(Clone)]
-pub(crate) struct LibraryClosed;
-impl EventEmitter<LibraryClosed> for LibraryDialog {}
 
 enum Job {
     Import(CancelToken, Task<()>),
@@ -53,9 +46,8 @@ impl Job {
     }
 }
 
-pub(crate) struct LibraryDialog {
-    dialog: FormDialog,
-    caller: FocusHandle,
+pub(crate) struct LibraryView {
+    focus: FocusHandle,
     runtime: Handle,
     data_dir: PathBuf,
     path: Entity<TextFieldView>,
@@ -69,16 +61,10 @@ pub(crate) struct LibraryDialog {
     status: String,
 }
 
-impl LibraryDialog {
-    pub(crate) fn new(
-        data_dir: PathBuf,
-        runtime: Handle,
-        caller: FocusHandle,
-        cx: &mut Context<Self>,
-    ) -> Self {
+impl LibraryView {
+    pub(crate) fn new(data_dir: PathBuf, runtime: Handle, cx: &mut Context<Self>) -> Self {
         let mut this = Self {
-            dialog: FormDialog::default(),
-            caller,
+            focus: cx.focus_handle(),
             runtime,
             data_dir,
             path: cx.new(|cx| TextFieldView::new(false, "PDF path", cx)),
@@ -208,14 +194,6 @@ impl LibraryDialog {
             match job {
                 Job::Index(_, task) | Job::Import(_, task) => task.detach(),
             }
-        }
-    }
-
-    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.dialog.close(window, cx) {
-            self.cancel_work();
-            self.caller.focus(window, cx);
-            cx.emit(LibraryClosed);
         }
     }
 
@@ -372,18 +350,36 @@ impl LibraryDialog {
             .when(self.editions.is_empty() && self.job.is_none(), |d| d.child("No books in this library."))
             .children(self.editions.iter().enumerate().map(|(i, e)| self.book(i, e, cx)))
     }
+}
 
-    fn build(&mut self, dialog: Dialog, _: &mut Window, cx: &mut Context<Self>) -> Dialog {
-        let footer = DialogFooter::new()
-            .when_some(self.search.as_ref(), |footer, search| {
-                footer.child(
+impl Drop for LibraryView {
+    fn drop(&mut self) {
+        self.cancel_work();
+    }
+}
+
+impl Focusable for LibraryView {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Render for LibraryView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let toolbar = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_2()
+            .when_some(self.search.as_ref(), |bar, search| {
+                bar.child(
                     Button::new("library-back")
                         .label(search.back_label())
                         .on_click(cx.listener(|this, _, w, cx| this.back(w, cx))),
                 )
             })
-            .when_some(self.job.as_ref(), |footer, job| {
-                footer.child(
+            .when_some(self.job.as_ref(), |bar, job| {
+                bar.child(
                     Button::new("library-cancel")
                         .label("Cancel")
                         .disabled(job.cancelled())
@@ -402,37 +398,41 @@ impl LibraryDialog {
                         })),
                 )
             })
-            .child(
-                Button::new("library-close")
-                    .label("Close")
-                    .on_click(cx.listener(|this, _, w, cx| this.close(w, cx))),
-            );
-        dialog
-            .title("PDF Library")
-            .w(px(880.))
-            .close_button(false)
-            .when(
-                !self.status.is_empty() && (self.search.is_none() || self.job.is_some()),
-                |d| d.child(div().text_sm().child(self.status.clone())),
-            )
-            .child(match &self.search {
-                Some(search) => search.body(cx),
-                None => self.books(cx).into_any_element(),
+            .when(!self.status.is_empty(), |bar| {
+                bar.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_sm()
+                        .child(self.status.clone()),
+                )
+            });
+        div()
+            .id("library-view")
+            .track_focus(&self.focus)
+            .size_full()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .p_3()
+            .gap_2()
+            .when(self.search.is_some() || !self.status.is_empty(), |view| {
+                view.child(toolbar)
             })
-            .footer(footer)
-    }
-}
-
-impl Drop for LibraryDialog {
-    fn drop(&mut self) {
-        self.cancel_work();
-    }
-}
-
-impl Render for LibraryDialog {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.dialog
-            .mount(window, cx, |s| &mut s.dialog, Self::build, Self::close);
-        gpui::Empty
+            .child(
+                div()
+                    .id(if self.search.is_some() {
+                        "library-results"
+                    } else {
+                        "library-books"
+                    })
+                    .min_h_0()
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .child(match &self.search {
+                        Some(search) => search.body(cx),
+                        None => self.books(cx).into_any_element(),
+                    }),
+            )
     }
 }

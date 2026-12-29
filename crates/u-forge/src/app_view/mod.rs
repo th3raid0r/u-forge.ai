@@ -269,7 +269,7 @@ pub struct AppView {
     // ── Path picker modal ─────────────────────────────────────────────────────
     /// One-step, session-only return path. Never an undo of authored data.
     previous_schemas: Option<u_forge_core::PreviousSchemas>,
-    pdf_library: Option<(Entity<crate::pdf_library::LibraryDialog>, Subscription)>,
+    pdf_library: Option<Entity<crate::pdf_library::LibraryView>>,
     /// Active path-picker dialog and which field it's editing, or None.
     pub(crate) path_picker: Option<(PathPickerKind, Entity<PathPickerModal>)>,
     /// Subscriptions for the active path picker's confirm/cancel events.
@@ -460,16 +460,21 @@ impl AppView {
             FocusRegion::Panel(PanelId::Search) => self.search_panel.read(cx).focus_handle(cx),
             FocusRegion::Panel(PanelId::Assistant) => self.chat_panel.read(cx).focus_handle(cx),
             FocusRegion::Panel(PanelId::Details) => self.node_editor.read(cx).focus_handle(cx),
-            FocusRegion::WorldCanvas
-                if self.active_world_canvas_view != WorldCanvasViewId::Connections =>
-            {
-                self.settings_view
+            FocusRegion::WorldCanvas => match self.active_world_canvas_view {
+                WorldCanvasViewId::Connections => self.graph_canvas.read(cx).focus_handle(cx),
+                WorldCanvasViewId::Settings | WorldCanvasViewId::BackendSettings => self
+                    .settings_view
                     .as_ref()
                     .expect("open preferences tab")
                     .read(cx)
-                    .focus_handle(cx)
-            }
-            FocusRegion::WorldCanvas => self.graph_canvas.read(cx).focus_handle(cx),
+                    .focus_handle(cx),
+                WorldCanvasViewId::EbookLibrary => self
+                    .pdf_library
+                    .as_ref()
+                    .expect("open library tab")
+                    .read(cx)
+                    .focus_handle(cx),
+            },
         }
     }
 
@@ -1103,8 +1108,8 @@ impl AppView {
     fn stop_panels_for_exit(&self, cx: &mut App) {
         // Fence publication before joining chat or shutting down the runtime.
         // The window can retain the library beyond the root's release.
-        if let Some((dialog, _)) = &self.pdf_library {
-            dialog.update(cx, |dialog, _| dialog.cancel_work());
+        if let Some(library) = &self.pdf_library {
+            library.update(cx, |library, _| library.cancel_work());
         }
         self.join_chat_for_exit(cx);
     }
@@ -2040,48 +2045,60 @@ impl AppView {
             panel.library_standard = queue.clone().map(Arc::new);
             panel.macro_hq = hq.map(Arc::new);
         });
-        if let Some((dialog, _)) = &self.pdf_library {
-            dialog.update(cx, |dialog, cx| dialog.set_standard(queue, cx));
+        if let Some(library) = &self.pdf_library {
+            library.update(cx, |library, cx| library.set_standard(queue, cx));
         }
     }
 
-    fn open_library(&mut self, cx: &mut Context<Self>) {
-        let paths = match u_forge_core::UserPaths::discover() {
-            Ok(paths) => paths,
-            Err(error) => {
-                self.state.data_status = Some(format!("Could not open PDF Library: {error}"));
-                cx.notify();
-                return;
-            }
-        };
-        self.open_library_in(paths.data_dir, cx);
+    fn open_library(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.remember_current_region_focus(window, cx);
+        if self.pdf_library.is_none() {
+            let paths = match u_forge_core::UserPaths::discover() {
+                Ok(paths) => paths,
+                Err(error) => {
+                    self.state.data_status = Some(format!("Could not open Ebook Library: {error}"));
+                    cx.notify();
+                    return;
+                }
+            };
+            self.open_library_in(paths.data_dir, cx);
+        }
+        self.restore_docks(cx);
+        self.active_world_canvas_view = WorldCanvasViewId::EbookLibrary;
+        let focus = self.region_focus_handle(FocusRegion::WorldCanvas, cx);
+        window.defer(cx, move |window, cx| focus.focus(window, cx));
+        cx.notify();
+    }
+
+    fn close_library(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(library) = self.pdf_library.take() {
+            library.update(cx, |library, _| library.cancel_work());
+        }
+        if self.active_world_canvas_view == WorldCanvasViewId::EbookLibrary {
+            self.show_connections(window, cx);
+        }
+        cx.notify();
     }
 
     pub(crate) fn open_library_in(
         &mut self,
         data_dir: std::path::PathBuf,
         cx: &mut Context<Self>,
-    ) -> Entity<crate::pdf_library::LibraryDialog> {
-        use crate::pdf_library::{LibraryClosed, LibraryDialog};
-
+    ) -> Entity<crate::pdf_library::LibraryView> {
         let runtime = self.state.tokio_rt.handle().clone();
-        let caller = self.file_menu_button_focus.clone();
-        let dialog = cx.new(|cx| {
-            let mut dialog = LibraryDialog::new(data_dir, runtime, caller, cx);
+        let library = cx.new(|cx| {
+            let mut library = crate::pdf_library::LibraryView::new(data_dir, runtime, cx);
             // Only the installed ordinary profile, not an early bootstrap or
-            // retiring queue. Activation can finish while the dialog is open.
+            // retiring queue. Activation can finish while the tab is open.
             if self.active_routes.is_some() && !self.profile_pending {
-                dialog.set_standard(self.state.inference_queue.clone(), cx);
+                library.set_standard(self.state.inference_queue.clone(), cx);
             }
-            dialog
+            library
         });
-        let close = cx.subscribe(&dialog, |this, _, _: &LibraryClosed, cx| {
-            this.pdf_library = None;
-            cx.notify();
-        });
-        self.pdf_library = Some((dialog.clone(), close));
+        self.pdf_library = Some(library.clone());
+        self.active_world_canvas_view = WorldCanvasViewId::EbookLibrary;
         cx.notify();
-        dialog
+        library
     }
 
     fn open_world_setup(&mut self, cx: &mut Context<Self>) {

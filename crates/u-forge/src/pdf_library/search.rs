@@ -47,7 +47,7 @@ struct Preview {
     status: String,
 }
 
-impl LibraryDialog {
+impl LibraryView {
     pub(super) fn open_search(
         &mut self,
         scope: Option<Edition>,
@@ -385,7 +385,7 @@ impl Search {
         }
     }
 
-    pub(super) fn body(&self, cx: &mut Context<LibraryDialog>) -> gpui::AnyElement {
+    pub(super) fn body(&self, cx: &mut Context<LibraryView>) -> gpui::AnyElement {
         if let (Some(preview), Some(evidence_set)) = (&self.preview, &self.results) {
             let evidence_set = evidence_set.read(cx);
             let p = &evidence_set.hits[preview.hit].passage;

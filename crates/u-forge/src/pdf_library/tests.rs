@@ -4,16 +4,16 @@ use gpui::{TestAppContext, VisualTestContext};
 use std::time::{Duration, Instant};
 use u_forge_documents::{Import, Issue};
 
-pub(super) fn settle(dialog: &Entity<LibraryDialog>, cx: &mut VisualTestContext) {
+pub(super) fn settle(dialog: &Entity<LibraryView>, cx: &mut VisualTestContext) {
     wait_until(dialog, cx, |d| {
         d.job.is_none() && d.search.as_ref().is_none_or(|s| !s.busy())
     });
 }
 
 pub(super) fn wait_until(
-    dialog: &Entity<LibraryDialog>,
+    dialog: &Entity<LibraryView>,
     cx: &mut VisualTestContext,
-    ready: impl Fn(&LibraryDialog) -> bool,
+    ready: impl Fn(&LibraryView) -> bool,
 ) {
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
@@ -51,15 +51,7 @@ fn browse_and_replace_are_explicit_and_reopening_lists_saved_pdfs(cx: &mut TestA
         .unwrap();
     drop(library);
     let runtime = tokio::runtime::Runtime::new().unwrap();
-    let dialog = cx.new(|cx| {
-        LibraryDialog::new(
-            profile.path().into(),
-            runtime.handle().clone(),
-            cx.focus_handle(),
-            cx,
-        )
-    });
-    let mut closed = cx.events::<LibraryClosed, _>(&dialog);
+    let dialog = cx.new(|cx| LibraryView::new(profile.path().into(), runtime.handle().clone(), cx));
     let (_, cx) = cx.add_window_view(|w, cx| gpui::base::Root::new(dialog.clone(), w, cx));
     cx.update(|window, _| window.refresh());
     settle(&dialog, cx);
@@ -85,8 +77,13 @@ fn browse_and_replace_are_explicit_and_reopening_lists_saved_pdfs(cx: &mut TestA
     click_control(cx, "Back");
     assert!(dialog.read_with(cx, |d, cx| d.replacing.is_none()
         && d.path.read(cx).value(cx).is_empty()));
-    cx.simulate_keystrokes("escape");
-    assert!(closed.try_recv().is_ok());
+    click_control(cx, "Browse for a path");
+    cx.simulate_path_prompt_response(|_| None);
+    cx.run_until_parked();
+    assert!(
+        dialog.read_with(cx, |d, cx| d.path.read(cx).value(cx).is_empty()
+            && d.job.is_none())
+    );
 }
 
 #[test]

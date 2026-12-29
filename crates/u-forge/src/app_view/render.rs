@@ -307,7 +307,6 @@ impl Render for AppView {
         // Base contains Tab, but workspace shortcuts (including F6) can
         // otherwise move focus out from under an open dialog.
         let app_root = if self.path_picker.is_some()
-            || self.pdf_library.is_some()
             || self.confirmation.is_some()
             || self.world_setup.is_some()
         {
@@ -338,7 +337,9 @@ impl Render for AppView {
                     this._world_setup_subs.clear();
                     this.open_backend_settings(window, cx);
                 }))
-                .on_action(cx.listener(|this, _: &OpenLibrary, _, cx| this.open_library(cx)))
+                .on_action(
+                    cx.listener(|this, _: &OpenLibrary, window, cx| this.open_library(window, cx)),
+                )
                 .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
                     this.open_settings(window, cx);
                 }))
@@ -702,7 +703,7 @@ impl Render for AppView {
                 );
 
                 // World Canvas center views. Keep Connections mounted while
-                // Settings is active so graph viewport state is preserved.
+                // another tab is active so graph viewport state is preserved.
                 let active_canvas_view = self.active_world_canvas_view;
                 let open_connections = handle.clone();
 
@@ -766,6 +767,24 @@ impl Render for AppView {
                                 .ok();
                         })
                 };
+                let library_tab = || {
+                    let title = WorldCanvasViewId::EbookLibrary.title();
+                    Tab::new()
+                        .label(title)
+                        .aria_label(title)
+                        .suffix(
+                            Button::new("library-tab-close")
+                                .ghost()
+                                .icon(crate::assets::TAB_CLOSE)
+                                .accessibility_label("Close Ebook Library")
+                                .tooltip("Close Ebook Library")
+                                .on_click(cx.listener(|view, _, window, cx| {
+                                    cx.stop_propagation();
+                                    view.close_library(window, cx);
+                                })),
+                        )
+                        .on_click(cx.listener(|view, _, window, cx| view.open_library(window, cx)))
+                };
                 let mut graph_pane = div()
                     .id("world-canvas")
                     .flex()
@@ -785,12 +804,19 @@ impl Render for AppView {
                                         WorldCanvasViewId::BackendSettings => {
                                             1 + usize::from(self.application_tab)
                                         }
+                                        WorldCanvasViewId::EbookLibrary => {
+                                            1 + usize::from(self.application_tab)
+                                                + usize::from(self.backend_tab)
+                                        }
                                     })
                                     .child(connections_tab)
                                     .when(self.application_tab, |bar| {
                                         bar.child(preferences_tab(false))
                                     })
-                                    .when(self.backend_tab, |bar| bar.child(preferences_tab(true))),
+                                    .when(self.backend_tab, |bar| bar.child(preferences_tab(true)))
+                                    .when(self.pdf_library.is_some(), |bar| {
+                                        bar.child(library_tab())
+                                    }),
                             ),
                     )
                     .child({
@@ -812,17 +838,18 @@ impl Render for AppView {
                                 .overflow_hidden()
                                 .child(self.graph_canvas.clone()),
                         );
-                        if active_canvas_view != WorldCanvasViewId::Connections
-                            && let Some(settings) = &self.settings_view
-                        {
-                            views = views.child(
-                                div()
-                                    .absolute()
-                                    .top_0()
-                                    .left_0()
-                                    .size_full()
-                                    .child(settings.clone()),
-                            );
+                        let page = match active_canvas_view {
+                            WorldCanvasViewId::Connections => None,
+                            WorldCanvasViewId::Settings | WorldCanvasViewId::BackendSettings => {
+                                self.settings_view.clone().map(AnyView::from)
+                            }
+                            WorldCanvasViewId::EbookLibrary => {
+                                self.pdf_library.clone().map(AnyView::from)
+                            }
+                        };
+                        if let Some(page) = page {
+                            views = views
+                                .child(div().absolute().top_0().left_0().size_full().child(page));
                         }
                         views.style().flex_grow = Some(1.0);
                         views.style().flex_shrink = Some(1.0);
@@ -1071,9 +1098,6 @@ impl Render for AppView {
                 root.child(menu.layer(window))
             })
             // ── Path picker modal ─────────────────────────────────────────────
-            .when_some(self.pdf_library.as_ref(), |root, (dialog, _)| {
-                root.child(dialog.clone())
-            })
             .when(self.path_picker.is_some(), |root| {
                 root.child(self.path_picker.as_ref().unwrap().1.clone())
             })

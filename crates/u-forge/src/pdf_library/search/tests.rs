@@ -67,7 +67,7 @@ fn book(name: &str) -> Vec<u8> {
 fn submitted_words(
     cx: &mut TestAppContext,
     pages_done: usize,
-    test: impl FnOnce(&Entity<LibraryDialog>, &mut Library, &mut VisualTestContext),
+    test: impl FnOnce(&Entity<LibraryView>, &mut Library, &mut VisualTestContext),
 ) {
     cx.background_executor.allow_parking();
     cx.update(UiTheme::init);
@@ -76,14 +76,7 @@ fn submitted_words(
     let salt = library.stage("Salt", &book("Salt")).unwrap();
     publish(&mut library, salt, "73", pages_done);
     let runtime = tokio::runtime::Runtime::new().unwrap();
-    let dialog = cx.new(|cx| {
-        LibraryDialog::new(
-            profile.path().into(),
-            runtime.handle().clone(),
-            cx.focus_handle(),
-            cx,
-        )
-    });
+    let dialog = cx.new(|cx| LibraryView::new(profile.path().into(), runtime.handle().clone(), cx));
     let (_, cx) = cx.add_window_view(|w, cx| gpui::base::Root::new(dialog.clone(), w, cx));
     cx.update(|window, _| window.refresh());
     settle(&dialog, cx);
@@ -554,14 +547,7 @@ fn words_query_failure_is_not_an_empty_result(cx: &mut TestAppContext) {
     cx.update(UiTheme::init);
     let profile = tempfile::tempdir().unwrap();
     let runtime = tokio::runtime::Runtime::new().unwrap();
-    let dialog = cx.new(|cx| {
-        LibraryDialog::new(
-            profile.path().into(),
-            runtime.handle().clone(),
-            cx.focus_handle(),
-            cx,
-        )
-    });
+    let dialog = cx.new(|cx| LibraryView::new(profile.path().into(), runtime.handle().clone(), cx));
     let (_, cx) = cx.add_window_view(|w, cx| gpui::base::Root::new(dialog.clone(), w, cx));
     cx.update(|window, _| window.refresh());
     settle(&dialog, cx);
@@ -603,14 +589,7 @@ fn editing_words_cancels_inflight_search_and_prevents_import_refresh(cx: &mut Te
         .max_blocking_threads(1)
         .build()
         .unwrap();
-    let dialog = cx.new(|cx| {
-        LibraryDialog::new(
-            profile.path().into(),
-            runtime.handle().clone(),
-            cx.focus_handle(),
-            cx,
-        )
-    });
+    let dialog = cx.new(|cx| LibraryView::new(profile.path().into(), runtime.handle().clone(), cx));
     let (_, cx) = cx.add_window_view(|w, cx| gpui::base::Root::new(dialog.clone(), w, cx));
     cx.update(|window, _| window.refresh());
     settle(&dialog, cx);
@@ -662,14 +641,7 @@ fn desktop_pdf_corpus(cx: &mut TestAppContext) {
     cx.update(UiTheme::init);
     let profile = tempfile::tempdir().unwrap();
     let runtime = tokio::runtime::Runtime::new().unwrap();
-    let dialog = cx.new(|cx| {
-        LibraryDialog::new(
-            profile.path().into(),
-            runtime.handle().clone(),
-            cx.focus_handle(),
-            cx,
-        )
-    });
+    let dialog = cx.new(|cx| LibraryView::new(profile.path().into(), runtime.handle().clone(), cx));
     let (_, cx) = cx.add_window_view(|w, cx| gpui::base::Root::new(dialog.clone(), w, cx));
     cx.update(|window, _| window.refresh());
     settle(&dialog, cx);
