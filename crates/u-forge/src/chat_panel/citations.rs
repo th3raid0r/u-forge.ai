@@ -130,10 +130,10 @@ impl TurnEvidence {
                 continue;
             }
             let inherited = if row.role == ChatMessageRole::Assistant {
-                // A successful script replaces the explicit source map, but
-                // unrelated reads cannot change what that map meant.
-                if row.has_script_sources()
-                    && let Some(map) = &self.sources
+                // The latest script map also owns its IDs in fragments
+                // delivered before reasoning splits off the source list.
+                if let Some(map) = &self.sources
+                    && (row.has_script_sources() || map.contains_key(&id))
                 {
                     // A missing pin in the map is final. Only IDs outside
                     // the map can inherit independent ordinary evidence.

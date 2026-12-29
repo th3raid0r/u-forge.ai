@@ -578,6 +578,62 @@ fn mixed_citations_keep_exact_order_and_never_retry_a_miss(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+fn split_inline_uuid_uses_the_replacement_script_pin(cx: &mut TestAppContext) {
+    cx.update(UiTheme::init);
+    let dir = tempfile::tempdir().unwrap();
+    let graph = Arc::new(KnowledgeGraph::new(dir.path()).unwrap());
+    let world = graph.world_id().unwrap();
+    let pier = echo("Pier");
+    let id = graph.add_object(pier.clone()).unwrap();
+    let panel = open(cx, dir.path(), &graph);
+    let (_, cx) =
+        cx.add_window_view(|window, cx| gpui::component::Root::new(panel.clone(), window, cx));
+    let session = panel.update(cx, |p, cx| {
+        p.push_text_message(ChatMessageRole::User, "Which pier is open?".into(), cx);
+        p.run_reducer.begin();
+        script(p, cx, json!({"sourceIds":{"Old":id}}));
+        graph.delete_object(id).unwrap();
+        graph.add_object(pier.clone()).unwrap();
+        script(p, cx, json!({"sourceIds":{"New":id}}));
+        let first = format!("[New](id:{id})");
+        let last = format!(" is open.\n\nScript sources:\n- New: `{id}`");
+        p.apply_run_event(ChatRunEvent::TextDelta(first.clone()), cx);
+        p.apply_run_event(ChatRunEvent::ReasoningDelta("Check the tide.".into()), cx);
+        p.apply_run_event(ChatRunEvent::TextDelta(last.clone()), cx);
+        finish(p, cx, &format!("{first}{last}"), false);
+        p.current_session_id.clone().unwrap()
+    });
+    for reopen in [false, true] {
+        if reopen {
+            panel.update(cx, |p, cx| {
+                p.new_session(cx);
+                p.load_session(&session, cx);
+            });
+        }
+        cx.run_until_parked();
+        let doc = panel.read_with(cx, |p, cx| {
+            let source = p.citation_target(p.messages.last().unwrap().read(cx), id);
+            assert_eq!(source, Some((world, "place:echo-north-2")));
+            let first = p.messages[3].read(cx);
+            assert_eq!(p.citation_target(first, id), source);
+            first.document().unwrap()
+        });
+        doc.update(cx, |doc, cx| doc.set_hit_testable(true, cx));
+        cx.run_until_parked();
+        let point = doc.read_with(cx, |doc, _| {
+            doc.bounds_for_source_offset(2, Default::default())
+                .unwrap()
+                .center()
+        });
+        let selection = panel.read_with(cx, |p, _| p.workspace.as_ref().unwrap().1.clone());
+        selection.update(cx, |s, cx| s.select_by_id(None, cx));
+        cx.simulate_click(point, Default::default());
+        cx.run_until_parked();
+        selection.read_with(cx, |s, _| assert_eq!(s.selected_node_id, Some(id)));
+    }
+}
+
+#[gpui::test]
 fn explicit_script_replacement_and_clear_do_not_inherit_old_claims(cx: &mut TestAppContext) {
     cx.update(UiTheme::init);
     let dir = tempfile::tempdir().unwrap();
