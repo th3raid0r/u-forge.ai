@@ -64,6 +64,46 @@ fn first_run_dismissal_retries_allocation_in_the_welcome_dialog(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn failed_handoff_is_not_adopted_on_restart_and_can_be_retried(cx: &mut TestAppContext) {
+    let home = profile(cx);
+    let data = home.path();
+    for retry in [false, true] {
+        let (desktop, window) = launch(data, cx);
+        assert!(desktop.read_with(window, |desktop, _| {
+            desktop.worlds.list().unwrap().is_empty()
+        }));
+        click_control(window, "Import Schema/World");
+        click_control(window, "Import World Handoff…");
+        window.simulate_input(&data.join("lost/manifest.json").to_string_lossy());
+        window.run_until_parked();
+        click_control(window, "Import World");
+        if retry {
+            window.simulate_keystrokes("ctrl-a");
+            let manifest = startup::packaged_defaults_dir()
+                .unwrap()
+                .join("example_data/asterion/manifest.json");
+            window.simulate_input(&manifest.to_string_lossy());
+            window.run_until_parked();
+            click_control(window, "Import World");
+            click_control(window, "Open world");
+        } else {
+            window.simulate_keystrokes("escape");
+            window.run_until_parked();
+        }
+        window.update(|window, _| window.remove_window());
+    }
+    let (desktop, window) = launch(data, cx);
+    let rows = desktop.read_with(window, |desktop, _| desktop.worlds.list().unwrap());
+    assert_eq!(rows.len(), 1);
+    click_control(window, &open_label(&rows[0]));
+    desktop.read_with(window, |desktop, cx| {
+        let app = desktop.workspace.as_ref().unwrap().read(cx);
+        assert_eq!(app.state.graph.get_all_objects().unwrap().len(), 15);
+        assert!(app.world_setup.is_none());
+    });
+}
+
+#[gpui::test]
 fn first_run_dismissal_retries_the_same_unlisted_world(cx: &mut TestAppContext) {
     let home = profile(cx);
     let data = home.path();

@@ -36,7 +36,8 @@ impl Worlds {
     pub fn load(data: &Path, configured: &Path) -> Result<Self> {
         let db = Connection::open(data.join("worlds.db"))?;
         db.execute_batch(
-            "CREATE TABLE IF NOT EXISTS worlds (path TEXT PRIMARY KEY, name TEXT NOT NULL)",
+            "CREATE TABLE IF NOT EXISTS worlds (path TEXT PRIMARY KEY, name TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS pending_setup (path TEXT PRIMARY KEY);",
         )?;
         // Legacy storage joined "knowledge.db" to the setting, so a blank
         // setting could already have a graph in the working directory.
@@ -55,7 +56,9 @@ impl Worlds {
                 Some(name) => name,
             };
             db.execute(
-                "INSERT INTO worlds(path,name) VALUES (?1,?2) ON CONFLICT(path) DO NOTHING",
+                "INSERT INTO worlds(path,name)
+                 SELECT ?1,?2 WHERE NOT EXISTS (SELECT 1 FROM pending_setup WHERE path=?1)
+                 ON CONFLICT(path) DO NOTHING",
                 params![path.to_string_lossy(), name],
             )?;
         }
@@ -90,10 +93,20 @@ impl Worlds {
             && !crate::dock_state::DockState::state_path(path).try_exists()?
         {
             std::fs::create_dir_all(path)?;
-            // An empty destination can already exist. Claim the file atomically
-            // so another launch can't open the same world as a new campaign.
+            // Setup opens a graph before validating imports. Record our claim
+            // before another launch can adopt that file as a legacy world.
+            // A schema-less legacy graph is otherwise indistinguishable from
+            // a failed import. Only remember() publishes a new workspace.
+            let tx = self.db.unchecked_transaction()?;
+            tx.execute(
+                "INSERT INTO pending_setup(path) VALUES (?1) ON CONFLICT DO NOTHING",
+                [path.to_string_lossy()],
+            )?;
             match File::create_new(path.join("knowledge.db")) {
-                Ok(_) => return Ok(path.clone()),
+                Ok(_) => {
+                    tx.commit()?;
+                    return Ok(path.clone());
+                }
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
                 Err(error) => return Err(error.into()),
             }
@@ -106,10 +119,16 @@ impl Worlds {
     }
 
     pub fn remember(&self, world: &SavedWorld) -> Result<()> {
-        self.db.execute(
+        let tx = self.db.unchecked_transaction()?;
+        tx.execute(
             "INSERT INTO worlds(path,name) VALUES (?1,?2) ON CONFLICT(path) DO UPDATE SET name=excluded.name",
             params![world.path.to_string_lossy(), world.name],
         )?;
+        tx.execute(
+            "DELETE FROM pending_setup WHERE path=?1",
+            [world.path.to_string_lossy()],
+        )?;
+        tx.commit()?;
         Ok(())
     }
 }
