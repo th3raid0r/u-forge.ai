@@ -172,6 +172,15 @@ the Harmony vocabulary and ordinary merge rules are unchanged. Existing
 Unknown revisions block projection and enrichment. Change pins, golden cases
 and replay policy together; don't resplit identical text on dependency drift.
 
+The Search panel, Pi tools, `graph.search` and saved macros resolve
+[one request](crates/u-forge-core/src/search/request.rs) from the active
+search settings. A send snapshots them before queueing; a standalone macro
+takes them at Run. An explicit result count doesn't resize either candidate
+pool. Words uses the same node ranking as Best Match, without vectors or
+reranking. Meaning and an explicit `alpha: 1` use vectors only. With the
+saved Best Match slider at 100% Meaning, an empty vector result can still
+fall back to Words.
+
 [Hybrid search](crates/u-forge-core/src/search/pipeline.rs) sanitizes only the
 FTS query. It fuses chunk **ranks**, not incomparable native scores. FTS,
 standard cosine and high-quality (HQ) cosine contribute weights `1−alpha`,

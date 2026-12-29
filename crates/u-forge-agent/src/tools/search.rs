@@ -79,7 +79,7 @@ pub(crate) fn append_evidence(output: &mut String, id: ChunkId, content: &str) {
 #[serde(deny_unknown_fields)]
 pub struct FtsSearchArgs {
     pub query: String,
-    /// Defaults to the saved result count.
+    /// Default: saved count.
     pub limit: Option<usize>,
 }
 
@@ -329,7 +329,7 @@ impl RankedSearchRequest<'_> {
 #[serde(deny_unknown_fields)]
 pub struct SemanticSearchArgs {
     pub query: String,
-    /// Defaults to the saved result count.
+    /// Default: saved count.
     pub limit: Option<usize>,
 }
 
@@ -403,11 +403,11 @@ impl SemanticSearchTool {
 #[serde(deny_unknown_fields)]
 pub struct HybridSearchArgs {
     pub query: String,
-    /// Defaults to the saved result count.
+    /// Default: saved count.
     pub limit: Option<usize>,
-    /// Keyword (0) to semantic (1); defaults to the saved weight.
+    /// Saved weight: keyword (0) to semantic (1).
     pub alpha: Option<f32>,
-    /// Defaults to the active profile’s reranking setting.
+    /// Default: saved setting.
     pub rerank: Option<bool>,
 }
 
@@ -730,6 +730,43 @@ mod tests {
             error.downcast_ref::<InferenceError>(),
             Some(InferenceError::Cancelled)
         ));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn saved_full_meaning_weight_falls_back_only_for_implicit_best_match()
+    -> anyhow::Result<()> {
+        let dir = TempDir::new()?;
+        let graph = Arc::new(KnowledgeGraph::new(dir.path())?);
+        let id = ObjectBuilder::location("Beacon Point".into()).add_to_graph(&graph)?;
+        graph.add_text_chunk(
+            id,
+            "The lighthouse keeper has vanished.".into(),
+            ChunkType::UserNote,
+        )?;
+        let mut agent = crate::GraphAgent::graph_only(graph)?;
+        agent.set_search_config(HybridSearchConfig {
+            alpha: 1.0,
+            fts_limit: 15,
+            limit: 2,
+            ..Default::default()
+        });
+        let query = json!({"query":"lighthouse"});
+        let best = agent.hybrid_search().evidence(query.clone()).await?;
+        assert_eq!(best.hits[0].id, id);
+        assert_eq!(best.coverage.fts.unwrap().limit, 15);
+        assert_eq!(best.coverage.nodes.limit, 2);
+        assert_eq!(best.coverage.nodes.count, 1);
+        for only in [
+            agent.semantic_search().evidence(query).await?,
+            agent
+                .hybrid_search()
+                .evidence(json!({"query":"lighthouse","alpha":1}))
+                .await?,
+        ] {
+            assert!(only.hits.is_empty());
+            assert!(only.coverage.fts.is_none());
+        }
         Ok(())
     }
 

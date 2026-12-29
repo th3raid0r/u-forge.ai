@@ -4,6 +4,153 @@ use u_forge_core::{ChunkType, ObjectBuilder};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "make test-pi-code-mode builds the native plugin"]
+async fn saved_settings_match_panel_tool_and_script_rankings() -> anyhow::Result<()> {
+    use crate::{pi::ordinary, stream::AgentTools};
+    use u_forge_core::{AppConfig, HybridSearchConfig, search::SearchCaller};
+
+    let dir = TempDir::new()?;
+    let graph = Arc::new(KnowledgeGraph::new(dir.path())?);
+    let (queue, _) = counting_embedding_queue();
+    for (name, notes) in [
+        ("Slipway", &["The ferry is gone."][..]),
+        (
+            "Customs House",
+            &[
+                "The ferry ledger lists a crossing after midnight.",
+                "A ferryman hid the ferry keys behind the toll box.",
+            ],
+        ),
+        (
+            "Bell Tower",
+            &["A bell under the river answers the ferry bell."],
+        ),
+    ] {
+        let id = ObjectBuilder::location(name.into()).add_to_graph(&graph)?;
+        for note in notes {
+            graph.add_text_chunk(id, note.to_string(), ChunkType::UserNote)?;
+        }
+    }
+    for lane in [
+        u_forge_core::EmbeddingTarget::Standard,
+        u_forge_core::EmbeddingTarget::HighQuality,
+    ] {
+        u_forge_core::ingest::embed_all_chunks(&graph, &queue, lane).await?;
+    }
+    let path = dir.path().join("settings.toml");
+    let mut agent = Arc::new(
+        GraphAgent::graph_only(graph.clone())?
+            .with_graph_queues(queue.clone(), Some(queue.clone())),
+    );
+    let binding = graph.begin_mutation_run(None, false)?;
+    let tools = AgentTools::new(binding.clone(), graph.ontology(), CancellationToken::new());
+    for (fts_limit, semantic_limit, limit, alpha, boost) in
+        [(15, 25, 2, 0.6, 3.5), (10, 30, 1, 0.3, 2.5)]
+    {
+        let current = AppConfig::load(&path)?;
+        let mut next = current.clone();
+        next.chat.fts_limit = fts_limit;
+        next.chat.semantic_limit = semantic_limit;
+        next.chat.search_limit = limit;
+        next.chat.alpha = alpha;
+        next.chat.hq_semantic_boost = boost;
+        next.chat.rerank = false;
+        current.persist_settings(&next)?;
+        let saved = HybridSearchConfig::from(&AppConfig::load(&path)?.chat);
+        assert_eq!(
+            saved,
+            HybridSearchConfig {
+                fts_limit,
+                semantic_limit,
+                limit,
+                alpha,
+                hq_semantic_boost: boost,
+                rerank: false
+            }
+        );
+        Arc::make_mut(&mut agent).set_search_config(saved);
+        let mut catalog = Vec::new();
+        ordinary::install(&mut catalog, &agent, &tools, ordinary::Invocation::Tool);
+        for (mode, request, args) in [
+            ("fts", saved.words(None), json!({"query":"ferry"})),
+            ("semantic", saved.meaning(None), json!({"query":"ferry"})),
+            (
+                "hybrid",
+                saved.best_match(None, None, None),
+                json!({"query":"ferry"}),
+            ),
+            (
+                "hybrid",
+                saved.best_match(Some(3), Some(0.2), Some(true)),
+                json!({"query":"ferry","limit":3,"alpha":0.2,"rerank":true}),
+            ),
+        ] {
+            let panel = request
+                .run(
+                    &graph,
+                    &queue,
+                    Some(&queue),
+                    "ferry",
+                    CancellationToken::new(),
+                    SearchCaller::User,
+                )
+                .await?
+                .into_evidence(request.requested, false);
+            assert_eq!(panel.hits.len(), request.config.limit);
+            if mode == "fts" {
+                assert_eq!(panel.hits[0].name, "Customs House");
+                assert_eq!(panel.hits[0].matched_chunks.len(), 2);
+            }
+            if request.config.alpha > 0.0 {
+                assert_eq!(
+                    panel.coverage.high_quality_semantic.unwrap().limit,
+                    semantic_limit
+                );
+            }
+            let name = format!("search_{mode}");
+            let tool = catalog.iter().find(|t| t.schema().name == name).unwrap();
+            let result = tool
+                .execute("read", args.clone(), Default::default(), Arc::new(|_| {}))
+                .await?;
+            let [rpi_agent::TextContentOrImage::Text(content)] = &result.content[..] else {
+                panic!("expected one search result");
+            };
+            let text = &content.text;
+            assert!(
+                text.contains(&format!("({} nodes)", panel.hits.len())),
+                "{text}"
+            );
+            for hit in &panel.hits {
+                assert!(
+                    text.contains(&format!(
+                        "[{}] {} (location) [id: {}]",
+                        hit.rank, hit.name, hit.id
+                    )),
+                    "{text}"
+                );
+            }
+            let script = ScriptMacro {
+                name: "ferryEvidence".into(),
+                description: "Find leads on the missing ferry.".into(),
+                params: args.as_object().unwrap().clone(),
+                code: format!("return await graph.search({{mode:'{mode}', ...params}});"),
+            };
+            let (reply, _) = reported(&agent, &script, binding.clone()).await?;
+            let mut actual: Value = serde_json::from_str(reply["value"].as_str().unwrap())?;
+            let mut expected: Value = serde_json::from_str(&serde_json::to_string(&panel)?)?;
+            for page in [&mut actual, &mut expected] {
+                page.as_object_mut().unwrap().remove("query_id");
+                for hit in page["hits"].as_array_mut().unwrap() {
+                    hit.as_object_mut().unwrap().remove("query_id");
+                }
+            }
+            assert_eq!(actual, expected, "{mode}: {args}");
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
 async fn resolve_example_distinguishes_misses_candidates_and_failed_search() -> anyhow::Result<()> {
     let dir = TempDir::new()?;
     let graph = Arc::new(KnowledgeGraph::new(dir.path())?);
