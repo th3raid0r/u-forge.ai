@@ -109,15 +109,10 @@ async fn rejected_code_continuation_never_publishes_answer_deltas() -> Result<()
     let mut run = context.start_assistant(move |mut sink| async move {
         let request = snapshot(&graph);
         let chat = sink.agent_chat(connection, &request.model).await.unwrap();
-        transport::drive(
-            request,
-            transport::Route::Ordinary(Box::new(chat), None),
-            sink,
-            Arc::new(tool),
-        )
-        .await
-        .map(Some)
-        .map_err(|err| ChatRunError::Agent(err.to_string()))
+        transport::drive(request, chat, None, sink, Arc::new(tool))
+            .await
+            .map(Some)
+            .map_err(|err| ChatRunError::Agent(err.to_string()))
     });
 
     tokio::time::timeout(std::time::Duration::from_secs(10), async {

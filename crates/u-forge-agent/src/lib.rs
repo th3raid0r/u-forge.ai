@@ -10,8 +10,6 @@ mod agent;
 mod budget;
 mod macros;
 pub use macros::ScriptMacro;
-#[cfg(target_os = "linux")]
-mod native_search;
 mod pi;
 mod report;
 pub use report::{WriteAttempt, WriteOperation, WriteReportHandle, WriteStatus};

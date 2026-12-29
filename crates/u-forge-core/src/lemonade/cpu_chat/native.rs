@@ -169,18 +169,6 @@ impl Session {
             .start_run(request, cancellation)
     }
 
-    pub(super) fn prepare_native_search(
-        &self,
-    ) -> InferenceResult<crate::lemonade::StagedNativeSearch> {
-        self.routing
-            .lock()
-            .as_ref()
-            .ok_or(InferenceError::CapabilityUnavailable {
-                capability: "staged native CPU graph search on a retired session",
-            })?
-            .prepare_native_search()
-    }
-
     pub(super) async fn shutdown(&self) -> Result<()> {
         if let Some(routing) = self.routing.lock().take() {
             routing.detach();
@@ -229,34 +217,6 @@ fn selected_chat(checkpoint: &Path) -> Result<SelectedModel> {
         reasoning_capable: false,
         diagnostics: Vec::new(),
     })
-}
-
-#[cfg(feature = "native-search-fixture")]
-pub(in crate::lemonade) async fn launch_rig_fixture()
--> Result<(crate::lemonade::StagedNativeSearch, Arc<EmbeddedLemonade>)> {
-    ensure!(
-        cfg!(target_arch = "x86_64") && std::env::var_os("LEMONADE_URL").is_none(),
-        "Rig proof requires private x86-64 Linux inputs"
-    );
-    let inputs = private_cache_root()?.with_file_name("cpu-routing-inputs");
-    let ws = TcpListener::bind("127.0.0.1:0").await?;
-    let port = ws.local_addr()?.port();
-    let (root, router, data, checkpoint) =
-        tokio::task::spawn_blocking(move || snapshot_inputs(&inputs, port)).await??;
-    let http = TcpListener::bind("127.0.0.1:0").await?;
-    let port = http.local_addr()?.port();
-    drop((ws, http));
-    let selected = selected_chat(&checkpoint)?;
-    let launcher =
-        EmbeddedLemonade::launch_isolated(router, data, port, root, &CancellationToken::new())
-            .await?;
-    match crate::lemonade::StagedNativeSearch::prepare(launcher.clone(), &selected).await {
-        Ok(stage) => Ok((stage, launcher)),
-        Err(error) => {
-            launcher.retire_isolated().await?;
-            Err(error)
-        }
-    }
 }
 
 fn snapshot_inputs(

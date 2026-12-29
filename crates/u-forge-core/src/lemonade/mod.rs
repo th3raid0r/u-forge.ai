@@ -18,7 +18,7 @@ mod embedding_identity;
 pub mod health;
 pub mod load;
 pub mod management;
-#[cfg(any(test, feature = "native-search-fixture"))]
+#[cfg(any(test, feature = "model-fixture"))]
 #[doc(hidden)]
 pub mod model_fixture;
 #[cfg(target_os = "linux")]
@@ -45,16 +45,6 @@ pub mod unload;
 
 pub use catalog::{
     BackendState, CatalogModel, InstalledBackend, LemonadeServerCatalog, LoadedModel,
-};
-#[cfg(all(target_os = "linux", feature = "native-search-fixture"))]
-#[doc(hidden)]
-pub use chat::direct_admission::awaited_search::rig_bridge::fixture::{
-    NativeCpuRoutingFixture, NativeSearchFixture,
-};
-#[cfg(target_os = "linux")]
-pub use chat::direct_admission::awaited_search::rig_bridge::{
-    NativeAnswer, NativeCall, NativeSearchOptions, NativeSearchPolicy, NativeSearchRun, NativeTurn,
-    StagedNativeSearch,
 };
 pub use chat::{
     AgentBudgetDiagnostics, ChatChoice, ChatCompletionResponse, ChatEvent, ChatMessage,
