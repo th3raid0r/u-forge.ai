@@ -1,18 +1,8 @@
 use super::*;
-use crate::startup_tests::FakeLemonade;
+use crate::startup_tests::{FakeLemonade, tool_response as response};
 use serde_json::{Value, json};
 use std::time::Duration;
 use u_forge_core::{EdgeTypeSchema, ObjectTypeSchema, SchemaDefinition};
-
-fn response(delta: Value, finish: &str) -> String {
-    let mut stream = String::new();
-    for (delta, reason) in [(delta, Value::Null), (json!({}), json!(finish))] {
-        let chunk = json!({"id":"chat", "object":"chat.completion.chunk", "created":0,
-            "model":"Gemma-4-E4B-it-GGUF", "choices":[{"index":0, "delta":delta, "finish_reason":reason}]});
-        stream.push_str(&format!("data: {chunk}\n\n"));
-    }
-    stream + "data: [DONE]\n\n"
-}
 
 fn start_gated(
     cx: &mut TestAppContext,

@@ -259,6 +259,8 @@ pub(crate) struct SearchPanel {
     query_field: Entity<TextFieldView>,
     mode: SearchMode,
     results: Vec<SearchResult>,
+    #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+    last_request: Option<u_forge_core::search::GraphSearchRequest>,
     results_list: ListState,
     searching: bool,
     empty: bool,
@@ -308,6 +310,8 @@ impl SearchPanel {
             query_field,
             mode: SearchMode::Hybrid,
             results: Vec::new(),
+            #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+            last_request: None,
             results_list: ListState::new(0, ListAlignment::Top, px(22.0)),
             searching: false,
             empty: false,
@@ -422,6 +426,15 @@ impl SearchPanel {
         self.query_field
             .update(cx, |field, cx| field.set_content(query, cx));
         self.do_search(cx);
+    }
+
+    #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+    pub(crate) fn test_ranking(&self) -> (u_forge_core::search::GraphSearchRequest, Vec<ObjectId>) {
+        assert!(!self.searching && self.error.is_none());
+        (
+            self.last_request.unwrap(),
+            self.results.iter().map(|hit| hit.node_id).collect(),
+        )
     }
 
     #[cfg(test)]
@@ -598,6 +611,10 @@ impl SearchPanel {
                 panel.search_cancellation = None;
                 match result {
                     Ok(mut completed) => {
+                        #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+                        {
+                            panel.last_request = Some(request);
+                        }
                         panel.degradation_hint =
                             degradation_hint(&completed.outcomes).or_else(|| {
                                 (!completed.matches.is_empty()
