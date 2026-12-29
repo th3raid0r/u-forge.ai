@@ -5,7 +5,7 @@ use gpui::component::{
     status_bar::StatusBar,
     tab::{Tab, TabBar},
 };
-use std::{rc::Rc, time::Instant};
+use std::time::Instant;
 
 use gpui::{
     AnyView, App, Axis, Context, Render, StyleRefinement, Window, canvas, div, point, prelude::*,
@@ -32,10 +32,6 @@ use crate::ui::components::{StatusItem, StatusTone, power_button, power_help};
 use u_forge_core::routing_policy::ManualRoutingPreference as PowerMode;
 
 use crate::ui::theme::UiTheme;
-use crate::window_chrome::{
-    DecorationMode, WindowChromeAction, WindowChromeActionHandler, WindowControlSide,
-    WindowTitleBar,
-};
 
 fn operation_status_tone(message: &str) -> StatusTone {
     let message = message.to_ascii_lowercase();
@@ -1137,35 +1133,12 @@ impl Render for AppView {
                 )
             });
 
-        // Component Root owns WindowBorder, including insets and resize hit testing.
-        if !DecorationMode::negotiated(window.window_decorations())
-            .show_title_bar(window.is_fullscreen())
-        {
-            return app_root.into_any_element();
-        }
-        let maximized = window.is_maximized();
-
-        let action_handler: WindowChromeActionHandler =
-            Rc::new(|action, window, _cx| match action {
-                WindowChromeAction::Minimize => window.minimize_window(),
-                WindowChromeAction::ToggleMaximize => window.zoom_window(),
-                WindowChromeAction::Close => window.remove_window(),
-            });
-        let title_bar = WindowTitleBar::new(
-            WindowControlSide::from_left_preference(self.window_controls_left),
-            window.window_controls(),
-            maximized,
-            window.is_window_active(),
+        crate::window_chrome::frame(
+            app_root,
+            self.window_controls_left,
             self.window_control_focus.clone(),
-            action_handler,
-        );
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .child(title_bar)
-            .child(div().flex_1().min_h_0().child(app_root))
-            .into_any_element()
+            window,
+        )
     }
 }
 

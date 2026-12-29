@@ -9,6 +9,8 @@ use u_forge_core::{KnowledgeGraph, ObjectId};
 
 use crate::layout::force_directed_layout_with_fixed;
 
+const NEIGHBOUR_OFFSET: f32 = 60.0;
+
 /// Index by stable object ID rather than node order across snapshot rebuilds.
 pub type NodeEntry = rstar::primitives::GeomWithData<[f32; 2], ObjectId>;
 
@@ -67,6 +69,8 @@ pub struct GraphSnapshot {
     /// at snapshot build time so renderers can draw the color legend without
     /// iterating `nodes` every paint frame.
     pub legend_types: Vec<String>,
+    /// Sorted relationship labels in use, including display-only item links.
+    pub edge_types: Vec<String>,
     markers: HashMap<String, crate::TypeMarker>,
     /// Only show a type-wide symbol when its label is unambiguous.
     pub legend_icons: HashMap<String, Arc<NodeIcon>>,
@@ -78,6 +82,8 @@ pub struct GraphSnapshot {
     /// incremental updates can detect when a type is fully removed (count → 0)
     /// without a full O(N) scan.
     pub type_counts: HashMap<String, usize>,
+    /// Only positions actually persisted to the world, never generated geometry.
+    saved_positions: HashMap<ObjectId, (f32, f32)>,
 }
 
 impl GraphSnapshot {
@@ -87,6 +93,139 @@ impl GraphSnapshot {
             .get(kind)
             .copied()
             .unwrap_or(crate::TypeMarker::UNKNOWN)
+    }
+
+    fn visible_layout(
+        &self,
+        hidden_nodes: &HashSet<String>,
+        hidden_edges: &HashSet<String>,
+    ) -> (Vec<NodeView>, Vec<EdgeView>, HashMap<ObjectId, usize>) {
+        let nodes: Vec<_> = self
+            .nodes
+            .iter()
+            .filter(|n| !hidden_nodes.contains(&n.object_type))
+            .cloned()
+            .collect();
+        let id_to_idx: HashMap<_, _> = nodes.iter().enumerate().map(|(i, n)| (n.id, i)).collect();
+        let edges: Vec<_> = self
+            .edges
+            .iter()
+            .filter(|e| !hidden_edges.contains(&e.edge_type))
+            .filter_map(|e| {
+                Some(EdgeView {
+                    source_idx: *id_to_idx.get(&self.nodes[e.source_idx].id)?,
+                    target_idx: *id_to_idx.get(&self.nodes[e.target_idx].id)?,
+                    ..e.clone()
+                })
+            })
+            .collect();
+        (nodes, edges, id_to_idx)
+    }
+
+    /// Derive a compact canvas without rearranging Custom positions. A filter
+    /// change or a metadata patch doesn't introduce any new nodes.
+    pub fn filtered(&self, hidden_nodes: &HashSet<String>, hidden_edges: &HashSet<String>) -> Self {
+        let (nodes, edges, id_to_idx) = self.visible_layout(hidden_nodes, hidden_edges);
+        let item_links: Vec<_> = self
+            .item_links
+            .iter()
+            .filter(|key| {
+                !hidden_edges.contains(key.edge_type.as_str())
+                    && id_to_idx.contains_key(&key.from)
+                    && id_to_idx.contains_key(&key.to)
+            })
+            .cloned()
+            .collect();
+        let saved_positions = self
+            .saved_positions
+            .iter()
+            .filter(|(id, _)| id_to_idx.contains_key(id))
+            .map(|(&id, &point)| (id, point))
+            .collect();
+        let spatial_index = build_spatial_index(&nodes);
+        let (connections, edge_types) = link_summary(&id_to_idx, &edges, &item_links);
+        let (legend_types, type_counts) = build_legend(&nodes);
+        Self {
+            nodes,
+            edges,
+            item_links,
+            spatial_index,
+            connections,
+            edge_types,
+            legend_types,
+            type_counts,
+            id_to_idx,
+            saved_positions,
+            // Never reassign a color or icon because another type was hidden.
+            markers: self.markers.clone(),
+            legend_icons: self.legend_icons.clone(),
+        }
+    }
+
+    /// On structural publication, retain existing Custom geometry (even for
+    /// hidden nodes), but place new nodes using only visible neighbours.
+    pub fn place_new_filtered_nodes(
+        &mut self,
+        previous: &Self,
+        hidden_nodes: &HashSet<String>,
+        hidden_edges: &HashSet<String>,
+    ) {
+        let mut new_ids = HashSet::new();
+        for index in 0..self.nodes.len() {
+            let node = &self.nodes[index];
+            if self.saved_positions.contains_key(&node.id) {
+                continue;
+            }
+            if let Some(&old) = previous.id_to_idx.get(&node.id) {
+                self.move_node(index, previous.nodes[old].position);
+            } else if !hidden_nodes.contains(&node.object_type) {
+                new_ids.insert(node.id);
+            }
+        }
+        if new_ids.is_empty() {
+            return;
+        }
+        let (mut nodes, edges, _) = self.visible_layout(hidden_nodes, hidden_edges);
+        // Fix already displayed nodes for this placement only. Don't promote
+        // generated positions to saved anchors in either snapshot.
+        let fixed = nodes
+            .iter()
+            .filter(|n| !new_ids.contains(&n.id))
+            .map(|n| (n.id, n.position.into()))
+            .collect();
+        apply_saved_and_layout_new_nodes(&mut nodes, &edges, &fixed);
+        for node in nodes {
+            if !new_ids.contains(&node.id) {
+                continue;
+            }
+            // A filtered seed can reuse a hidden node's centre. Reserve retained
+            // positions and earlier placements only after the visible layout;
+            // pending nodes still have provisional, unfiltered coordinates.
+            let mut position = node.position;
+            // Step toward zero even at coordinates too large for a 60-unit step.
+            let step = NEIGHBOUR_OFFSET
+                .max(position.y.abs() * f32::EPSILON)
+                .copysign(position.y);
+            while self
+                .spatial_index
+                .locate_within_distance(position.to_array(), 1.)
+                .any(|entry| !new_ids.contains(&entry.data))
+            {
+                position.y -= step;
+            }
+            self.move_node(self.id_to_idx[&node.id], position);
+            new_ids.remove(&node.id);
+        }
+    }
+
+    /// Commit a successful drag or Save All back to the unfiltered snapshot.
+    pub fn record_saved_positions(&mut self, positions: &[(ObjectId, f32, f32)]) {
+        for &(id, x, y) in positions {
+            if let Some(&index) = self.id_to_idx.get(&id) {
+                self.move_node(index, Vec2::new(x, y));
+                self.saved_positions.insert(id, (x, y));
+            }
+        }
     }
 
     /// Refresh names and properties for a deduplicated set of existing nodes.
@@ -268,17 +407,12 @@ pub fn build_snapshot(graph: &KnowledgeGraph) -> Result<GraphSnapshot> {
         .collect();
 
     // Convert edges — skip any referencing unknown nodes
-    let mut connections = vec![0; nodes.len()];
     let mut item_links = Vec::new();
     let edges: Vec<EdgeView> = raw_edges
         .into_iter()
         .filter_map(|e| {
             let src = *id_to_idx.get(&e.from)?;
             let tgt = *id_to_idx.get(&e.to)?;
-            connections[src] += 1;
-            if tgt != src {
-                connections[tgt] += 1;
-            }
             if e.is_anchored() {
                 item_links.push(u_forge_core::EdgeKey::from(&e));
                 return None;
@@ -305,6 +439,7 @@ pub fn build_snapshot(graph: &KnowledgeGraph) -> Result<GraphSnapshot> {
     // Precompute type counts and the sorted unique type list for the legend.
     let legend_start = std::time::Instant::now();
     let (legend_types, type_counts) = build_legend(&nodes);
+    let (connections, edge_types) = link_summary(&id_to_idx, &edges, &item_links);
     let markers = crate::palette::markers(
         &legend_types,
         icons
@@ -340,6 +475,8 @@ pub fn build_snapshot(graph: &KnowledgeGraph) -> Result<GraphSnapshot> {
         connections,
         spatial_index,
         legend_types,
+        edge_types,
+        saved_positions,
         markers,
         legend_icons,
         id_to_idx,
@@ -373,7 +510,6 @@ fn apply_saved_and_layout_new_nodes(
     saved_positions: &HashMap<ObjectId, (f32, f32)>,
 ) {
     const RING_GAP: f32 = 120.0;
-    const NEIGHBOUR_OFFSET: f32 = 60.0;
 
     let fixed = nodes
         .iter()
@@ -474,9 +610,36 @@ fn build_legend(nodes: &[NodeView]) -> (Vec<String>, HashMap<String, usize>) {
     for n in nodes {
         *type_counts.entry(n.object_type.clone()).or_insert(0) += 1;
     }
-    let mut legend_types: Vec<String> = type_counts.keys().cloned().collect();
-    legend_types.sort_by_cached_key(|a| (a.to_lowercase(), a.clone()));
-    (legend_types, type_counts)
+    (sorted_types(type_counts.keys().cloned()), type_counts)
+}
+
+fn link_summary(
+    indices: &HashMap<ObjectId, usize>,
+    edges: &[EdgeView],
+    items: &[u_forge_core::EdgeKey],
+) -> (Vec<usize>, Vec<String>) {
+    let mut counts = vec![0; indices.len()];
+    let ordinary = edges
+        .iter()
+        .map(|e| (e.source_idx, e.target_idx, e.edge_type.as_str()));
+    let anchored = items
+        .iter()
+        .map(|k| (indices[&k.from], indices[&k.to], k.edge_type.as_str()));
+    let mut types = HashSet::new();
+    for (from, to, kind) in ordinary.chain(anchored) {
+        types.insert(kind);
+        counts[from] += 1;
+        if from != to {
+            counts[to] += 1;
+        }
+    }
+    (counts, sorted_types(types.into_iter().map(str::to_owned)))
+}
+
+fn sorted_types(types: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut types: Vec<_> = types.into_iter().collect();
+    types.sort_by_cached_key(|a| (a.to_lowercase(), a.clone()));
+    types
 }
 
 #[cfg(test)]
@@ -535,6 +698,48 @@ mod tests {
         let a_pos = snap.nodes[edge.source_idx].position;
         let b_pos = snap.nodes[edge.target_idx].position;
         assert_ne!(a_pos, b_pos, "connected nodes should not overlap");
+    }
+
+    #[test]
+    fn filtering_places_only_remaining_nodes_and_never_moves_saved_anchors() -> Result<()> {
+        let (_dir, graph) = test_graph();
+        let guild =
+            ObjectBuilder::custom("faction".into(), "Ferrymen".into()).add_to_graph(&graph)?;
+        let tide =
+            ObjectBuilder::custom("omen".into(), "The Red Tide".into()).add_to_graph(&graph)?;
+        graph.save_layout(&[(guild, 9000., 50.), (tide, 10., 5.)])?;
+        let previous = build_snapshot(&graph)?;
+        let hidden = HashSet::from(["faction".to_owned()]);
+        let mara = ObjectBuilder::character("Mara".into()).add_to_graph(&graph)?;
+        graph.connect_objects(mara, guild, EdgeType::new("member_of"))?;
+        let mut full = build_snapshot(&graph)?;
+        full.place_new_filtered_nodes(&previous, &hidden, &HashSet::new());
+        let view = full.filtered(&hidden, &HashSet::new());
+        assert_eq!(view.legend_types, ["character", "omen"]);
+        assert_eq!(view.connections, [0, 0]);
+        assert!(view.edges.is_empty());
+        assert_eq!(view.node_at_position(Vec2::new(9000., 50.), 1.), None);
+        assert!(view.nodes[view.id_to_idx[&mara]].position.length() < 1000.);
+        assert_eq!(
+            view.nodes[view.id_to_idx[&tide]].position,
+            Vec2::new(10., 5.)
+        );
+        assert_eq!(view.type_marker("omen"), full.type_marker("omen"));
+        assert_eq!(full.edge_types, ["member_of"]);
+        assert_eq!(full.edges.len(), 1);
+        assert!(!graph.load_layout()?.contains_key(&mara));
+
+        full.record_saved_positions(&[(mara, 82., -47.)]);
+        let restored = full.filtered(&HashSet::new(), &HashSet::from(["member_of".to_owned()]));
+        assert!(restored.edges.is_empty());
+        assert_eq!(restored.connections, [0; 3]);
+        for (id, x, y) in [(mara, 82., -47.), (guild, 9000., 50.)] {
+            assert_eq!(
+                restored.node_at_position(Vec2::new(x, y), 0.),
+                Some(restored.id_to_idx[&id])
+            );
+        }
+        Ok(())
     }
 
     #[test]

@@ -1,9 +1,11 @@
 use std::sync::Arc;
 
-use gpui::{App, prelude::*};
+use gpui::App;
 use u_forge::{
-    ActionContext, AppView, Assets, UiTheme, action_key_bindings, native_menus,
-    startup::{StartupTimeline, packaged_defaults_dir, prepare_app},
+    ActionContext, Assets, UiTheme, action_key_bindings,
+    app_view::Desktop,
+    native_menus,
+    startup::{StartupTimeline, packaged_defaults_dir},
     window_chrome::{APPLICATION_ID, APPLICATION_NAME, main_window_options},
 };
 use u_forge_core::AppConfig;
@@ -22,17 +24,11 @@ fn main() {
         let defaults = packaged_defaults_dir().expect("failed to locate packaged defaults");
         Arc::new(AppConfig::load_user(&defaults).expect("failed to initialize user profile"))
     };
-    let data_file = cfg.data.import_file.clone();
-    let schema_dir = cfg.data.schema_dir.clone();
 
     let rt = {
         let _phase = startup.phase("tokio_runtime_create");
         Arc::new(tokio::runtime::Runtime::new().expect("failed to create tokio runtime"))
     };
-    let prepared = prepare_app(&cfg, &startup).expect("failed to prepare application state");
-    let snapshot = prepared.snapshot;
-    let graph = prepared.graph;
-    let schema_mgr = prepared.schema_manager;
 
     let application = gpui::application().with_assets(Assets);
     application.run(move |cx: &mut App| {
@@ -50,17 +46,7 @@ fn main() {
         let opening = gpui::open_window(window_options, cx, move |window, cx| {
             window.set_window_title(APPLICATION_NAME);
             window.set_app_id(APPLICATION_ID);
-            let view = cx.new(|cx| {
-                AppView::new_profiled(
-                    snapshot, graph, schema_mgr, data_file, schema_dir, cfg, rt, startup, None, cx,
-                )
-            });
-            let weak = view.downgrade();
-            window.on_window_should_close(cx, move |window, cx| {
-                weak.update(cx, |view, cx| view.should_close_window(window, cx))
-                    .unwrap_or(true)
-            });
-            view
+            Desktop::open(cfg, rt, startup, window, cx).expect("loading saved worlds")
         });
         // Keep startup timing and failure reporting tied to the first window,
         // not just to enqueueing the asynchronous request.

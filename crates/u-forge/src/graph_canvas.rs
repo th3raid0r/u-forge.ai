@@ -1,4 +1,5 @@
 mod arrows;
+mod filters;
 mod scene;
 mod viewpoint;
 #[cfg(test)]
@@ -38,6 +39,7 @@ pub(crate) struct GraphCanvas {
     focus: FocusHandle,
     viewpoint_trigger: FocusHandle,
     lens: viewpoint::Lens,
+    filters: filters::Filters,
     avatars: Entity<crate::avatar::Avatars>,
     pub(crate) snapshot: Arc<RwLock<GraphSnapshot>>,
     graph: Arc<KnowledgeGraph>,
@@ -80,9 +82,9 @@ impl GraphCanvas {
             if this.suppress_pan {
                 this.suppress_pan = false;
             } else if let Some(id) = sel.read(cx).selected_node_id
-                && let Some(node) = this.snapshot.read().nodes.iter().find(|n| n.id == id)
+                && let Some(position) = this.displayed_position(id)
             {
-                this.camera = node.position;
+                this.camera = position;
             }
             cx.notify();
         });
@@ -90,6 +92,7 @@ impl GraphCanvas {
             focus: cx.focus_handle(),
             viewpoint_trigger: cx.focus_handle(),
             lens: Default::default(),
+            filters: Default::default(),
             avatars,
             snapshot,
             graph,
@@ -106,6 +109,11 @@ impl GraphCanvas {
             suppress_pan: false,
             _selection_sub: sel_sub,
         }
+    }
+
+    fn displayed_position(&self, id: ObjectId) -> Option<Vec2> {
+        let snap = self.displayed().read();
+        Some(snap.nodes[*snap.id_to_idx.get(&id)?].position)
     }
 
     fn viewport(&self, canvas_size: Vec2) -> Result<Viewport, ViewportError> {
@@ -130,13 +138,18 @@ impl GraphCanvas {
         };
         let size = Vec2::new(bounds.size.width.into(), bounds.size.height.into());
         let local = event.position - bounds.origin;
-        IconSizes {
-            snapshot: &self.snapshot.read(),
+        let displayed = self.displayed().read();
+        let hit = IconSizes {
+            snapshot: &displayed,
             viewport: &self.viewport(size).ok()?,
             lens: self.lens.view.as_deref(),
             by_connections: self.by_connections,
         }
-        .hit(Vec2::new(local.x.into(), local.y.into()))
+        .hit(Vec2::new(local.x.into(), local.y.into()))?;
+        // SelectionModel indexes the full world, not the compact view.
+        let id = displayed.nodes[hit].id;
+        drop(displayed);
+        self.snapshot.read().id_to_idx.get(&id).copied()
     }
 
     fn covered_click(&self, position: Point<Pixels>) -> bool {
@@ -202,43 +215,40 @@ impl GraphCanvas {
             return;
         }
         self.first_click = None;
-        let position = {
-            let snapshot = self.snapshot.read();
-            snapshot
-                .id_to_idx
-                .get(&node_id)
-                .map(|&i| snapshot.nodes[i].position)
-        };
-        if let Some(position) = position
-            && let Err(error) = self.graph.save_layout(&[(node_id, position.x, position.y)])
-        {
-            tracing::warn!(%node_id, %error, "Dragged node position was not saved");
+        if let Some(position) = self.displayed_position(node_id) {
+            self.persist_positions(&[(node_id, position.x, position.y)]);
         }
         cx.notify();
     }
 
-    /// Persist all current node positions to the database.
+    fn persist_positions(&self, positions: &[(ObjectId, f32, f32)]) {
+        if positions.is_empty() {
+            return;
+        }
+        if let Err(error) = self.graph.save_layout(positions) {
+            tracing::warn!(%error, "Graph positions were not saved");
+        } else {
+            self.snapshot.write().record_saved_positions(positions);
+        }
+    }
+
+    /// Save displayed Custom positions without touching hidden nodes.
     pub(crate) fn save_layout(&self) {
-        let snap = self.snapshot.read();
+        let snap = self.displayed().read();
         let positions: Vec<(ObjectId, f32, f32)> = snap
             .nodes
             .iter()
             .map(|n| (n.id, n.position.x, n.position.y))
             .collect();
         drop(snap);
-        if let Err(e) = self.graph.save_layout(&positions) {
-            eprintln!("Warning: failed to save layout: {e}");
-        } else {
-            eprintln!("Layout saved.");
-        }
+        self.persist_positions(&positions);
     }
 
-    /// Fit the complete graph into the current canvas while preserving its
-    /// force-directed layout.
+    /// Fit the displayed graph into the current canvas.
     pub(crate) fn fit_graph(&mut self, cx: &mut Context<Self>) {
         let (canvas_size, _) = self.canvas_metrics();
         let positions = self
-            .snapshot
+            .displayed()
             .read()
             .nodes
             .iter()
@@ -252,13 +262,6 @@ impl GraphCanvas {
             }
             Err(error) => tracing::warn!(%error, "Unable to fit invalid graph viewport"),
         }
-    }
-
-    /// Preserve an active drag across a committed snapshot refresh, or cancel
-    /// it if the dragged node was deleted.
-    pub(crate) fn reconcile_snapshot_refresh(&mut self, refreshed: &mut GraphSnapshot) {
-        let current = self.snapshot.read();
-        self.dragging_node = reconcile_dragged_node(self.dragging_node, &current, refreshed);
     }
 }
 
@@ -358,7 +361,8 @@ impl Render for GraphCanvas {
         let zoom = self.zoom;
         let by_connections = self.by_connections;
         let camera = self.camera;
-        let snapshot = self.snapshot.clone();
+        let snapshot = self.displayed().clone();
+        let show_legend = !self.filters.open;
         let avatars = self.avatars.clone();
         let selected_node_id = self.selection.read(cx).selected_node_id;
         let canvas_bounds_arc = self.canvas_bounds.clone();
@@ -367,6 +371,13 @@ impl Render for GraphCanvas {
         // The controls prepaint after the canvas but before either is painted.
         let panel_bounds = Rc::new(Cell::new(None));
         let controls = self.viewpoint_controls(panel_bounds.clone(), cx);
+        let filter_bounds = Rc::new(Cell::new(None));
+        let capture = filter_bounds.clone();
+        let filters = div()
+            .absolute()
+            .inset_0()
+            .on_children_prepainted(move |bounds, _, _| capture.set(bounds.first().copied()))
+            .child(self.filter_controls(cx));
         let lens = self.lens.view.clone();
         let graph = div()
             .id("graph-root")
@@ -439,7 +450,8 @@ impl Render for GraphCanvas {
                     if !world_delta.is_finite() {
                         return;
                     }
-                    let mut snap = this.snapshot.write();
+                    let displayed = this.displayed().clone();
+                    let mut snap = displayed.write();
                     if let Some(&index) = snap.id_to_idx.get(&drag_id) {
                         let position = snap.nodes[index].position + world_delta;
                         this.moved_node = true;
@@ -518,6 +530,7 @@ impl Render for GraphCanvas {
                         let legend = snap
                             .legend_types
                             .iter()
+                            .filter(|_| show_legend)
                             .map(|kind| {
                                 (
                                     kind.clone(),
@@ -653,7 +666,10 @@ impl Render for GraphCanvas {
                         if let Some((_, rect)) = &legend {
                             placed.insert(*rect);
                         }
-                        if let Some(panel) = panel_bounds.get() {
+                        for panel in [panel_bounds.get(), filter_bounds.get()]
+                            .into_iter()
+                            .flatten()
+                        {
                             let origin = panel.origin - bounds.origin;
                             let half =
                                 Vec2::new(panel.size.width.into(), panel.size.height.into()) * 0.5;
@@ -741,7 +757,12 @@ impl Render for GraphCanvas {
                 )
                 .size_full(),
             );
-        div().relative().size_full().child(graph).child(controls)
+        div()
+            .relative()
+            .size_full()
+            .child(graph)
+            .child(controls)
+            .child(filters)
     }
 }
 
