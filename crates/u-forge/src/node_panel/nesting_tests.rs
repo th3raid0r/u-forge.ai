@@ -211,6 +211,9 @@ fn affiliations_cross_groups_and_follow_renames_and_removals(cx: &mut TestAppCon
     click_control(cx, "New group name");
     cx.simulate_input("Coastal patrol");
     click_control(cx, "Create group");
+    let mut deletes = cx.events::<DeleteNodeRequest, _>(&panel);
+    click_occurrence(cx, "Delete Mara", 1);
+    assert_eq!(deletes.try_recv().unwrap().0, mara);
     click_occurrence(cx, "Move Mara to group", 1);
     click_control(cx, "Coastal patrol");
     let occurrences = |cx: &mut VisualTestContext| {
@@ -234,6 +237,9 @@ fn affiliations_cross_groups_and_follow_renames_and_removals(cx: &mut TestAppCon
         cx.notify();
     });
     assert_eq!(occurrences(cx), [None]);
+    cx.run_until_parked();
+    click_control(cx, "Delete Mara");
+    assert_eq!(deletes.try_recv().unwrap().0, mara);
     assert!(items(&panel, cx).iter().all(|(_, depth)| *depth == 0));
     panel.update(cx, |p, cx| {
         p.set_nesting(true);

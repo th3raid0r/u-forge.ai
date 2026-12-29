@@ -671,21 +671,20 @@ impl Render for NodePanel {
                         let select_entity = list_entity.clone();
                         let delete_entity = list_entity.clone();
                         let context_entity = list_entity.clone();
-                        let action = if panel.by_group() {
-                            panel.move_button(&list_entity, index, node_id, &name)
-                        } else {
-                            Button::new(("world-item-delete", index))
-                                .ghost()
-                                .xsmall()
-                                .tooltip(format!("Delete {name}"))
-                                .icon(IconName::Trash)
-                                .on_click(move |_, _, cx| {
-                                    cx.stop_propagation();
-                                    delete_entity.update(cx, |_panel, cx| {
-                                        cx.emit(DeleteNodeRequest(node_id));
-                                    });
-                                })
-                        };
+                        let move_button = panel
+                            .by_group()
+                            .then(|| panel.move_button(&list_entity, index, node_id, &name));
+                        let delete = Button::new(("world-item-delete", index))
+                            .ghost()
+                            .xsmall()
+                            .tooltip(format!("Delete {name}"))
+                            .icon(IconName::Trash)
+                            .on_click(move |_, _, cx| {
+                                cx.stop_propagation();
+                                delete_entity.update(cx, |_panel, cx| {
+                                    cx.emit(DeleteNodeRequest(node_id));
+                                });
+                            });
                         // Keep the row actions reachable in a narrow dock. Once
                         // indentation runs out of room, show the full level.
                         const INDENT_STEPS: usize = 5;
@@ -718,6 +717,17 @@ impl Render for NodePanel {
                                 },
                             )
                             .child(div().truncate().child(label.clone()));
+                        let content = div()
+                            .flex()
+                            .flex_1()
+                            .items_center()
+                            .children(disclosure)
+                            .child(title);
+                        // Neither a disclosure nor a suffix press opens the item.
+                        let row = match move_button {
+                            Some(button) => row_with_action(content, button).child(delete),
+                            None => row_with_action(content, delete),
+                        };
                         ListItem::new(("world-item", index))
                             .accessibility_label(label)
                             .selected(is_selected)
@@ -742,16 +752,7 @@ impl Render for NodePanel {
                                     });
                                 },
                             )
-                            // Neither a disclosure nor a suffix press opens the item.
-                            .child(row_with_action(
-                                div()
-                                    .flex()
-                                    .flex_1()
-                                    .items_center()
-                                    .children(disclosure)
-                                    .child(title),
-                                action,
-                            ))
+                            .child(row)
                             .map(dock_list_row)
                     }
                 }
