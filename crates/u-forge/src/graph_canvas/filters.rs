@@ -13,9 +13,16 @@ use std::collections::HashSet;
 #[derive(Default)]
 pub(super) struct Filters {
     pub(super) open: bool,
+    groups: crate::node_panel::GroupVisibility,
     nodes: HashSet<String>,
     edges: HashSet<String>,
     scroll: gpui::ScrollHandle,
+}
+
+impl Filters {
+    fn visible(&self, node: &u_forge_graph_view::NodeView) -> bool {
+        !self.nodes.contains(&node.object_type) && self.groups.visible(node.id)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -41,6 +48,16 @@ impl Group {
 }
 
 impl GraphCanvas {
+    pub(crate) fn set_groups(
+        &mut self,
+        groups: crate::node_panel::GroupVisibility,
+        cx: &mut Context<Self>,
+    ) {
+        self.filters.groups = groups;
+        self.refresh_filters();
+        cx.notify();
+    }
+
     /// The full snapshot is shared with World, Details and search. Use this
     /// view for canvas geometry, including gestures and fitting.
     pub(super) fn displayed(&self) -> &Arc<RwLock<GraphSnapshot>> {
@@ -52,31 +69,31 @@ impl GraphCanvas {
     pub(crate) fn reconcile_snapshot_refresh(&mut self, refreshed: &mut GraphSnapshot) {
         let current = self.snapshot.read();
         if self.view.is_some() {
-            refreshed.place_new_filtered_nodes(&current, &self.filters.nodes, &self.filters.edges);
+            refreshed.retain_custom_positions(&current);
         } else {
             self.dragging_node = reconcile_dragged_node(self.dragging_node, &current, refreshed);
         }
     }
 
     pub(super) fn refresh_filters(&mut self) {
-        let source = self.snapshot.read();
+        let mut source = self.snapshot.write();
+        source.place_pending_nodes(|n| self.filters.visible(n), &self.filters.edges);
         self.filters
             .nodes
             .retain(|t| source.type_counts.contains_key(t));
         self.filters.edges.retain(|t| source.edge_types.contains(t));
-        if self.layout.is_custom() && self.filters.nodes.is_empty() && self.filters.edges.is_empty()
+        if self.layout.is_custom()
+            && self.filters.nodes.is_empty()
+            && self.filters.edges.is_empty()
+            && self.filters.groups.all_visible()
         {
-            drop(source);
             if let Some(previous) = self.view.take() {
-                self.dragging_node = reconcile_dragged_node(
-                    self.dragging_node,
-                    &previous.read(),
-                    &mut self.snapshot.write(),
-                );
+                self.dragging_node =
+                    reconcile_dragged_node(self.dragging_node, &previous.read(), &mut source);
             }
             return;
         }
-        let mut view = source.filtered(&self.filters.nodes, &self.filters.edges);
+        let mut view = source.filtered(|n| self.filters.visible(n), &self.filters.edges);
         drop(source);
         if let Some(arrange) = self.layout.arrange {
             arrange(&mut view);

@@ -597,7 +597,7 @@ mod tests {
             assert!(offsets["protects"] < 0.);
             assert!(offsets["leads"] > 0. && offsets["leads"] < offsets["owes"]);
         }
-        let filtered = snap.filtered(&Default::default(), &["owes".into()].into());
+        let filtered = snap.filtered(|_| true, &["owes".into()].into());
         let viewport = Viewport::new(Vec2::ZERO, Vec2::splat(800.), 1.)?;
         let scene = prepare_scene(
             &filtered,
@@ -776,7 +776,7 @@ mod tests {
         let lens = Viewpoint::read(&graph, b)?;
         let viewport = Viewport::new(Vec2::ZERO, Vec2::splat(800.), 1.)?;
         for (hidden, count, item) in [("stance_toward", 2, true), ("shared_with", 3, false)] {
-            let snap = full.filtered(&Default::default(), &[hidden.to_owned()].into());
+            let snap = full.filtered(|_| true, &[hidden.to_owned()].into());
             assert_eq!(snap.connections[snap.id_to_idx[&a]], count);
             assert_eq!(
                 snap.connections[snap.id_to_idx[&b]],
