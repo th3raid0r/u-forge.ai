@@ -279,25 +279,20 @@ impl PreparedScene {
             let Some(axis) = tangent.try_normalize() else {
                 continue;
             };
-            let offset = axis.perp() * (half + Vec2::splat(2.));
-            for center in [point + offset, point - offset] {
+            let normal = axis.perp();
+            let offset = normal * (normal.abs().dot(half) + 2.);
+            for center in [point + offset, point - offset, point] {
                 let rect = LabelBox { center, half };
                 if !rect.fits(canvas_size, placed) {
                     continue;
                 }
-                // Bound the search in dense graphs, as for node names.
-                if self.edges.len() <= 64
-                    && self
-                        .edges
-                        .iter()
-                        .any(|other| !std::ptr::eq(edge, other) && rect.crosses(other))
-                {
-                    continue;
-                }
-                if !rect.crosses(edge) {
+                // Prefer clear space. In a tight bundle, an inline caption
+                // belongs on its own shaft rather than beside a different one.
+                if center == point {
+                    fallback.get_or_insert(rect);
+                } else if self.edges.len() > 64 || !self.edges.iter().any(|e| rect.crosses(e)) {
                     return Some(rect);
                 }
-                fallback.get_or_insert(rect);
             }
         }
         fallback

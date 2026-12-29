@@ -168,7 +168,8 @@ impl GraphCanvas {
             let overlay = if panels_fit(size, window) {
                 panel.id("viewpoint-panel")
             } else {
-                compact.id("compact-graph-controls")
+                // Leave the Layout and Filters row clear even with a disabled count.
+                compact.id("compact-graph-controls").top(gpui::rems(2.75))
             };
             div()
                 .relative()

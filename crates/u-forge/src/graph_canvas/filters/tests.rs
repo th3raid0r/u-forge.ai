@@ -76,6 +76,7 @@ fn edge_labels_follow_the_canvas_not_filters_or_layout(cx: &mut gpui::TestAppCon
     cx.run_until_parked();
     assert_eq!(checkbox(cx).checked(), Some(false));
     canvas.update(cx, |c, cx| c.select_layout(layout::CUSTOM, cx));
+    cx.run_until_parked();
     cx.simulate_resize(size(px(360.), px(360.)));
     cx.run_until_parked();
     assert_eq!(checkbox(cx).checked(), Some(false));
