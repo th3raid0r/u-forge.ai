@@ -185,7 +185,8 @@ fn inline_citations_open_distinct_records_without_repeating_sources(cx: &mut Tes
     let dir = tempfile::tempdir().unwrap();
     let graph = Arc::new(KnowledgeGraph::new(dir.path()).unwrap());
     let a = graph.add_object(echo("Iron gate")).unwrap();
-    let b = graph.add_object(echo("Salt pier")).unwrap();
+    let pier = echo("Salt pier");
+    let b = graph.add_object(pier.clone()).unwrap();
     let ferry = graph
         .add_object(ObjectMetadata::new("place".into(), "Ferry".into()))
         .unwrap();
@@ -233,7 +234,7 @@ fn inline_citations_open_distinct_records_without_repeating_sources(cx: &mut Tes
         });
         doc.update(cx, |doc, cx| doc.set_hit_testable(true, cx));
         cx.run_until_parked();
-        for (label, id) in [("pier", b), ("gate", a)] {
+        let click = |cx: &mut gpui::VisualTestContext, label: &str, expected| {
             let point = doc.read_with(cx, |doc, _| {
                 assert_eq!(doc.rendered_text().source(), prose);
                 doc.bounds_for_source_offset(prose.find(label).unwrap() + 2, Default::default())
@@ -244,8 +245,16 @@ fn inline_citations_open_distinct_records_without_repeating_sources(cx: &mut Tes
             cx.run_until_parked();
             panel.read_with(cx, |p, cx| {
                 let selection = p.workspace.as_ref().unwrap().1.read(cx);
-                assert_eq!(selection.selected_node_id, Some(id));
+                assert_eq!(selection.selected_node_id, Some(expected));
             });
+        };
+        click(cx, "pier", b);
+        click(cx, "gate", a);
+        if reopen {
+            // The painted link must not open a replacement that reused the UUID.
+            graph.delete_object(b).unwrap();
+            graph.add_object(pier.clone()).unwrap();
+            click(cx, "pier", a);
         }
     }
 }

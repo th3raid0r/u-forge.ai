@@ -66,7 +66,6 @@ fn destinations(prose: &str) -> Vec<String> {
     std::mem::take(&mut *urls.0.lock())
 }
 
-#[derive(Clone)]
 pub(crate) struct InlineLink {
     pub label: String,
     pub open: Arc<dyn Fn(&mut App) + Send + Sync>,
@@ -451,7 +450,7 @@ impl ChatMessageView {
                 Tooltip::new(tooltips[url.as_str()].label.clone()).build(window, cx)
             })
             .on_link_click(move |url, event, _, cx| {
-                if !event.is_right_click()
+                if event.standard_click()
                     && let Some(link) = actions.get(url.as_str())
                 {
                     (link.open)(cx);

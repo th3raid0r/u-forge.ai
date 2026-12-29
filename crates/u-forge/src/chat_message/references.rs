@@ -109,29 +109,16 @@ pub(super) fn answer(
     }
 
     let mut ids = Vec::new();
-    for marker in body.split('[').skip(1) {
-        let Some((field, _)) = marker.split_once(']') else {
-            continue;
-        };
-        if let Some(handle) = field.strip_prefix("cite: ")
-            && let Some(id) = resolve(handle)
-        {
-            ids.push(id);
-        } else if script_ids.is_empty()
-            && let Some(raw) = field.strip_prefix("id: ")
-        {
-            push(&mut ids, raw);
-        }
-    }
-    for url in inline {
-        if let Some(handle) = url.strip_prefix("cite:")
-            && let Some(id) = resolve(handle)
-        {
-            ids.push(id);
-        } else if script_ids.is_empty()
-            && let Some(raw) = url.strip_prefix("id:")
-        {
-            push(&mut ids, raw);
+    let markers = body.split('[').skip(1).filter_map(|marker| {
+        let (field, _) = marker.split_once(']')?;
+        field.split_once(": ")
+    });
+    let links = inline.iter().filter_map(|url| url.split_once(':'));
+    for (kind, value) in markers.chain(links) {
+        match kind {
+            "cite" => ids.extend(resolve(value)),
+            "id" if script_ids.is_empty() => push(&mut ids, value),
+            _ => {}
         }
     }
     ids.extend(script_ids);
