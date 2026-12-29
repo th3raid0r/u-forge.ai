@@ -218,7 +218,9 @@ impl GraphCanvas {
                 list = list.child(row.child(check));
             }
         }
-        panel.w(gpui::rems(14.)).child(
+        // Leave room for the disabled count beside Layout so toggling the
+        // first type doesn't wrap the header and move the rows under the pointer.
+        panel.w(gpui::rems(17.)).child(
             list.track_scroll(&self.filters.scroll)
                 .vertical_scrollbar(&self.filters.scroll),
         )
