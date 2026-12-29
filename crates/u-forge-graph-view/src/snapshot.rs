@@ -9,6 +9,8 @@ use u_forge_core::{KnowledgeGraph, ObjectId};
 
 use crate::layout::force_directed_layout_with_fixed;
 
+const NEIGHBOUR_OFFSET: f32 = 60.0;
+
 /// Index by stable object ID rather than node order across snapshot rebuilds.
 pub type NodeEntry = rstar::primitives::GeomWithData<[f32; 2], ObjectId>;
 
@@ -192,8 +194,27 @@ impl GraphSnapshot {
             .map(|n| (n.id, n.position.into()))
             .collect();
         apply_saved_and_layout_new_nodes(&mut nodes, &edges, &fixed);
-        for node in nodes.into_iter().filter(|n| new_ids.contains(&n.id)) {
-            self.move_node(self.id_to_idx[&node.id], node.position);
+        for node in nodes {
+            if !new_ids.contains(&node.id) {
+                continue;
+            }
+            // A filtered seed can reuse a hidden node's centre. Reserve retained
+            // positions and earlier placements only after the visible layout;
+            // pending nodes still have provisional, unfiltered coordinates.
+            let mut position = node.position;
+            // Step toward zero even at coordinates too large for a 60-unit step.
+            let step = NEIGHBOUR_OFFSET
+                .max(position.y.abs() * f32::EPSILON)
+                .copysign(position.y);
+            while self
+                .spatial_index
+                .locate_within_distance(position.to_array(), 1.)
+                .any(|entry| !new_ids.contains(&entry.data))
+            {
+                position.y -= step;
+            }
+            self.move_node(self.id_to_idx[&node.id], position);
+            new_ids.remove(&node.id);
         }
     }
 
@@ -489,7 +510,6 @@ fn apply_saved_and_layout_new_nodes(
     saved_positions: &HashMap<ObjectId, (f32, f32)>,
 ) {
     const RING_GAP: f32 = 120.0;
-    const NEIGHBOUR_OFFSET: f32 = 60.0;
 
     let fixed = nodes
         .iter()

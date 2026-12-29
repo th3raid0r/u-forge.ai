@@ -143,6 +143,59 @@ fn save_all_with_one_isolate_hidden_keeps_both_pickable(cx: &mut gpui::TestAppCo
 }
 
 #[gpui::test]
+fn new_actor_stays_pickable_when_a_hidden_faction_returns(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let graph = Arc::new(KnowledgeGraph::new(dir.path()).unwrap());
+    let mara = add(&graph, "actor", "Mara");
+    let ivo = add(&graph, "actor", "Ivo");
+    let guild = add(&graph, "faction", "The Ferrymen");
+    graph
+        .save_layout(&[(mara, 0., -200.), (ivo, 0., 200.)])
+        .unwrap();
+    let anchors = graph.load_layout().unwrap();
+    let (canvas, cx) = open_canvas(graph.clone(), cx);
+    let guild_pos = canvas.read_with(cx, |c, _| c.displayed_position(guild).unwrap());
+    click_control(cx, "Graph type filters");
+    click_control(cx, "Nodes: faction");
+
+    let alba = add(&graph, "actor", "Alba");
+    let alba_pos = canvas.update(cx, |c, cx| {
+        let mut fresh = build_snapshot(&graph).unwrap();
+        c.reconcile_snapshot_refresh(&mut fresh);
+        *c.snapshot.write() = fresh;
+        c.refresh_viewpoint(&graph, cx);
+        assert_eq!(c.displayed_position(guild), None);
+        c.displayed_position(alba).unwrap()
+    });
+    assert_eq!(graph.load_layout().unwrap(), anchors);
+    assert_ne!(alba_pos, guild_pos);
+    canvas.read_with(cx, |c, _| c.save_layout());
+    assert!(!graph.load_layout().unwrap().contains_key(&guild));
+
+    click_control(cx, "Nodes: faction");
+    let assert_pickable = |snap: &GraphSnapshot| {
+        for (id, position) in [(guild, guild_pos), (alba, alba_pos)] {
+            assert_eq!(
+                snap.node_at_position(position, 0.),
+                Some(snap.id_to_idx[&id])
+            );
+        }
+    };
+    canvas.read_with(cx, |c, _| {
+        assert_pickable(&c.displayed().read());
+        c.save_layout();
+        assert_pickable(&c.displayed().read());
+    });
+    let reopened = KnowledgeGraph::new(dir.path()).unwrap();
+    let saved = reopened.load_layout().unwrap();
+    assert_eq!(saved.len(), 4);
+    for (id, position) in anchors {
+        assert_eq!(saved[&id], position);
+    }
+    assert_pickable(&build_snapshot(&reopened).unwrap());
+}
+
+#[gpui::test]
 fn structural_refresh_only_carries_a_still_visible_drag(cx: &mut gpui::TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let graph = Arc::new(KnowledgeGraph::new(dir.path()).unwrap());
