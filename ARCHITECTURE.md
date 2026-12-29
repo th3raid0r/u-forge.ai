@@ -206,9 +206,6 @@ and continuation. [Forge’s stream adapter](crates/u-forge-agent/src/pi/transpo
 maps Pi messages to Chat Completions and streams the replies. Core owns
 the actual destination, credentials, admission and wire settlement on every turn.
 Usage events count individual completions; a missing report isn't zero usage.
-The opt-in staged CPU route uses the same codec, but bridges settled turns
-through a single-use search capability so
-that only its owner can lend the slot to a child or resume the answer.
 
 Validated mutations share a zero-based slot
 sequence independent of reads and provider IDs. World, turn and slot identify
@@ -258,7 +255,7 @@ serialize that marker. Preserve all saved numbers, including 5 and 24: both
 the old template and an unrelated application save could write a default
 without recording its origin. **File → Settings… → Assistant → Tool turns**
 can remove it or set a limit (including the answer). The active send keeps
-its captured limits. The separate two-call staged CPU route is unchanged.
+its captured limits.
 
 [Progress](crates/u-forge-agent/src/budget/progress.rs) belongs to one Pi send
 or retry. Deliver the entire batch before deciding whether to call the model

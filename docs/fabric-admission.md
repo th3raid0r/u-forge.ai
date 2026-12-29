@@ -28,7 +28,7 @@ unsent request can release its claim. Afterwards distinguish three outcomes:
 - **Confirmed completion:** a complete decoded synchronous result settles
   service even if its shape fails validation. Streaming chat requires the
   ordered final choice, `[DONE]` and clean body end. Allow the pinned proxy's
-  single duplicate canonical marker, not arbitrary trailing events. A Rig
+  single duplicate canonical marker, not arbitrary trailing events. A Pi
   finish event isn't transport completion.
 - **Uncertain completion:** a disconnect, ambiguous reply or expired drain
   ends the ordinary request, not the whole service. Release its reservation
@@ -46,7 +46,7 @@ doesn't cancel a durable job. Keep the guard until the decoder exposes raw
 bytes, strict fields, a hard size limit and unfinished input at clean EOF.
 Keep direct JSON for [flat sampling extensions](https://github.com/lemonade-sdk/lemonade/blob/v2026.51.5/docs/api/openai.md#post-v1chatcompletions)
 until the SDK preserves keyless authorization, timeout and no-retry behavior
-without custom mapping. Rig's adapter also needs backpressure, cancellation
+without custom mapping. Pi's adapter also needs backpressure, cancellation
 and independent transport settlement.
 
 ## Activation under the grant
@@ -115,7 +115,7 @@ from that run's paused reservation. Other conflicts still fail fast. This
 isn't stream interruption and doesn't spend its allowance. The provider
 keeps its normal activation and permission checks. The child holds the
 parent through transport drain; close the pause before revalidating the
-chat profile for continuation. The staged CPU bridge remains single-use.
+chat profile for continuation.
 
 Coalesce committed mutation IDs for cancellable indexing after release;
 missed work remains recoverable through [projection tickets](../ARCHITECTURE.md#from-commit-to-search).

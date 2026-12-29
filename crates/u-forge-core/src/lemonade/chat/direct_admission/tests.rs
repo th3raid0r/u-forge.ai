@@ -17,8 +17,6 @@ use crate::{
     queue::admission::FabricAdmission,
 };
 
-#[cfg(target_os = "linux")]
-mod awaited;
 mod policy;
 
 const DELTA: &str = "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n";

@@ -242,54 +242,6 @@ async fn clean_cancel_before_terminal(
     );
 }
 
-async fn model_tool_call_on_owned_route(stage: &StagedDirectChat) {
-    use crate::{ChunkType, KnowledgeGraph, ObjectBuilder, search::SearchStageStatus};
-
-    let before = backend_pid(&backend_health(&stage.client).await);
-    let dir = tempfile::tempdir().unwrap();
-    let graph = Arc::new(KnowledgeGraph::new(dir.path()).unwrap());
-    // This name appears only in the graph, never in the first-turn prompt.
-    const WITNESS: &str = "Veyrglass Anchorage";
-    let node = ObjectBuilder::location(WITNESS.into())
-        .add_to_graph(&graph)
-        .unwrap();
-    graph
-        .add_text_chunk(node, "Coral reef".into(), ChunkType::UserNote)
-        .unwrap();
-    let (mut run, result) = stage.start_search_proof(graph, None);
-    let (answer, search) = timeout(WATCHDOG, async {
-        let mut answer = String::new();
-        while let Some(event) = run.events.recv().await {
-            if let ChatEvent::TextDelta(text) = event {
-                answer.push_str(&text);
-            }
-        }
-        let terminal = run.completion.await;
-        assert!(
-            matches!(terminal, Ok(None)),
-            "native model tool-call bridge did not complete: {terminal:?}"
-        );
-        (answer, result.await.unwrap())
-    })
-    .await
-    .unwrap();
-    assert!(
-        answer.contains(WITNESS),
-        "the result-bearing turn omitted the distinctive graph witness: {answer:?}"
-    );
-    assert_eq!(search.query, "reef");
-    assert_eq!(search.results[0].node.id, node);
-    assert_eq!(search.outcomes.fts.status, SearchStageStatus::Applied);
-    assert_eq!(
-        search.outcomes.standard_semantic.status,
-        SearchStageStatus::Unavailable
-    );
-    assert_eq!(backend_pid(&backend_health(&stage.client).await), before);
-    eprintln!(
-        "validated a private CPU model tool call, awaited FTS, replayed the result on the same executing child"
-    );
-}
-
 async fn reject_counterfeit(launcher: &Arc<EmbeddedLemonade>, model: &SelectedModel) {
     let fake = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = format!("http://{}/v1", fake.local_addr().unwrap());
@@ -408,7 +360,6 @@ async fn private_pinned_owned_chat_proof() {
     )
     .await;
     clean_cancel_before_terminal(&stage, &launcher, &routing).await;
-    model_tool_call_on_owned_route(&stage).await;
     // Roll back the preference, not the admission boundary or profile.
     let before = backend_pid(&backend_health(&client).await);
     let control = routing.control();
