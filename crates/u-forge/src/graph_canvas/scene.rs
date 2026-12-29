@@ -427,12 +427,15 @@ impl PreparedScene {
         let icon = node.clearance();
         let half = size * 0.5;
         let gap = icon.half + half + Vec2::splat(2.);
-        let above = icon.center - Vec2::Y * gap.y;
+        // Slide along each side at the pane boundary. A partially visible
+        // node can still fit both its badge above and its name below.
+        let aligned = icon.center.max(half).min(canvas - half);
+        let above = Vec2::new(aligned.x, icon.center.y - gap.y);
         [
             above,
-            icon.center + Vec2::X * gap.x,
-            icon.center - Vec2::X * gap.x,
-            icon.center + Vec2::Y * gap.y,
+            Vec2::new(icon.center.x + gap.x, aligned.y),
+            Vec2::new(icon.center.x - gap.x, aligned.y),
+            Vec2::new(aligned.x, icon.center.y + gap.y),
         ]
         .into_iter()
         .map(|center| LabelBox { center, half })
@@ -797,6 +800,33 @@ mod tests {
             );
         }
         assert!(snap.item_links.iter().all(|k| k.from == a && k.to == b));
+        Ok(())
+    }
+
+    #[test]
+    fn badge_keeps_clear_of_caps_and_leaves_the_name_room_at_pane_edges() -> anyhow::Result<()> {
+        let mut scene = single_link(Vec2::ZERO, Vec2::new(1000., 0.), 1.)?;
+        scene.edges.clear();
+        let size = Vec2::splat(300.);
+        let mut node = scene.nodes[0].clone();
+        node.likely = true;
+        node.selected = true;
+        node.hidden_connections = 12;
+        for center in [Vec2::new(299., 140.), Vec2::splat(5.)] {
+            node.center = center;
+            scene.nodes[0] = node.clone();
+            let mut placed = scene.label_obstacles();
+            let badge = scene.place_badge(&node, Vec2::new(44., 24.), size, &placed);
+            assert!(badge.fits(size, &placed));
+            placed.insert(badge);
+            let name = scene
+                .place_label(0, Vec2::new(72., 18.), size, &placed)
+                .unwrap();
+            assert!(!name.overlaps(badge));
+            if center.x > 290. {
+                assert!(badge.center.y < node.center.y && name.center.y > node.center.y);
+            }
+        }
         Ok(())
     }
 
