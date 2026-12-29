@@ -271,7 +271,7 @@ async fn evacuation(mode: AssistantMode) -> Result<()> {
     );
     assert_eq!(indexed?, 3);
     let before = standard.stats().counters;
-    let agent = GraphAgent::new(
+    let mut agent = GraphAgent::new(
         &url,
         graph.clone(),
         standard.clone(),
@@ -279,6 +279,14 @@ async fn evacuation(mode: AssistantMode) -> Result<()> {
         "system",
     )?
     .with_documents(root.path());
+    agent.set_search_config(u_forge_core::HybridSearchConfig {
+        alpha: 0.7,
+        fts_limit: 15,
+        semantic_limit: 25,
+        limit: 4,
+        hq_semantic_boost: 3.5,
+        rerank: false,
+    });
     let mut run = start(Arc::new(agent), mode)?;
     let (mut first, _) = post(&listener, "/v1/chat/completions").await;
     let direct = mode == AssistantMode::Tool;
@@ -371,7 +379,15 @@ async fn evacuation(mode: AssistantMode) -> Result<()> {
         for stage in ["standard_semantic", "high_quality_semantic", "reranking"] {
             assert_eq!(hybrid["outcomes"][stage]["status"], "applied");
         }
+        assert_eq!(
+            hybrid["requested"],
+            json!({"mode":"hybrid","alpha":0.7,"rerank":true})
+        );
         assert_eq!(hybrid["coverage"]["fts"]["count"], 0);
+        assert_eq!(hybrid["coverage"]["fts"]["limit"], 15);
+        assert_eq!(hybrid["coverage"]["standard_semantic"]["limit"], 25);
+        assert_eq!(hybrid["coverage"]["high_quality_semantic"]["limit"], 25);
+        assert_eq!(hybrid["coverage"]["nodes"]["limit"], 4);
         assert_eq!(hybrid["hits"][0]["name"], SITES[1].0);
         assert!(hybrid["hits"][0]["rerank_score"].is_number());
     }

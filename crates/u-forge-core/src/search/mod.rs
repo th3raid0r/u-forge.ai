@@ -13,8 +13,10 @@
 
 mod evidence;
 mod pipeline;
+mod request;
 pub use evidence::{GraphHit, GraphSearchEvidence, GraphSearchMode};
-pub use pipeline::{admission_denied, rank_contribution, search_fts_evidence};
+pub use pipeline::{admission_denied, rank_contribution};
+pub use request::GraphSearchRequest;
 mod sanitize;
 
 pub use sanitize::fts5_sanitize;
@@ -33,7 +35,7 @@ use crate::types::{Edge, ObjectId, ObjectMetadata, TextChunk};
 /// Configuration for [`search_hybrid`].
 ///
 /// All fields have sensible defaults via [`HybridSearchConfig::default`].
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct HybridSearchConfig {
     /// Weight between FTS5 and semantic search.
     ///
@@ -64,16 +66,22 @@ pub struct HybridSearchConfig {
     pub hq_semantic_boost: f32,
 }
 
+impl From<&crate::ChatConfig> for HybridSearchConfig {
+    fn from(chat: &crate::ChatConfig) -> Self {
+        Self {
+            alpha: chat.alpha,
+            fts_limit: chat.fts_limit,
+            semantic_limit: chat.semantic_limit,
+            rerank: chat.rerank,
+            limit: chat.search_limit,
+            hq_semantic_boost: chat.hq_semantic_boost,
+        }
+    }
+}
+
 impl Default for HybridSearchConfig {
     fn default() -> Self {
-        Self {
-            alpha: 0.5,
-            fts_limit: 20,
-            semantic_limit: 20,
-            rerank: true,
-            limit: 3,
-            hq_semantic_boost: 3.0,
-        }
+        Self::from(&crate::ChatConfig::default())
     }
 }
 
@@ -360,7 +368,7 @@ pub async fn search_hybrid_response(
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum SearchCaller {
+pub enum SearchCaller {
     User,
     UserHighQuality,
     Unbound,
@@ -1705,7 +1713,10 @@ mod tests {
             )
             .await
         };
-        let fts = search_fts_evidence(&graph, "Echo [North]", 2)?;
+        let fts = HybridSearchConfig::default()
+            .words(Some(2))
+            .run_words(&graph, "Echo [North]", &CancellationToken::new())?
+            .into_evidence(GraphSearchMode::Fts, false);
         let semantic = ranked("northern refuge", 1.0)
             .await?
             .into_evidence(GraphSearchMode::Semantic, false);

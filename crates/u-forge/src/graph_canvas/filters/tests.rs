@@ -32,6 +32,121 @@ fn add(graph: &KnowledgeGraph, kind: &str, name: &str) -> ObjectId {
         .unwrap()
 }
 
+// Exercise the same layout switch and write paths without offering a mock in the menu.
+const TEMPORARY: layout::Layout = layout::Layout {
+    name: "Temporary",
+    arrange: Some(|view| {
+        for index in 0..view.nodes.len() {
+            let position = view.nodes[index].position + Vec2::new(0., 80.);
+            view.move_node(index, position);
+        }
+    }),
+};
+
+#[gpui::test]
+fn returning_to_unfiltered_custom_during_a_temporary_drag_discards_it(
+    cx: &mut gpui::TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let graph = Arc::new(KnowledgeGraph::new(dir.path()).unwrap());
+    let pier = add(&graph, "place", "Salt Pier");
+    graph.save_layout(&[(pier, -120., 50.)]).unwrap();
+    let saved = graph.load_layout().unwrap();
+    let (canvas, cx) = open_canvas(graph.clone(), cx);
+    let center = canvas.update(cx, |c, cx| {
+        c.select_layout(TEMPORARY, cx);
+        c.canvas_bounds.get().center()
+    });
+    cx.run_until_parked();
+    let end = center + point(px(60.), px(40.));
+    let mods = gpui::Modifiers::none();
+    cx.simulate_mouse_down(center, MouseButton::Left, mods);
+    cx.simulate_mouse_move(end, Some(MouseButton::Left), mods);
+    canvas.update(cx, |c, cx| {
+        assert!(c.moved_node);
+        assert_eq!(c.dragging_node, Some(pier));
+        c.select_layout(layout::CUSTOM, cx);
+    });
+    cx.simulate_mouse_up(end, MouseButton::Left, mods);
+    cx.run_until_parked();
+    canvas.read_with(cx, |c, _| {
+        assert_eq!(c.displayed_position(pier), Some(Vec2::new(-120., 50.)));
+        c.save_layout();
+    });
+    assert_eq!(graph.load_layout().unwrap(), saved);
+}
+
+#[gpui::test]
+fn temporary_drags_and_save_all_never_replace_custom(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let graph = Arc::new(KnowledgeGraph::new(dir.path()).unwrap());
+    let mara = add(&graph, "actor", "Mara");
+    let pier = add(&graph, "place", "Salt Pier");
+    graph
+        .save_layout(&[(mara, 0., 0.), (pier, -120., 50.)])
+        .unwrap();
+    let tide = add(&graph, "omen", "The Red Tide");
+    let (canvas, cx) = open_canvas(graph.clone(), cx);
+    let (center, generated) = canvas.read_with(cx, |c, _| {
+        assert!(c.layout.is_custom());
+        assert_eq!(c.displayed_position(mara), Some(Vec2::ZERO));
+        assert_eq!(c.displayed_position(pier), Some(Vec2::new(-120., 50.)));
+        (c.canvas_bounds.get().center(), c.displayed_position(tide))
+    });
+    let mods = gpui::Modifiers::none();
+    let end = center + point(px(30.), px(20.));
+    cx.simulate_mouse_down(center, MouseButton::Left, mods);
+    cx.simulate_mouse_move(end, Some(MouseButton::Left), mods);
+    cx.simulate_mouse_up(end, MouseButton::Left, mods);
+    cx.run_until_parked();
+    let custom = graph.load_layout().unwrap();
+    assert_eq!(custom.len(), 2);
+    assert_eq!(custom[&mara], (30., 20.));
+    assert_eq!(custom[&pier], (-120., 50.));
+
+    canvas.update(cx, |c, cx| {
+        c.select_layout(TEMPORARY, cx);
+        // Keep the drag deterministic regardless of fit and the generated isolate.
+        c.camera = Vec2::ZERO;
+        c.zoom = 1.;
+    });
+    cx.run_until_parked();
+    let start = center + point(px(30.), px(100.));
+    cx.simulate_mouse_down(start, MouseButton::Left, mods);
+    cx.simulate_mouse_move(center, Some(MouseButton::Left), mods);
+    cx.simulate_mouse_up(center, MouseButton::Left, mods);
+    cx.run_until_parked();
+    assert_eq!(graph.load_layout().unwrap(), custom);
+    canvas.read_with(cx, |c, _| {
+        assert_eq!(c.displayed_position(mara), Some(Vec2::ZERO));
+        assert_eq!(c.dragging_node, None);
+        c.save_layout();
+    });
+    assert_eq!(graph.load_layout().unwrap(), custom);
+    click_control(cx, "Graph type filters");
+    click_control(cx, "Nodes: place");
+    canvas.read_with(cx, |c, _| {
+        assert_eq!(c.displayed_position(pier), None);
+        assert_eq!(c.displayed_position(mara), Some(Vec2::new(30., 100.)));
+        c.save_layout();
+    });
+    click_control(cx, "Layout: Temporary");
+    click_control(cx, "Custom");
+    canvas.read_with(cx, |c, _| {
+        assert!(c.layout.is_custom());
+        assert_eq!(c.displayed_position(pier), None);
+        assert_eq!(c.displayed_position(mara), Some(Vec2::new(30., 20.)));
+        assert_eq!(c.displayed_position(tide), generated);
+    });
+    click_control(cx, "Nodes: place");
+    canvas.read_with(cx, |c, _| {
+        assert_eq!(c.displayed_position(pier), Some(Vec2::new(-120., 50.)));
+        assert_eq!(c.displayed_position(mara), Some(Vec2::new(30., 20.)));
+    });
+    let reopened = KnowledgeGraph::open_existing(dir.path()).unwrap();
+    assert_eq!(reopened.load_layout().unwrap(), custom);
+}
+
 #[gpui::test]
 fn save_active_renames_without_moving_a_filtered_neighbour(cx: &mut gpui::TestAppContext) {
     let dir = tempfile::tempdir().unwrap();

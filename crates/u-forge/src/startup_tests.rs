@@ -54,6 +54,17 @@ pub(crate) struct FakeLemonade {
     thread: Option<thread::JoinHandle<()>>,
 }
 
+pub(crate) fn tool_response(delta: serde_json::Value, finish: &str) -> String {
+    use serde_json::{Value, json};
+    let mut stream = String::new();
+    for (delta, reason) in [(delta, Value::Null), (json!({}), json!(finish))] {
+        let chunk = json!({"id":"chat", "object":"chat.completion.chunk", "created":0,
+            "model":"Gemma-4-E4B-it-GGUF", "choices":[{"index":0, "delta":delta, "finish_reason":reason}]});
+        stream.push_str(&format!("data: {chunk}\n\n"));
+    }
+    stream + "data: [DONE]\n\n"
+}
+
 impl FakeLemonade {
     pub(crate) fn fresh() -> Self {
         Self::start(false)

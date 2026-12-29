@@ -63,6 +63,11 @@ pub(crate) fn copy_assistant_settings(to: &mut ChatConfig, from: &ChatConfig) {
     to.system_prompt.clone_from(&from.system_prompt);
     to.max_tool_turns = from.max_tool_turns;
     to.agent.repeated_call_limit = from.agent.repeated_call_limit;
+    to.fts_limit = from.fts_limit;
+    to.semantic_limit = from.semantic_limit;
+    to.search_limit = from.search_limit;
+    to.alpha = from.alpha;
+    to.hq_semantic_boost = from.hq_semantic_boost;
 }
 
 // The open graph retains its own storage configuration.
@@ -70,11 +75,6 @@ pub(crate) fn copy_live_application(to: &mut AppConfig, from: &AppConfig) {
     to.ui = from.ui.clone();
     to.data = from.data.clone();
     copy_assistant_settings(&mut to.chat, &from.chat);
-    to.chat.fts_limit = from.chat.fts_limit;
-    to.chat.semantic_limit = from.chat.semantic_limit;
-    to.chat.search_limit = from.chat.search_limit;
-    to.chat.alpha = from.chat.alpha;
-    to.chat.hq_semantic_boost = from.chat.hq_semantic_boost;
 }
 pub(crate) struct SettingsRebuildRequested(pub(crate) EmbeddingTarget);
 

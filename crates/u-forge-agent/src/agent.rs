@@ -1,13 +1,11 @@
 use std::sync::Arc;
 
 use u_forge_core::queue::InferenceQueue;
-use u_forge_core::{AssistantMode, EffectiveAgentBudget, KnowledgeGraph};
+use u_forge_core::{AssistantMode, EffectiveAgentBudget, HybridSearchConfig, KnowledgeGraph};
 
 use crate::budget::{self, TokenEstimate};
 use crate::stream::AgentTools;
-use crate::tools::{
-    HybridSearchTool, SemanticSearchTool, UpsertEdgeTool, UpsertNodeTool, validation,
-};
+use crate::tools::{UpsertEdgeTool, UpsertNodeTool, validation};
 
 /// A single prior conversation turn for context injection.
 ///
@@ -111,7 +109,8 @@ pub struct GraphAgent {
         tokio::sync::mpsc::Sender<tokio_util::sync::CancellationToken>,
     )>,
     pub(crate) queue: Arc<InferenceQueue>,
-    hq_queue: Option<Arc<InferenceQueue>>,
+    pub(crate) hq_queue: Option<Arc<InferenceQueue>>,
+    pub(crate) search_config: HybridSearchConfig,
     base_prompt: String,
     tool_guidance: String,
     tool_definition_tokens: TokenEstimate,
@@ -165,6 +164,18 @@ impl GraphAgent {
         self.document_standard = queue;
     }
 
+    /// A saved program snapshots active retrieval at Run, even if the chat
+    /// connection outlived the last available graph workers.
+    pub fn set_graph_queues(
+        &mut self,
+        standard: Option<Arc<InferenceQueue>>,
+        hq: Option<Arc<InferenceQueue>>,
+    ) {
+        self.queue = standard
+            .unwrap_or_else(|| Arc::new(u_forge_core::queue::InferenceQueueBuilder::new().build()));
+        self.hq_queue = hq;
+    }
+
     /// Local saved programs need graph authority, not an answer model or endpoint.
     pub fn graph_only(graph: Arc<KnowledgeGraph>) -> anyhow::Result<Self> {
         Self::configured(
@@ -210,6 +221,7 @@ Public does not mean learned. Distinguish personal facts and connections from at
             graph,
             queue,
             hq_queue,
+            search_config: HybridSearchConfig::default(),
             base_prompt,
             tool_guidance,
             tool_definition_tokens: budget::estimate_tool_definitions(&tool_definitions),
@@ -312,11 +324,8 @@ Public does not mean learned. Distinguish personal facts and connections from at
         }
     }
 
-    pub(crate) fn search_tools(&self) -> (HybridSearchTool, SemanticSearchTool) {
-        let hybrid = HybridSearchTool::new(self.graph.clone(), self.queue.clone())
-            .with_hq_queue(self.hq_queue.clone());
-        let semantic = SemanticSearchTool::new(self.graph.clone(), self.queue.clone())
-            .with_hq_queue(self.hq_queue.clone());
-        (hybrid, semantic)
+    /// Snapshot the saved search options for this turn or standalone macro.
+    pub fn set_search_config(&mut self, config: HybridSearchConfig) {
+        self.search_config = config;
     }
 }
