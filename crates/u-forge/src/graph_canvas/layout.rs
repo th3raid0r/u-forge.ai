@@ -1,0 +1,72 @@
+//! Layout choices affect this canvas only. The shared world snapshot is Custom.
+use super::*;
+use crate::ui::popup::Popup;
+use gpui::component::{Sizable, button::Button, menu::PopupMenuItem};
+
+#[derive(Clone, Copy)]
+pub(super) struct Layout {
+    pub(super) name: &'static str,
+    /// Automatic layouts arrange a private copy of the visible graph.
+    pub(super) arrange: Option<fn(&mut GraphSnapshot)>,
+}
+
+pub(super) const CUSTOM: Layout = Layout {
+    name: "Custom",
+    arrange: None,
+};
+const LAYOUTS: &[Layout] = &[CUSTOM];
+
+impl Layout {
+    pub(super) fn is_custom(self) -> bool {
+        self.arrange.is_none()
+    }
+}
+
+impl GraphCanvas {
+    pub(super) fn select_layout(&mut self, layout: Layout, cx: &mut Context<Self>) {
+        if self.layout.name == layout.name {
+            return;
+        }
+        // Never carry a drag across layouts, even when the node stays visible.
+        self.finish_gesture(None, cx);
+        self.layout = layout;
+        self.refresh_filters();
+        self.fit_graph(cx);
+        cx.notify();
+    }
+
+    pub(super) fn layout_control(&self, cx: &mut Context<Self>) -> Button {
+        Button::new("graph-layout")
+            .small()
+            .label(format!("Layout: {} ▾", self.layout.name))
+            .accessibility_label(format!("Layout: {}", self.layout.name))
+            .aria_expanded(self.layout_menu.is_some())
+            .on_click(cx.listener(|this, event: &gpui::ClickEvent, window, cx| {
+                let items = LAYOUTS
+                    .iter()
+                    .map(|&layout| {
+                        PopupMenuItem::new(layout.name)
+                            .checked(layout.name == this.layout.name)
+                            .on_click(cx.listener(move |canvas, _, _, cx| {
+                                canvas.select_layout(layout, cx);
+                            }))
+                    })
+                    .collect::<Vec<_>>();
+                let target = window.focused(cx).unwrap_or_else(|| this.focus.clone());
+                this.layout_menu = Some(Popup::open(
+                    event.position(),
+                    target,
+                    window,
+                    cx,
+                    |canvas| &mut canvas.layout_menu,
+                    |menu| {
+                        items
+                            .into_iter()
+                            .fold(menu.accessibility_label("Layout"), |menu, item| {
+                                menu.item(item)
+                            })
+                    },
+                ));
+            }))
+    }
+}

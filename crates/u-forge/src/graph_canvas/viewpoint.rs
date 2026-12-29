@@ -59,6 +59,12 @@ impl GraphCanvas {
             self.graph = graph.clone();
             self.lens = Lens::default();
             self.filters = Default::default();
+            self.layout = layout::CUSTOM;
+            self.layout_menu = None;
+            self.view = None;
+            self.dragging_node = None;
+            self.first_click = None;
+            self.panning = false;
         }
         self.refresh_filters();
         if let Some(id) = self.lens.pin {
