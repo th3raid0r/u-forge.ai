@@ -31,6 +31,7 @@ use scene::{IconSizes, prepare_scene};
 const EDGE_BATCH_SIZE: usize = 500;
 const RING_SCALE: f32 = 1.45;
 const ANCHOR_RADIUS: f32 = 4.;
+const TICK_RADIUS: f32 = 5.;
 // Portrait geometry, in multiples of the displayed icon radius.
 const AVATAR_CORNER: f32 = 0.4;
 const BADGE_OFFSET: f32 = 0.55;
@@ -336,7 +337,7 @@ fn paint_edges(
                 builder.line_to(at(b));
                 if edge.emphasis == Availability::Unavailable {
                     let (mid, tangent) = edge.sample(0.5);
-                    let tick = tangent.normalize_or_zero().perp() * 5.;
+                    let tick = tangent.normalize_or_zero().perp() * TICK_RADIUS;
                     builder.move_to(at(mid - tick));
                     builder.line_to(at(mid + tick));
                 }
@@ -623,7 +624,7 @@ impl Render for GraphCanvas {
 
                         paint_anchors(window, bounds.origin, &commands.edges, &colors);
 
-                        // ── Node labels ──────────────────────────────────────────────
+                        // ── Graph labels ─────────────────────────────────────────────
                         let text_system = window.text_system().clone();
                         let sys_font: Font = font(".SystemUIFont");
                         let shape = |text: String, font_size, color| {
@@ -701,8 +702,17 @@ impl Render for GraphCanvas {
                             .labels
                             .iter()
                             .map(|label| (&label.content, px(label.size), colors.text, None));
-                        let captions = commands.edges.iter().filter(|_| edge_labels).map(|edge| {
-                            let (_, color) = edge_style(edge.emphasis, &colors);
+                        let labelled = if edge_labels {
+                            commands.edges.as_slice()
+                        } else {
+                            &[]
+                        };
+                        let captions = labelled.iter().map(|edge| {
+                            let color = if edge.emphasis == Availability::Connected {
+                                colors.warning
+                            } else {
+                                colors.text_muted
+                            };
                             (&edge.edge_type, caption_size, color, Some(edge))
                         });
                         for (index, (text, size_px, color, edge)) in

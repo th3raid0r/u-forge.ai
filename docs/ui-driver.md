@@ -85,6 +85,17 @@ supports Ivo's rumor. Look for one straight arrow in GM mode and the same
 item link with an unavailable tick when Ivo is pinned. Check both selectors
 under **Mara → Relationships**.
 
+### Edge labels on Wayland
+
+After `make test-ui-wayland`, run `target/debug/ui-driver --wayland-labels`.
+Dismiss setup with `click id:close within=dialog-close`. At the ferry landing,
+Mara **leads** and **owes** the Ferrymen, who **protect** her in return. Check
+all three captions on their own arcs, then drag Mara and zoom. Use
+`click id:graph-edge-labels` to hide the captions without moving names or
+arrows. Open `id:graph-filters`, uncheck `id:graph-Links-owes`, close the
+filters and restore labels. Only **leads** and **protects** should return
+between that pair. Try the toggle again at `resize 800 700`.
+
 ### Viewpoint
 
 `make test-ui-viewpoint` uses the [shipped ontology](../defaults/schemas/u-forge-default/v2/)

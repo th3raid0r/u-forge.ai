@@ -253,6 +253,12 @@ impl PreparedScene {
                 center: (min + max) * 0.5,
                 half: (max - min) * 0.5 + Vec2::ONE,
             });
+            if edge.emphasis == Availability::Unavailable {
+                boxes.push(LabelBox {
+                    center: edge.sample(0.5).0,
+                    half: Vec2::splat(super::TICK_RADIUS),
+                });
+            }
             if edge.item {
                 boxes.push(LabelBox {
                     center: edge.from,
@@ -273,24 +279,37 @@ impl PreparedScene {
         placed: &RTree<LabelBox>,
     ) -> Option<LabelBox> {
         let half = text_size * 0.5 + Vec2::new(3., 1.);
+        let clearance = if edge.emphasis == Availability::Unavailable {
+            half + Vec2::splat(super::TICK_RADIUS)
+        } else {
+            half
+        };
         let mut fallback = None;
         for t in [0.5, 0.65, 0.35, 0.8, 0.2] {
             let (point, tangent) = edge.sample(t);
             let Some(axis) = tangent.try_normalize() else {
                 continue;
             };
-            let normal = axis.perp();
-            let offset = normal * (normal.abs().dot(half) + 2.);
-            for center in [point + offset, point - offset, point] {
-                let rect = LabelBox { center, half };
-                if !rect.fits(canvas_size, placed) {
-                    continue;
+            // In a tight bundle, fall back to an inline caption on this shaft.
+            // Dense views use it directly to avoid scanning every other link.
+            let inline = LabelBox {
+                center: point,
+                half,
+            };
+            if fallback.is_none() && inline.fits(canvas_size, placed) {
+                fallback = Some(inline);
+            }
+            if self.edges.len() > 64 {
+                if fallback.is_some() {
+                    return fallback;
                 }
-                // Prefer clear space. In a tight bundle, an inline caption
-                // belongs on its own shaft rather than beside a different one.
-                if center == point {
-                    fallback.get_or_insert(rect);
-                } else if self.edges.len() > 64 || !self.edges.iter().any(|e| rect.crosses(e)) {
+                continue;
+            }
+            let normal = axis.perp();
+            let offset = normal * (normal.abs().dot(clearance) + 2.);
+            for center in [point + offset, point - offset] {
+                let rect = LabelBox { center, half };
+                if rect.fits(canvas_size, placed) && !self.edges.iter().any(|e| rect.crosses(e)) {
                     return Some(rect);
                 }
             }
@@ -357,6 +376,53 @@ mod tests {
     use tempfile::TempDir;
     use u_forge_core::{EdgeType, KnowledgeGraph, ObjectBuilder};
     use u_forge_graph_view::build_snapshot;
+
+    #[test]
+    fn captions_follow_moved_and_filtered_lanes() -> anyhow::Result<()> {
+        let temp = TempDir::new()?;
+        let graph = KnowledgeGraph::new(temp.path())?;
+        let mara = ObjectBuilder::custom("actor".into(), "Mara".into()).add_to_graph(&graph)?;
+        let guild =
+            ObjectBuilder::custom("faction".into(), "Ferrymen".into()).add_to_graph(&graph)?;
+        graph.connect_objects_str(mara, guild, "leads")?;
+        graph.connect_objects_str(mara, guild, "owes")?;
+        graph.connect_objects_str(guild, mara, "protects")?;
+        graph.save_layout(&[(mara, 0., 0.), (guild, 300., 0.)])?;
+        let mut snap = build_snapshot(&graph)?;
+        for (target, zoom) in [(Vec2::new(300., 0.), 1.), (Vec2::new(-160., 80.), 2.)] {
+            snap.move_node(snap.id_to_idx[&guild], target);
+            let viewport = Viewport::new(target * 0.5, Vec2::splat(800.), zoom)?;
+            let scene = prepare_scene(&snap, &viewport, None, 1., None, &Default::default(), true);
+            let mut placed = scene.label_obstacles();
+            let source = viewport.world_to_screen(Vec2::ZERO);
+            let normal = target.normalize().perp();
+            let mut offsets = std::collections::HashMap::new();
+            for edge in &scene.edges {
+                let size = Vec2::new(edge.edge_type.len() as f32 * 7., 14.);
+                let rect = scene
+                    .place_edge_label(edge, size, viewport.size(), &placed)
+                    .unwrap();
+                placed.insert(rect);
+                offsets.insert(edge.edge_type.as_str(), (rect.center - source).dot(normal));
+            }
+            assert!(offsets["protects"] < 0.);
+            assert!(offsets["leads"] > 0. && offsets["leads"] < offsets["owes"]);
+        }
+        let filtered = snap.filtered(&Default::default(), &["owes".into()].into());
+        let viewport = Viewport::new(Vec2::ZERO, Vec2::splat(800.), 1.)?;
+        let scene = prepare_scene(
+            &filtered,
+            &viewport,
+            None,
+            1.,
+            None,
+            &Default::default(),
+            true,
+        );
+        assert_eq!(scene.edges.len(), 2);
+        assert!(scene.edges.iter().all(|edge| edge.edge_type != "owes"));
+        Ok(())
+    }
 
     #[test]
     fn displayed_bounds_follow_degree_not_culling_or_zoom() -> anyhow::Result<()> {
