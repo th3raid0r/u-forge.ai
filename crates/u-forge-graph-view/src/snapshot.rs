@@ -80,7 +80,7 @@ pub struct GraphSnapshot {
     /// incremental updates can detect when a type is fully removed (count → 0)
     /// without a full O(N) scan.
     pub type_counts: HashMap<String, usize>,
-    /// Fixed Custom positions. Generated positions are not anchors when filtering.
+    /// Only positions actually persisted to the world, never generated geometry.
     saved_positions: HashMap<ObjectId, (f32, f32)>,
 }
 
@@ -93,10 +93,12 @@ impl GraphSnapshot {
             .unwrap_or(crate::TypeMarker::UNKNOWN)
     }
 
-    /// Derive a compact canvas from the full snapshot, before layout or viewport
-    /// clipping. The source retains the full type lists and Custom coordinates.
-    pub fn filtered(&self, hidden_nodes: &HashSet<String>, hidden_edges: &HashSet<String>) -> Self {
-        let mut nodes: Vec<_> = self
+    fn visible_layout(
+        &self,
+        hidden_nodes: &HashSet<String>,
+        hidden_edges: &HashSet<String>,
+    ) -> (Vec<NodeView>, Vec<EdgeView>, HashMap<ObjectId, usize>) {
+        let nodes: Vec<_> = self
             .nodes
             .iter()
             .filter(|n| !hidden_nodes.contains(&n.object_type))
@@ -115,6 +117,13 @@ impl GraphSnapshot {
                 })
             })
             .collect();
+        (nodes, edges, id_to_idx)
+    }
+
+    /// Derive a compact canvas without rearranging Custom positions. A filter
+    /// change or a metadata patch doesn't introduce any new nodes.
+    pub fn filtered(&self, hidden_nodes: &HashSet<String>, hidden_edges: &HashSet<String>) -> Self {
+        let (nodes, edges, id_to_idx) = self.visible_layout(hidden_nodes, hidden_edges);
         let item_links: Vec<_> = self
             .item_links
             .iter()
@@ -131,7 +140,6 @@ impl GraphSnapshot {
             .filter(|(id, _)| id_to_idx.contains_key(id))
             .map(|(&id, &point)| (id, point))
             .collect();
-        apply_saved_and_layout_new_nodes(&mut nodes, &edges, &saved_positions);
         let spatial_index = build_spatial_index(&nodes);
         let (connections, edge_types) = link_summary(&id_to_idx, &edges, &item_links);
         let (legend_types, type_counts) = build_legend(&nodes);
@@ -149,6 +157,43 @@ impl GraphSnapshot {
             // Never reassign a color or icon because another type was hidden.
             markers: self.markers.clone(),
             legend_icons: self.legend_icons.clone(),
+        }
+    }
+
+    /// On structural publication, retain existing Custom geometry (even for
+    /// hidden nodes), but place new nodes using only visible neighbours.
+    pub fn place_new_filtered_nodes(
+        &mut self,
+        previous: &Self,
+        hidden_nodes: &HashSet<String>,
+        hidden_edges: &HashSet<String>,
+    ) {
+        let mut new_ids = HashSet::new();
+        for index in 0..self.nodes.len() {
+            let node = &self.nodes[index];
+            if self.saved_positions.contains_key(&node.id) {
+                continue;
+            }
+            if let Some(&old) = previous.id_to_idx.get(&node.id) {
+                self.move_node(index, previous.nodes[old].position);
+            } else if !hidden_nodes.contains(&node.object_type) {
+                new_ids.insert(node.id);
+            }
+        }
+        if new_ids.is_empty() {
+            return;
+        }
+        let (mut nodes, edges, _) = self.visible_layout(hidden_nodes, hidden_edges);
+        // Fix already displayed nodes for this placement only. Don't promote
+        // generated positions to saved anchors in either snapshot.
+        let fixed = nodes
+            .iter()
+            .filter(|n| !new_ids.contains(&n.id))
+            .map(|n| (n.id, n.position.into()))
+            .collect();
+        apply_saved_and_layout_new_nodes(&mut nodes, &edges, &fixed);
+        for node in nodes.into_iter().filter(|n| new_ids.contains(&n.id)) {
+            self.move_node(self.id_to_idx[&node.id], node.position);
         }
     }
 
@@ -638,15 +683,17 @@ mod tests {
     #[test]
     fn filtering_places_only_remaining_nodes_and_never_moves_saved_anchors() -> Result<()> {
         let (_dir, graph) = test_graph();
-        let mara = ObjectBuilder::character("Mara".into()).add_to_graph(&graph)?;
         let guild =
             ObjectBuilder::custom("faction".into(), "Ferrymen".into()).add_to_graph(&graph)?;
         let tide =
             ObjectBuilder::custom("omen".into(), "The Red Tide".into()).add_to_graph(&graph)?;
-        graph.connect_objects(mara, guild, EdgeType::new("member_of"))?;
         graph.save_layout(&[(guild, 9000., 50.), (tide, 10., 5.)])?;
-        let mut full = build_snapshot(&graph)?;
+        let previous = build_snapshot(&graph)?;
         let hidden = HashSet::from(["faction".to_owned()]);
+        let mara = ObjectBuilder::character("Mara".into()).add_to_graph(&graph)?;
+        graph.connect_objects(mara, guild, EdgeType::new("member_of"))?;
+        let mut full = build_snapshot(&graph)?;
+        full.place_new_filtered_nodes(&previous, &hidden, &HashSet::new());
         let view = full.filtered(&hidden, &HashSet::new());
         assert_eq!(view.legend_types, ["character", "omen"]);
         assert_eq!(view.connections, [0, 0]);

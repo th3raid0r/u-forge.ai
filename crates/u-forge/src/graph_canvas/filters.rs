@@ -48,6 +48,17 @@ impl GraphCanvas {
         self.filters.view.as_ref().unwrap_or(&self.snapshot)
     }
 
+    /// Called before publishing a structural change. A filtered drag belongs
+    /// only to the compact view until release; the new type may be hidden.
+    pub(crate) fn reconcile_snapshot_refresh(&mut self, refreshed: &mut GraphSnapshot) {
+        let current = self.snapshot.read();
+        if self.filters.view.is_some() {
+            refreshed.place_new_filtered_nodes(&current, &self.filters.nodes, &self.filters.edges);
+        } else {
+            self.dragging_node = reconcile_dragged_node(self.dragging_node, &current, refreshed);
+        }
+    }
+
     pub(super) fn refresh_filters(&mut self) {
         let source = self.snapshot.read();
         self.filters
@@ -55,14 +66,21 @@ impl GraphCanvas {
             .retain(|t| source.type_counts.contains_key(t));
         self.filters.edges.retain(|t| source.edge_types.contains(t));
         if self.filters.nodes.is_empty() && self.filters.edges.is_empty() {
-            self.filters.view = None;
+            drop(source);
+            if let Some(previous) = self.filters.view.take() {
+                self.dragging_node = reconcile_dragged_node(
+                    self.dragging_node,
+                    &previous.read(),
+                    &mut self.snapshot.write(),
+                );
+            }
             return;
         }
         let mut view = source.filtered(&self.filters.nodes, &self.filters.edges);
         drop(source);
-        // During metadata-only updates the active drag lives in the displayed
-        // view, not in the shared snapshot's saved Custom coordinates.
-        self.reconcile_snapshot_refresh(&mut view);
+        let dragging =
+            reconcile_dragged_node(self.dragging_node, &self.displayed().read(), &mut view);
+        self.dragging_node = dragging;
         self.filters.view = Some(Arc::new(RwLock::new(view)));
     }
 

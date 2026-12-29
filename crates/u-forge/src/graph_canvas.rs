@@ -263,14 +263,6 @@ impl GraphCanvas {
             Err(error) => tracing::warn!(%error, "Unable to fit invalid graph viewport"),
         }
     }
-
-    /// Preserve an active drag across a committed snapshot refresh, or cancel
-    /// it if the dragged node was deleted.
-    pub(crate) fn reconcile_snapshot_refresh(&mut self, refreshed: &mut GraphSnapshot) {
-        let current = self.displayed().clone();
-        let current = current.read();
-        self.dragging_node = reconcile_dragged_node(self.dragging_node, &current, refreshed);
-    }
 }
 
 impl Focusable for GraphCanvas {

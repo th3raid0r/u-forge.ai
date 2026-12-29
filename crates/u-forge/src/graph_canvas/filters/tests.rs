@@ -3,16 +3,213 @@ use crate::ui::click_control;
 use u_forge_core::{EdgeType, ObjectBuilder};
 use u_forge_graph_view::build_snapshot;
 
-#[gpui::test]
-fn filter_hide_restore_fit_drag_and_save_all(cx: &mut gpui::TestAppContext) {
+fn open_canvas(
+    graph: Arc<KnowledgeGraph>,
+    cx: &mut gpui::TestAppContext,
+) -> (Entity<GraphCanvas>, &mut gpui::VisualTestContext) {
     cx.update(crate::UiTheme::init);
+    let snapshot = Arc::new(RwLock::new(build_snapshot(&graph).unwrap()));
+    let selection = cx.new(|_| SelectionModel::new(snapshot.clone()));
+    let canvas = cx.new(|cx| {
+        GraphCanvas::new(
+            snapshot,
+            graph,
+            selection,
+            cx.new(|_| Default::default()),
+            cx,
+        )
+    });
+    let (_, cx) =
+        cx.add_window_view(|window, cx| gpui::component::Root::new(canvas.clone(), window, cx));
+    cx.simulate_resize(size(px(960.), px(720.)));
+    cx.run_until_parked();
+    (canvas, cx)
+}
+
+fn add(graph: &KnowledgeGraph, kind: &str, name: &str) -> ObjectId {
+    ObjectBuilder::custom(kind.into(), name.into())
+        .add_to_graph(graph)
+        .unwrap()
+}
+
+#[gpui::test]
+fn save_active_renames_without_moving_a_filtered_neighbour(cx: &mut gpui::TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let graph = Arc::new(KnowledgeGraph::new(dir.path()).unwrap());
-    let add = |kind: &str, name: &str| {
-        ObjectBuilder::custom(kind.into(), name.into())
-            .add_to_graph(&graph)
-            .unwrap()
+    let mara = add(&graph, "actor", "Mara");
+    let ivo = add(&graph, "actor", "Ivo");
+    graph
+        .connect_objects(mara, ivo, EdgeType::new("owes"))
+        .unwrap();
+    let (canvas, cx) = open_canvas(graph.clone(), cx);
+    click_control(cx, "Graph type filters");
+    click_control(cx, "Links: owes");
+    let (right, left, start) = canvas.read_with(cx, |c, _| {
+        let snap = c.displayed().read();
+        let right = snap.nodes.iter().find(|n| n.position.x > 0.).unwrap();
+        let left = snap.nodes.iter().find(|n| n.id != right.id).unwrap();
+        let start =
+            c.canvas_bounds.get().center() + point(px(right.position.x), px(right.position.y));
+        (right.id, left.clone(), start)
+    });
+    let end = start + point(px(10.), px(5.));
+    let mods = gpui::Modifiers::none();
+    cx.simulate_mouse_down(start, MouseButton::Left, mods);
+    cx.simulate_mouse_move(end, Some(MouseButton::Left), mods);
+    cx.simulate_mouse_up(end, MouseButton::Left, mods);
+    cx.run_until_parked();
+    let saved = graph.load_layout().unwrap();
+    assert_eq!(saved.len(), 1);
+    assert!(saved.contains_key(&right));
+
+    canvas.update(cx, |c, cx| {
+        let editor = cx.new(|cx| {
+            crate::node_editor::NodeEditorPanel::new(
+                c.snapshot.clone(),
+                c.selection.clone(),
+                graph.clone(),
+                c.avatars.clone(),
+                cx,
+            )
+        });
+        editor.update(cx, |editor, cx| {
+            editor.open_or_focus_tab(right, cx);
+            let tab = &mut editor.tabs[0];
+            tab.edited_values
+                .insert("name".into(), "Captain Vale".into());
+            tab.dirty = true;
+            assert_eq!(editor.save_active_tab(cx).saved_ids, [right]);
+        });
+        assert!(
+            c.snapshot
+                .write()
+                .refresh_node_metadata(&graph, &HashSet::from([right]))
+                .unwrap()
+        );
+        c.refresh_viewpoint(&graph, cx);
+        let view = c.displayed().read();
+        assert_eq!(view.nodes[view.id_to_idx[&right]].name, "Captain Vale");
+        assert_eq!(view.nodes[view.id_to_idx[&left.id]].position, left.position);
+        assert_eq!(
+            view.node_at_position(left.position, 0.),
+            Some(view.id_to_idx[&left.id])
+        );
+    });
+    assert_eq!(graph.load_layout().unwrap(), saved);
+}
+
+#[gpui::test]
+fn save_all_with_one_isolate_hidden_keeps_both_pickable(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let graph = Arc::new(KnowledgeGraph::new(dir.path()).unwrap());
+    let north = add(&graph, "place", "North Bank");
+    let south = add(&graph, "place", "South Bank");
+    let mara = add(&graph, "actor", "Mara");
+    let guild = add(&graph, "faction", "The Ferrymen");
+    graph
+        .save_layout(&[(north, 0., -200.), (south, 0., 200.)])
+        .unwrap();
+    let (canvas, cx) = open_canvas(graph.clone(), cx);
+    let [a, b] = canvas.read_with(cx, |c, _| {
+        [mara, guild].map(|id| c.displayed_position(id).unwrap())
+    });
+    let (hidden, check) = if a.x > 0. {
+        (mara, "Nodes: actor")
+    } else {
+        (guild, "Nodes: faction")
     };
+    let assert_pickable = |snap: &GraphSnapshot| {
+        for (id, position) in [(mara, a), (guild, b)] {
+            assert_eq!(
+                snap.node_at_position(position, 0.),
+                Some(snap.id_to_idx[&id])
+            );
+        }
+    };
+    click_control(cx, "Graph type filters");
+    click_control(cx, check);
+    assert_eq!(graph.load_layout().unwrap().len(), 2);
+    canvas.read_with(cx, |c, _| c.save_layout());
+    assert!(!graph.load_layout().unwrap().contains_key(&hidden));
+    click_control(cx, check);
+    canvas.read_with(cx, |c, _| {
+        assert_pickable(&c.displayed().read());
+        c.save_layout();
+        assert_pickable(&c.displayed().read());
+    });
+    let reopened = KnowledgeGraph::new(dir.path()).unwrap();
+    assert_eq!(reopened.load_layout().unwrap().len(), 4);
+    assert_pickable(&build_snapshot(&reopened).unwrap());
+}
+
+#[gpui::test]
+fn structural_refresh_only_carries_a_still_visible_drag(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let graph = Arc::new(KnowledgeGraph::new(dir.path()).unwrap());
+    let mara = add(&graph, "actor", "Mara");
+    let guild = add(&graph, "faction", "The Ferrymen");
+    graph
+        .save_layout(&[(mara, 0., 0.), (guild, -120., 0.)])
+        .unwrap();
+    let saved = graph.load_layout().unwrap();
+    let (canvas, cx) = open_canvas(graph.clone(), cx);
+    click_control(cx, "Graph type filters");
+    click_control(cx, "Nodes: faction");
+    let start = canvas.read_with(cx, |c, _| c.canvas_bounds.get().center());
+    let end = start + point(px(35.), px(20.));
+    let mods = gpui::Modifiers::none();
+    cx.simulate_mouse_down(start, MouseButton::Left, mods);
+    cx.simulate_mouse_move(end, Some(MouseButton::Left), mods);
+
+    // A structural change that leaves Mara visible must preserve her drag.
+    // The subsequent edit puts her in the hidden group before mouse-up.
+    for visible in [true, false] {
+        let mut patch = graph.begin_patch(mara).unwrap();
+        if visible {
+            patch
+                .edges
+                .push(u_forge_core::EdgeEdit::Put(u_forge_core::Edge::new(
+                    mara,
+                    guild,
+                    EdgeType::new("owes"),
+                )));
+        } else {
+            patch.node.object_type = "faction".into();
+        }
+        graph
+            .commit_edit(&patch, &u_forge_core::queue::CancellationToken::new())
+            .unwrap();
+        canvas.update(cx, |c, cx| {
+            let mut fresh = build_snapshot(&graph).unwrap();
+            c.reconcile_snapshot_refresh(&mut fresh);
+            *c.snapshot.write() = fresh;
+            c.refresh_viewpoint(&graph, cx);
+            let full = c.snapshot.read();
+            assert_eq!(full.nodes[full.id_to_idx[&mara]].position, Vec2::ZERO);
+            assert_eq!(c.dragging_node, visible.then_some(mara));
+            assert_eq!(
+                c.displayed_position(mara),
+                visible.then_some(Vec2::new(35., 20.))
+            );
+        });
+    }
+    cx.simulate_mouse_up(end, MouseButton::Left, mods);
+    cx.run_until_parked();
+    click_control(cx, "Nodes: faction");
+    canvas.read_with(cx, |c, _| {
+        assert_eq!(c.displayed_position(mara), Some(Vec2::ZERO));
+        c.save_layout();
+    });
+    assert_eq!(graph.load_layout().unwrap(), saved);
+    let reopened = KnowledgeGraph::new(dir.path()).unwrap();
+    assert_eq!(reopened.load_layout().unwrap(), saved);
+}
+
+#[gpui::test]
+fn filter_hide_restore_fit_drag_and_save_all(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let graph = Arc::new(KnowledgeGraph::new(dir.path()).unwrap());
+    let add = |kind, name| add(&graph, kind, name);
     let guild = add("faction", "The Ferrymen");
     let mara = add("actor", "Mara");
     let pier = add("place", "Salt Pier");
@@ -36,21 +233,9 @@ fn filter_hide_restore_fit_drag_and_save_all(cx: &mut gpui::TestAppContext) {
         ])
         .unwrap();
     let initial = graph.load_layout().unwrap();
-    let snapshot = Arc::new(RwLock::new(build_snapshot(&graph).unwrap()));
-    let selection = cx.new(|_| SelectionModel::new(snapshot.clone()));
-    let canvas = cx.new(|cx| {
-        GraphCanvas::new(
-            snapshot.clone(),
-            graph.clone(),
-            selection.clone(),
-            cx.new(|_| Default::default()),
-            cx,
-        )
-    });
-    let (_, cx) =
-        cx.add_window_view(|window, cx| gpui::component::Root::new(canvas.clone(), window, cx));
-    cx.simulate_resize(size(px(960.), px(720.)));
-    cx.run_until_parked();
+    let (canvas, cx) = open_canvas(graph.clone(), cx);
+    let (snapshot, selection) =
+        canvas.read_with(cx, |c, _| (c.snapshot.clone(), c.selection.clone()));
     let state = |cx: &mut gpui::VisualTestContext| {
         canvas.read_with(cx, |c, _| {
             let view = c.displayed().read();
