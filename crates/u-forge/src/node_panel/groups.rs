@@ -107,6 +107,74 @@ impl GroupVisibility {
     }
 
     pub(crate) fn visible(&self, id: ObjectId) -> bool {
-        !self.hidden.contains(self.groups.group(id))
+        self.all_visible() || !self.hidden.contains(self.groups.group(id))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use u_forge_core::{ObjectBuilder, ingest::import_data_only};
+
+    #[tokio::test]
+    async fn universe_groups_reopen_without_editing_lore_and_default_new_and_imported_nodes()
+    -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let graph = KnowledgeGraph::new(dir.path())?;
+        let mara = ObjectBuilder::custom("actor".into(), "Mara".into()).add_to_graph(&graph)?;
+        let pier =
+            ObjectBuilder::custom("place".into(), "Salt Pier".into()).add_to_graph(&graph)?;
+        graph.connect_objects_str(mara, pier, "runs")?;
+        let before = graph.begin_patch(pier)?;
+        let mut groups = Groups::load(dir.path(), &graph)?;
+        assert_eq!(groups.group(mara), DEFAULT);
+        assert_eq!(groups.group(pier), DEFAULT);
+        groups.create("Ferry strike")?;
+        groups.create("Toll dispute")?;
+        groups.move_to(&graph, mara, "Ferry strike")?;
+        groups.move_to(&graph, pier, "Ferry strike")?;
+        groups.move_to(&graph, mara, DEFAULT)?;
+        groups.save(dir.path(), &graph)?;
+        drop(graph);
+
+        let graph = KnowledgeGraph::open_existing(dir.path())?;
+        assert_eq!(graph.begin_patch(pier)?.node, before.node);
+        assert_eq!(graph.display_rows()?.edges.len(), 1);
+        let crew =
+            ObjectBuilder::custom("faction".into(), "Unpaid Crew".into()).add_to_graph(&graph)?;
+        let file = dir.path().join("river.jsonl");
+        std::fs::write(
+            &file,
+            r#"{"entitytype":"node","id":"00000000-0000-4000-8000-000000000001","nodetype":"place","properties":{"name":"Flood Shrine"}}"#,
+        )?;
+        assert_eq!(import_data_only(&graph, file).await?.objects_created, 1);
+        let groups = Groups::load(dir.path(), &graph)?;
+        assert_eq!(
+            groups.names().collect::<Vec<_>>(),
+            ["Ferry strike", "Toll dispute", DEFAULT]
+        );
+        assert_eq!(groups.group(pier), "Ferry strike");
+        assert_eq!(groups.group(mara), DEFAULT);
+        assert_eq!(groups.group(crew), DEFAULT);
+        let rows = graph.display_rows()?;
+        let shrine = rows
+            .objects
+            .iter()
+            .find(|n| n.name == "Flood Shrine")
+            .unwrap();
+        assert_eq!(groups.group(shrine.id), DEFAULT);
+        assert_eq!(rows.objects.len(), 4);
+
+        let other = KnowledgeGraph::new(dir.path().join("upstream"))?;
+        assert_eq!(
+            Groups::load(dir.path(), &other)?
+                .names()
+                .collect::<Vec<_>>(),
+            [DEFAULT]
+        );
+        graph.delete_object(pier)?;
+        graph.add_object(before.node)?;
+        assert_eq!(Groups::load(dir.path(), &graph)?.group(pier), DEFAULT);
+        Ok(())
     }
 }

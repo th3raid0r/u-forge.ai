@@ -70,7 +70,7 @@ impl NodePanel {
         Button::new("universe-groups")
             .xsmall()
             .label("Groups")
-            .icon(IconName::Folders)
+            .icon(IconName::Folder)
             .tooltip("Switch between node types and groups")
             .toggled(self.by_group)
             .selected(self.by_group)
@@ -105,7 +105,7 @@ impl NodePanel {
                     .child(
                         Button::new("universe-group-create")
                             .small()
-                            .icon(IconName::FolderPlus)
+                            .icon(IconName::Plus)
                             .tooltip("Create group")
                             .on_click(cx.listener(|this, _, _, cx| this.create_group(cx))),
                     ),
@@ -164,7 +164,7 @@ impl NodePanel {
                         .xsmall()
                         .tooltip(format!("{action} {name} on graph"))
                         .icon(if hidden {
-                            IconName::EyeClosed
+                            IconName::EyeOff
                         } else {
                             IconName::Eye
                         })
@@ -194,8 +194,9 @@ impl NodePanel {
         Button::new(("universe-move", index))
             .ghost()
             .xsmall()
+            .label("Move…")
             .tooltip(format!("Move {name} to group"))
-            .icon(IconName::FolderInput)
+            .accessibility_label(format!("Move {name} to group"))
             .on_click(move |event, window, cx| {
                 panel.update(cx, |this, cx| {
                     let groups = this.visibility.groups.clone();
