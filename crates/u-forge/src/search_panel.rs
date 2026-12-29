@@ -12,7 +12,7 @@ use u_forge_core::{
     AppConfig, EmbeddingTarget, HybridSearchConfig, KnowledgeGraph, ObjectId, SearchStageOutcomes,
     SearchStageStatus,
     queue::{CancellationToken, InferenceQueue, InferenceQueueBuilder},
-    search::search_user_hybrid_response_with_cancellation,
+    search::SearchCaller,
 };
 
 use crate::editable::{TextFieldView, TextSubmit};
@@ -273,7 +273,6 @@ pub(crate) struct SearchPanel {
     /// Retaining the task lets a new search cancel its predecessor promptly.
     search_task: Option<gpui::Task<()>>,
     search_cancellation: Option<CancellationToken>,
-    search_limit: usize,
     inference_queue: Option<InferenceQueue>,
     hq_queue: Option<InferenceQueue>,
     compatible_semantic_lane: Option<EmbeddingTarget>,
@@ -295,7 +294,6 @@ impl SearchPanel {
         tokio_rt: Arc<tokio::runtime::Runtime>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let search_limit = app_config.chat.search_limit;
         let query_field = cx.new(|cx| TextFieldView::new(false, "Search nodes...", cx));
 
         // Trigger search when Enter is pressed in the query field.
@@ -321,7 +319,6 @@ impl SearchPanel {
             pending_query: None,
             search_task: None,
             search_cancellation: None,
-            search_limit,
             inference_queue: None,
             hq_queue: None,
             compatible_semantic_lane: None,
@@ -368,7 +365,6 @@ impl SearchPanel {
     }
 
     pub(crate) fn set_app_config(&mut self, app_config: Arc<AppConfig>) {
-        self.search_limit = app_config.chat.search_limit;
         self.app_config = app_config;
     }
 
@@ -525,11 +521,14 @@ impl SearchPanel {
             self.mode
         };
         let query_len = query.len();
-        let limit = self.search_limit;
+        let settings = HybridSearchConfig::from(&self.app_config.chat);
+        let request = match mode {
+            SearchMode::Fts5 => settings.words(None),
+            SearchMode::Semantic => settings.meaning(None),
+            SearchMode::Hybrid => settings.best_match(None, None, native_cpu.then_some(false)),
+        };
         let queue = self.inference_queue.clone();
         let hq_queue = self.hq_queue.clone();
-        let semantic_available = self.compatible_semantic_lane.is_some();
-        let app_config = self.app_config.clone();
         let tokio_rt = self.tokio_rt.clone();
         let mode_str = match mode {
             SearchMode::Fts5 => "fts5",
@@ -551,58 +550,16 @@ impl SearchPanel {
                                     &fallback_queue
                                 }
                             };
-                            let (alpha, rerank) = match mode {
-                                SearchMode::Fts5 => (0.0, false),
-                                SearchMode::Semantic => (1.0, false),
-                                SearchMode::Hybrid => {
-                                    (app_config.chat.alpha, !native_cpu && app_config.chat.rerank)
-                                }
-                            };
-                            debug_assert!(mode != SearchMode::Semantic || semantic_available);
-                            let config = HybridSearchConfig {
-                                alpha,
-                                fts_limit: app_config.chat.fts_limit,
-                                semantic_limit: app_config.chat.semantic_limit,
-                                rerank,
-                                limit,
-                                hq_semantic_boost: app_config.chat.hq_semantic_boost,
-                            };
-                            let mut response = search_user_hybrid_response_with_cancellation(
-                                &graph,
-                                queue,
-                                hq_queue.as_ref(),
-                                &query,
-                                &config,
-                                cancellation.clone(),
-                            )
-                            .await?;
-                            // Best Match must still find Words with a semantic-only
-                            // slider when a route is deferred, incompatible,
-                            // busy, or empty. Keep successful HQ-only hits too.
-                            if mode == SearchMode::Hybrid && alpha >= 1.0
-                                && response.results.is_empty()
-                            {
-                                let semantic = &mut response.outcomes.standard_semantic;
-                                if semantic.status == SearchStageStatus::Applied {
-                                    semantic.status = SearchStageStatus::Unavailable;
-                                    semantic.diagnostic = Some("No usable standard semantic results; showing keyword matches.".into());
-                                }
-                                let lexical = search_user_hybrid_response_with_cancellation(
+                            let response = request
+                                .run(
                                     &graph,
                                     queue,
-                                    None,
+                                    hq_queue.as_ref(),
                                     &query,
-                                    &HybridSearchConfig {
-                                        alpha: 0.0,
-                                        rerank: false,
-                                        ..config
-                                    },
                                     cancellation,
+                                    SearchCaller::User,
                                 )
                                 .await?;
-                                response.results = lexical.results;
-                                response.outcomes.fts = lexical.outcomes.fts;
-                            }
                             Ok(CompletedSearch {
                                 cues: result_cues(&response.results),
                                 matches: response
@@ -611,7 +568,12 @@ impl SearchPanel {
                                     .map(|result| {
                                         let id = result.node.id;
                                         let evidence = result.matched_chunks.first().map(|chunk| {
-                                            SearchEvidence::new(id, chunk.id, &chunk.content, &query)
+                                            SearchEvidence::new(
+                                                id,
+                                                chunk.id,
+                                                &chunk.content,
+                                                &query,
+                                            )
                                         });
                                         (id, evidence)
                                     })
@@ -645,25 +607,29 @@ impl SearchPanel {
                         }
                         panel.stage_outcomes = Some(completed.outcomes);
                         // Resolve node names from the graph.
-                        panel.results = completed
-                            .matches
-                            .into_iter()
-                            .filter_map(|(id, evidence)| {
-                                panel.graph.get_object(id).ok().flatten().map(|meta| {
-                                    SearchResult {
-                                        node_id: id,
-                                        cue: completed.cues.remove(&id),
-                                        focus: cx.focus_handle().tab_stop(true),
-                                        evidence,
-                                        name: meta.name,
-                                        object_type: meta.object_type,
-                                    }
+                        panel.results =
+                            completed
+                                .matches
+                                .into_iter()
+                                .filter_map(|(id, evidence)| {
+                                    panel.graph.get_object(id).ok().flatten().map(|meta| {
+                                        SearchResult {
+                                            node_id: id,
+                                            cue: completed.cues.remove(&id),
+                                            focus: cx.focus_handle().tab_stop(true),
+                                            evidence,
+                                            name: meta.name,
+                                            object_type: meta.object_type,
+                                        }
+                                    })
                                 })
-                            })
-                            .collect();
+                                .collect();
                         panel.results_list.splice_focusable(
                             0..0,
-                            panel.results.iter().map(|result| Some(result.focus.clone())),
+                            panel
+                                .results
+                                .iter()
+                                .map(|result| Some(result.focus.clone())),
                         );
                         panel.empty = panel.results.is_empty();
                     }
