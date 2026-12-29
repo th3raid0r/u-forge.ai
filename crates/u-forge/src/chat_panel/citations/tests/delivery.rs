@@ -292,6 +292,15 @@ fn check_inline_citations(cx: &mut TestAppContext, ordinary_write: bool) {
 
 #[gpui::test]
 fn script_fallback_skips_links_before_reasoning_only_in_this_answer(cx: &mut TestAppContext) {
+    check_split_fallback(cx, true);
+}
+
+#[gpui::test]
+fn ordinary_fallback_skips_links_before_reasoning_only_in_this_answer(cx: &mut TestAppContext) {
+    check_split_fallback(cx, false);
+}
+
+fn check_split_fallback(cx: &mut TestAppContext, scripted: bool) {
     cx.update(UiTheme::init);
     let dir = tempfile::tempdir().unwrap();
     let graph = Arc::new(KnowledgeGraph::new(dir.path()).unwrap());
@@ -303,10 +312,23 @@ fn script_fallback_skips_links_before_reasoning_only_in_this_answer(cx: &mut Tes
     let session = panel.update(cx, |p, cx| {
         p.push_text_message(ChatMessageRole::User, "When do we leave?".into(), cx);
         p.run_reducer.begin();
-        script(p, cx, json!({"sourceIds":{"Gate":gate,"Pier":pier}}));
-        let first = format!("The [Gate](id:{gate})");
-        let last =
-            format!(" closes at dusk.\n\nScript sources:\n- Gate: `{gate}`\n- Pier: `{pier}`");
+        let (first, last) = if scripted {
+            script(p, cx, json!({"sourceIds":{"Gate":gate,"Pier":pier}}));
+            (
+                format!("The [Gate](id:{gate})"),
+                format!(" closes at dusk.\n\nScript sources:\n- Gate: `{gate}`\n- Pier: `{pier}`"),
+            )
+        } else {
+            tool(p, cx, "search_fts", format!(
+                "FTS search results for \"Echo\" (2 nodes):\n\n\
+                 [1] Echo (place) [id: {gate}] [cite: place:echo-north]\n\n\
+                 [2] Echo (place) [id: {pier}] [cite: place:echo-north-2]"
+            ));
+            (
+                "The [Gate](cite:place:echo-north).".into(),
+                "It closes at dusk [cite: place:echo-north]. Try the pier [cite: place:echo-north-2].".into(),
+            )
+        };
         p.apply_run_event(ChatRunEvent::TextDelta(first.clone()), cx);
         p.apply_run_event(ChatRunEvent::ReasoningDelta("Check the hour.".into()), cx);
         p.apply_run_event(ChatRunEvent::TextDelta(last.clone()), cx);
@@ -314,12 +336,12 @@ fn script_fallback_skips_links_before_reasoning_only_in_this_answer(cx: &mut Tes
 
         p.push_text_message(ChatMessageRole::User, "Which exit?".into(), cx);
         p.run_reducer.begin();
-        finish(
-            p,
-            cx,
-            &format!("The iron gate.\n\nScript sources:\n- Gate: `{gate}`"),
-            false,
-        );
+        let next = if scripted {
+            format!("The iron gate.\n\nScript sources:\n- Gate: `{gate}`")
+        } else {
+            "The iron gate [cite: place:echo-north].".into()
+        };
+        finish(p, cx, &next, false);
         p.current_session_id.clone().unwrap()
     });
     for reopen in [false, true] {

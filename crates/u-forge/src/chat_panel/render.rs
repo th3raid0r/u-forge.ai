@@ -193,9 +193,9 @@ impl ChatPanel {
                 if linked {
                     return None;
                 }
-                // Reasoning can split an answer before the appended source
+                // Reasoning can split a link from a later marker or script
                 // list. Check pins, not mounted views or a previous turn.
-                if message.has_script_sources()
+                if message.role == ChatMessageRole::Assistant
                     && self.messages[..row_index]
                         .iter()
                         .rev()
