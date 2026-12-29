@@ -12,6 +12,9 @@ use gpui::component::ActiveTheme;
 use gpui::{FocusHandle, WeakEntity};
 use std::rc::Rc;
 
+pub(crate) struct OpenBlank;
+impl EventEmitter<OpenBlank> for WorldSetupModal {}
+
 pub(crate) struct OpenSaved(pub SavedWorld);
 impl EventEmitter<OpenSaved> for WorldSetupModal {}
 
@@ -99,10 +102,14 @@ impl WorldSetupModal {
             return true;
         }
         match self.page {
-            WorldSetupPage::Welcome => {
-                !picker.saved.is_empty() || (picker.path.is_some() && !self.remember(cx))
+            WorldSetupPage::Welcome if !picker.saved.is_empty() => true,
+            WorldSetupPage::Welcome if picker.path.is_none() => {
+                // Keep the dialog mounted until both allocation and bookmarking succeed.
+                self.set_busy(true, "Starting a world…", cx);
+                cx.emit(OpenBlank);
+                true
             }
-            WorldSetupPage::Ready(_) => !self.remember(cx),
+            WorldSetupPage::Welcome | WorldSetupPage::Ready(_) => !self.remember(cx),
             _ => {
                 self.browse.invalidate();
                 self.page = WorldSetupPage::Welcome;

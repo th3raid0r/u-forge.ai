@@ -4,7 +4,7 @@ use crate::startup::{
     self, PreparedApp,
     worlds::{SavedWorld, Worlds},
 };
-use crate::world_setup::OpenSaved;
+use crate::world_setup::{OpenBlank, OpenSaved};
 use anyhow::Result;
 use gpui::{Render, div};
 use std::path::PathBuf;
@@ -76,16 +76,12 @@ impl Desktop {
                     });
                 }
             });
-            let close = cx.subscribe(&form, |this, form, _: &WorldSetupClosed, cx| {
-                // Dismissing first-run setup still opens a blank workspace.
-                if this.welcome.is_some()
-                    && let Some(app) = this.begin(form.clone(), cx)
-                {
-                    form.update(cx, |form, cx| form.remember(cx));
-                    app.update(cx, |app, cx| {
-                        app.world_setup = None;
-                        app._world_setup_subs.clear();
-                        cx.notify();
+            let blank = cx.subscribe(&form, |this, form, _: &OpenBlank, cx| {
+                if this.begin(form.clone(), cx).is_some() {
+                    form.update(cx, |form, cx| {
+                        if form.remember(cx) {
+                            cx.emit(WorldSetupClosed);
+                        }
                     });
                 }
             });
@@ -102,7 +98,7 @@ impl Desktop {
                 welcome: Some(form),
                 workspace: None,
                 opening: None,
-                _subscriptions: vec![open, create, handoff, close],
+                _subscriptions: vec![open, create, handoff, blank],
             }
         });
         let weak = desktop.downgrade();

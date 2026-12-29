@@ -27,17 +27,80 @@ fn launch<'a>(
     (desktop.unwrap(), window)
 }
 
+fn profile(cx: &mut TestAppContext) -> tempfile::TempDir {
+    cx.update(|cx| {
+        UiTheme::init(cx);
+        cx.set_global(crate::GraphOnlyDriver);
+    });
+    tempfile::tempdir().unwrap()
+}
+
 fn open_label(world: &SavedWorld) -> String {
     format!("Open {} at {}", world.name, world.path.display())
 }
 
 #[gpui::test]
-fn saved_worlds_cancel_create_and_reopen_the_selected_workspace(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        UiTheme::init(cx);
-        cx.set_global(crate::GraphOnlyDriver);
+fn first_run_dismissal_retries_allocation_in_the_welcome_dialog(cx: &mut TestAppContext) {
+    let home = profile(cx);
+    let data = home.path();
+    let (desktop, window) = launch(data, cx);
+    let blocked = data.join("Salt Harbour");
+    std::fs::write(&blocked, []).unwrap();
+    std::fs::write(data.join("worlds"), []).unwrap();
+    window.simulate_keystrokes("escape");
+    window.run_until_parked();
+    assert!(desktop.read_with(window, |desktop, _| desktop.workspace.is_none()));
+    click_control(window, "Import Schema/World");
+    window.simulate_keystrokes("escape");
+    window.run_until_parked();
+    std::fs::remove_file(blocked).unwrap();
+    window.simulate_keystrokes("escape");
+    window.run_until_parked();
+    desktop.read_with(window, |desktop, cx| {
+        let app = desktop.workspace.as_ref().unwrap().read(cx);
+        assert!(app.world_setup.is_none());
+        assert_eq!(desktop.worlds.list().unwrap().len(), 1);
     });
-    let home = tempfile::tempdir().unwrap();
+}
+
+#[gpui::test]
+fn first_run_dismissal_retries_the_same_unlisted_world(cx: &mut TestAppContext) {
+    let home = profile(cx);
+    let data = home.path();
+    let (desktop, window) = launch(data, cx);
+    let db = rusqlite::Connection::open(data.join("worlds.db")).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER full BEFORE INSERT ON worlds BEGIN SELECT RAISE(FAIL, 'disk full'); END;",
+    )
+    .unwrap();
+    click_control(window, "Close");
+    let id = desktop.read_with(window, |desktop, cx| {
+        assert!(desktop.worlds.list().unwrap().is_empty());
+        let app = desktop.workspace.as_ref().unwrap().read(cx);
+        assert!(app.world_setup.is_some());
+        app.state.graph.world_id().unwrap()
+    });
+    db.execute_batch("DROP TRIGGER full").unwrap();
+    window.simulate_keystrokes("escape");
+    window.run_until_parked();
+    desktop.read_with(window, |desktop, cx| {
+        let app = desktop.workspace.as_ref().unwrap().read(cx);
+        assert!(app.world_setup.is_none());
+        let saved = desktop.worlds.list().unwrap();
+        assert_eq!(saved.len(), 1);
+        assert_eq!(
+            KnowledgeGraph::open_existing(&saved[0].path)
+                .unwrap()
+                .world_id()
+                .unwrap(),
+            id
+        );
+    });
+}
+
+#[gpui::test]
+fn saved_worlds_cancel_create_and_reopen_the_selected_workspace(cx: &mut TestAppContext) {
+    let home = profile(cx);
     let data = home.path();
     let port = data.join("Salt Harbour");
     let worlds = Worlds::load(data, &port).unwrap();

@@ -14,7 +14,7 @@ use gpui::{
 use u_forge_core::{SchemaIngestion, schema::SchemaDefinition};
 
 mod onboarding;
-pub(crate) use onboarding::{OpenSaved, StartWorld};
+pub(crate) use onboarding::{OpenBlank, OpenSaved, StartWorld};
 
 use crate::{
     editable::{TextChanged, TextFieldView},
