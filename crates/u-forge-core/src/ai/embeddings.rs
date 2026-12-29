@@ -141,7 +141,7 @@ impl EmbeddingSpace {
                 == "llamacpp:gguf-pooling-and-profile;lemond:openai-embedding-forward:v1:float"
     }
 
-    #[cfg(any(test, all(target_os = "linux", feature = "native-search-fixture")))]
+    #[cfg(test)]
     pub(crate) fn fixture(model: &str, dimensions: usize) -> Self {
         Self {
             model: model.into(),

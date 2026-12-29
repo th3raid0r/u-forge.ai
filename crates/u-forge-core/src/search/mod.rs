@@ -14,8 +14,6 @@
 mod evidence;
 mod pipeline;
 pub use evidence::{GraphHit, GraphSearchEvidence, GraphSearchMode};
-#[cfg(target_os = "linux")]
-pub(crate) use pipeline::execute_native_awaited;
 pub use pipeline::{admission_denied, rank_contribution, search_fts_evidence};
 mod sanitize;
 

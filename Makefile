@@ -117,7 +117,6 @@ help:
 	@printf '%s\n' '  make test-owned-embedding        Run private cached CPU embedding proof (see BUILD.md)'
 	@printf '%s\n' '  make test-desktop-cpu-chat       Run private cached desktop CPU routing proof (see BUILD.md)'
 	@printf '%s\n' '  make test-desktop-cpu-embedding  Run the combined private cached desktop CPU proof'
-	@printf '%s\n' '  make test-native-cpu-turn-seam  Test staged CPU chat and tool/search framing offline'
 	@printf '%s\n' '  make test-pi-code-mode        Test embedded Pi and native Code Mode offline'
 	@printf '%s\n' '  make test-owned-pi            Run a native Pi read on the owned Lemonade fixture'
 	@printf '%s\n' '  make test-owned-pi-asterion   Run native Pi Asterion turns on the owned Lemonade fixture'
@@ -254,7 +253,7 @@ test-ci:
 	$(call run_tests,workspace,$(CI_OFFLINE_ENV) $(WORKSPACE_TESTS) $(CI_LEMONADE_TEST_FILTERS))
 
 # Keep focused shared-fixture targets serial by default.
-test-backend-settings test-native-cpu-turn-seam test-isolated-retirement: TEST_THREADS ?= 1
+test-backend-settings test-isolated-retirement: TEST_THREADS ?= 1
 .PHONY: test-backend-settings
 test-backend-settings:
 ifndef TEST_FILTER
@@ -333,11 +332,6 @@ test-desktop-cpu-embedding: test-isolated-retirement
 	$(call run_tests,desktop private CPU chat and embeddings,bash scripts/test-desktop-cpu-chat.sh $(CARGO) test --offline --locked -p u-forge-core -p u-forge --lib desktop_native_cpu_embedding -- --ignored --test-threads=1)
 	$(call run_tests,native CPU embedding qualification,$(CI_OFFLINE_ENV) $(CARGO) test --offline --locked -p u-forge-core --lib lemonade::cpu_chat::standard::tests)
 	$(call run_tests,joint mode and embedding admission,$(CI_OFFLINE_ENV) $(CARGO) test --offline --locked -p u-forge-core --lib lemonade::embedding::admitted::tests::joint_tests)
-
-.PHONY: test-native-cpu-turn-seam
-test-native-cpu-turn-seam:
-	$(call run_tests,native CPU chat and awaited tool search,$(CI_OFFLINE_ENV) $(CARGO) test --offline --locked -p u-forge-core --lib lemonade::chat::direct_admission::tests -- --test-threads=$(TEST_THREADS))
-	$(call run_tests,owned admission,$(CI_OFFLINE_ENV) $(CARGO) test --offline --locked -p u-forge-core --lib -- queue::admission lemonade::serving_admission::transport --test-threads=$(TEST_THREADS))
 
 PI_PLUGIN = $(CARGO) test --locked -p u-forge-agent --lib --no-run --message-format=json-render-diagnostics | jq -ser 'first(.[] | select(.target.name == "rpi_codemode") | .filenames[] | select(endswith(".so")))'
 .PHONY: test-pi-code-mode test-owned-pi test-owned-pi-asterion

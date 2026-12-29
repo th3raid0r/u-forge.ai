@@ -1114,43 +1114,6 @@ pub(super) async fn execute(request: SearchRequest<'_>) -> Result<SearchResponse
     assemble(request, fts, standard, high_quality).await
 }
 
-/// The native tool supplies exactly one resident-only standard query. There
-/// is no reference to a general queue: no legacy fallback, HQ or rerank I/O.
-#[cfg(target_os = "linux")]
-pub(crate) async fn execute_native_awaited(
-    graph: &KnowledgeGraph,
-    query: &str,
-    config: &HybridSearchConfig,
-    cancellation: CancellationToken,
-    standard: Option<(
-        &EmbeddingSpace,
-        impl Future<Output = crate::queue::InferenceResult<Vec<f32>>>,
-    )>,
-) -> Result<SearchResponse> {
-    let request = SearchRequest {
-        graph,
-        queue: None,
-        hq_queue: None,
-        query,
-        config: NormalizedSearchConfig::from(config),
-        cancellation,
-        caller: SearchCaller::Unbound,
-    };
-    request.check_cancelled()?;
-    let fts = retrieve_fts(&request);
-    let lane = SemanticLane::Standard;
-    let standard = if request.config.alpha == 0.0 {
-        RetrievalStageResult::empty(lane.retrieval_lane(), lane.disabled_outcome())
-    } else if let Some((space, embed)) = standard {
-        retrieve_semantic_with(&request, lane, space, embed).await?
-    } else {
-        RetrievalStageResult::empty(lane.retrieval_lane(), lane.missing_lane_outcome())
-    };
-    let lane = SemanticLane::HighQuality;
-    let hq = retrieve_semantic(&request, lane).await?;
-    assemble(request, fts, standard, hq).await
-}
-
 async fn assemble(
     request: SearchRequest<'_>,
     fts: RetrievalStageResult,
