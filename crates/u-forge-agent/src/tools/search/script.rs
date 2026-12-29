@@ -13,11 +13,10 @@ pub(crate) struct ScriptSearch {
 
 impl ScriptSearch {
     pub(crate) fn new(agent: &GraphAgent, cancellation: CancellationToken) -> Self {
-        let (hybrid, semantic) = agent.search_tools();
         Self {
-            fts: FtsSearchTool::new(agent.graph.clone()),
-            hybrid,
-            semantic,
+            fts: agent.fts_search(),
+            hybrid: agent.hybrid_search(),
+            semantic: agent.semantic_search(),
             cancellation,
         }
     }

@@ -15,7 +15,7 @@ mod evidence;
 mod pipeline;
 mod request;
 pub use evidence::{GraphHit, GraphSearchEvidence, GraphSearchMode};
-pub use pipeline::{admission_denied, rank_contribution, search_fts_evidence};
+pub use pipeline::{admission_denied, rank_contribution};
 pub use request::GraphSearchRequest;
 mod sanitize;
 
@@ -1713,7 +1713,10 @@ mod tests {
             )
             .await
         };
-        let fts = search_fts_evidence(&graph, "Echo [North]", 2)?;
+        let fts = HybridSearchConfig::default()
+            .words(Some(2))
+            .run_words(&graph, "Echo [North]", &CancellationToken::new())?
+            .into_evidence(GraphSearchMode::Fts, false);
         let semantic = ranked("northern refuge", 1.0)
             .await?
             .into_evidence(GraphSearchMode::Semantic, false);

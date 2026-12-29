@@ -66,6 +66,17 @@ impl HybridSearchConfig {
 }
 
 impl GraphSearchRequest {
+    /// Synchronous entry for keyword tools running on a blocking worker.
+    pub fn run_words(
+        self,
+        graph: &KnowledgeGraph,
+        query: &str,
+        cancellation: &CancellationToken,
+    ) -> anyhow::Result<SearchResponse> {
+        debug_assert_eq!(self.requested, GraphSearchMode::Fts);
+        pipeline::words(graph, query, &self.config, cancellation)
+    }
+
     /// The panel and tools share retrieval, but only chat-bound queues can
     /// borrow a paused generation's reservation.
     pub async fn run(
@@ -77,6 +88,9 @@ impl GraphSearchRequest {
         cancellation: CancellationToken,
         caller: SearchCaller,
     ) -> anyhow::Result<SearchResponse> {
+        if self.requested == GraphSearchMode::Fts {
+            return self.run_words(graph, query, &cancellation);
+        }
         let mut response = pipeline::execute(pipeline::SearchRequest::new(
             graph,
             queue,
@@ -91,19 +105,14 @@ impl GraphSearchRequest {
             let semantic = &mut response.outcomes.standard_semantic;
             if semantic.status == SearchStageStatus::Applied {
                 semantic.status = SearchStageStatus::Unavailable;
+                response.coverage.standard_semantic = None;
                 semantic.diagnostic =
                     Some("No usable standard semantic results; showing keyword matches.".into());
             }
-            let lexical = pipeline::execute(pipeline::SearchRequest::new(
-                graph,
-                queue,
-                None,
-                query,
-                &self.config.words(None).config,
-                cancellation,
-                caller,
-            ))
-            .await?;
+            let lexical = self
+                .config
+                .words(None)
+                .run_words(graph, query, &cancellation)?;
             response.results = lexical.results;
             response.outcomes.fts = lexical.outcomes.fts;
             response.coverage.fts = lexical.coverage.fts;

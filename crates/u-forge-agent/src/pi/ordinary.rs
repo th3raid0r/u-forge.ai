@@ -91,7 +91,7 @@ impl Ordinary {
                 .await
             }
             validation::FTS_NAME => {
-                let search = crate::FtsSearchTool::new(agent.graph.clone());
+                let search = agent.fts_search();
                 let search = if script { search.for_script() } else { search };
                 let progress = self.tools.progress.clone();
                 tokio::task::spawn_blocking(move || search.search_for_turn(args, progress.as_ref()))
@@ -105,7 +105,7 @@ impl Ordinary {
             }
             validation::HYBRID_NAME => {
                 let stop = Stop(token.child_token());
-                let search = agent.search_tools().0;
+                let search = agent.hybrid_search();
                 let search = if script { search.for_script() } else { search };
                 search
                     .observe(self.tools.progress.clone())
@@ -115,7 +115,7 @@ impl Ordinary {
             }
             validation::SEMANTIC_NAME => {
                 let stop = Stop(token.child_token());
-                let search = agent.search_tools().1;
+                let search = agent.semantic_search();
                 let search = if script { search.for_script() } else { search };
                 search
                     .observe(self.tools.progress.clone())
