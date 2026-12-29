@@ -972,11 +972,6 @@ fn configured_start_measures_metadata_before_activation(cx: &mut TestAppContext)
                 .unwrap()
                 .contains("Keyword search")
         );
-        let staged = view.start_staged_cpu_search(
-            "Find a harbor".into(),
-            u_forge_core::queue::CancellationToken::new(),
-        );
-        assert!(matches!(staged, Err(error) if error.to_string().contains("unsupported")));
     });
     assert!(
         event_index(&timeline, StartupMilestone::LemonadeMetadataReady.as_str())

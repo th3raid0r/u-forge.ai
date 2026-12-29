@@ -21,8 +21,7 @@ use crate::{
     queue::{
         CancellationToken, InferenceError, InferenceResult,
         admission::{
-            AdmissionGate, AttemptRecovery, AwaitedChatSearch, EmbeddingOrigin, ExclusiveAttempt,
-            SearchShape,
+            AdmissionGate, AttemptRecovery, EmbeddingOrigin, ExclusiveAttempt, SearchShape,
         },
     },
     routing_activation::{
@@ -435,24 +434,9 @@ pub(crate) struct OwnedTransport<'a, T> {
     attempt: &'a mut ExclusiveAttempt,
 }
 
-pub(in crate::lemonade) struct AwaitedChatTransport<'a, T> {
-    control: &'a mut TransportControl<T>,
-    child: AwaitedChatSearch<'a>,
-}
-
-impl<T> AwaitedChatTransport<'_, T> {
-    pub(in crate::lemonade) fn transport(&mut self) -> OwnedTransport<'_, T> {
-        OwnedTransport {
-            control: self.control,
-            attempt: self.child.attempt(),
-        }
-    }
-}
-
 enum ExchangeKind {
     Ordinary,
     Staged,
-    StagedChatTurn,
 }
 
 impl<T> OwnedTransport<'_, T> {
@@ -462,18 +446,6 @@ impl<T> OwnedTransport<'_, T> {
 
     pub(crate) fn awaiting_policy_handoff(&self) -> bool {
         self.control.policy.is_some()
-    }
-
-    pub(in crate::lemonade) fn cancellation(&self) -> CancellationToken {
-        self.control.cancellation.clone()
-    }
-
-    pub(in crate::lemonade) fn check_resumable(&self) -> InferenceResult<()> {
-        self.control.cancellation.check_cancelled()?;
-        if self.control.finished.is_closed() {
-            return Err(InferenceError::Cancelled);
-        }
-        self.attempt.check_unfenced()
     }
 
     pub(crate) async fn prepare<U>(
@@ -509,33 +481,6 @@ impl<T> OwnedTransport<'_, T> {
         Wire: Future<Output = WireOutcome<U>>,
     {
         self.exchange_inner(dispatch, ExchangeKind::Ordinary).await
-    }
-
-    /// Unlike a load or any other settled exchange, an acknowledged, successful
-    /// chat turn can make this reservation lendable. Only the pinned chat
-    /// adapter may use this with its validated, correlated wire terminal.
-    pub(in crate::lemonade) async fn exchange_chat_turn<U, Wire>(
-        &mut self,
-        dispatch: impl FnOnce(OnWire) -> Wire,
-    ) -> InferenceResult<U>
-    where
-        Wire: Future<Output = WireOutcome<U>>,
-    {
-        self.exchange_inner(dispatch, ExchangeKind::StagedChatTurn)
-            .await
-    }
-
-    pub(in crate::lemonade) fn awaited_chat_search(
-        &mut self,
-    ) -> InferenceResult<AwaitedChatTransport<'_, T>> {
-        self.control.cancellation.check_cancelled()?;
-        if self.control.finished.is_closed() {
-            return Err(InferenceError::Cancelled);
-        }
-        Ok(AwaitedChatTransport {
-            control: self.control,
-            child: self.attempt.try_awaited_chat_search()?,
-        })
     }
 
     async fn exchange_inner<U, Wire>(
@@ -630,11 +575,7 @@ impl<T> OwnedTransport<'_, T> {
         }; // Tear down the local exchange before settling (or fencing) execution.
         let result = match outcome {
             WireOutcome::TrustedCompletion(result) => {
-                if matches!(kind, ExchangeKind::StagedChatTurn) && result.is_ok() {
-                    execution.confirm_chat_terminal();
-                } else {
-                    execution.confirm_quiescent();
-                }
+                execution.confirm_quiescent();
                 *quiescent = true;
                 result
             }

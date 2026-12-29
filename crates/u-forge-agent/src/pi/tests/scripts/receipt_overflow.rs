@@ -81,7 +81,8 @@ async fn oversized_move_receipts(finish: &str) {
             .unwrap();
         let result = transport::drive_with(
             request,
-            transport::Route::Ordinary(Box::new(chat), None),
+            chat,
+            None,
             &sink,
             &budget,
             Some(native().unwrap()),

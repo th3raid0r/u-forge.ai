@@ -2,9 +2,9 @@
 
 On x86-64 Linux, this opt-in replaces [ordinary routing](manual-routing-policy.md)
 **before discovery**. It exposes direct chat and optionally one standard
-embedding lane. No model switching, thinking, ordinary Rig, HQ, reranking,
-speech, management or fallback to another server. Graph and keyword search
-remain available. The [cached tests](../BUILD.md#private-cpu-proofs) don't
+embedding lane. Graph and keyword search remain available. The pilot doesn't
+support the Pi Assistant, model switching, thinking, HQ, reranking, speech,
+management or fallback to another server. The [cached tests](../BUILD.md#private-cpu-proofs) don't
 enable this path.
 
 Close the app. In the [XDG profile](../.rulesdir/environment-config.mdc), add
@@ -60,8 +60,8 @@ llamacpp_device = "cpu"
 
 This key has no effect on ordinary routing. It does not change the embedding
 lane settings, replace a model, or authorize an accelerator, HQ, reranking,
-speech, Rig, external-server use, or downloads. It requires x86-64 Linux, CPU
-allowed for standard embedding, a 768-dimensional index, no conflicting model
+speech, the Assistant, external-server use, or downloads. It requires x86-64
+Linux, CPU allowed for standard embedding, a 768-dimensional index, no conflicting model
 classification/preferences or load options, and the existing exact chat
 profile. Remove just `native_cpu_standard_model` and restart to return the
 pilot to chat plus keyword search; the Settings opt-out still takes effect on
@@ -101,7 +101,7 @@ lane publication contract. Existing HQ rows are not deleted by a standard-only
 rechunk. Search takes the independent user origin and requires a resident
 profile. Under same-session contention, it skips semantic work rather than
 waiting behind bulk or interrupting chat; Best Match can still use FTS even
-with a saved semantic-only weight. Rig is not allowed to borrow the slot.
+with a saved semantic-only weight.
 
 ## Mode changes and recovery
 
@@ -116,13 +116,3 @@ Retire only the fenced attempt whose exact owned serving tree is proven gone.
 Join the transport before releasing the private snapshot. Preserve it if
 retirement is uncertain. Neither logical
 cancellation nor an old queue's lifetime proves physical settlement.
-
-## Test-only tool path
-
-The staged desktop entry isn't a UI action. It exercises one read-only
-`search_hybrid` call and a framed answer on the same owner. Rig runs the
-logical loop; the native driver requires an ordered tool-call terminal,
-`[DONE]` and complete HTTP framing before lending the retained reservation.
-Validate tool identity, arguments and correlation before dispatch. Recheck
-the chat profile before resuming. The live proof qualifies keyword retrieval
-only. Don't infer semantic borrowing, broader desktop support or safe overlap.

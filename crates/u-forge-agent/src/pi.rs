@@ -182,8 +182,6 @@ pub(crate) mod ordinary;
 mod read;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub(crate) mod saved;
-#[cfg(target_os = "linux")]
-pub(crate) mod staged;
 #[cfg(test)]
 mod tests;
 pub(crate) mod transport;
