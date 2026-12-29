@@ -333,6 +333,19 @@ pub fn prepare_app(config: &AppConfig, timeline: &StartupTimeline) -> Result<Pre
         let _phase = timeline.phase("knowledge_graph_open");
         Arc::new(KnowledgeGraph::with_storage_config(&config.storage)?)
     };
+    prepare_workspace(graph, timeline)
+}
+
+pub(crate) fn reopen_world(path: &Path, timeline: &StartupTimeline) -> Result<PreparedApp> {
+    let graph = KnowledgeGraph::open_existing(path)
+        .with_context(|| format!("Could not open saved world at {}", path.display()))?;
+    prepare_workspace(Arc::new(graph), timeline)
+}
+
+fn prepare_workspace(
+    graph: Arc<KnowledgeGraph>,
+    timeline: &StartupTimeline,
+) -> Result<PreparedApp> {
     // Opening a checkpoint for inspection must not acknowledge tickets.
     // Replay only at workspace startup, after schema validation and before
     // any optional model discovery. A failed projection is safe to retry.
@@ -358,6 +371,26 @@ pub fn prepare_app(config: &AppConfig, timeline: &StartupTimeline) -> Result<Pre
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reopen_world_never_initializes_missing_or_empty_storage() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let path = home.path().join("Salt Harbour");
+        let timeline = StartupTimeline::default();
+        assert!(reopen_world(&path, &timeline).is_err());
+        assert!(!path.exists());
+        std::fs::create_dir(&path)?;
+        let db = path.join("knowledge.db");
+        assert!(reopen_world(&path, &timeline).is_err());
+        assert!(!db.exists());
+        std::fs::write(&db, [])?;
+        assert!(reopen_world(&path, &timeline).is_err());
+        assert_eq!(db.metadata()?.len(), 0);
+
+        let original = KnowledgeGraph::new(&path)?.world_id()?;
+        assert_eq!(reopen_world(&path, &timeline)?.graph.world_id()?, original);
+        Ok(())
+    }
 
     fn create_template(defaults: &Path) {
         let config = defaults.join("config");
