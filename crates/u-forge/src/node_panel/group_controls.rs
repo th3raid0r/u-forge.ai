@@ -3,29 +3,6 @@ use gpui::component::menu::PopupMenuItem;
 use groups::Groups;
 
 impl NodePanel {
-    pub(super) fn named_sections(&self) -> Vec<Section> {
-        let snapshot = self.snapshot.read();
-        let mut sections: BTreeMap<_, Vec<_>> = BTreeMap::new();
-        for node in &snapshot.nodes {
-            sections
-                .entry(self.visibility.groups.group(node.id))
-                .or_default()
-                .push((node.name.clone(), node.id));
-        }
-        self.visibility
-            .groups
-            .names()
-            .map(|name| {
-                let mut entries = sections.remove(name).unwrap_or_default();
-                entries.sort_by_key(|entry| entry.0.to_lowercase());
-                Section {
-                    heading: name.to_owned(),
-                    entries,
-                }
-            })
-            .collect()
-    }
-
     fn edit_groups(
         &mut self,
         edit: impl FnOnce(&mut Groups) -> anyhow::Result<()>,
@@ -33,7 +10,13 @@ impl NodePanel {
     ) -> bool {
         // Update the list and graph together only after the workspace write succeeds.
         let result = (|| {
-            let mut next = Groups::load(&self.directory, &self.graph)?;
+            // Don't re-resolve every existing member in SQLite for each move.
+            // After a read failure, retry rather than overwrite the original.
+            let mut next = if self.group_error.is_some() {
+                Groups::load(&self.directory, &self.graph)?
+            } else {
+                (*self.visibility.groups).clone()
+            };
             edit(&mut next)?;
             next.save(&self.directory, &self.graph)?;
             anyhow::Ok(next)
@@ -199,42 +182,45 @@ impl NodePanel {
             .accessibility_label(format!("Move {name} to group"))
             .on_click(move |event, window, cx| {
                 panel.update(cx, |this, cx| {
-                    let groups = this.visibility.groups.clone();
-                    let owner = cx.weak_entity();
-                    this.context_menu = Some(Popup::open(
-                        event.position(),
-                        this.focus.clone(),
-                        window,
-                        cx,
-                        |panel| &mut panel.context_menu,
-                        |menu| {
-                            groups.names().fold(
-                                menu.accessibility_label("Move to group"),
-                                |menu, group| {
-                                    let target = group.to_owned();
-                                    let owner = owner.clone();
-                                    menu.item(
-                                        PopupMenuItem::new(target.clone())
-                                            .checked(group == groups.group(id))
-                                            .on_click(move |_, _, cx| {
-                                                owner
-                                                    .update(cx, |panel, cx| {
-                                                        let graph = panel.graph.clone();
-                                                        panel.edit_groups(
-                                                            |groups| {
-                                                                groups.move_to(&graph, id, &target)
-                                                            },
-                                                            cx,
-                                                        );
-                                                    })
-                                                    .ok();
-                                            }),
-                                    )
-                                },
-                            )
-                        },
-                    ));
+                    this.open_move_menu(id, event.position(), window, cx);
                 });
             })
+    }
+
+    fn open_move_menu(
+        &mut self,
+        id: ObjectId,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let items = self
+            .visibility
+            .groups
+            .names()
+            .map(|name| {
+                let target = name.to_owned();
+                PopupMenuItem::new(target.clone())
+                    .checked(name == self.visibility.groups.group(id))
+                    .on_click(cx.listener(move |panel, _, _, cx| {
+                        let graph = panel.graph.clone();
+                        panel.edit_groups(|groups| groups.move_to(&graph, id, &target), cx);
+                    }))
+            })
+            .collect::<Vec<_>>();
+        self.context_menu = Some(Popup::open(
+            position,
+            self.focus.clone(),
+            window,
+            cx,
+            |panel| &mut panel.context_menu,
+            |menu| {
+                items
+                    .into_iter()
+                    .fold(menu.accessibility_label("Move to group"), |menu, item| {
+                        menu.item(item)
+                    })
+            },
+        ));
     }
 }

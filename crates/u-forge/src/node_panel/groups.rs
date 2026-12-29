@@ -102,6 +102,23 @@ pub(crate) struct GroupVisibility {
 }
 
 impl GroupVisibility {
+    /// Forget removed assignments before a later import can reuse an ID.
+    /// On disk, retired handles are discarded at load time.
+    pub(super) fn forget_removed(&mut self, snapshot: &GraphSnapshot) -> bool {
+        if self
+            .groups
+            .members
+            .keys()
+            .all(|id| snapshot.id_to_idx.contains_key(id))
+        {
+            return false;
+        }
+        Arc::make_mut(&mut self.groups)
+            .members
+            .retain(|id, _| snapshot.id_to_idx.contains_key(id));
+        true
+    }
+
     pub(crate) fn all_visible(&self) -> bool {
         self.hidden.is_empty()
     }
@@ -172,8 +189,15 @@ mod tests {
                 .collect::<Vec<_>>(),
             [DEFAULT]
         );
+        let mut eyes = GroupVisibility {
+            groups: Arc::new(groups),
+            hidden: HashSet::from(["Ferry strike".to_owned()]),
+        };
+        assert!(!eyes.visible(pier));
         graph.delete_object(pier)?;
+        assert!(eyes.forget_removed(&u_forge_graph_view::build_snapshot(&graph)?));
         graph.add_object(before.node)?;
+        assert!(eyes.visible(pier));
         assert_eq!(Groups::load(dir.path(), &graph)?.group(pier), DEFAULT);
         Ok(())
     }

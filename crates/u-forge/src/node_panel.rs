@@ -150,15 +150,15 @@ impl NodePanel {
         for &id in ids {
             let index = snapshot.id_to_idx[&id];
             let node = &snapshot.nodes[index];
+            let section = if self.by_group {
+                self.visibility.groups.group(id)
+            } else {
+                &node.object_type
+            };
             let mut row = 0;
             for group in &mut self.groups {
                 row += 1; // group header
                 let visible = !self.collapsed.contains(&group.heading);
-                let section = if self.by_group {
-                    self.visibility.groups.group(id)
-                } else {
-                    &node.object_type
-                };
                 if group.heading != section {
                     if visible {
                         row += group.entries.len();
@@ -202,6 +202,9 @@ impl NodePanel {
     }
 
     pub(crate) fn refresh_groups(&mut self, groups: Vec<Section>, cx: &mut Context<Self>) {
+        if self.visibility.forget_removed(&self.snapshot.read()) && !self.visibility.all_visible() {
+            cx.emit(self.visibility.clone());
+        }
         self.groups = if self.by_group {
             self.named_sections()
         } else {
@@ -214,22 +217,43 @@ impl NodePanel {
     }
 
     pub(crate) fn build_groups(snapshot: &GraphSnapshot) -> Vec<Section> {
-        let mut by_type: BTreeMap<String, Vec<(String, ObjectId)>> = BTreeMap::new();
+        Self::sections(
+            snapshot,
+            snapshot.legend_types.iter().map(String::as_str),
+            |node| &node.object_type,
+        )
+    }
+
+    fn named_sections(&self) -> Vec<Section> {
+        Self::sections(
+            &self.snapshot.read(),
+            self.visibility.groups.names(),
+            |node| self.visibility.groups.group(node.id),
+        )
+    }
+
+    fn sections<'a>(
+        snapshot: &'a GraphSnapshot,
+        headings: impl Iterator<Item = &'a str>,
+        heading: impl Fn(&'a u_forge_graph_view::NodeView) -> &'a str,
+    ) -> Vec<Section> {
+        let mut sections: BTreeMap<_, Vec<_>> = BTreeMap::new();
         for node in &snapshot.nodes {
-            by_type
-                .entry(node.object_type.clone())
+            sections
+                .entry(heading(node))
                 .or_default()
                 .push((node.name.clone(), node.id));
         }
-        let mut groups = by_type
-            .into_iter()
-            .map(|(heading, mut entries)| {
+        headings
+            .map(|heading| {
+                let mut entries = sections.remove(heading).unwrap_or_default();
                 entries.sort_by_key(|entry| entry.0.to_lowercase());
-                Section { heading, entries }
+                Section {
+                    heading: heading.to_owned(),
+                    entries,
+                }
             })
-            .collect::<Vec<_>>();
-        groups.sort_by_key(|group| group.heading.to_lowercase());
-        groups
+            .collect()
     }
 
     fn flatten_rows(groups: &[Section], collapsed: &HashSet<String>) -> Vec<WorldRow> {
