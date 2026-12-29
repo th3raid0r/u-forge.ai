@@ -1,6 +1,6 @@
 //! Profile-local directory bookmarks. Listing them never opens a campaign.
 use super::*;
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SavedWorld {
@@ -32,12 +32,29 @@ fn destination(absolute: &Path) -> PathBuf {
     path
 }
 
+// A failed import belongs to the allocated file, not to any legacy world
+// later restored at that path. Identify it without opening or migrating it.
+fn allocation_id(metadata: std::fs::Metadata) -> String {
+    let created = metadata
+        .created()
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |age| age.as_nanos());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        format!("{}:{}:{created}", metadata.dev(), metadata.ino())
+    }
+    #[cfg(not(unix))]
+    created.to_string()
+}
+
 impl Worlds {
     pub fn load(data: &Path, configured: &Path) -> Result<Self> {
         let db = Connection::open(data.join("worlds.db"))?;
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS worlds (path TEXT PRIMARY KEY, name TEXT NOT NULL);
-             CREATE TABLE IF NOT EXISTS pending_setup (path TEXT PRIMARY KEY);",
+             CREATE TABLE IF NOT EXISTS pending_databases (file_id TEXT PRIMARY KEY);",
         )?;
         // Legacy storage joined "knowledge.db" to the setting, so a blank
         // setting could already have a graph in the working directory.
@@ -49,7 +66,8 @@ impl Worlds {
         };
         let path = destination(&path);
         // An inaccessible path is still a useful bookmark: selecting it reports the error.
-        let existing = path.join("knowledge.db").try_exists().unwrap_or(true);
+        let database = path.join("knowledge.db").metadata();
+        let existing = !matches!(&database, Err(e) if e.kind() == std::io::ErrorKind::NotFound);
         let worlds = Self {
             db,
             directory: data.join("worlds"),
@@ -62,9 +80,13 @@ impl Worlds {
             };
             worlds.db.execute(
                 "INSERT INTO worlds(path,name)
-                 SELECT ?1,?2 WHERE NOT EXISTS (SELECT 1 FROM pending_setup WHERE path=?1)
+                 SELECT ?1,?2 WHERE NOT EXISTS (SELECT 1 FROM pending_databases WHERE file_id=?3)
                  ON CONFLICT(path) DO NOTHING",
-                params![path.to_string_lossy(), name],
+                params![
+                    path.to_string_lossy(),
+                    name,
+                    database.ok().map(allocation_id)
+                ],
             )?;
         }
         Ok(worlds)
@@ -107,13 +129,13 @@ impl Worlds {
             // before another launch can adopt that file as a legacy world.
             // A schema-less legacy graph is otherwise indistinguishable from
             // a failed import. Only remember() publishes a new workspace.
-            let tx = self.db.unchecked_transaction()?;
-            tx.execute(
-                "INSERT INTO pending_setup(path) VALUES (?1) ON CONFLICT DO NOTHING",
-                [path.to_string_lossy()],
-            )?;
+            let tx = Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)?;
             match File::create_new(path.join("knowledge.db")) {
-                Ok(_) => {
+                Ok(file) => {
+                    tx.execute(
+                        "INSERT INTO pending_databases(file_id) VALUES (?1) ON CONFLICT DO NOTHING",
+                        [allocation_id(file.metadata()?)],
+                    )?;
                     tx.commit()?;
                     return Ok(path.clone());
                 }
@@ -135,8 +157,8 @@ impl Worlds {
             params![world.path.to_string_lossy(), world.name],
         )?;
         tx.execute(
-            "DELETE FROM pending_setup WHERE path=?1",
-            [world.path.to_string_lossy()],
+            "DELETE FROM pending_databases WHERE file_id=?1",
+            [allocation_id(world.path.join("knowledge.db").metadata()?)],
         )?;
         tx.commit()?;
         Ok(())
@@ -249,6 +271,31 @@ mod tests {
         std::fs::rename(away, &port.path)?;
         let rows = Worlds::load(&data, &port.path)?.list()?;
         assert_eq!(rows, [port, station]);
+        assert_eq!(
+            KnowledgeGraph::open_existing(&rows[0].path)?.world_id()?,
+            original
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn pending_setup_does_not_hide_a_restored_legacy_world() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let data = home.path();
+        let port = data.join("Salt Harbour");
+        let original = KnowledgeGraph::new(&port)?.world_id()?;
+        let away = data.join("away");
+        std::fs::rename(&port, &away)?;
+
+        let allocated = Worlds::load(data, &port)?.allocate()?;
+        assert_eq!(allocated, port);
+        assert_ne!(KnowledgeGraph::new(&allocated)?.world_id()?, original);
+        assert!(Worlds::load(data, &port)?.list()?.is_empty());
+
+        std::fs::rename(&port, data.join("failed"))?;
+        std::fs::rename(away, &port)?;
+        let rows = Worlds::load(data, &port)?.list()?;
+        assert_eq!(rows.len(), 1);
         assert_eq!(
             KnowledgeGraph::open_existing(&rows[0].path)?.world_id()?,
             original
