@@ -262,6 +262,7 @@ fn likely_highlights_follow_the_pin_not_filters_or_the_camera(cx: &mut gpui::Tes
     assert_eq!(&lens.likely[..2], &[smyrno, landing]);
     assert_eq!(lens.nodes[&orrin].cue.identity.basis, Basis::Disclosure);
     assert!(!lens.likely.contains(&orrin));
+    assert_eq!(explain(&lens, orrin)[0].0.basis, Basis::Disclosure);
     assert_eq!(
         likelihood(&lens, smyrno).unwrap(),
         "Likely #1 of 5\n5 public links"

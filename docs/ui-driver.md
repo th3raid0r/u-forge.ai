@@ -102,7 +102,8 @@ between that pair. Try the toggle again at `resize 800 700`.
 with a [five-item fixture](../crates/u-forge/src/ui_driver/viewpoint.rs), not
 the demo universe's facts. In `choose.png` the two Ivos have distinct IDs. In `pinned.png`
 check the actor silhouettes and place peaks. Gold caps mark Ivo, Mara and Mill.
-Yard, two links from Ivo, gets a short blue cap. Selecting Mara adds a white ring without moving the pin.
+Yard, two links from Ivo, gets a short blue cap. Selecting Mara adds a white
+ring without moving the pin.
 
 Compare [the highlighted tip](u-forge-default.md#tell-one-person) in `why.png`
 and `narrow.png` with `private.png` after scrolling. The other Ivo in

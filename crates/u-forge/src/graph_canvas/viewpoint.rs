@@ -666,6 +666,8 @@ fn explain(view: &Viewpoint, subject: ObjectId) -> Vec<(Cue, String, Option<Stri
             rows.push((cue, format!("{key}: {}", readable(value)), None));
         }
     }
+    // Don't bury personal evidence below a hub's many public routes.
+    rows.sort_by_key(|(cue, ..)| cue.availability != Availability::Connected);
     rows
 }
 
