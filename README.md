@@ -47,7 +47,8 @@ in Details. If your schema requires more fields, complete the draft and save.
 
 For an existing world, choose **File → Import Schema** to
 [preview and apply the latest default rules](docs/u-forge-default.md#update-an-existing-desktop-world)
-without importing sample data.
+without importing sample data. For a [package upgrade](docs/ontology-packages.md#upgrade-an-existing-desktop-world),
+choose the target release file to review any repairs before applying them.
 
 The app prepares local AI in the background. You can queue more chat models
 or turn on **HQ embedding** for a second indexing pass. You can also start

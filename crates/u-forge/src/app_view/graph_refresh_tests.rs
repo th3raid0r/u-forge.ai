@@ -12,6 +12,8 @@ use u_forge_graph_view::build_snapshot;
 
 use crate::startup_tests::FakeLemonade;
 
+mod schema_import;
+
 struct Fixture {
     graph: Arc<KnowledgeGraph>,
     config: Arc<AppConfig>,
@@ -813,10 +815,10 @@ fn root_traversal_skips_clipped_docks_and_contains_dialogs(cx: &mut TestAppConte
     });
     assert_eq!(focused(cx), input);
     for key in ["tab", "shift-tab"] {
-        for step in 1..=4 {
+        for step in 1..=5 {
             cx.simulate_keystrokes(key);
             assert!(cx.update(|window, cx| scope.contains_focused(window, cx)));
-            assert_eq!(focused(cx) == input, step == 4);
+            assert_eq!(focused(cx) == input, step == 5);
         }
     }
     cx.simulate_keystrokes("f6 shift-f6");
@@ -1063,7 +1065,6 @@ fn schema_review_requires_consent_and_blocks_used_type_removal(cx: &mut TestAppC
             view.review_schemas(
                 graph.preview_imported_schemas(schema),
                 "Review",
-                None,
                 cx.focus_handle(),
                 cx,
             );

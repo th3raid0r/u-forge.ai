@@ -47,8 +47,12 @@ diamond for an unbound type. On the desktop, types without artwork get geometric
 markers from the world palette. Shared headings use the same fallback rather
 than guessing artwork for ambiguous labels.
 
-Desktop import accepts an [editable snapshot](world-handoff.md#edit-a-copy)
-or a standalone initial v1 package as the only JSON file in its directory.
+To install canvas icons on the desktop, use **Apply definitions** with an
+[editable snapshot](world-handoff.md#edit-a-copy) or select a folder containing
+only an initial v1 package. Selecting the `.ontology.json` file directly uses
+the package upgrade path instead. Neither **Apply package** nor **Apply repairs**
+installs canvas artwork, even for an icon-only release.
+
 A snapshot keeps the source for re-export. It does not execute migration
 rules. In a scratch workspace, importing a snapshot starts a new managed
 lineage at its stated version. Only subsequent upgrades need predecessors. Use a [scratch installation](scratch-authoring.md#using-a-selected-ruleset)
@@ -78,6 +82,31 @@ To add required item keys to populated arrays, publish a bridge with optional
 keys, review and populate each item by owner, then require keys in the next
 release. A top-level default cannot assign distinct nested IDs. Don't infer
 links from the updated text.
+
+## Upgrade an existing desktop world
+
+1. [Save a checkpoint](graph-checkpoint.md) before applying repairs. Keep
+   the original package files together. Choose **File → Import Schema →
+   Choose file…** and select the exact target, e.g. `coast.v3.ontology.json`.
+   Choose **Preview**. You don't import the earlier files one by one.
+2. Check the starting rules and target. With no imported rules, a package
+   installs directly. For matching loose rules the preview asks you to adopt
+   the package's legacy starting version as part of approval. A standalone
+   snapshot or initial v1 imported **as a folder** isn't a package installation.
+   If the versions don't match, use a [compatible definitions import](u-forge-default.md#update-an-existing-desktop-world)
+   or ask the author for an upgrade matching your current rules.
+3. The preview lists each step, but only the final result is saved.
+   **Apply package** changes rules and version without rewriting facts, even
+   if one step renames a field and a later step renames it back.
+   **Apply repairs** also changes existing facts. For example, moving
+   `shade` to `color` keeps the old value; filling a missing `count` with
+   `0` leaves existing counts alone. Rules and repairs commit together.
+   **Decline** or Escape leaves the world alone.
+4. A conflict stops the entire upgrade, even if the first step would work.
+   Correct the listed facts under the current rules or ask the author for a
+   compatible release. Restore any missing original files and preview again.
+   After a package change, **Preview previous** isn't available. To undo
+   repairs, restore your checkpoint.
 
 ## Apply to a world
 
