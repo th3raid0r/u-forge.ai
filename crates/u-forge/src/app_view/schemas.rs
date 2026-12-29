@@ -295,6 +295,9 @@ impl AppView {
             }
             Approval::Package(preview) => {
                 graph.apply_migration(preview, &token)?;
+                if preview.changes_facts() {
+                    self.publish_saved_search(cx);
+                }
                 self.previous_schemas = None;
                 let target = &preview.report().target;
                 self.state.data_status =

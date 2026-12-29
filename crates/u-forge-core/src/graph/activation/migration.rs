@@ -28,6 +28,11 @@ impl MigrationPreview {
     pub fn report(&self) -> &MigrationReport {
         &self.report
     }
+
+    /// Compare the final proposal with the captured facts, not intermediate steps.
+    pub fn changes_facts(&self) -> bool {
+        self.proposed != self.activation.facts
+    }
 }
 
 #[derive(Debug, Serialize, PartialEq)]

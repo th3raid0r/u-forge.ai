@@ -114,6 +114,16 @@ fn import_schema_package_repairs_only_on_approved_current_preview(cx: &mut TestA
         .with_description("The bell rings below the water.".into())
         .build();
     graph.add_object(pier.clone()).unwrap();
+    graph.refresh_search(&CancellationToken::new()).unwrap();
+    let words = |term| {
+        graph
+            .search_chunks_fts(term, 1)
+            .unwrap()
+            .first()
+            .map(|hit| hit.1)
+    };
+    assert_eq!(words("bell"), Some(pier.id));
+    assert_eq!(words("slackwater"), None);
     let root = Candidate::legacy("coast", loose.path()).unwrap();
     let start = root.publish(packages.path()).unwrap();
     let mut change = root.successor().unwrap();
@@ -131,7 +141,7 @@ fn import_schema_package_repairs_only_on_approved_current_preview(cx: &mut TestA
     rules.push(Rule::DefaultIfAbsent {
         object: "location".into(),
         field: "tide".into(),
-        value: json!("unknown"),
+        value: json!("slackwater"),
     });
     let target = change.validate(Some(&root)).unwrap();
     let path = target.publish(packages.path()).unwrap();
@@ -174,6 +184,7 @@ fn import_schema_package_repairs_only_on_approved_current_preview(cx: &mut TestA
     click_control(cx, "Apply repairs");
     assert!(view.read_with(cx, |app, _| app.previous_schemas.is_none()
         && app.state.schema_loaded));
+    assert_eq!(words("slackwater"), Some(pier.id));
     let reopened = KnowledgeGraph::with_storage_config(&fixture.config.storage).unwrap();
     assert_eq!(
         reopened
@@ -185,7 +196,7 @@ fn import_schema_package_repairs_only_on_approved_current_preview(cx: &mut TestA
     assert_eq!(
         reopened.get_object(pier.id).unwrap().unwrap().properties,
         json!({
-            "landmark":"The bell rings below the water.", "tide":"unknown"
+            "landmark":"The bell rings below the water.", "tide":"slackwater"
         })
     );
     preview(cx, &path);
