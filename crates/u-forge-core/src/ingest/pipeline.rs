@@ -108,7 +108,7 @@ pub async fn create_world(
 ) -> Result<(PreviousSchemas, Result<Option<SetupResult>>)> {
     anyhow::ensure!(
         preview.is_bootstrap(),
-        "World creation requires an empty graph"
+        "Universe creation requires an empty graph"
     );
     if let Some(manifest) = data.filter(|p| is_world_manifest(p)) {
         let (previous, summary) = graph.activate_bundled_world(preview, manifest, token)?;
@@ -169,7 +169,7 @@ async fn import_loaded_data<P: AsRef<Path>>(
     let data_file = data_file.as_ref();
     anyhow::ensure!(
         !is_world_manifest(data_file),
-        "Use Import Schema/World for handoffs. Import Data accepts JSONL only."
+        "Use Import Schema/Universe → Import Universe Handoff… for handoffs. Import Data accepts JSONL only."
     );
     info!(data_file = %data_file.display(), "Importing data");
     let import_start = Instant::now();

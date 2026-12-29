@@ -156,7 +156,7 @@ impl Desktop {
             Ok((prepared, path)) => Some(self.install(prepared, path, Launch::Create(form), cx)),
             Err(error) => {
                 form.update(cx, |form, cx| {
-                    form.set_busy(false, format!("Could not start a world: {error:#}"), cx)
+                    form.set_busy(false, format!("Could not start a universe: {error:#}"), cx)
                 });
                 None
             }

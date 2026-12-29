@@ -208,7 +208,7 @@ fn open_initial_import(
 ) -> Entity<crate::world_setup::WorldSetupModal> {
     continue_offline(app, cx);
     cx.run_until_parked();
-    crate::ui::click_control(cx, "Import Schema/World");
+    crate::ui::click_control(cx, "Import Schema/Universe");
     app.read_with(cx, |app, _| app.world_setup.clone().unwrap())
 }
 
@@ -250,7 +250,7 @@ fn first_run_settings_font_save_keeps_world_paths(cx: &mut TestAppContext) {
     });
     assert_eq!(AppConfig::load(&path).unwrap().data.schema_dir, schema);
     cx.run_until_parked();
-    crate::ui::click_control(cx, "Open world");
+    crate::ui::click_control(cx, "Open universe");
     app.read_with(cx, |app, _| {
         assert!(app.state.schema_loaded && app.world_setup.is_none());
         assert_eq!(app.state.graph.get_stats().unwrap().node_count, 1);

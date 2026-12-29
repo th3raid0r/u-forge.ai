@@ -340,7 +340,7 @@ pub fn prepare_app(config: &AppConfig, timeline: &StartupTimeline) -> Result<Pre
 
 pub(crate) fn reopen_world(path: &Path, timeline: &StartupTimeline) -> Result<PreparedApp> {
     let graph = KnowledgeGraph::open_existing(path)
-        .with_context(|| format!("Could not open saved world at {}", path.display()))?;
+        .with_context(|| format!("Could not open saved universe at {}", path.display()))?;
     prepare_workspace(Arc::new(graph), timeline)
 }
 

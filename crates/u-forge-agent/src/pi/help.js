@@ -7,7 +7,7 @@
     const batch = "Up to 32 refs in input order, duplicates kept. Each row: {id,value} (null value if missing) or {id,error} (null id if malformed UUID). Check every row. " + ref;
     const docs = {
         inventory: {
-            task: "GM read: discover the world, list all nodes without a query, including isolates",
+            task: "GM read: discover the universe, list all nodes without a query, including isolates",
             args: "cursor?",
             returns: "{items:[{id,name,object_type}],next_cursor,revision}. UUID order, 32 per page. Start without a cursor, pass next_cursor unchanged until null. Restart on error or revision change. Not viewpoint evidence. See help('example.coverage') for a full scan.",
             example: `const page = await graph.inventory();
@@ -143,7 +143,7 @@ return rows.map(({id,value,error}) => value
   : {id, error:error ?? 'missing'});`
         },
         read: {
-            task: "GM read: active world schema definitions or raw graph records",
+            task: "GM read: active universe schema definitions or raw graph records",
             args: "args",
             returns: `{op:'stats'} → {nodes,relationships}. {op:'inventory',cursor?} → graph.inventory page (next_cursor, not an offset). {op:'object_schema',name,schema?} (type and optional schema_name) or {op:'edge_schema',name} → definition or null. {op:'exact',name,offset?} → resolve result without top-level id. {op:'node',id} → node or null. {op:'edges',id,offset?} → related page without direction/other or null. {op:'nodes',ids,properties?} → graph.nodes rows. {op:'edges_many',inputs:[{id,offset?}]} → graph.relatedMany rows without direction/other or filters. Up to 32 per batch. id: UUID. ${page}`,
             example: `return await graph.read({op:'edge_schema', name:'targets'});`

@@ -111,7 +111,7 @@ impl Release {
         let source: Candidate = serde_json::from_slice(bytes)?;
         ensure!(
             matches!(source.origin, Origin::Snapshot),
-            "Expected a world schema snapshot"
+            "Expected a universe schema snapshot"
         );
         source.validate(None)
     }

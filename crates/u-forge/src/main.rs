@@ -46,7 +46,7 @@ fn main() {
         let opening = gpui::open_window(window_options, cx, move |window, cx| {
             window.set_window_title(APPLICATION_NAME);
             window.set_app_id(APPLICATION_ID);
-            Desktop::open(cfg, rt, startup, window, cx).expect("loading saved worlds")
+            Desktop::open(cfg, rt, startup, window, cx).expect("loading saved universes")
         });
         // Keep startup timing and failure reporting tied to the first window,
         // not just to enqueueing the asynchronous request.

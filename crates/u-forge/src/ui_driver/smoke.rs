@@ -26,9 +26,12 @@ pub(super) fn run(command: Command, artifacts: &Path) -> Result<()> {
     let saved = || Button("Saved", Some(("disabled", true)));
     let steps = [
         ("frame 2", Success),
-        ("find id:world-empty", Button("Empty World", None)),
-        ("find id:world-import", Button("Import Schema/World", None)),
-        ("find id:world-demo", Button("Demo World", None)),
+        ("find id:world-empty", Button("Empty Universe", None)),
+        (
+            "find id:world-import",
+            Button("Import Schema/Universe", None),
+        ),
+        ("find id:world-demo", Button("Demo Universe", None)),
         ("find id:close within=dialog-close", Button("Close", None)),
         ("screenshot setup.png", Capture),
         ("click id:close within=dialog-close", Success),
@@ -66,16 +69,19 @@ pub(super) fn wayland(command: Command, artifacts: &Path) -> Result<()> {
         [
             ("wait 350", Success),
             ("windows", NativeWindow),
-            ("find id:world-empty", Button("Empty World", None)),
-            ("find id:world-import", Button("Import Schema/World", None)),
-            ("find id:world-demo", Button("Demo World", None)),
+            ("find id:world-empty", Button("Empty Universe", None)),
+            (
+                "find id:world-import",
+                Button("Import Schema/Universe", None),
+            ),
+            ("find id:world-demo", Button("Demo Universe", None)),
             ("screenshot setup.png", NativeCapture),
             ("click id:world-import", Success),
             ("wait 200", Success),
             ("find id:world-setup-primary", Button("Next", None)),
             ("click id:world-setup-back", Success),
             ("wait 200", Success),
-            ("find id:world-empty", Button("Empty World", None)),
+            ("find id:world-empty", Button("Empty Universe", None)),
             ("click id:close within=dialog-close", Success),
             ("wait 250", Success),
             ("find role:dialog", Gone),
@@ -468,7 +474,7 @@ fn execute<const N: usize>(
                     "blank frame: {file}"
                 );
                 if file == "pinned.png" {
-                    check_bust(&image, 74, 174, "the World group")?;
+                    check_bust(&image, 74, 174, "the Universe group")?;
                     check_bust(&image, 1486, 511, "Mara's node")?;
                     check_bust(&image, 2094, 778, "the legend")?;
                 }

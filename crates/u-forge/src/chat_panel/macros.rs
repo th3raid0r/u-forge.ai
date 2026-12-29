@@ -97,7 +97,7 @@ impl ChatPanel {
         let (graph, selection) = self
             .workspace
             .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("No world open"))?;
+            .ok_or_else(|| anyhow::anyhow!("No universe open"))?;
         if run {
             let saved = draft
                 .index
@@ -190,7 +190,7 @@ impl ChatPanel {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child("World macros")
+                    .child("Universe macros")
                     .child(
                         Button::new("macro-close")
                             .small()
@@ -293,7 +293,7 @@ impl ChatPanel {
                     el.child(div().text_color(rgb(0xf38ba8)).child(error))
                 })
                 .when(draft.index.is_some(), |el| {
-                    el.child("Run uses these inputs once. Scripts can change the world.")
+                    el.child("Run uses these inputs once. Scripts can change the universe.")
                 })
             }
         }

@@ -1746,7 +1746,7 @@ impl AppView {
         self.open_confirmation(
             DestructiveAction::ClearData,
             "Clear all data",
-            "Delete every world item, relationship, text chunk, and saved canvas position? This cannot be undone.",
+            "Delete every universe item, relationship, text chunk, and saved canvas position? This cannot be undone.",
             "Clear Data",
             return_focus,
             cx,
@@ -1985,7 +1985,7 @@ impl AppView {
                             .map(|path| format!(", diagnostics: {}", path.display()))
                             .unwrap_or_default();
                         view.state.data_status = Some(format!(
-                            "Import done — {} world items, {} relationships{}{}{}{}{}",
+                            "Import done — {} universe items, {} relationships{}{}{}{}{}",
                             stats.objects_created,
                             stats.relationships_created,
                             reused,
@@ -2130,7 +2130,7 @@ impl AppView {
         .and_then(|preview| {
             anyhow::ensure!(
                 preview.is_bootstrap(),
-                "Existing world: close setup and use File → Import Schema to review the replacement."
+                "Existing universe: close setup and use File → Import Schema to review the replacement."
             );
             Ok(preview)
         });
@@ -2138,7 +2138,7 @@ impl AppView {
             Ok(preview) => preview,
             Err(error) => {
                 modal.update(cx, |modal, cx| {
-                    modal.set_busy(false, format!("World creation failed: {error:#}"), cx)
+                    modal.set_busy(false, format!("Universe creation failed: {error:#}"), cx)
                 });
                 return;
             }
@@ -2169,7 +2169,7 @@ impl AppView {
                 .world_paths_conflict(self.saved_settings(), &next_config)
         }) {
             modal.update(cx, |modal, cx| {
-                modal.set_busy(false, "World paths conflict with unsaved edits. Close this dialog and save or discard the path edits in Application Settings first.", cx)
+                modal.set_busy(false, "Universe paths conflict with unsaved edits. Close this dialog and save or discard the path edits in Application Settings first.", cx)
             });
             return false;
         }
@@ -2184,7 +2184,7 @@ impl AppView {
                 Ok(saved) => next_config.data = saved.data,
                 Err(error) => {
                     modal.update(cx, |modal, cx| {
-                        modal.set_busy(false, format!("Could not save world paths: {error}"), cx)
+                        modal.set_busy(false, format!("Could not save universe paths: {error}"), cx)
                     });
                     return false;
                 }
@@ -2221,7 +2221,9 @@ impl AppView {
         let cancellation = CancellationToken::new();
         self.import_cancellation = Some(cancellation.clone());
         let graph = self.state.graph.clone();
-        modal.update(cx, |modal, cx| modal.set_busy(true, "Creating world…", cx));
+        modal.update(cx, |modal, cx| {
+            modal.set_busy(true, "Creating universe…", cx)
+        });
 
         let task = cx.spawn(async move |this, cx| {
             use u_forge_core::ingest::pipeline;
@@ -2253,11 +2255,11 @@ impl AppView {
                         let failed = stats.is_err();
                         let notice = match stats {
                             Ok(Some(stats)) => format!(
-                                "World created\nImported {} items and {} relationships.",
+                                "Universe created\nImported {} items and {} relationships.",
                                 stats.objects_created, stats.relationships_created
                             ),
-                            Ok(None) => "Empty world created".to_string(),
-                            Err(error) if handoff => format!("World created; search indexing failed: {error:#}."),
+                            Ok(None) => "Empty universe created".to_string(),
+                            Err(error) if handoff => format!("Universe created; search indexing failed: {error:#}."),
                             Err(error) => format!("Definitions applied; data import failed: {error:#}. Retry via File → Import Data."),
                         };
                         view.state.data_status = Some(notice.clone());
@@ -2287,7 +2289,7 @@ impl AppView {
                     Err(error) => {
                         if let Some(modal) = &view.world_setup {
                             modal.update(cx, |modal, cx| {
-                                modal.set_busy(false, format!("World creation failed: {error}"), cx)
+                                modal.set_busy(false, format!("Universe creation failed: {error}"), cx)
                             });
                         }
                     }
@@ -2352,7 +2354,7 @@ impl AppView {
             let mut picker =
                 PathPickerModal::new(mode, title, label, initial_path, return_focus.clone(), cx);
             picker.offer_previous = schema && self.previous_schemas.is_some();
-            picker.description = handoff.then_some("Choose a folder. Export World saves the committed rules and facts, including secrets, in a new subfolder.");
+            picker.description = handoff.then_some("Choose a folder. Export Universe saves the committed rules and facts, including secrets, in a new subfolder.");
             picker
         });
 
@@ -2773,7 +2775,7 @@ impl AppView {
             // containing a manifest from an earlier import or the bundled example.
             (
                 PathPickerKind::WorldExportDir,
-                "Export World",
+                "Export Universe",
                 std::env::home_dir().unwrap_or_else(|| ".".into()),
             )
         } else {
@@ -2834,7 +2836,7 @@ impl AppView {
                             .to_string_lossy()
                             .into_owned();
                         view.state.data_status = Some(format!(
-                            "Exported {node_count} world items, {edge_count} relationships → {filename}"
+                            "Exported {node_count} universe items, {edge_count} relationships → {filename}"
                         ));
                     }
                     Err(e) => {

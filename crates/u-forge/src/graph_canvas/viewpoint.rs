@@ -285,7 +285,7 @@ impl GraphCanvas {
             let mut actors = snap.nodes.iter().filter(|n| actor(n)).collect::<Vec<_>>();
             actors.sort_by_cached_key(|n| (n.name.to_lowercase(), n.id.to_string()));
             if actors.is_empty() {
-                return panel.child("No actors in this world.");
+                return panel.child("No actors in this universe.");
             }
             panel = panel.child(
                 div()

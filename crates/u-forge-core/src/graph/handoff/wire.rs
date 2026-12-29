@@ -297,7 +297,7 @@ pub(super) fn read_selected(
     let editable = header == inventory();
     ensure!(
         editable || matches!(header["version"].as_u64(), Some(1 | 2)),
-        "Unsupported world manifest: expected format 3 and its file list, or legacy format 1 or 2"
+        "Unsupported universe manifest: expected format 3 and its file list, or legacy format 1 or 2"
     );
     let name = if editable { SCHEMA } else { PACKAGE_FILE };
     directory(&ontology, &[name])?;

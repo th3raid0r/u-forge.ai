@@ -80,7 +80,7 @@ impl Render for NodeEditorPanel {
                     div()
                         .text_base()
                         .text_color(rgba(0x6c7086ff))
-                        .child("Select a world item to view details"),
+                        .child("Select a universe item to view details"),
                 );
         }
 
