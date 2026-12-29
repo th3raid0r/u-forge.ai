@@ -1,5 +1,5 @@
 use anyhow::Result;
-use serde_json::{Value, json};
+use serde_json::json;
 use std::{
     fs,
     path::Path,
@@ -7,8 +7,8 @@ use std::{
 };
 use tempfile::TempDir;
 use u_forge_core::{
-    Edge, EdgeAnchor, EdgeEdit, EdgeKey, EdgeType, GraphMutation, KnowledgeGraph, ObjectId,
-    ObjectMetadata, SchemaDefinition, SchemaIngestion, queue::CancellationToken,
+    Edge, EdgeAnchor, EdgeEdit, EdgeKey, EdgeType, GraphMutation, KnowledgeGraph, ObjectBuilder,
+    ObjectId, ObjectMetadata, SchemaDefinition, SchemaIngestion, queue::CancellationToken,
     schema::package::Candidate,
 };
 
@@ -467,6 +467,8 @@ fn visibility_is_local_to_one_property_and_survives_value_changes() -> Result<()
             cues.nodes[&b].properties["traits"].availability,
             Unavailable
         );
+        let full = g.viewpoint(Some(observer), None, 0, 100)?;
+        assert_eq!(serde_json::to_string(&full)?.contains("watchful"), visible);
         let seen = page(observer, a)?;
         assert_eq!(seen.contains("watchful"), visible);
         assert!(seen.contains("miller") && !seen.contains("Nine crows"));
@@ -512,8 +514,82 @@ fn visibility_is_local_to_one_property_and_survives_value_changes() -> Result<()
 }
 
 #[test]
+fn personal_viewpoint_pages_public_background_without_implying_involvement() -> Result<()> {
+    use u_forge_core::graph::viewpoint::{Availability, Basis, ContextRecord::*, Cue};
+    let mut c = candidate()?;
+    let faction = c.definitions.get_mut("faction").unwrap();
+    faction["properties"]["capital"] = json!({"type":"string","visibility":"public"});
+    faction["properties"]["invasion_plans"] = json!({"type":"text","visibility":"private"});
+    faction["edgeRules"]["trades_with"] = json!({
+        "endpoints":[{"targetType":"place"}], "visibility":"public"
+    });
+    c.definitions.get_mut("actor").unwrap()["edgeRules"]["at_war_with"] = json!({
+        "endpoints":[{"targetType":"faction"}], "visibility":"public"
+    });
+
+    let dir = TempDir::new()?;
+    let g = KnowledgeGraph::new(dir.path())?;
+    g.get_schema_manager()
+        .save_schema(c.validate(None)?.definition())?;
+    let salvor = add(&g, "actor", "Salvor Hardin")?;
+    let smyrno = ObjectBuilder::faction("Kingdom of Smyrno".into())
+        .with_property("capital".into(), "Highwater".into())
+        .with_property("invasion_plans".into(), "Land at low tide.".into())
+        .add_to_graph(&g)?;
+    let port = add(&g, "place", "Port Meridian")?;
+    let route = edge(smyrno, "trades_with", port);
+    put(&g, route.clone())?;
+    let conflict = edge(salvor, "at_war_with", smyrno);
+
+    let check = |at_war: bool| -> Result<()> {
+        let mut records = Vec::new();
+        let mut offset = Some(0);
+        while let Some(start) = offset {
+            let page = g.viewpoint(Some(salvor), None, start, 2)?;
+            records.extend(page.records);
+            offset = page.next_offset;
+            assert!(offset.is_none_or(|next| next == start + 2));
+        }
+        let focused = g.viewpoint(Some(salvor), Some(smyrno), 0, 16)?.records;
+        assert_eq!(focused.len(), if at_war { 4 } else { 3 });
+        assert!(focused.iter().all(|r| records.contains(r)));
+        assert_eq!(records.len(), focused.len() + 2); // Salvor and the port
+        let public = Cue {
+            availability: Availability::Background,
+            basis: Basis::Public,
+        };
+        let direct = Cue {
+            availability: Availability::Connected,
+            basis: Basis::Direct,
+        };
+        let identity = if at_war { direct } else { public };
+        assert!(focused.iter().any(|r| matches!(r, Identity { subject, cue }
+            if subject.id == smyrno && *cue == identity)));
+        assert!(focused.iter().any(|r| matches!(r, Property { subject, field, value, cue }
+            if subject.id == smyrno && field == "capital" && value == "Highwater" && *cue == public)));
+        let relationship = |edge: &Edge| {
+            focused.iter().find_map(|r| match r {
+                Relationship { key, cue, .. } if key == &EdgeKey::from(edge) => Some(*cue),
+                _ => None,
+            })
+        };
+        assert_eq!(relationship(&route), Some(public));
+        assert_eq!(relationship(&conflict), at_war.then_some(direct));
+        let own = g.viewpoint(Some(salvor), Some(salvor), 0, 16)?;
+        assert_eq!(own.records.len(), if at_war { 2 } else { 1 });
+        assert!(!serde_json::to_string(&records)?.contains("Land at low tide."));
+        Ok(())
+    };
+    check(false)?;
+    put(&g, conflict.clone())?;
+    check(true)?;
+    g.delete_edge(salvor, smyrno, "at_war_with")?;
+    check(false)
+}
+
+#[test]
 fn disclosure_projects_speech_not_private_notes_or_link_identity() -> Result<()> {
-    use u_forge_core::graph::viewpoint::{Availability::*, Basis};
+    use u_forge_core::graph::viewpoint::{Availability::*, Basis, ContextRecord};
     let (dir, g) = world()?;
     let a = mara(&g)?;
     let b = add(&g, "actor", "Ivo")?;
@@ -579,7 +655,25 @@ fn disclosure_projects_speech_not_private_notes_or_link_identity() -> Result<()>
             .is_err()
     );
     let all = g.viewpoint(Some(b), None, 0, 100)?;
-    assert!(!serde_json::to_string(&all)?.contains(&stranger.to_string()));
+    assert!(
+        all.records
+            .iter()
+            .any(|r| matches!(r, ContextRecord::Identity { subject, cue }
+        if subject.id == stranger && cue.availability == Background && cue.basis == Basis::Public))
+    );
+    let unrelated = g.viewpoint(Some(stranger), None, 0, 100)?;
+    assert!(
+        all.records
+            .iter()
+            .any(|r| matches!(r, ContextRecord::Speech { cue, .. }
+        if cue.basis == Basis::Disclosure))
+    );
+    assert!(
+        !unrelated
+            .records
+            .iter()
+            .any(|r| matches!(r, ContextRecord::Speech { .. }))
+    );
     for (i, expected) in all.records.iter().enumerate() {
         let page = g.viewpoint(Some(b), None, i, 1)?;
         assert_eq!(page.records, std::slice::from_ref(expected));
@@ -670,6 +764,8 @@ fn bindings_private_names_unmarked_and_stale_ontology_fail_closed() -> Result<()
             .with_json_property("role".into(), json!("unmarked")),
     )?;
     assert!(g.viewpoint(Some(a), Some(bound), 0, 10)?.records.is_empty());
+    let full = g.viewpoint(Some(a), None, 0, 10)?;
+    assert!(!serde_json::to_string(&full)?.contains(&bound.to_string()));
     let own = serde_json::to_string(&g.viewpoint(Some(bound), Some(bound), 0, 10)?)?;
     assert!(own.contains("Hidden") && !own.contains("unmarked"));
     assert!(

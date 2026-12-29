@@ -180,7 +180,7 @@ static TOOL_CATALOG: [ToolSpec; 6] = [
     },
     ToolSpec {
         name: VIEWPOINT_NAME,
-        description: "Read available evidence from a fictional viewpoint in this world, with basis and attributed speech. Not a GM search.",
+        description: "Read projected evidence: public background, direct connections and attributed speech. Not a GM search.",
         mutates_graph: false,
         schema: viewpoint_schema,
         validator: viewpoint_validator,

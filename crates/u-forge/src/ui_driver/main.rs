@@ -30,6 +30,7 @@ fn is_wayland(mode: &str) -> bool {
             | "--wayland-anchors"
             | "--wayland-words"
             | "--wayland-labels"
+            | "--wayland-likely"
     )
 }
 
@@ -156,6 +157,12 @@ fn open_workspace(
                 .with_description(description.into())
                 .add_to_graph(&prepared.graph)?;
         }
+        prepared
+            .graph
+            .refresh_search(&u_forge_core::queue::CancellationToken::new())?;
+        prepared.snapshot = u_forge_graph_view::build_snapshot(&prepared.graph)?;
+    } else if scenario == Some("--wayland-likely") {
+        viewpoint::trade_routes(&prepared.graph)?;
         prepared
             .graph
             .refresh_search(&u_forge_core::queue::CancellationToken::new())?;

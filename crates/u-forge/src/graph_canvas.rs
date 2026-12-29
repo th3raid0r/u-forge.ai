@@ -613,11 +613,16 @@ impl Render for GraphCanvas {
                                 paint_world_icon(window, icon_bounds, marker, node.icon.as_deref());
                             }
                             // A cap above the node stays separate from the white selection ring.
-                            if node.emphasis == Availability::Connected {
+                            if node.emphasis == Availability::Connected || node.likely {
                                 let y = c.y - r * RING_SCALE - px(5.);
+                                let (half, color) = if node.likely {
+                                    (r * 0.6, colors.accent)
+                                } else {
+                                    (r, colors.warning)
+                                };
                                 window.paint_quad(fill(
-                                    Bounds::new(point(c.x - r, y), size(r * 2., px(3.))),
-                                    colors.warning,
+                                    Bounds::new(point(c.x - half, y), size(half * 2., px(3.))),
+                                    color,
                                 ));
                             }
                         }

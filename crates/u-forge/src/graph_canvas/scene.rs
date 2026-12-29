@@ -21,6 +21,7 @@ pub(super) struct NodeCmd {
     /// Whether this node is the currently selected node.
     pub(super) selected: bool,
     pub(super) emphasis: Availability,
+    pub(super) likely: bool,
 }
 
 /// A text primitive (node label, etc.) in screen space.
@@ -155,6 +156,7 @@ pub(super) fn prepare_scene(
             marker,
             selected: is_selected,
             emphasis,
+            likely: lens.is_some_and(|view| view.likely.contains(&node.id)),
         });
 
         if lod == LodLevel::Full {
@@ -263,7 +265,7 @@ impl Arrow {
 impl NodeCmd {
     fn clearance(&self) -> LabelBox {
         let r = self.radius * if self.selected { RING_SCALE } else { 1. };
-        let top = if self.emphasis == Availability::Connected {
+        let top = if self.emphasis == Availability::Connected || self.likely {
             self.radius * RING_SCALE + 5.
         } else {
             r

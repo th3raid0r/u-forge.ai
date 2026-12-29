@@ -144,8 +144,8 @@ pub struct ContextPage {
 }
 
 impl KnowledgeGraph {
-    /// Use None for the public baseline. Without a subject, a personal query
-    /// includes the immediate neighborhood only. Limit counts complete facts.
+    /// Use None for the public baseline. Omit the subject to page through all
+    /// available facts, including public background. Limit counts complete facts.
     pub fn viewpoint(
         &self,
         viewpoint: Option<ObjectId>,
@@ -345,10 +345,7 @@ fn classify(
         let selected = view.edge(edge.edge_type.as_str());
         let rule = selected.as_ref().and_then(|s| s.definition.rule.as_ref());
         let incident = Some(edge.from) == viewpoint || Some(edge.to) == viewpoint;
-        let include = project
-            && subject.map_or(viewpoint.is_none() || incident, |id| {
-                id == edge.from || id == edge.to
-            });
+        let include = project && subject.is_none_or(|id| id == edge.from || id == edge.to);
         let mut row = Cue::classify(
             rule.and_then(|r| r.visibility),
             Some(edge.from) == viewpoint,
@@ -419,12 +416,7 @@ fn classify(
     if project {
         for node in &rows.objects {
             let cue = &cues.nodes[&node.id];
-            if !cue.identity.visible()
-                || !subject.map_or(
-                    viewpoint.is_none() || cue.strongest.availability == Availability::Connected,
-                    |id| id == node.id,
-                )
-            {
+            if !cue.identity.visible() || subject.is_some_and(|id| id != node.id) {
                 continue;
             }
             records.push(ContextRecord::Identity {

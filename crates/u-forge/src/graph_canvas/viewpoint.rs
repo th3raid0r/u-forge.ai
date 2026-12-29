@@ -149,6 +149,9 @@ impl GraphCanvas {
                     .tooltip(move |window, cx| Tooltip::new(detail.clone()).build(window, cx))
                     .p_1()
                     .child(div().text_color(theme.colors.text_muted).child("Viewpoint"))
+                    .when_some(self.lens.view.as_deref(), |panel, view| {
+                        panel.child(div().text_color(theme.colors.accent).child(summary(view)))
+                    })
                     .child(
                         div()
                             .flex()
@@ -396,6 +399,16 @@ impl GraphCanvas {
                     .id(SharedString::from(format!("why-{}-{subject}", view.id)))
                     .min_h_0()
                     .overflow_y_scroll();
+                if let Some(evidence) = likelihood(view, subject) {
+                    list = list.child(
+                        div()
+                            .mb_2()
+                            .when(view.likely.contains(&subject), |row| {
+                                row.text_color(theme.colors.accent)
+                            })
+                            .child(evidence),
+                    );
+                }
                 for (index, (cue, content, identities)) in
                     explain(view, subject).into_iter().enumerate()
                 {
@@ -438,7 +451,8 @@ impl GraphCanvas {
                 );
             } else {
                 panel = panel
-                    .child(legend_row(Availability::Connected, false, "Connected"))
+                    .child(legend_row(Availability::Connected, false, "Direct or told"))
+                    .child(likely_legend(view, &theme))
                     .child(legend_row(
                         Availability::Background,
                         false,
@@ -529,6 +543,69 @@ fn legend_row(emphasis: Availability, item: bool, label: &'static str) -> gpui::
         .child(div().min_w_0().child(label))
 }
 
+fn summary(view: &Viewpoint) -> String {
+    format!(
+        "Likely · {} of {} public",
+        view.likely.len(),
+        view.background_count
+    )
+}
+
+fn likely_legend(view: &Viewpoint, theme: &UiTheme) -> impl IntoElement + use<> {
+    let ranked = view
+        .likely
+        .iter()
+        .enumerate()
+        .map(|(i, id)| format!("{}. {}", i + 1, view.nodes[id].object.name))
+        .collect::<Vec<_>>()
+        .join("\n");
+    div()
+        .id("viewpoint-likely")
+        .flex()
+        .items_center()
+        .gap_2()
+        .text_color(theme.colors.accent)
+        .child(
+            div()
+                .flex_none()
+                .w(px(38.))
+                .flex()
+                .justify_end()
+                .pr(px(2.))
+                .child(div().w(px(8.)).h(px(3.)).bg(theme.colors.accent)),
+        )
+        .child(div().min_w_0().child(summary(view)))
+        .tooltip(move |window, cx| {
+            Tooltip::new(format!(
+                "Public highlights, not firsthand knowledge.\nSelect any subject and open Why?\n{ranked}"
+            ))
+            .build(window, cx)
+        })
+}
+
+fn likelihood(view: &Viewpoint, subject: ObjectId) -> Option<String> {
+    let node = view.nodes.get(&subject)?;
+    if node.cue.identity.availability != Availability::Background {
+        return None;
+    }
+    let status = match view.likely.iter().position(|&id| id == subject) {
+        Some(i) => format!("Likely #{} of {}", i + 1, view.likely.len()),
+        None => "Public · outside the shortlist".to_owned(),
+    };
+    let evidence = &node.familiarity;
+    let mut detail = match evidence.public_links {
+        1 => "1 public link".to_owned(),
+        n => format!("{n} public links"),
+    };
+    if let Some(via) = evidence.via {
+        detail.push_str(&format!(
+            " · two links away via {}",
+            view.nodes[&via].object.name
+        ));
+    }
+    Some(format!("{status}\n{detail}"))
+}
+
 fn reason(basis: Basis) -> &'static str {
     match basis {
         Basis::Viewpoint => "Pinned actor",
@@ -589,6 +666,8 @@ fn explain(view: &Viewpoint, subject: ObjectId) -> Vec<(Cue, String, Option<Stri
             rows.push((cue, format!("{key}: {}", readable(value)), None));
         }
     }
+    // Don't bury personal evidence below a hub's many public routes.
+    rows.sort_by_key(|(cue, ..)| cue.availability != Availability::Connected);
     rows
 }
 
