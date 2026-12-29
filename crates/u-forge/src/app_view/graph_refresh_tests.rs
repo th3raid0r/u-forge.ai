@@ -12,6 +12,8 @@ use u_forge_graph_view::build_snapshot;
 
 use crate::startup_tests::FakeLemonade;
 
+mod schema_import;
+
 struct Fixture {
     graph: Arc<KnowledgeGraph>,
     config: Arc<AppConfig>,

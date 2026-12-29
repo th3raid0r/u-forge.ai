@@ -8,7 +8,7 @@ use u_forge_core::{
 };
 
 enum Approval {
-    Definitions(SchemaPreview),
+    Definitions(Box<SchemaPreview>),
     Package(Box<MigrationPreview>),
 }
 
@@ -43,7 +43,7 @@ impl Review {
                 preview.conflicts().join("\n")
             )
         } else {
-            "Definitions only. Existing facts need no repairs and will not change. Returning to previous rules won’t undo edits. Keep the original files for use after restart. You may need to reopen drafts or restart Assistant runs.".to_owned()
+            "Definitions only. Existing facts need no repairs and will not change. Keep the original rules for use after restart. You may need to reopen drafts or restart Assistant runs.".to_owned()
         };
         if !preview.has_imported_schemas() {
             message.push_str("\nNo imported schemas will remain. Data import will be unavailable.");
@@ -53,7 +53,7 @@ impl Review {
         Self {
             message,
             action: "Apply definitions",
-            approval: (!blocked).then_some(Approval::Definitions(preview)),
+            approval: (!blocked).then(|| Approval::Definitions(Box::new(preview))),
         }
     }
 
@@ -79,7 +79,13 @@ impl Review {
             "Package rules and version only. Existing facts need no repairs and will not change."
         }.to_owned();
         if let Some(root) = &report.adopt {
-            message.push_str(&format!("\nApproval also adopts {} v{} as the starting version for your matching loose rules.", root.ontology, root.version));
+            message.push_str(&format!(
+                "\nYour standalone rules match {} v{}.",
+                root.ontology, root.version
+            ));
+            if !blocked {
+                message.push_str(" Approval adopts this as the starting release.");
+            }
         } else if let Some(current) = &report.installed {
             message.push_str(&format!(
                 "\nCurrent: {} v{}.",
@@ -124,6 +130,8 @@ fn describe_repairs(message: &mut String, report: &MigrationReport, snapshot: &G
                 step.release.version
             ));
         }
+    }
+    for step in &report.steps {
         for node in step.nodes.iter().filter(|node| node.before != node.after) {
             message.push_str(&format!(
                 "\nv{} · {} ({}) [{}]",
@@ -223,7 +231,11 @@ impl AppView {
             approval,
         } = review;
         if let Some(path) = &path {
-            message.push_str(&format!("\nFrom {}", path.display()));
+            let mut source = format!("From {}\n", path.display());
+            if matches!(approval, Some(Approval::Definitions(_))) {
+                source.push_str("This replaces any installed package version.\n");
+            }
+            message.insert_str(0, &source);
         }
         let modal = cx.new(|_| {
             let modal = ConfirmationModal::new(title.into(), message, action.into(), focus.clone())
@@ -245,7 +257,7 @@ impl AppView {
             let accepted = cx.subscribe(&modal, move |this, _, _: &ConfirmationAccepted, cx| {
                 this.confirmation = None;
                 this._confirmation_subs.clear();
-                if let Err(error) = this.apply_schema_change(&approval, path.as_ref(), cx) {
+                if let Err(error) = this.apply_schema_change(&approval, path.as_deref(), cx) {
                     this.show_schema_review(
                         Review::blocked(format!(
                             "No changes applied. Check the current rules and facts, then preview again.\n{error:#}"
@@ -267,7 +279,7 @@ impl AppView {
     fn apply_schema_change(
         &mut self,
         approval: &Approval,
-        path: Option<&PathBuf>,
+        path: Option<&Path>,
         cx: &mut Context<Self>,
     ) -> Result<()> {
         let token = CancellationToken::new();
@@ -291,7 +303,7 @@ impl AppView {
             }
         };
         if let Some(path) = path {
-            self.state.schema_dir = path.clone();
+            self.state.schema_dir = path.to_owned();
         }
         self.state.schema_loaded = loaded;
         self.setup_panel
