@@ -42,10 +42,30 @@ pub(crate) struct Section {
     entries: Vec<(String, ObjectId)>,
 }
 
+enum Sections {
+    Types(Vec<Section>),
+    Groups(Vec<(String, Vec<Section>)>),
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum Heading {
+    Group(String),
+    Type { group: Option<String>, name: String },
+}
+
+impl Heading {
+    fn normal(name: &str) -> Self {
+        Self::Type {
+            group: None,
+            name: name.to_owned(),
+        }
+    }
+}
+
 #[derive(Clone)]
 enum WorldRow {
-    Group {
-        heading: String,
+    Header {
+        heading: Heading,
         count: usize,
         collapsed: bool,
     },
@@ -66,14 +86,12 @@ pub(crate) struct NodePanel {
     graph: Arc<u_forge_core::KnowledgeGraph>,
     directory: std::path::PathBuf,
     visibility: GroupVisibility,
-    by_group: bool,
     group_name: Entity<crate::editable::TextFieldView>,
     group_error: Option<String>,
-    other_collapsed: HashSet<String>,
     selection: Entity<SelectionModel>,
     snapshot: Arc<RwLock<GraphSnapshot>>,
-    groups: Vec<Section>,
-    collapsed: HashSet<String>,
+    sections: Sections,
+    collapsed: HashSet<Heading>,
     visible_rows: Vec<WorldRow>,
     list_state: ListState,
     cursor_index: Option<usize>,
@@ -92,7 +110,7 @@ impl NodePanel {
         directory: &std::path::Path,
         cx: &mut Context<Self>,
     ) -> Self {
-        let groups = Self::build_groups(&snapshot.read());
+        let sections = Sections::Types(Self::build_groups(&snapshot.read()));
         let group_name =
             cx.new(|cx| crate::editable::TextFieldView::new(false, "New group name", cx));
         cx.subscribe(
@@ -116,19 +134,17 @@ impl NodePanel {
             ),
         };
         let collapsed = HashSet::new();
-        let visible_rows = Self::flatten_rows(&groups, &collapsed);
+        let visible_rows = Self::flatten_rows(&sections, &collapsed);
         Self {
             focus: cx.focus_handle(),
             graph,
             directory: directory.to_owned(),
             visibility,
-            by_group: false,
             group_name,
             group_error,
-            other_collapsed: HashSet::new(),
             selection,
             snapshot,
-            groups,
+            sections,
             collapsed,
             list_state: ListState::new(visible_rows.len(), ListAlignment::Top, px(200.0)),
             visible_rows,
@@ -150,46 +166,47 @@ impl NodePanel {
         for &id in ids {
             let index = snapshot.id_to_idx[&id];
             let node = &snapshot.nodes[index];
-            let section = if self.by_group {
-                self.visibility.groups.group(id)
-            } else {
-                &node.object_type
+            let types = match &mut self.sections {
+                Sections::Types(types) => types,
+                Sections::Groups(groups) => {
+                    let group = self.visibility.groups.group(id);
+                    let Some((_, types)) = groups.iter_mut().find(|(name, _)| name == group) else {
+                        continue;
+                    };
+                    types
+                }
             };
-            let mut row = 0;
-            for group in &mut self.groups {
-                row += 1; // group header
-                let visible = !self.collapsed.contains(&group.heading);
-                if group.heading != section {
-                    if visible {
-                        row += group.entries.len();
-                    }
-                    continue;
-                }
-                let entries = &mut group.entries;
-                let Some(old) = entries.iter().position(|entry| entry.1 == id) else {
-                    break;
-                };
-                if entries[old].0 == node.name {
-                    break;
-                }
-                // Match build_groups' stable ordering even for equal names.
-                entries.remove(old);
-                let key = (node.name.to_lowercase(), index);
-                let new = entries.partition_point(|(name, other)| {
-                    (name.to_lowercase(), snapshot.id_to_idx[other]) < key
-                });
-                entries.insert(new, (node.name.clone(), id));
-                if visible {
-                    self.visible_rows.remove(row + old);
-                    self.visible_rows.insert(
-                        row + new,
-                        WorldRow::Item {
-                            name: node.name.clone(),
-                            node_id: id,
-                        },
-                    );
-                }
-                break;
+            let Some(section) = types.iter_mut().find(|s| s.heading == node.object_type) else {
+                continue;
+            };
+            let entries = &mut section.entries;
+            let Some(old) = entries.iter().position(|entry| entry.1 == id) else {
+                continue;
+            };
+            if entries[old].0 == node.name {
+                continue;
+            }
+            // Match build_groups' stable ordering even for equal names.
+            entries.remove(old);
+            let key = (node.name.to_lowercase(), index);
+            let new = entries.partition_point(|(name, other)| {
+                (name.to_lowercase(), snapshot.id_to_idx[other]) < key
+            });
+            entries.insert(new, (node.name.clone(), id));
+            // Both the group and type must be expanded for this item to be visible.
+            if let Some(row) = self
+                .visible_rows
+                .iter()
+                .position(|item| matches!(item, WorldRow::Item { node_id, .. } if *node_id == id))
+            {
+                self.visible_rows.remove(row);
+                self.visible_rows.insert(
+                    row - old + new,
+                    WorldRow::Item {
+                        name: node.name.clone(),
+                        node_id: id,
+                    },
+                );
             }
         }
         if let Some(id) = cursor {
@@ -205,46 +222,59 @@ impl NodePanel {
         if self.visibility.forget_removed(&self.snapshot.read()) && !self.visibility.all_visible() {
             cx.emit(self.visibility.clone());
         }
-        self.groups = if self.by_group {
-            self.named_sections()
+        self.collapsed.retain(|heading| match heading {
+            Heading::Type { name, .. } => groups.iter().any(|s| &s.heading == name),
+            Heading::Group(_) => true,
+        });
+        self.sections = if self.by_group() {
+            self.named_sections(groups)
         } else {
-            groups
+            Sections::Types(groups)
         };
-        self.collapsed
-            .retain(|name| self.groups.iter().any(|group| group.heading == *name));
         self.rebuild_visible_rows();
         cx.notify();
     }
 
+    fn by_group(&self) -> bool {
+        matches!(self.sections, Sections::Groups(_))
+    }
+
+    // Partition the usual sorted type sections without re-sorting or emitting
+    // empty types. Every group still gets a header, even with no members.
+    fn named_sections(&self, types: Vec<Section>) -> Sections {
+        let groups = &self.visibility.groups;
+        let mut grouped: BTreeMap<_, Vec<Section>> = BTreeMap::new();
+        for section in types {
+            for (name, id) in section.entries {
+                let types = grouped.entry(groups.group(id)).or_default();
+                if types.last().is_none_or(|t| t.heading != section.heading) {
+                    types.push(Section {
+                        heading: section.heading.clone(),
+                        entries: Vec::new(),
+                    });
+                }
+                types.last_mut().unwrap().entries.push((name, id));
+            }
+        }
+        Sections::Groups(
+            groups
+                .names()
+                .map(|name| (name.to_owned(), grouped.remove(name).unwrap_or_default()))
+                .collect(),
+        )
+    }
+
     pub(crate) fn build_groups(snapshot: &GraphSnapshot) -> Vec<Section> {
-        Self::sections(
-            snapshot,
-            snapshot.legend_types.iter().map(String::as_str),
-            |node| &node.object_type,
-        )
-    }
-
-    fn named_sections(&self) -> Vec<Section> {
-        Self::sections(
-            &self.snapshot.read(),
-            self.visibility.groups.names(),
-            |node| self.visibility.groups.group(node.id),
-        )
-    }
-
-    fn sections<'a>(
-        snapshot: &'a GraphSnapshot,
-        headings: impl Iterator<Item = &'a str>,
-        heading: impl Fn(&'a u_forge_graph_view::NodeView) -> &'a str,
-    ) -> Vec<Section> {
         let mut sections: BTreeMap<_, Vec<_>> = BTreeMap::new();
         for node in &snapshot.nodes {
             sections
-                .entry(heading(node))
+                .entry(&node.object_type)
                 .or_default()
                 .push((node.name.clone(), node.id));
         }
-        headings
+        snapshot
+            .legend_types
+            .iter()
             .map(|heading| {
                 let mut entries = sections.remove(heading).unwrap_or_default();
                 entries.sort_by_key(|entry| entry.0.to_lowercase());
@@ -256,27 +286,52 @@ impl NodePanel {
             .collect()
     }
 
-    fn flatten_rows(groups: &[Section], collapsed: &HashSet<String>) -> Vec<WorldRow> {
+    fn flatten_rows(sections: &Sections, collapsed: &HashSet<Heading>) -> Vec<WorldRow> {
         let mut rows = Vec::new();
-        for group in groups {
-            let is_collapsed = collapsed.contains(&group.heading);
-            rows.push(WorldRow::Group {
-                heading: group.heading.clone(),
-                count: group.entries.len(),
+        let push_header = |rows: &mut Vec<WorldRow>, heading, count| {
+            let is_collapsed = collapsed.contains(&heading);
+            rows.push(WorldRow::Header {
+                heading,
+                count,
                 collapsed: is_collapsed,
             });
-            if !is_collapsed {
-                rows.extend(group.entries.iter().map(|(name, node_id)| WorldRow::Item {
-                    name: name.clone(),
-                    node_id: *node_id,
-                }));
+            !is_collapsed
+        };
+        let append_types = |rows: &mut Vec<WorldRow>, group: Option<&str>, types: &[Section]| {
+            for section in types {
+                let heading = Heading::Type {
+                    group: group.map(str::to_owned),
+                    name: section.heading.clone(),
+                };
+                if push_header(rows, heading, section.entries.len()) {
+                    rows.extend(
+                        section
+                            .entries
+                            .iter()
+                            .map(|(name, node_id)| WorldRow::Item {
+                                name: name.clone(),
+                                node_id: *node_id,
+                            }),
+                    );
+                }
+            }
+        };
+        match sections {
+            Sections::Types(types) => append_types(&mut rows, None, types),
+            Sections::Groups(groups) => {
+                for (name, types) in groups {
+                    let count = types.iter().map(|s| s.entries.len()).sum();
+                    if push_header(&mut rows, Heading::Group(name.clone()), count) {
+                        append_types(&mut rows, Some(name), types);
+                    }
+                }
             }
         }
         rows
     }
 
     fn rebuild_visible_rows(&mut self) {
-        self.visible_rows = Self::flatten_rows(&self.groups, &self.collapsed);
+        self.visible_rows = Self::flatten_rows(&self.sections, &self.collapsed);
         self.list_state.reset(self.visible_rows.len());
         self.cursor_index = self
             .cursor_index
@@ -284,9 +339,9 @@ impl NodePanel {
             .filter(|_| !self.visible_rows.is_empty());
     }
 
-    fn toggle_group(&mut self, heading: &str) {
-        if !self.collapsed.remove(heading) {
-            self.collapsed.insert(heading.to_string());
+    fn toggle_group(&mut self, heading: Heading) {
+        if !self.collapsed.remove(&heading) {
+            self.collapsed.insert(heading);
         }
         self.rebuild_visible_rows();
     }
@@ -321,7 +376,7 @@ impl NodePanel {
             return;
         };
         match self.visible_rows.get(index).cloned() {
-            Some(WorldRow::Group { heading, .. }) => self.toggle_group(&heading),
+            Some(WorldRow::Header { heading, .. }) => self.toggle_group(heading),
             Some(WorldRow::Item { node_id, .. }) => self.selection.update(cx, |selection, cx| {
                 selection.select_by_id(Some(node_id), cx)
             }),
@@ -344,8 +399,11 @@ impl NodePanel {
             return;
         };
         let target = match self.visible_rows.get(index) {
-            Some(WorldRow::Group { .. }) if self.by_group => return,
-            Some(WorldRow::Group { heading, .. }) => WorldContextTarget::Group(heading.clone()),
+            Some(WorldRow::Header {
+                heading: Heading::Type { group: None, name },
+                ..
+            }) => WorldContextTarget::Group(name.clone()),
+            Some(WorldRow::Header { .. }) => return,
             Some(WorldRow::Item { node_id, .. }) => WorldContextTarget::Item(*node_id),
             None => return,
         };
@@ -383,12 +441,12 @@ impl NodePanel {
                                     (
                                         WorldContextTarget::Group(name),
                                         ContextActionId::ToggleWorldGroup,
-                                    ) => panel.toggle_group(name),
+                                    ) => panel.toggle_group(Heading::normal(name)),
                                     (
                                         WorldContextTarget::Group(name),
                                         ContextActionId::NewWorldItem,
                                     ) => {
-                                        panel.collapsed.remove(name);
+                                        panel.collapsed.remove(&Heading::normal(name));
                                         panel.rebuild_visible_rows();
                                         cx.emit(CreateNodeRequest(name.clone()));
                                     }
@@ -438,33 +496,31 @@ impl Render for NodePanel {
                 let cursor_index = panel.cursor_index;
 
                 match row {
-                    WorldRow::Group {
-                        heading,
+                    WorldRow::Header {
+                        heading: Heading::Group(name),
+                        count,
+                        collapsed,
+                    } => panel.group_header(&list_entity, index, name, count, collapsed),
+                    WorldRow::Header {
+                        heading:
+                            Heading::Type {
+                                group,
+                                name: heading,
+                            },
                         count,
                         collapsed,
                     } => {
-                        if panel.by_group {
-                            return panel.group_header(
-                                &list_entity,
-                                index,
-                                heading,
-                                count,
-                                collapsed,
-                            );
-                        }
+                        let nested = group.is_some();
                         let toggle_entity = list_entity.clone();
-                        let toggle_name = heading.clone();
-                        let add_entity = list_entity.clone();
-                        let add_name = heading.clone();
-                        let cursor_entity = list_entity.clone();
-                        let context_entity = list_entity.clone();
-                        let context_name = heading.clone();
+                        let toggle_name = Heading::Type {
+                            group,
+                            name: heading.clone(),
+                        };
                         let toggle_tooltip = if collapsed {
                             format!("Expand {heading}")
                         } else {
                             format!("Collapse {heading}")
                         };
-                        let add_tooltip = format!("Add {heading}");
                         let snapshot = panel.snapshot.read();
                         let marker = snapshot.type_marker(&heading);
                         let icon = snapshot.legend_icons.get(&heading).cloned();
@@ -476,84 +532,93 @@ impl Render for NodePanel {
                         )
                         .size(theme.typography.icon_medium.min(px(18.)))
                         .flex_shrink_0();
-                        ListItem::new(("world-group", index))
+                        let toggle = Button::new(("world-group-toggle", index))
+                            .ghost()
+                            .xsmall()
+                            .tooltip(toggle_tooltip)
+                            .aria_expanded(!collapsed)
+                            .icon(if collapsed {
+                                IconName::ChevronRight
+                            } else {
+                                IconName::ChevronDown
+                            })
+                            .accessibility_label(format!("{heading} ({count})"))
+                            .child(symbol)
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_base()
+                                    .text_color(rgb(marker.color))
+                                    .child(format!("{heading} ({count})")),
+                            )
+                            .on_click(move |_, _, cx| {
+                                toggle_entity.update(cx, |panel, cx| {
+                                    panel.cursor_index = Some(index);
+                                    panel.toggle_group(toggle_name.clone());
+                                    cx.notify();
+                                });
+                            });
+                        let row = ListItem::new(("world-group", index))
                             .accessibility_label(format!("{heading} ({count})"))
                             .secondary_selected(cursor_index == Some(index))
                             .h(px(24.0))
-                            .px_2()
-                            .child(row_with_action(
-                                Button::new(("world-group-toggle", index))
-                                    .ghost()
-                                    .xsmall()
-                                    .tooltip(toggle_tooltip)
-                                    .aria_expanded(!collapsed)
-                                    .icon(if collapsed {
-                                        IconName::ChevronRight
-                                    } else {
-                                        IconName::ChevronDown
-                                    })
-                                    .accessibility_label(format!("{heading} ({count})"))
-                                    .child(symbol)
-                                    .child(
-                                        div()
-                                            .min_w_0()
-                                            .truncate()
-                                            .text_base()
-                                            .text_color(rgb(marker.color))
-                                            .child(format!("{heading} ({count})")),
-                                    )
-                                    .on_click(move |_, _, cx| {
-                                        toggle_entity.update(cx, |panel, cx| {
-                                            panel.cursor_index = Some(index);
-                                            panel.toggle_group(&toggle_name);
-                                            cx.notify();
-                                        });
-                                    }),
-                                Button::new(("world-group-add", index))
-                                    .ghost()
-                                    .xsmall()
-                                    .tooltip(add_tooltip)
-                                    .icon(IconName::Plus)
-                                    .on_click(move |_, _, cx| {
-                                        add_entity.update(cx, |panel, cx| {
-                                            panel.collapsed.remove(&add_name);
-                                            panel.rebuild_visible_rows();
-                                            cx.emit(CreateNodeRequest(add_name.clone()));
-                                            cx.notify();
-                                        });
-                                    }),
-                            ))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                move |_event: &MouseDownEvent, _window, cx: &mut App| {
-                                    cursor_entity.update(cx, |panel, _cx| {
-                                        panel.cursor_index = Some(index);
+                            .px_2();
+                        if nested {
+                            return dock_list_row(row.pl(px(20.)).child(toggle.min_w_0()));
+                        }
+                        let add_entity = list_entity.clone();
+                        let add_name = heading.clone();
+                        let cursor_entity = list_entity.clone();
+                        let context_entity = list_entity.clone();
+                        let context_name = heading.clone();
+                        row.child(row_with_action(
+                            toggle,
+                            Button::new(("world-group-add", index))
+                                .ghost()
+                                .xsmall()
+                                .tooltip(format!("Add {heading}"))
+                                .icon(IconName::Plus)
+                                .on_click(move |_, _, cx| {
+                                    add_entity.update(cx, |panel, cx| {
+                                        panel.collapsed.remove(&Heading::normal(&add_name));
+                                        panel.rebuild_visible_rows();
+                                        cx.emit(CreateNodeRequest(add_name.clone()));
+                                        cx.notify();
                                     });
-                                },
-                            )
-                            .on_mouse_down(
-                                MouseButton::Right,
-                                move |event: &MouseDownEvent, window, cx: &mut App| {
-                                    context_entity.update(cx, |panel, cx| {
-                                        panel.cursor_index = Some(index);
-                                        panel.focus.focus(window, cx);
-                                        panel.open_menu(
-                                            WorldContextTarget::Group(context_name.clone()),
-                                            event.position,
-                                            window,
-                                            cx,
-                                        );
-                                    });
-                                },
-                            )
-                            .map(dock_list_row)
+                                }),
+                        ))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            move |_event: &MouseDownEvent, _window, cx: &mut App| {
+                                cursor_entity.update(cx, |panel, _cx| {
+                                    panel.cursor_index = Some(index);
+                                });
+                            },
+                        )
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            move |event: &MouseDownEvent, window, cx: &mut App| {
+                                context_entity.update(cx, |panel, cx| {
+                                    panel.cursor_index = Some(index);
+                                    panel.focus.focus(window, cx);
+                                    panel.open_menu(
+                                        WorldContextTarget::Group(context_name.clone()),
+                                        event.position,
+                                        window,
+                                        cx,
+                                    );
+                                });
+                            },
+                        )
+                        .map(dock_list_row)
                     }
                     WorldRow::Item { name, node_id } => {
                         let is_selected = selected_id == Some(node_id);
                         let select_entity = list_entity.clone();
                         let delete_entity = list_entity.clone();
                         let context_entity = list_entity.clone();
-                        let action = if panel.by_group {
+                        let action = if panel.by_group() {
                             panel.move_button(&list_entity, index, node_id, &name)
                         } else {
                             Button::new(("world-item-delete", index))
@@ -572,7 +637,7 @@ impl Render for NodePanel {
                             .accessibility_label(name.clone())
                             .selected(is_selected)
                             .aria_selected(is_selected)
-                            .pl(px(20.0))
+                            .pl(px(if panel.by_group() { 36. } else { 20. }))
                             .pr_1()
                             .on_mouse_down(
                                 MouseButton::Right,
@@ -612,21 +677,7 @@ impl Render for NodePanel {
                                             });
                                         },
                                     )
-                                    .when(panel.by_group, |row| {
-                                        let snap = panel.snapshot.read();
-                                        let node = &snap.nodes[snap.id_to_idx[&node_id]];
-                                        row.gap_1()
-                                            .child(div().truncate().child(name.clone()))
-                                            .child(
-                                                div()
-                                                    .text_xs()
-                                                    .text_color(theme.colors.text_muted)
-                                                    .child(node.object_type.clone()),
-                                            )
-                                    })
-                                    .when(!panel.by_group, |row| {
-                                        row.child(div().truncate().child(name))
-                                    }),
+                                    .child(div().truncate().child(name)),
                                 action,
                             ))
                             .map(dock_list_row)
@@ -701,7 +752,7 @@ impl Render for NodePanel {
                     .child(gpui::component::label::Label::new("Universe"))
                     .child(self.group_toggle(cx)),
             )
-            .when(self.by_group, |root| root.child(self.group_form(cx)))
+            .when(self.by_group(), |root| root.child(self.group_form(cx)))
             .child(list_container);
 
         root.when_some(self.context_menu.as_ref(), |root, menu| {
@@ -821,7 +872,9 @@ mod tests {
         panel.update_in(cx, |panel, window, cx| panel.focus.focus(window, cx));
         cx.run_until_parked();
         cx.simulate_keystrokes("down enter");
-        assert!(panel.read_with(cx, |panel, _| panel.collapsed.contains("NPC")));
+        assert!(panel.read_with(cx, |panel, _| {
+            panel.collapsed.contains(&Heading::normal("NPC"))
+        }));
         cx.simulate_keystrokes("enter down shift-f10");
         cx.run_until_parked();
         crate::ui::click_control(cx, "Delete…");
@@ -854,7 +907,7 @@ mod tests {
         let panel =
             cx.new(|cx| NodePanel::new(snapshot.clone(), selection, graph.clone(), dir.path(), cx));
         panel.update(cx, |panel, cx| {
-            panel.toggle_group("Location");
+            panel.toggle_group(Heading::normal("Location"));
             panel.cursor_index = Some(2);
             first.name = "Zoe".into();
             hidden.name = "Harbor".into();
@@ -866,14 +919,122 @@ mod tests {
             assert_eq!(panel.cursor_index, Some(3));
             assert!(matches!(&panel.visible_rows[3], WorldRow::Item { name, node_id } if name == "Zoe" && *node_id == first.id));
             assert_eq!(panel.visible_rows.len(), 4);
-            panel.toggle_group("Location");
+            panel.toggle_group(Heading::normal("Location"));
             assert!(matches!(&panel.visible_rows[1], WorldRow::Item { name, .. } if name == "Harbor"));
         });
     }
 
+    #[gpui::test]
+    fn grouped_types_expand_independently_and_follow_moves(cx: &mut gpui::TestAppContext) {
+        use crate::ui::click_control;
+        use u_forge_core::ObjectBuilder;
+        cx.update(|cx| {
+            UiTheme::init(cx);
+            cx.bind_keys(crate::actions::action_key_bindings(cx));
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let graph = Arc::new(u_forge_core::KnowledgeGraph::new(dir.path()).unwrap());
+        let add = |kind: &str, name: &str| {
+            ObjectBuilder::custom(kind.into(), name.into())
+                .add_to_graph(&graph)
+                .unwrap()
+        };
+        let mara = add("actor", "Mara");
+        add("place", "Salt Pier");
+        add("place", "Flood Shrine");
+        let snapshot = Arc::new(RwLock::new(
+            u_forge_graph_view::build_snapshot(&graph).unwrap(),
+        ));
+        let selection = cx.new(|_| SelectionModel::new(snapshot.clone()));
+        let panel = cx.new(|cx| NodePanel::new(snapshot, selection.clone(), graph, dir.path(), cx));
+        let (_, cx) =
+            cx.add_window_view(|window, cx| gpui::component::Root::new(panel.clone(), window, cx));
+        cx.run_until_parked();
+        let rows = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, _| {
+                let mut items = gpui::base::test_support::snapshots(window)
+                    .into_iter()
+                    .filter(|el| el.role() == Some(gpui::Role::ListItem))
+                    .collect::<Vec<_>>();
+                items.sort_by_key(|el| el.bounds().origin.y);
+                items
+                    .iter()
+                    .filter_map(|el| el.label().map(str::to_owned))
+                    .collect::<Vec<_>>()
+            })
+        };
+        click_control(cx, "place (2)");
+        click_control(cx, "Groups");
+        click_control(cx, "New group name");
+        cx.simulate_input("Ferry strike");
+        click_control(cx, "Create group");
+        for name in ["Mara", "Salt Pier"] {
+            click_control(cx, &format!("Move {name} to group"));
+            click_control(cx, "Ferry strike");
+        }
+        assert_eq!(
+            rows(cx),
+            [
+                "Ferry strike (2)",
+                "actor (1)",
+                "Mara",
+                "place (1)",
+                "Salt Pier",
+                "Default (1)",
+                "place (1)",
+                "Flood Shrine"
+            ]
+        );
+        click_control(cx, "Mara");
+        cx.simulate_keystrokes("down enter");
+        cx.run_until_parked();
+        assert_eq!(
+            selection.read_with(cx, |s, _| s.selected_node_id),
+            Some(mara)
+        );
+        assert_eq!(
+            rows(cx),
+            [
+                "Ferry strike (2)",
+                "actor (1)",
+                "Mara",
+                "place (1)",
+                "Default (1)",
+                "place (1)",
+                "Flood Shrine"
+            ]
+        );
+        cx.simulate_keystrokes("down enter");
+        cx.run_until_parked();
+        assert_eq!(rows(cx).last().unwrap(), "Default (1)");
+        cx.simulate_keystrokes("enter up enter");
+        cx.run_until_parked();
+        for name in ["Mara", "Salt Pier"] {
+            click_control(cx, &format!("Move {name} to group"));
+            click_control(cx, "Default");
+        }
+        assert_eq!(
+            rows(cx),
+            [
+                "Ferry strike (0)",
+                "Default (3)",
+                "actor (1)",
+                "Mara",
+                "place (2)",
+                "Flood Shrine",
+                "Salt Pier"
+            ]
+        );
+        click_control(cx, "Hide Ferry strike on graph");
+        click_control(cx, "Groups");
+        assert_eq!(rows(cx), ["actor (1)", "Mara", "place (2)"]);
+        click_control(cx, "Add place");
+        assert_eq!(rows(cx).last().unwrap(), "Salt Pier");
+    }
+
     #[test]
     fn flattened_rows_preserve_group_and_item_order() {
-        let groups = vec![
+        let groups = Sections::Types(vec![
             Section {
                 heading: "Location".into(),
                 entries: vec![("Alderaan".into(), ObjectId::new_v4())],
@@ -882,15 +1043,17 @@ mod tests {
                 heading: "NPC".into(),
                 entries: vec![("Bryn".into(), ObjectId::new_v4())],
             },
-        ];
+        ]);
         assert_eq!(NodePanel::flatten_rows(&groups, &HashSet::new()).len(), 4);
-        let collapsed = HashSet::from(["NPC".to_string()]);
+        let collapsed = HashSet::from([Heading::normal("NPC")]);
         let rows = NodePanel::flatten_rows(&groups, &collapsed);
         assert_eq!(rows.len(), 3);
-        assert!(matches!(rows[0], WorldRow::Group { ref heading, .. } if heading == "Location"));
+        assert!(
+            matches!(rows[0], WorldRow::Header { ref heading, .. } if *heading == Heading::normal("Location"))
+        );
         assert!(matches!(rows[1], WorldRow::Item { ref name, .. } if name == "Alderaan"));
         assert!(
-            matches!(rows[2], WorldRow::Group { ref heading, collapsed: true, .. } if heading == "NPC")
+            matches!(rows[2], WorldRow::Header { ref heading, collapsed: true, .. } if *heading == Heading::normal("NPC"))
         );
     }
 }

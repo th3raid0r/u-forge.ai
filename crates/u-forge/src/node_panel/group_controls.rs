@@ -26,7 +26,7 @@ impl NodePanel {
             Ok(next) => {
                 self.group_error = None;
                 self.visibility.groups = Arc::new(next);
-                self.groups = self.named_sections();
+                self.sections = self.named_sections(Self::build_groups(&self.snapshot.read()));
                 self.cursor_index = None;
                 self.rebuild_visible_rows();
                 if !self.visibility.all_visible() {
@@ -55,15 +55,14 @@ impl NodePanel {
             .label("Groups")
             .icon(IconName::Folder)
             .tooltip("Switch between node types and groups")
-            .toggled(self.by_group)
-            .selected(self.by_group)
+            .toggled(self.by_group())
+            .selected(self.by_group())
             .on_click(cx.listener(|this, _, _, cx| {
-                this.by_group = !this.by_group;
-                std::mem::swap(&mut this.collapsed, &mut this.other_collapsed);
-                this.groups = if this.by_group {
-                    this.named_sections()
+                let types = Self::build_groups(&this.snapshot.read());
+                this.sections = if this.by_group() {
+                    Sections::Types(types)
                 } else {
-                    Self::build_groups(&this.snapshot.read())
+                    this.named_sections(types)
                 };
                 this.cursor_index = None;
                 this.rebuild_visible_rows();
@@ -138,7 +137,7 @@ impl NodePanel {
                         .on_click(move |_, _, cx| {
                             toggle.update(cx, |panel, cx| {
                                 panel.cursor_index = Some(index);
-                                panel.toggle_group(&toggle_name);
+                                panel.toggle_group(Heading::Group(toggle_name.clone()));
                                 cx.notify();
                             });
                         }),
