@@ -269,7 +269,7 @@ impl WorldSetupModal {
                     .child(
                         Button::new(id)
                             .label(label)
-                            .w(px(190.))
+                            .w(gpui::rems(12.))
                             .flex_shrink_0()
                             .when(choice == Choice::Empty, |button| {
                                 button.primary().track_focus(&focus)
