@@ -1040,20 +1040,14 @@ impl ChatPanel {
             None => return,
         };
 
-        let user_idx = if self.messages[msg_idx].read(cx).role == ChatMessageRole::User {
-            msg_idx
-        } else {
-            match (0..msg_idx)
-                .rev()
-                .take_while(|&i| self.messages[i].read(cx).role != ChatMessageRole::Macro)
-                .find(|&i| self.messages[i].read(cx).role == ChatMessageRole::User)
-            {
-                Some(idx) => idx,
-                None => return,
-            }
+        let response = self.response_range(msg_idx, cx);
+        let Some(user_idx) = response.start.checked_sub(1) else {
+            return;
         };
-
         let user = self.messages[user_idx].read(cx);
+        if user.role != ChatMessageRole::User {
+            return;
+        }
         // Activation can still select a tool model. Refuse before replacing
         // any rows, without a terminal event that would save over the session.
         if user.mutation_run.is_none() && self.may_dispatch_agent() {
@@ -1084,14 +1078,8 @@ impl ChatPanel {
         // A retry replaces the answer, not writes that already happened. Keep
         // only this turn's host reports, never a later user's or macro's.
         let mut earlier = citations::RetryHistory::default();
-        for row in self.messages[user_idx + 1..]
-            .iter()
-            .map(|message| message.read(cx))
-            .take_while(|message| {
-                !matches!(message.role, ChatMessageRole::User | ChatMessageRole::Macro)
-            })
-        {
-            earlier.remember(row);
+        for row in &self.messages[response] {
+            earlier.remember(row.read(cx));
         }
         self.messages.truncate(user_idx);
         self.reset_transcript(cx);
