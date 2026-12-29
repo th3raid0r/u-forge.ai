@@ -64,7 +64,7 @@ impl WorldSetupModal {
                 worlds,
                 saved,
                 path: None,
-                name: cx.new(|cx| TextFieldView::new(false, "World name", cx)),
+                name: cx.new(|cx| TextFieldView::new(false, "Universe name", cx)),
             }),
             focus: cx.focus_handle().tab_stop(true),
             demo: false,
@@ -105,7 +105,7 @@ impl WorldSetupModal {
             WorldSetupPage::Welcome if !picker.saved.is_empty() => true,
             WorldSetupPage::Welcome if picker.path.is_none() => {
                 // Keep the dialog mounted until both allocation and bookmarking succeed.
-                self.set_busy(true, "Starting a world…", cx);
+                self.set_busy(true, "Starting a universe…", cx);
                 cx.emit(OpenBlank);
                 true
             }
@@ -128,7 +128,7 @@ impl WorldSetupModal {
         };
         let mut name = picker.name.read(cx).value(cx).trim().to_owned();
         if name.is_empty() {
-            name = format!("World {}", picker.saved.len() + 1);
+            name = format!("Universe {}", picker.saved.len() + 1);
         }
         if let Err(error) = picker.worlds.remember(&SavedWorld {
             name,
@@ -136,7 +136,7 @@ impl WorldSetupModal {
         }) {
             self.set_busy(
                 false,
-                format!("Could not remember world at {}: {error}", path.display()),
+                format!("Could not remember universe at {}: {error}", path.display()),
                 cx,
             );
             return false;
@@ -172,7 +172,7 @@ impl WorldSetupModal {
             let name = if start == StartWorld::Explore {
                 "Asterion Station".to_owned()
             } else {
-                format!("World {}", picker.saved.len() + 1)
+                format!("Universe {}", picker.saved.len() + 1)
             };
             picker
                 .name
@@ -201,7 +201,7 @@ impl WorldSetupModal {
             Err(error) => return self.set_busy(false, error.to_string(), cx),
         };
         self.welcome.as_mut().unwrap().demo = demo;
-        self.set_busy(true, "Creating your world…", cx);
+        self.set_busy(true, "Creating your universe…", cx);
         let request = if demo {
             let starter = defaults.join("example_data/asterion");
             WorldCreateRequested {
@@ -244,19 +244,19 @@ impl WorldSetupModal {
         for (id, label, help, choice) in [
             (
                 "world-empty",
-                "Empty World",
+                "Empty Universe",
                 "Start from scratch with the default schema.",
                 Choice::Empty,
             ),
             (
                 "world-import",
-                "Import Schema/World",
-                "Use your own schema and data or import an exported world.",
+                "Import Schema/Universe",
+                "Use your own schema and data or import an exported universe.",
                 Choice::Import,
             ),
             (
                 "world-demo",
-                "Demo World",
+                "Demo Universe",
                 "Explore Asterion Station as its air supply fails.",
                 Choice::Demo,
             ),
@@ -288,7 +288,7 @@ impl WorldSetupModal {
             );
         }
         if !saved.is_empty() {
-            choices = choices.child(div().pt_2().child("Saved worlds"));
+            choices = choices.child(div().pt_2().child("Saved universes"));
             let mut rows = div()
                 .id("saved-worlds")
                 .flex()
@@ -323,7 +323,7 @@ impl WorldSetupModal {
                         .disabled(busy)
                         .on_click(cx.listener(move |form, _, _, cx| {
                             if !form.busy && form.page == WorldSetupPage::Welcome {
-                                form.set_busy(true, "Opening world…", cx);
+                                form.set_busy(true, "Opening universe…", cx);
                                 cx.emit(OpenSaved(world.clone()));
                             }
                         })),
@@ -333,7 +333,7 @@ impl WorldSetupModal {
         }
         dialog
             .close_button(saved.is_empty() && !self.busy)
-            .title("Start a world")
+            .title("Start a universe")
             .w(px(580.))
             .child(choices)
             .when(!self.status.is_empty(), |d| {
@@ -373,7 +373,7 @@ impl WorldSetupModal {
         let label = match start {
             StartWorld::Location(_) => "Create a location",
             StartWorld::Explore => "Start exploring",
-            StartWorld::Open => "Open world",
+            StartWorld::Open => "Open universe",
         };
         let muted = cx.theme().muted_foreground;
         let mut body = div()
@@ -381,7 +381,7 @@ impl WorldSetupModal {
             .flex_col()
             .gap_3()
             .text_sm()
-            .when_some(name, |body, name| body.child("World name").child(name))
+            .when_some(name, |body, name| body.child("Universe name").child(name))
             .child("Edit, connect and search for items now. You don’t need to wait for AI.")
             .child(div().text_color(muted).child(ai.message));
         if ai.managed {
@@ -418,7 +418,7 @@ impl WorldSetupModal {
                                 }),
                         )
                         .child(div().text_color(muted).child(
-                            "Adds a second indexing pass. Large worlds can take a long time.",
+                            "Adds a second indexing pass. Large universes can take a long time.",
                         )),
                 );
             if !ai.additional.is_empty() {
@@ -471,7 +471,7 @@ impl WorldSetupModal {
             }
         }
         dialog
-            .title("Your world is ready")
+            .title("Your universe is ready")
             .w(px(600.))
             .child(body)
             .when(!self.status.is_empty(), |d| {

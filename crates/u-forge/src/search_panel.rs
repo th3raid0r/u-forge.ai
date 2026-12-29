@@ -777,9 +777,9 @@ impl Render for SearchPanel {
                     .primary()
                     .label("Search")
                     .icon(IconName::Search)
-                    .accessibility_label("Search the world")
+                    .accessibility_label("Search the universe")
                     .min_h(theme.metrics.control_height)
-                    .tooltip("Search the world (Enter)")
+                    .tooltip("Search the universe (Enter)")
                     .on_click(cx.listener(|panel, _, _, cx| panel.do_search(cx))),
             );
 

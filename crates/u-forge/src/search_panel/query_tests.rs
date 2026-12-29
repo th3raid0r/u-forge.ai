@@ -68,7 +68,7 @@ fn component_search_controls(cx: &mut gpui::TestAppContext) {
     assert_eq!(aria("Tab", "Best Match")["selected"], true);
     assert_eq!(aria("Tab", "Words")["selected"], false);
     aria("Tab", "Meaning");
-    aria("Button", "Search the world");
+    aria("Button", "Search the universe");
 }
 
 fn control(
@@ -123,7 +123,7 @@ fn words_search_returns_a_local_object_without_managed_demand(cx: &mut gpui::Tes
     let position = state.read_with(cx, |s, _| s.input_bounds().center());
     cx.simulate_click(position, Default::default());
     cx.simulate_input("Vault");
-    let button = control(cx, "Search the world");
+    let button = control(cx, "Search the universe");
     cx.simulate_click(button.bounds().center(), Default::default());
     cx.run_until_parked();
     assert!(events.try_recv().is_err());
@@ -299,7 +299,7 @@ fn mode_and_search_activation_use_native_focus_and_clicks(cx: &mut gpui::TestApp
     cx.simulate_keystrokes("tab");
     assert!(cx.update(|window, cx| state.focus_handle(cx).is_focused(window)));
     cx.simulate_keystrokes("tab");
-    let button = control(cx, "Search the world");
+    let button = control(cx, "Search the universe");
     assert_eq!(button.focused(), Some(true));
     let mut events = cx.events::<SearchDemand, _>(&panel);
     for key in [Some("enter"), Some("space"), None] {
@@ -331,7 +331,7 @@ fn root_preserves_text_and_interface_sizes(cx: &mut gpui::TestAppContext) {
             assert_eq!(cx.theme().font_size, px(font));
         });
         let min_height = cx.update(|_, cx| UiTheme::get(cx).metrics.control_height);
-        assert!(control(cx, "Search the world").bounds().size.height >= min_height);
+        assert!(control(cx, "Search the universe").bounds().size.height >= min_height);
     }
 }
 

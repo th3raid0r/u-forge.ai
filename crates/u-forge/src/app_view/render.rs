@@ -982,7 +982,7 @@ impl Render for AppView {
                             .gap(px(2.0));
                         center.style().flex_grow = Some(1.0);
                         let counts = format!("{node_count} items · {edge_count} relationships");
-                        let mut world_hint = format!("World Canvas: {counts}");
+                        let mut world_hint = format!("Universe Canvas: {counts}");
                         if self.keyword_status == Some(KeywordStatus::Current) {
                             world_hint.push_str("\nKeyword search includes saved changes.");
                         }
@@ -1011,7 +1011,7 @@ impl Render for AppView {
                                 SearchPanelStatus::Searching => {
                                     StatusItem::new("status-search-activity", "Searching…")
                                         .tone(StatusTone::Normal)
-                                        .tooltip("Searching the current world")
+                                        .tooltip("Searching the current universe")
                                 }
                                 SearchPanelStatus::Degraded(message) => {
                                     StatusItem::new("status-search-activity", "Search limited")

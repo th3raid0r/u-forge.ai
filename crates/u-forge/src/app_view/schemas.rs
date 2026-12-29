@@ -188,7 +188,7 @@ fn preview_package(graph: &KnowledgeGraph, path: &Path) -> Result<MigrationPrevi
         let root = &chain[0];
         ensure!(
             matches!(root.source().origin, Origin::Legacy),
-            "This world has standalone rules, not an installed package. Choose a compatible schema.json or request a package with a matching legacy starting release."
+            "This universe has standalone rules, not an installed package. Choose a compatible schema.json or request a package with a matching legacy starting release."
         );
         Some(root.identity())
     } else {
@@ -209,7 +209,7 @@ impl AppView {
             match preview_package(graph, &path) {
                 Ok(preview) => Review::package(preview),
                 Err(error) => Review::blocked(format!(
-                    "Cannot upgrade this world. Choose a release for its current rules and keep all original predecessor files beside it. If the starting rules differ, ask the package author for a matching upgrade.\n{error:#}"
+                    "Cannot upgrade this universe. Choose a release for its current rules and keep all original predecessor files beside it. If the starting rules differ, ask the package author for a matching upgrade.\n{error:#}"
                 )),
             }
         } else {

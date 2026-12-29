@@ -42,7 +42,7 @@ pub(super) fn resolve(
                     earlier: false,
                     receipts: vec![],
                     summary:
-                        "Could not confirm changes. Check the world before repeating any writes."
+                        "Could not confirm changes. Check the universe before repeating any writes."
                             .into(),
                     details: String::new(),
                     ids: vec![],
@@ -288,8 +288,9 @@ pub(super) fn summarize(writes: Vec<WriteAttempt>, graph: Option<&KnowledgeGraph
         details.extend(problems.into_iter().skip(1));
     }
     if uncertain {
-        lines
-            .push("Some writes are unconfirmed. Check the world before repeating anything.".into());
+        lines.push(
+            "Some writes are unconfirmed. Check the universe before repeating anything.".into(),
+        );
     } else if !targets.ids.is_empty() {
         lines.push(
             "The request may be unfinished. Check the saved work and ask only for what’s missing."

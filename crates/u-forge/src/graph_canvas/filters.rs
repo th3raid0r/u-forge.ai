@@ -141,7 +141,7 @@ impl GraphCanvas {
             .pr_3()
             .overflow_y_scroll();
         if snap.nodes.is_empty() {
-            list = list.child("No nodes in this world.");
+            list = list.child("No nodes in this universe.");
         }
         for (group, title, hidden) in [
             (Group::Nodes, "Nodes", &self.filters.nodes),

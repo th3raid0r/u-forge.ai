@@ -50,7 +50,7 @@ fn first_run_dismissal_retries_allocation_in_the_welcome_dialog(cx: &mut TestApp
     window.simulate_keystrokes("escape");
     window.run_until_parked();
     assert!(desktop.read_with(window, |desktop, _| desktop.workspace.is_none()));
-    click_control(window, "Import Schema/World");
+    click_control(window, "Import Schema/Universe");
     window.simulate_keystrokes("escape");
     window.run_until_parked();
     std::fs::remove_file(blocked).unwrap();
@@ -72,11 +72,11 @@ fn failed_handoff_is_not_adopted_on_restart_and_can_be_retried(cx: &mut TestAppC
         assert!(desktop.read_with(window, |desktop, _| {
             desktop.worlds.list().unwrap().is_empty()
         }));
-        click_control(window, "Import Schema/World");
-        click_control(window, "Import World Handoff…");
+        click_control(window, "Import Schema/Universe");
+        click_control(window, "Import Universe Handoff…");
         window.simulate_input(&data.join("lost/manifest.json").to_string_lossy());
         window.run_until_parked();
-        click_control(window, "Import World");
+        click_control(window, "Import Universe");
         if retry {
             window.simulate_keystrokes("ctrl-a");
             let manifest = startup::packaged_defaults_dir()
@@ -84,8 +84,8 @@ fn failed_handoff_is_not_adopted_on_restart_and_can_be_retried(cx: &mut TestAppC
                 .join("example_data/asterion/manifest.json");
             window.simulate_input(&manifest.to_string_lossy());
             window.run_until_parked();
-            click_control(window, "Import World");
-            click_control(window, "Open world");
+            click_control(window, "Import Universe");
+            click_control(window, "Open universe");
         } else {
             window.simulate_keystrokes("escape");
             window.run_until_parked();
@@ -95,6 +95,7 @@ fn failed_handoff_is_not_adopted_on_restart_and_can_be_retried(cx: &mut TestAppC
     let (desktop, window) = launch(data, cx);
     let rows = desktop.read_with(window, |desktop, _| desktop.worlds.list().unwrap());
     assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].name, "Universe 1");
     click_control(window, &open_label(&rows[0]));
     desktop.read_with(window, |desktop, cx| {
         let app = desktop.workspace.as_ref().unwrap().read(cx);
@@ -156,7 +157,7 @@ fn missing_legacy_graph_keeps_its_chat_and_layout_out_of_a_new_demo(cx: &mut Tes
     std::fs::rename(&graph, &away).unwrap();
     {
         let (desktop, window) = launch(data, cx);
-        click_control(window, "Demo World");
+        click_control(window, "Demo Universe");
         click_control(window, "Start exploring");
         assert!(!graph.exists());
         desktop.read_with(window, |desktop, cx| {
@@ -188,7 +189,7 @@ fn saved_worlds_cancel_create_and_reopen_the_selected_workspace(cx: &mut TestApp
     let worlds = Worlds::load(data, &port).unwrap();
     {
         let (_, window) = launch(data, cx);
-        click_control(window, "Import Schema/World");
+        click_control(window, "Import Schema/Universe");
         window.simulate_keystrokes("escape");
         window.run_until_parked();
         assert!(worlds.list().unwrap().is_empty());
@@ -211,7 +212,7 @@ fn saved_worlds_cancel_create_and_reopen_the_selected_workspace(cx: &mut TestApp
     {
         let (desktop, window) = launch(data, cx);
         assert_eq!(worlds.list().unwrap().len(), 1);
-        click_control(window, "Demo World");
+        click_control(window, "Demo Universe");
         click_control(window, "Start exploring");
         desktop.read_with(window, |desktop, cx| {
             let app = desktop.workspace.as_ref().unwrap().read(cx);

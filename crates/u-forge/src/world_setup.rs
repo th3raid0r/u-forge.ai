@@ -135,7 +135,7 @@ impl WorldSetupModal {
         let schema = SchemaIngestion::load_import_directory(path)?;
         anyhow::ensure!(
             !schema.object_types.is_empty(),
-            "This directory defines no object types. Choose a schema directory or go back and select Empty World."
+            "This directory defines no object types. Choose a schema directory or go back and select Empty Universe."
         );
         Ok(schema)
     }
@@ -193,7 +193,7 @@ impl WorldSetupModal {
             &self.status
         };
         dialog
-            .title("Import World Handoff")
+            .title("Import Universe Handoff")
             .w(px(600.))
             .close_button(!self.busy)
             .child(path_row(
@@ -218,14 +218,14 @@ impl WorldSetupModal {
                     )
                     .child(
                         Button::new("world-handoff-confirm")
-                            .label("Import World")
+                            .label("Import Universe")
                             .primary()
                             .disabled(self.busy || empty)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 let text = this.handoff_manifest.read(cx).value(cx);
                                 if !this.busy && !text.trim().is_empty() {
                                     this.browse.invalidate();
-                                    this.set_busy(true, "Importing world…", cx);
+                                    this.set_busy(true, "Importing universe…", cx);
                                     cx.emit(WorldHandoffRequested(PathBuf::from(text.trim())));
                                 }
                             })),
@@ -254,13 +254,13 @@ impl WorldSetupModal {
         let (field, title, label) = if schema_page {
             (
                 &self.schema_dir,
-                "Create your world · 1 of 2",
+                "Create your universe · 1 of 2",
                 "Schema directory",
             )
         } else {
             (
                 &self.data_file,
-                "Create your world · 2 of 2",
+                "Create your universe · 2 of 2",
                 "Initial data file (optional)",
             )
         };
@@ -273,9 +273,9 @@ impl WorldSetupModal {
         let help = if !self.status.is_empty() {
             self.status.as_str()
         } else if schema_page {
-            "The schema defines the kinds of items and relationships in your world."
+            "The schema defines the kinds of items and relationships in your universe."
         } else if empty {
-            "Your world will start with rules but no items."
+            "Your universe will start with rules but no items."
         } else {
             "Use a bundled demo manifest or a JSONL file.\nLeave blank to start with rules only."
         };
@@ -288,7 +288,7 @@ impl WorldSetupModal {
         if schema_page {
             hint = hint.child(
                 Button::new("world-import-handoff")
-                    .label("Import World Handoff…")
+                    .label("Import Universe Handoff…")
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.browse.invalidate();
                         this.page = WorldSetupPage::Handoff;
@@ -401,22 +401,23 @@ mod tests {
             cx.add_window_view(|window, cx| gpui::base::Root::new(setup.clone(), window, cx));
         cx.update(|window, _| window.refresh());
         cx.run_until_parked();
-        let check_page =
-            |cx: &mut VisualTestContext, page| {
-                cx.update(|window, cx| {
-                    let modal = setup.read(cx);
-                    assert_eq!(modal.page, page);
-                    let (field, title) = match page {
-                        WorldSetupPage::Schema => (&modal.schema_dir, "Create your world · 1 of 2"),
-                        WorldSetupPage::Data => (&modal.data_file, "Create your world · 2 of 2"),
-                        _ => panic!("expected an import page"),
-                    };
-                    assert!(field.focus_handle(cx).is_focused(window));
-                    assert!(snapshots(window).iter().any(|el| el.role()
-                        == Some(gpui::Role::Dialog)
-                        && el.label() == Some(title)));
-                });
-            };
+        let check_page = |cx: &mut VisualTestContext, page| {
+            cx.update(|window, cx| {
+                let modal = setup.read(cx);
+                assert_eq!(modal.page, page);
+                let (field, title) = match page {
+                    WorldSetupPage::Schema => (&modal.schema_dir, "Create your universe · 1 of 2"),
+                    WorldSetupPage::Data => (&modal.data_file, "Create your universe · 2 of 2"),
+                    _ => panic!("expected an import page"),
+                };
+                assert!(field.focus_handle(cx).is_focused(window));
+                assert!(
+                    snapshots(window).iter().any(
+                        |el| el.role() == Some(gpui::Role::Dialog) && el.label() == Some(title)
+                    )
+                );
+            });
+        };
         check_page(cx, WorldSetupPage::Schema);
         click_control(cx, "Next");
         assert!(setup.read_with(cx, |form, _| {
