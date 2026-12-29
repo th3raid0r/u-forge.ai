@@ -7,6 +7,7 @@ use u_forge_core::graph::viewpoint::Availability;
 
 #[derive(Debug, Clone)]
 pub(super) struct Arrow {
+    pub edge_type: String,
     pub from: Vec2,
     pub controls: Option<[Vec2; 2]>,
     pub to: Vec2,
@@ -48,7 +49,8 @@ impl Arrow {
 }
 
 #[derive(Clone, Copy)]
-struct Link {
+struct Link<'a> {
+    edge_type: &'a str,
     source: usize,
     target: usize,
     item: bool,
@@ -86,7 +88,7 @@ fn portrait_exit(radius: f32, axis: Vec2, padding: f32) -> f32 {
     portrait.max(badge)
 }
 
-impl Link {
+impl Link<'_> {
     fn pair(self) -> (usize, usize) {
         (self.source.min(self.target), self.source.max(self.target))
     }
@@ -99,6 +101,7 @@ impl Link {
         let end = radius * super::RING_SCALE + 2.;
         let reach = end + 22.;
         Arrow {
+            edge_type: self.edge_type.to_owned(),
             from: if self.item {
                 center + turn.rotate(Vec2::new(0.8, -0.6)) * radius * SQRT_2
             } else {
@@ -137,6 +140,7 @@ impl Link {
         let end = target_radius * super::RING_SCALE + 2.;
         let lane = lane as f32;
         let mut arrow = Arrow {
+            edge_type: self.edge_type.to_owned(),
             from: source,
             controls: None,
             to: target,
@@ -219,9 +223,10 @@ pub(super) fn route(
 ) -> Vec<Arrow> {
     let snap = sizes.snapshot;
     let mut links = Vec::new();
-    let mut add = |source: usize, target: usize, emphasis, item| {
+    let mut add = |source: usize, target: usize, edge_type, emphasis, item| {
         if visible[source] || visible[target] {
             links.push(Link {
+                edge_type,
                 source,
                 target,
                 emphasis,
@@ -249,7 +254,7 @@ pub(super) fn route(
         } else {
             Availability::Background
         };
-        add(a, b, emphasis, false);
+        add(a, b, edge.edge_type.as_str(), emphasis, false);
     }
     for key in &snap.item_links {
         let emphasis = if let Some(view) = sizes.lens {
@@ -263,12 +268,13 @@ pub(super) fn route(
         add(
             snap.id_to_idx[&key.from],
             snap.id_to_idx[&key.to],
+            key.edge_type.as_str(),
             emphasis,
             true,
         );
     }
-    // Keep the item path nearest its marker. Identical cues are interchangeable,
-    // so the result is independent of the input order.
+    // Keep the item path nearest its marker and break cue ties by type
+    // so parallel captions keep their lanes across snapshot refreshes.
     links.sort_unstable_by_key(|l| {
         (
             l.source == l.target,
@@ -276,6 +282,7 @@ pub(super) fn route(
             l.source,
             !l.item,
             l.emphasis,
+            l.edge_type,
         )
     });
     let (lanes, loops) = links.split_at(links.partition_point(|l| l.source != l.target));
@@ -491,6 +498,9 @@ mod tests {
         let item = arrows.iter().find(|e| e.item).unwrap();
         let plain = arrows.iter().find(|e| e.from == source).unwrap();
         let back = arrows.iter().find(|e| e.from == target).unwrap();
+        assert_eq!(item.edge_type, "shared_with");
+        assert_eq!(plain.edge_type, "stance_toward");
+        assert_eq!(back.edge_type, "stance_toward");
         assert!(item.from.distance(source) > sizes.radius(snap.id_to_idx[&a]));
         assert!(side(back) < 0. && side(item) > 0. && side(plain) > side(item) + 10.);
         assert_eq!(graph.begin_patch(a)?.original().unwrap().edges().len(), 3);

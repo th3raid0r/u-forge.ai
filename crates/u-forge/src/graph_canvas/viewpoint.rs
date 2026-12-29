@@ -475,6 +475,7 @@ fn legend_row(emphasis: Availability, item: bool, label: &'static str) -> gpui::
             let colors = UiTheme::get(cx).colors;
             let center = point(bounds.left(), bounds.center().y);
             let line = arrows::Arrow {
+                edge_type: String::new(),
                 from: Vec2::new(if item { ANCHOR_RADIUS } else { 0. }, 0.),
                 controls: None,
                 to: Vec2::new(if item { 36. } else { 24. }, 0.),
