@@ -44,6 +44,57 @@ const TEMPORARY: layout::Layout = layout::Layout {
 };
 
 #[gpui::test]
+fn edge_labels_follow_the_canvas_not_filters_or_layout(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let graph = Arc::new(KnowledgeGraph::new(dir.path()).unwrap());
+    let mara = add(&graph, "actor", "Mara");
+    let guild = add(&graph, "faction", "The Ferrymen");
+    graph
+        .save_layout(&[(mara, -120., 0.), (guild, 120., 0.)])
+        .unwrap();
+    for kind in ["leads", "owes"] {
+        graph
+            .connect_objects(mara, guild, EdgeType::new(kind))
+            .unwrap();
+    }
+    let (canvas, cx) = open_canvas(graph, cx);
+    let checkbox = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|window, _| {
+            gpui::base::test_support::snapshots(window)
+                .into_iter()
+                .find(|el| el.label() == Some("Edge labels"))
+                .unwrap()
+        })
+    };
+    assert_eq!(checkbox(cx).role(), Some(gpui::Role::CheckBox));
+    assert_eq!(checkbox(cx).checked(), Some(true));
+    click_control(cx, "Edge labels");
+    click_control(cx, "Graph type filters");
+    click_control(cx, "Links: owes");
+    click_control(cx, "Graph type filters");
+    canvas.update(cx, |c, cx| c.select_layout(TEMPORARY, cx));
+    cx.run_until_parked();
+    assert_eq!(checkbox(cx).checked(), Some(false));
+    canvas.update(cx, |c, cx| c.select_layout(layout::CUSTOM, cx));
+    cx.simulate_resize(size(px(360.), px(360.)));
+    cx.run_until_parked();
+    assert_eq!(checkbox(cx).checked(), Some(false));
+    let before = canvas.read_with(cx, |c, _| (c.displayed().clone(), c.camera, c.zoom));
+    click_control(cx, "Edge labels");
+    assert_eq!(checkbox(cx).checked(), Some(true));
+    canvas.read_with(cx, |c, _| {
+        assert!(Arc::ptr_eq(&before.0, c.displayed()));
+        assert_eq!((before.1, before.2), (c.camera, c.zoom));
+        let snap = c.displayed().read();
+        assert_eq!(snap.edge_types, ["leads"]);
+        assert_eq!(
+            snap.nodes[snap.id_to_idx[&mara]].position,
+            Vec2::new(-120., 0.)
+        );
+    });
+}
+
+#[gpui::test]
 fn returning_to_unfiltered_custom_during_a_temporary_drag_discards_it(
     cx: &mut gpui::TestAppContext,
 ) {

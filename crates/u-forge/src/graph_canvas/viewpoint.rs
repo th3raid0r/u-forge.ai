@@ -162,7 +162,8 @@ impl GraphCanvas {
         let compact = overlay(UiTheme::get(cx))
             .p_1()
             .children(compact_pin)
-            .child(self.sizing_control(cx));
+            .child(self.sizing_control(cx))
+            .child(self.edge_labels_control(cx));
         gpui::container_query(move |size, window, _| {
             let overlay = if panels_fit(size, window) {
                 panel.id("viewpoint-panel")
@@ -180,6 +181,18 @@ impl GraphCanvas {
         .absolute()
         .top_0()
         .left_0()
+    }
+
+    fn edge_labels_control(&self, cx: &mut Context<Self>) -> Checkbox {
+        Checkbox::new("graph-edge-labels")
+            .small()
+            .label("Edge labels")
+            .accessibility_label("Edge labels")
+            .checked(self.show_edge_labels)
+            .on_change(cx.listener(|this, checked: &bool, _, cx| {
+                this.show_edge_labels = *checked;
+                cx.notify();
+            }))
     }
 
     fn sizing_control(&self, cx: &mut Context<Self>) -> Checkbox {
@@ -280,7 +293,10 @@ impl GraphCanvas {
                 )
                 .child(off_button(self.viewpoint_trigger.clone(), cx));
         }
-        panel = panel.child(bar).child(self.sizing_control(cx));
+        panel = panel
+            .child(bar)
+            .child(self.sizing_control(cx))
+            .child(self.edge_labels_control(cx));
         if self.lens.choosing {
             let mut actors = snap.nodes.iter().filter(|n| actor(n)).collect::<Vec<_>>();
             actors.sort_by_cached_key(|n| (n.name.to_lowercase(), n.id.to_string()));

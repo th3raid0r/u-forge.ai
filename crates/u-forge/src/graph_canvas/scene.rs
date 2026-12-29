@@ -192,6 +192,15 @@ impl LabelBox {
             .all()
     }
 
+    fn fits(self, canvas: Vec2, placed: &RTree<Self>) -> bool {
+        self.center.cmpge(self.half).all()
+            && (self.center + self.half).cmple(canvas).all()
+            && placed
+                .locate_in_envelope_intersecting(self.envelope())
+                .next()
+                .is_none()
+    }
+
     fn crosses(self, edge: &Arrow) -> bool {
         if edge.controls.is_none() {
             return self.crosses_segment(edge.from, edge.to);
@@ -254,6 +263,46 @@ impl PreparedScene {
         RTree::bulk_load(boxes)
     }
 
+    /// Start outside the arc: the directed normal points to opposite sides
+    /// on reciprocal links. Slide along the actual shaft, never the chord.
+    pub(super) fn place_edge_label(
+        &self,
+        edge: &Arrow,
+        text_size: Vec2,
+        canvas_size: Vec2,
+        placed: &RTree<LabelBox>,
+    ) -> Option<LabelBox> {
+        let half = text_size * 0.5 + Vec2::new(3., 1.);
+        let mut fallback = None;
+        for t in [0.5, 0.65, 0.35, 0.8, 0.2] {
+            let (point, tangent) = edge.sample(t);
+            let Some(axis) = tangent.try_normalize() else {
+                continue;
+            };
+            let offset = axis.perp() * (half + Vec2::splat(2.));
+            for center in [point + offset, point - offset] {
+                let rect = LabelBox { center, half };
+                if !rect.fits(canvas_size, placed) {
+                    continue;
+                }
+                // Bound the search in dense graphs, as for node names.
+                if self.edges.len() <= 64
+                    && self
+                        .edges
+                        .iter()
+                        .any(|other| !std::ptr::eq(edge, other) && rect.crosses(other))
+                {
+                    continue;
+                }
+                if !rect.crosses(edge) {
+                    return Some(rect);
+                }
+                fallback.get_or_insert(rect);
+            }
+        }
+        fallback
+    }
+
     /// Prefer a caption below the icon. Slide it along that row to clear
     /// links and pane edges before looking above or beside the node.
     pub(super) fn place_label(
@@ -292,14 +341,7 @@ impl PreparedScene {
             }
             LabelBox { center, half }
         })
-        .filter(|b| {
-            b.center.cmpge(half).all()
-                && (b.center + half).cmple(canvas_size).all()
-                && placed
-                    .locate_in_envelope_intersecting(b.envelope())
-                    .next()
-                    .is_none()
-        });
+        .filter(|b| b.fits(canvas_size, placed));
         // In dense views avoid scanning every edge for every candidate.
         // The caption backing still protects text from crossing links.
         if self.nodes.len() > 32 {
