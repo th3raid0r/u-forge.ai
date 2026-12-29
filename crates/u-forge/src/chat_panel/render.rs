@@ -128,11 +128,12 @@ impl ChatPanel {
 
     fn reference_links(
         &self,
-        message: &ChatMessageView,
+        row_index: usize,
         panel: &Entity<Self>,
         inline: &mut InlineLinks,
         cx: &App,
     ) -> Option<gpui::Div> {
+        let message = self.messages[row_index].read(cx);
         let ids = message.visible_references();
         if ids.is_empty() {
             return None;
@@ -169,14 +170,16 @@ impl ChatPanel {
                             .update(cx, |panel, cx| panel.open_reference(world, &handle, id, cx));
                     }
                 };
-                let mut linked = false;
-                for url in message.inline_destinations() {
-                    if url.strip_prefix("cite:") == Some(handle)
+                let matches_target = |url: &str| {
+                    url.strip_prefix("cite:") == Some(handle)
                         || url
                             .strip_prefix("id:")
                             .and_then(|s| u_forge_core::ObjectId::parse_str(s).ok())
                             == Some(id)
-                    {
+                };
+                let mut linked = false;
+                for url in message.inline_destinations() {
+                    if matches_target(url) {
                         inline.insert(
                             url.clone(),
                             InlineLink {
@@ -188,6 +191,28 @@ impl ChatPanel {
                     }
                 }
                 if linked {
+                    return None;
+                }
+                // Reasoning can split an answer before the appended source
+                // list. Check pins, not mounted views or a previous turn.
+                if message.has_script_sources()
+                    && self.messages[..row_index]
+                        .iter()
+                        .rev()
+                        .map(|row| row.read(cx))
+                        .take_while(|row| {
+                            matches!(
+                                row.role,
+                                ChatMessageRole::Assistant | ChatMessageRole::Thinking
+                            )
+                        })
+                        .any(|row| {
+                            row.inline_destinations()
+                                .iter()
+                                .any(|url| matches_target(url))
+                                && self.citation_target(row, id) == target
+                        })
+                {
                     return None;
                 }
                 Some(
@@ -249,7 +274,7 @@ impl ChatPanel {
                 });
             };
             let mut inline = InlineLinks::new();
-            let references = panel.reference_links(msg.read(cx), &list_entity, &mut inline, cx);
+            let references = panel.reference_links(ix, &list_entity, &mut inline, cx);
             let on_mouse = begin_selection.clone();
             let mut row = div()
                 .id(("msg-row", ix))

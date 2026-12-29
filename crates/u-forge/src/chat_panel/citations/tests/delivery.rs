@@ -291,6 +291,67 @@ fn check_inline_citations(cx: &mut TestAppContext, ordinary_write: bool) {
 }
 
 #[gpui::test]
+fn script_fallback_skips_links_before_reasoning_only_in_this_answer(cx: &mut TestAppContext) {
+    cx.update(UiTheme::init);
+    let dir = tempfile::tempdir().unwrap();
+    let graph = Arc::new(KnowledgeGraph::new(dir.path()).unwrap());
+    let gate = graph.add_object(echo("Iron gate")).unwrap();
+    let pier = graph.add_object(echo("Salt pier")).unwrap();
+    let panel = open(cx, dir.path(), &graph);
+    let (_, cx) =
+        cx.add_window_view(|window, cx| gpui::component::Root::new(panel.clone(), window, cx));
+    let session = panel.update(cx, |p, cx| {
+        p.push_text_message(ChatMessageRole::User, "When do we leave?".into(), cx);
+        p.run_reducer.begin();
+        script(p, cx, json!({"sourceIds":{"Gate":gate,"Pier":pier}}));
+        let first = format!("The [Gate](id:{gate})");
+        let last =
+            format!(" closes at dusk.\n\nScript sources:\n- Gate: `{gate}`\n- Pier: `{pier}`");
+        p.apply_run_event(ChatRunEvent::TextDelta(first.clone()), cx);
+        p.apply_run_event(ChatRunEvent::ReasoningDelta("Check the hour.".into()), cx);
+        p.apply_run_event(ChatRunEvent::TextDelta(last.clone()), cx);
+        finish(p, cx, &format!("{first}{last}"), false);
+
+        p.push_text_message(ChatMessageRole::User, "Which exit?".into(), cx);
+        p.run_reducer.begin();
+        finish(
+            p,
+            cx,
+            &format!("The iron gate.\n\nScript sources:\n- Gate: `{gate}`"),
+            false,
+        );
+        p.current_session_id.clone().unwrap()
+    });
+    for reopen in [false, true] {
+        if reopen {
+            panel.update(cx, |p, cx| {
+                p.new_session(cx);
+                p.load_session(&session, cx);
+            });
+        }
+        cx.run_until_parked();
+        cx.update(|window, _| {
+            let fallback = |ix: usize, id| {
+                let row =
+                    gpui::base::test_support::find(window, &[], &("msg-row", ix).into()).unwrap();
+                gpui::base::test_support::find(
+                    window,
+                    row.path(),
+                    &format!("chat-reference-{id}").into(),
+                )
+                .is_some()
+            };
+            assert!(
+                !fallback(4, gate),
+                "Gate already links in the first fragment"
+            );
+            assert!(fallback(4, pier), "Pier was not linked");
+            assert!(fallback(6, gate), "independent turn");
+        });
+    }
+}
+
+#[gpui::test]
 fn delayed_ordinary_results_do_not_rebind_reused_uuids(cx: &mut TestAppContext) {
     cx.update(UiTheme::init);
     let dir = tempfile::tempdir().unwrap();
