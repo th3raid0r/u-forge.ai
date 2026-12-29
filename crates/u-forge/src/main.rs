@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use gpui::{App, prelude::*};
+use gpui::App;
 use u_forge::{
     ActionContext, Assets, UiTheme, action_key_bindings,
     app_view::Desktop,

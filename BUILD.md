@@ -20,8 +20,8 @@ sudo apt-get install --yes \
 ## Build and run
 
 [Checkpoint existing worlds](docs/graph-checkpoint.md) before launching
-a new build. The desktop opens and can migrate its configured graph before
-showing the window. From the checkout root:
+a new build. Selecting a saved world opens and can migrate its graph.
+From the checkout root:
 
 ```bash
 cargo run -p u-forge

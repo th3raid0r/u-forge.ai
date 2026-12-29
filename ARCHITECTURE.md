@@ -22,6 +22,13 @@ keys, visibility and cardinality; it doesn't decide whether a rumor is true.
 
 ## Opening and upgrading a world
 
+The [desktop picker](crates/u-forge/src/app_view/desktop.rs) lists
+[profile bookmarks](crates/u-forge/src/startup/worlds.rs) without opening
+graphs. A new setup uses its own directory. Reopening uses
+`KnowledgeGraph::open_existing`: no directory creation, SQLite CREATE or
+empty baseline initialization. Construct the graph, dock state, avatars
+and Assistant history for the same directory. Settings remain profile-wide.
+
 `KnowledgeGraph::new` takes a **directory** containing `knowledge.db`.
 [Checkpoint before opening older data](docs/graph-checkpoint.md). The opener
 can upgrade the file. An empty database starts at the frozen baseline.

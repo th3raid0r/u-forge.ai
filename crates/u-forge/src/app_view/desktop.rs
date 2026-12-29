@@ -36,7 +36,18 @@ impl Desktop {
         cx: &mut App,
     ) -> Result<Entity<Self>> {
         let data = u_forge_core::UserPaths::discover()?.data_dir;
-        let worlds = Rc::new(Worlds::load(&data, &config.storage.db_path)?);
+        Self::for_profile(config, runtime, startup, &data, window, cx)
+    }
+
+    fn for_profile(
+        config: Arc<AppConfig>,
+        runtime: Arc<tokio::runtime::Runtime>,
+        startup: StartupTimeline,
+        data: &std::path::Path,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Result<Entity<Self>> {
+        let worlds = Rc::new(Worlds::load(data, &config.storage.db_path)?);
         let saved = worlds.list()?;
         UiTheme::set_sizes(cx, config.ui.interface_size, config.ui.font_size);
         let paths = startup::import_paths(&config.data.schema_dir, &config.data.import_file);
@@ -171,13 +182,17 @@ impl Desktop {
                     desktop.install(prepared, path, Launch::Open, cx);
                 }
                 Err(error) => form.update(cx, |form, cx| {
-                    form.set_busy(false, format!("{}: {error:#}", world.name), cx)
+                    tracing::warn!(error = ?error, "Could not open saved world");
+                    form.set_busy(false, format!("Could not open {}. Check that its folder and knowledge.db are available. {}", world.name, error.root_cause()), cx)
                 }),
             })
             .ok();
         }));
     }
 }
+
+#[cfg(test)]
+mod tests;
 
 impl Render for Desktop {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {

@@ -10,7 +10,7 @@ uses absolute XDG bases, not the working directory:
 | Base | Fallback | Under that base |
 | --- | --- | --- |
 | `XDG_CONFIG_HOME` | `~/.config` | `u-forge/u-forge.toml` |
-| `XDG_DATA_HOME` | `~/.local/share` | `u-forge/db/` and `u-forge/defaults/` |
+| `XDG_DATA_HOME` | `~/.local/share` | `u-forge/worlds.db`, `u-forge/worlds/`, legacy `u-forge/db/` and `u-forge/defaults/` |
 | `XDG_CACHE_HOME` | `~/.cache` | `u-forge/lemonade/` including models, backends and `config.json` |
 
 When the file is missing, startup sets the [template](../defaults/config/u-forge.toml)
@@ -24,8 +24,11 @@ but doesn't repair individual files in an existing directory. The revision
 1 and 2 migration still adds missing demo files. Seeding doesn't rewrite
 saved paths or open a world.
 
-- `[storage].db_path` contains `knowledge.db`. Obsolete dimension keys don't
-  select vector widths. See [index repair](../docs/embedding-attestation.md#explicit-index-repair).
+- An existing `knowledge.db` at `[storage].db_path` is listed under **Saved
+  worlds**. New campaigns get individual directories under `worlds/`; their
+  names and paths are stored in `worlds.db`. Selecting a row doesn't rewrite
+  the configured path. Obsolete dimension keys don't select vector widths.
+  See [index repair](../docs/embedding-attestation.md#explicit-index-repair).
 - `[data].schema_dir` and `import_file` prefill setup and import. Seeded Eel Gate
   and Asterion paths resolve to the current per-user schema and no initial
   data. Custom paths stay as configured. `UFORGE_SCHEMA_DIR` affects
