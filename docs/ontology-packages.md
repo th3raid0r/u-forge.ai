@@ -47,8 +47,12 @@ diamond for an unbound type. On the desktop, types without artwork get geometric
 markers from the world palette. Shared headings use the same fallback rather
 than guessing artwork for ambiguous labels.
 
-For definitions only, desktop import accepts an [editable snapshot](world-handoff.md#edit-a-copy)
-or a standalone initial v1 package as the only JSON file in its directory.
+To install canvas icons on the desktop, use **Apply definitions** with an
+[editable snapshot](world-handoff.md#edit-a-copy) or select a folder containing
+only an initial v1 package. Selecting the `.ontology.json` file directly uses
+the package upgrade path instead. Neither **Apply package** nor **Apply repairs**
+installs canvas artwork, even for an icon-only release.
+
 A snapshot keeps the source for re-export. It does not execute migration
 rules. In a scratch workspace, importing a snapshot starts a new managed
 lineage at its stated version. Only subsequent upgrades need predecessors. Use a [scratch installation](scratch-authoring.md#using-a-selected-ruleset)
