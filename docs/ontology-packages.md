@@ -95,8 +95,10 @@ links from the updated text.
    snapshot or initial v1 imported **as a folder** isn't a package installation.
    If the versions don't match, use a [compatible definitions import](u-forge-default.md#update-an-existing-desktop-world)
    or ask the author for an upgrade matching your current rules.
-3. **Apply package** changes rules and version without rewriting facts.
-   **Apply repairs** also changes the listed facts. For example, moving
+3. The preview lists each step, but only the final result is saved.
+   **Apply package** changes rules and version without rewriting facts, even
+   if one step renames a field and a later step renames it back.
+   **Apply repairs** also changes existing facts. For example, moving
    `shade` to `color` keeps the old value; filling a missing `count` with
    `0` leaves existing counts alone. Rules and repairs commit together.
    **Decline** or Escape leaves the world alone.

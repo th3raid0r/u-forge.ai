@@ -3,9 +3,12 @@ use anyhow::{Context as _, Result, ensure};
 use std::path::{Path, PathBuf};
 use u_forge_core::{
     SchemaIngestion, SchemaPreview,
-    graph::migration::{MigrationPreview, MigrationReport},
+    graph::migration::MigrationPreview,
     schema::package::{Origin, load_chain},
 };
+
+#[cfg(test)]
+mod tests;
 
 enum Approval {
     Definitions(Box<SchemaPreview>),
@@ -57,7 +60,7 @@ impl Review {
         }
     }
 
-    fn package(preview: MigrationPreview, snapshot: &GraphSnapshot) -> Self {
+    fn package(preview: MigrationPreview) -> Self {
         let report = preview.report();
         if report.steps.is_empty() {
             return Self::blocked(format!(
@@ -66,17 +69,13 @@ impl Review {
             ));
         }
         let blocked = report.steps.iter().any(|step| !step.conflicts.is_empty());
-        let repairs = report
-            .steps
-            .iter()
-            .flat_map(|step| &step.nodes)
-            .any(|node| node.before != node.after);
+        let repairs = preview.changes_facts();
         let mut message = if blocked {
             "Upgrade blocked. No changes will be applied, including earlier steps. Correct the listed facts under the current rules or ask the package author for a compatible release, then preview again."
         } else if repairs {
             "This upgrade changes existing facts. Rules and repairs apply together. Save a checkpoint first: returning to previous definitions cannot undo repairs."
         } else {
-            "Package rules and version only. Existing facts need no repairs and will not change."
+            "Package rules and version only. Existing facts will be unchanged."
         }.to_owned();
         if let Some(root) = &report.adopt {
             message.push_str(&format!(
@@ -96,7 +95,12 @@ impl Review {
             "\nTarget: {} v{}",
             report.target.ontology, report.target.version
         ));
-        describe_repairs(&mut message, report, snapshot);
+        if !blocked && report.steps.len() > 1 {
+            message.push_str(
+                "\nThe steps below show intermediate changes. Only the final result is saved.",
+            );
+        }
+        describe_repairs(&mut message, &preview);
         message.push_str(&format!("\n\nPackage details\n{}", report.summary()));
         Self {
             message,
@@ -110,25 +114,27 @@ impl Review {
     }
 }
 
-fn describe_repairs(message: &mut String, report: &MigrationReport, snapshot: &GraphSnapshot) {
-    let name = |id: &ObjectId| {
-        snapshot
-            .id_to_idx
-            .get(id)
-            .map(|&i| snapshot.nodes[i].name.as_str())
-            .unwrap_or("Object")
-    };
+fn describe_repairs(message: &mut String, preview: &MigrationPreview) {
+    let report = preview.report();
+    let name = |id| preview.node_name(id).unwrap_or("Object");
     for step in &report.steps {
         for conflict in &step.conflicts {
             let owner = conflict
                 .node
-                .as_ref()
                 .map(|id| format!("{}: ", name(id)))
                 .unwrap_or_default();
             message.push_str(&format!(
                 "\nv{} blocked: {owner}{conflict}",
                 step.release.version
             ));
+            if let Some(edge) = &conflict.edge {
+                for (side, anchor) in [("Source", &edge.from_anchor), ("Target", &edge.to_anchor)] {
+                    if let Some(anchor) = anchor {
+                        message
+                            .push_str(&format!("\n{side}: {}[{}]", anchor.collection, anchor.key));
+                    }
+                }
+            }
         }
     }
     for step in &report.steps {
@@ -136,7 +142,7 @@ fn describe_repairs(message: &mut String, report: &MigrationReport, snapshot: &G
             message.push_str(&format!(
                 "\nv{} · {} ({}) [{}]",
                 step.release.version,
-                name(&node.id),
+                name(node.id),
                 node.object,
                 node.id
             ));
@@ -201,7 +207,7 @@ impl AppView {
         let graph = &self.state.graph;
         let review = if !path.is_dir() && path.to_string_lossy().ends_with(".ontology.json") {
             match preview_package(graph, &path) {
-                Ok(preview) => Review::package(preview, &self.state.snapshot.read()),
+                Ok(preview) => Review::package(preview),
                 Err(error) => Review::blocked(format!(
                     "Cannot upgrade this world. Choose a release for its current rules and keep all original predecessor files beside it. If the starting rules differ, ask the package author for a matching upgrade.\n{error:#}"
                 )),
