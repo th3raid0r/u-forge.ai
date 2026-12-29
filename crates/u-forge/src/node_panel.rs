@@ -511,6 +511,11 @@ impl Render for NodePanel {
                         collapsed,
                     } => {
                         let nested = group.is_some();
+                        let title = format!("{heading} ({count})");
+                        let label = match &group {
+                            Some(group) => format!("{group}: {title}"),
+                            None => title.clone(),
+                        };
                         let toggle_entity = list_entity.clone();
                         let toggle_name = Heading::Type {
                             group,
@@ -542,7 +547,7 @@ impl Render for NodePanel {
                             } else {
                                 IconName::ChevronDown
                             })
-                            .accessibility_label(format!("{heading} ({count})"))
+                            .accessibility_label(label.clone())
                             .child(symbol)
                             .child(
                                 div()
@@ -550,7 +555,7 @@ impl Render for NodePanel {
                                     .truncate()
                                     .text_base()
                                     .text_color(rgb(marker.color))
-                                    .child(format!("{heading} ({count})")),
+                                    .child(title),
                             )
                             .on_click(move |_, _, cx| {
                                 toggle_entity.update(cx, |panel, cx| {
@@ -560,7 +565,7 @@ impl Render for NodePanel {
                                 });
                             });
                         let row = ListItem::new(("world-group", index))
-                            .accessibility_label(format!("{heading} ({count})"))
+                            .accessibility_label(label)
                             .secondary_selected(cursor_index == Some(index))
                             .h(px(24.0))
                             .px_2();
@@ -972,16 +977,27 @@ mod tests {
             click_control(cx, &format!("Move {name} to group"));
             click_control(cx, "Ferry strike");
         }
+        cx.update(|window, _| {
+            let buttons = gpui::base::test_support::snapshots(window);
+            for name in ["Ferry strike: place (1)", "Default: place (1)"] {
+                assert!(
+                    buttons.iter().any(|el| {
+                        el.role() == Some(gpui::Role::Button) && el.label() == Some(name)
+                    }),
+                    "missing disclosure: {name}"
+                );
+            }
+        });
         assert_eq!(
             rows(cx),
             [
                 "Ferry strike (2)",
-                "actor (1)",
+                "Ferry strike: actor (1)",
                 "Mara",
-                "place (1)",
+                "Ferry strike: place (1)",
                 "Salt Pier",
                 "Default (1)",
-                "place (1)",
+                "Default: place (1)",
                 "Flood Shrine"
             ]
         );
@@ -996,11 +1012,11 @@ mod tests {
             rows(cx),
             [
                 "Ferry strike (2)",
-                "actor (1)",
+                "Ferry strike: actor (1)",
                 "Mara",
-                "place (1)",
+                "Ferry strike: place (1)",
                 "Default (1)",
-                "place (1)",
+                "Default: place (1)",
                 "Flood Shrine"
             ]
         );
@@ -1018,9 +1034,9 @@ mod tests {
             [
                 "Ferry strike (0)",
                 "Default (3)",
-                "actor (1)",
+                "Default: actor (1)",
                 "Mara",
-                "place (2)",
+                "Default: place (2)",
                 "Flood Shrine",
                 "Salt Pier"
             ]
