@@ -202,16 +202,8 @@ impl LabelBox {
     }
 
     fn crosses(self, edge: &Arrow) -> bool {
-        if edge.controls.is_none() {
-            return self.crosses_segment(edge.from, edge.to);
-        }
-        let mut from = edge.from;
-        (1..=12).any(|i| {
-            let to = edge.sample(i as f32 / 12.).0;
-            let crosses = self.crosses_segment(from, to);
-            from = to;
-            crosses
-        })
+        edge.segments()
+            .any(|(_, from, _, to)| self.crosses_segment(from, to))
     }
 
     fn crosses_segment(self, from: Vec2, to: Vec2) -> bool {
@@ -221,6 +213,47 @@ impl LabelBox {
         let normal = delta.perp();
         offset.abs().cmple(self.half + delta.abs() * 0.5).all()
             && offset.dot(normal).abs() <= self.half.dot(normal.abs())
+    }
+}
+
+impl Arrow {
+    // Use the same short chords for clearance and locating the visible shaft.
+    fn segments(&self) -> impl Iterator<Item = (f32, Vec2, f32, Vec2)> {
+        let steps = if self.controls.is_some() { 12 } else { 1 };
+        let mut start = (0., self.from);
+        (1..=steps).map(move |i| {
+            let t = i as f32 / steps as f32;
+            let to = self.sample(t).0;
+            let (s, from) = std::mem::replace(&mut start, (t, to));
+            (s, from, t, to)
+        })
+    }
+
+    fn visible_span(&self, canvas: Vec2) -> Option<(f32, f32)> {
+        let mut first = 1_f32;
+        let mut last = 0_f32;
+        'segment: for (start, from, end, to) in self.segments() {
+            // Clip each chord to the pane, then map back to curve parameters.
+            let (mut enter, mut exit) = (0_f32, 1_f32);
+            for axis in 0..2 {
+                let delta = to[axis] - from[axis];
+                if delta == 0. {
+                    if from[axis] < 0. || from[axis] > canvas[axis] {
+                        continue 'segment;
+                    }
+                    continue;
+                }
+                let a = -from[axis] / delta;
+                let b = (canvas[axis] - from[axis]) / delta;
+                enter = enter.max(a.min(b));
+                exit = exit.min(a.max(b));
+            }
+            if enter < exit {
+                first = first.min(start + enter * (end - start));
+                last = last.max(start + exit * (end - start));
+            }
+        }
+        (first < last).then_some((first, last))
     }
 }
 
@@ -284,9 +317,14 @@ impl PreparedScene {
         } else {
             half
         };
+        let (start, end) = edge.visible_span(canvas_size)?;
         let mut fallback = None;
-        for t in [0.5, 0.65, 0.35, 0.8, 0.2] {
-            let (point, tangent) = edge.sample(t);
+        for fraction in [0.5, 0.65, 0.35, 0.8, 0.2] {
+            let (point, tangent) = edge.sample(start + fraction * (end - start));
+            // Chords only estimate the interval. Attach to the real curve in the pane.
+            if !point.cmpge(Vec2::ZERO).all() || !point.cmple(canvas_size).all() {
+                continue;
+            }
             let Some(axis) = tangent.try_normalize() else {
                 continue;
             };
@@ -377,6 +415,55 @@ mod tests {
     use u_forge_core::{EdgeType, KnowledgeGraph, ObjectBuilder};
     use u_forge_graph_view::build_snapshot;
 
+    fn single_link(from: Vec2, to: Vec2, zoom: f32) -> anyhow::Result<PreparedScene> {
+        let temp = TempDir::new()?;
+        let graph = KnowledgeGraph::new(temp.path())?;
+        let mara = ObjectBuilder::character("Mara".into()).add_to_graph(&graph)?;
+        let ivo = ObjectBuilder::character("Ivo".into()).add_to_graph(&graph)?;
+        graph.connect_objects_str(mara, ivo, "trusts")?;
+        graph.save_layout(&[(mara, from.x, from.y), (ivo, to.x, to.y)])?;
+        let snap = build_snapshot(&graph)?;
+        let viewport = Viewport::new(Vec2::ZERO, Vec2::splat(800.), zoom)?;
+        Ok(prepare_scene(
+            &snap,
+            &viewport,
+            None,
+            1.,
+            None,
+            &Default::default(),
+            true,
+        ))
+    }
+
+    #[test]
+    fn caption_uses_the_visible_end_of_a_zoomed_shaft() -> anyhow::Result<()> {
+        let canvas = Vec2::splat(800.);
+        for (distance, zoom) in [(300., 10.), (600., 5.)] {
+            let scene = single_link(-Vec2::X * distance, Vec2::ZERO, zoom)?;
+            let edge = &scene.edges[0];
+            let rect = scene
+                .place_edge_label(edge, Vec2::new(40., 14.), canvas, &scene.label_obstacles())
+                .expect("clear shaft between pane edge and arrowhead");
+            assert!(rect.center.x >= rect.half.x && rect.center.x < edge.to.x);
+            assert!((rect.center.y - edge.to.y).abs() <= rect.half.y + 2.);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn partial_icon_cannot_pull_an_offscreen_shaft_caption_into_view() -> anyhow::Result<()> {
+        let scene = single_link(Vec2::new(401.5, -240.), Vec2::new(401.5, 500.), 1.)?;
+        let edge = &scene.edges[0];
+        let canvas = Vec2::splat(800.);
+        assert!(edge.from.x > canvas.x && edge.to.x > canvas.x);
+        assert!(
+            scene
+                .place_edge_label(edge, Vec2::new(40., 14.), canvas, &scene.label_obstacles())
+                .is_none()
+        );
+        Ok(())
+    }
+
     #[test]
     fn captions_follow_moved_and_filtered_lanes() -> anyhow::Result<()> {
         let temp = TempDir::new()?;
@@ -389,9 +476,13 @@ mod tests {
         graph.connect_objects_str(guild, mara, "protects")?;
         graph.save_layout(&[(mara, 0., 0.), (guild, 300., 0.)])?;
         let mut snap = build_snapshot(&graph)?;
-        for (target, zoom) in [(Vec2::new(300., 0.), 1.), (Vec2::new(-160., 80.), 2.)] {
+        for (target, zoom, center) in [
+            (Vec2::new(300., 0.), 1., Vec2::new(150., 0.)),
+            (Vec2::new(300., 0.), 10., Vec2::new(300., 0.)),
+            (Vec2::new(-160., 80.), 2., Vec2::new(-80., 40.)),
+        ] {
             snap.move_node(snap.id_to_idx[&guild], target);
-            let viewport = Viewport::new(target * 0.5, Vec2::splat(800.), zoom)?;
+            let viewport = Viewport::new(center, Vec2::splat(800.), zoom)?;
             let scene = prepare_scene(&snap, &viewport, None, 1., None, &Default::default(), true);
             let mut placed = scene.label_obstacles();
             let source = viewport.world_to_screen(Vec2::ZERO);
