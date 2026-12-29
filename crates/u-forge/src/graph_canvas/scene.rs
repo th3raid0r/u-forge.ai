@@ -4,8 +4,8 @@ use super::{
     arrows::{self, Arrow},
 };
 use glam::Vec2;
-use rstar::{AABB, RTree, RTreeObject};
-use std::sync::Arc;
+use rstar::{AABB, RTree, RTreeObject, primitives::Line};
+use std::{cell::OnceCell, sync::Arc};
 use u_forge_core::graph::viewpoint::Availability;
 use u_forge_graph_view::viewpoint::Viewpoint;
 use u_forge_graph_view::{GraphSnapshot, LodLevel, TypeMarker, Viewport};
@@ -30,6 +30,8 @@ pub(super) struct TextCmd {
     pub(super) size: f32,
 }
 
+const DIRECT_SCAN_LIMIT: usize = 64;
+
 /// Visible geometry grouped in paint order.
 #[derive(Debug, Clone, Default)]
 pub(super) struct PreparedScene {
@@ -37,6 +39,7 @@ pub(super) struct PreparedScene {
     pub(super) nodes: Vec<NodeCmd>,
     pub(super) edges: Vec<Arrow>,
     pub(super) labels: Vec<TextCmd>,
+    shafts: OnceCell<RTree<Line<[f32; 2]>>>,
 }
 
 /// Screen geometry shared by the spatial query, hit test, and drawing.
@@ -302,6 +305,29 @@ impl PreparedScene {
         RTree::bulk_load(boxes)
     }
 
+    // Index once per scene, and only if a dense view needs an offset.
+    // Bound exact tests even when many segment envelopes overlap.
+    fn offset_is_clear(&self, rect: LabelBox) -> bool {
+        if self.edges.len() <= DIRECT_SCAN_LIMIT {
+            return !self.edges.iter().any(|edge| rect.crosses(edge));
+        }
+        let segments = self.shafts.get_or_init(|| {
+            RTree::bulk_load(
+                self.edges
+                    .iter()
+                    .flat_map(Arrow::segments)
+                    .map(|(_, from, _, to)| Line::new(from.into(), to.into()))
+                    .collect(),
+            )
+        });
+        segments
+            .locate_in_envelope_intersecting(rect.envelope())
+            .enumerate()
+            .all(|(i, line)| {
+                i < DIRECT_SCAN_LIMIT && !rect.crosses_segment(line.from.into(), line.to.into())
+            })
+    }
+
     /// Start outside the arc: the directed normal points to opposite sides
     /// on reciprocal links. Slide along the actual shaft, never the chord.
     pub(super) fn place_edge_label(
@@ -318,41 +344,44 @@ impl PreparedScene {
             half
         };
         let (start, end) = edge.visible_span(canvas_size)?;
-        let mut fallback = None;
-        for fraction in [0.5, 0.65, 0.35, 0.8, 0.2] {
-            let (point, tangent) = edge.sample(start + fraction * (end - start));
-            // Chords only estimate the interval. Attach to the real curve in the pane.
-            if !point.cmpge(Vec2::ZERO).all() || !point.cmple(canvas_size).all() {
-                continue;
-            }
-            let Some(axis) = tangent.try_normalize() else {
-                continue;
-            };
-            // In a tight bundle, fall back to an inline caption on this shaft.
-            // Dense views use it directly to avoid scanning every other link.
-            let inline = LabelBox {
-                center: point,
-                half,
-            };
-            if fallback.is_none() && inline.fits(canvas_size, placed) {
-                fallback = Some(inline);
-            }
-            if self.edges.len() > 64 {
-                if fallback.is_some() {
-                    return fallback;
+        let samples = [0.5, 0.65, 0.35, 0.8, 0.2]
+            .into_iter()
+            .filter_map(|fraction| {
+                let (point, tangent) = edge.sample(start + fraction * (end - start));
+                // Chords only estimate the interval. Attach to the real curve in the pane.
+                if !point.cmpge(Vec2::ZERO).all() || !point.cmple(canvas_size).all() {
+                    return None;
                 }
-                continue;
-            }
-            let normal = axis.perp();
-            let offset = normal * (normal.abs().dot(clearance) + 2.);
-            for center in [point + offset, point - offset] {
-                let rect = LabelBox { center, half };
-                if rect.fits(canvas_size, placed) && !self.edges.iter().any(|e| rect.crosses(e)) {
-                    return Some(rect);
+                Some((point, tangent.try_normalize()?.perp()))
+            });
+        let inline = || {
+            samples
+                .clone()
+                .map(|(center, _)| LabelBox { center, half })
+                .find(|rect| rect.fits(canvas_size, placed))
+        };
+        let offset = || {
+            samples
+                .clone()
+                .flat_map(|(point, normal)| {
+                    let shift = normal * (normal.abs().dot(clearance) + 2.);
+                    [point + shift, point - shift]
+                })
+                .map(|center| LabelBox { center, half })
+                .find(|rect| rect.fits(canvas_size, placed) && self.offset_is_clear(*rect))
+        };
+        // Dense views prefer inline text, but the tick can occupy the whole usable shaft.
+        if self.edges.len() > DIRECT_SCAN_LIMIT {
+            inline().or_else(|| {
+                if edge.emphasis == Availability::Unavailable {
+                    offset()
+                } else {
+                    None
                 }
-            }
+            })
+        } else {
+            offset().or_else(inline)
         }
-        fallback
     }
 
     /// Prefer a caption below the icon. Slide it along that row to clear
@@ -566,6 +595,46 @@ mod tests {
                 assert!(snap.id_to_idx.values().all(|&i| uniform.radius(i) == one));
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn unrelated_edges_do_not_hide_the_caption_beside_an_unavailable_tick() -> anyhow::Result<()> {
+        let temp = TempDir::new()?;
+        let graph = KnowledgeGraph::new(temp.path())?;
+        let link = super::super::viewpoint_fixture::anchored_only(&graph)?;
+        let snap = build_snapshot(&graph)?;
+        let view = Viewpoint::read(&graph, link.to)?;
+        let canvas = Vec2::splat(800.);
+        let viewport = Viewport::new(Vec2::ZERO, canvas, 1.)?;
+        let mut scene = prepare_scene(
+            &snap,
+            &viewport,
+            None,
+            1.,
+            Some(&view),
+            &Default::default(),
+            true,
+        );
+        let edge = scene.edges[0].clone();
+        assert_eq!(edge.emphasis, Availability::Unavailable);
+        // Fill a separate strip of the pane without changing the marked arrow.
+        scene.edges.extend((0..64).map(|i| {
+            let from = Vec2::new(10. + i as f32 * 12., 20.);
+            Arrow {
+                from,
+                to: from + Vec2::Y * 120.,
+                ..edge.clone()
+            }
+        }));
+        let placed = scene.label_obstacles();
+        let rect = scene
+            .place_edge_label(&edge, Vec2::new(50., 14.), canvas, &placed)
+            .expect("room above and below the unavailable link");
+        let tick = edge.sample(0.5).0;
+        assert!((rect.center.x - tick.x).abs() < rect.half.x);
+        let gap = (rect.center.y - tick.y).abs() - rect.half.y;
+        assert!((super::super::TICK_RADIUS..=super::super::TICK_RADIUS + 2.).contains(&gap));
         Ok(())
     }
 
