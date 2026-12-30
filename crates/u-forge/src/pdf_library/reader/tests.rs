@@ -104,6 +104,29 @@ fn desktop_pdf_reader_opens_the_result_even_after_replacement(cx: &mut TestAppCo
     cx.simulate_keystrokes("enter");
     settle(&tab, cx);
 
+    click_control(cx, "Read passage");
+    let partial = opened(&app, cx);
+    for _ in 0..3 {
+        cx.update(|w, cx| w.draw(cx).clear(cx));
+    }
+    let (title, quote, top) = partial.read_with(cx, |r, cx| {
+        let state = r.document.as_ref().unwrap().read(cx);
+        let top = state.list_state().logical_scroll_top();
+        assert!(top.item_ix > 0);
+        (label(&r.edition), r.citation.clone().unwrap(), top)
+    });
+    click_control(cx, "Document Library");
+    // A less complete retry is rejected. Returning must not reload the tab.
+    let last = salt_import.passages.pop().unwrap();
+    library.publish(&salt_import, &cancel).unwrap();
+    salt_import.passages.push(last);
+    click_control(cx, &title);
+    assert_eq!(opened(&app, cx), partial);
+    partial.read_with(cx, |r, cx| {
+        let state = r.document.as_ref().unwrap().read(cx);
+        assert_eq!(state.list_state().logical_scroll_top(), top);
+    });
+    click_control(cx, "Document Library");
     salt_import.issues.pop();
     assert!(
         library
@@ -111,6 +134,15 @@ fn desktop_pdf_reader_opens_the_result_even_after_replacement(cx: &mut TestAppCo
             .unwrap()
             .is_complete()
     );
+    assert_eq!(library.resolve(&quote).unwrap().as_ref(), Some(&quote));
+    click_control(cx, &title);
+    assert_eq!(opened(&app, cx), partial);
+    partial.read_with(cx, |r, _| {
+        assert!(r.document.is_none() && r.status.contains("unavailable"));
+        assert_eq!(r.citation.as_ref(), Some(&quote));
+    });
+    click_control(cx, &format!("Close {title}"));
+
     click_control(cx, "Read passage");
     let stale = opened(&app, cx);
     stale.read_with(cx, |r, _| {

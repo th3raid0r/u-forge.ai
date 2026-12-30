@@ -12,6 +12,7 @@ use u_forge_documents::{Passage, Reading};
 
 pub(crate) struct Reader {
     pub(crate) edition: Edition,
+    data_dir: PathBuf,
     focus: FocusHandle,
     document: Option<Entity<TextViewState>>,
     loading: Option<Task<()>>,
@@ -22,9 +23,10 @@ pub(crate) struct Reader {
 }
 
 impl Reader {
-    pub(crate) fn new(edition: Edition, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(data_dir: PathBuf, edition: Edition, cx: &mut Context<Self>) -> Self {
         Self {
             edition,
+            data_dir,
             focus: cx.focus_handle(),
             document: None,
             loading: None,
@@ -37,38 +39,32 @@ impl Reader {
 
     pub(crate) fn open(
         &mut self,
-        data_dir: PathBuf,
         citation: Option<Passage>,
         runtime: &Handle,
         cx: &mut Context<Self>,
     ) {
+        let data_dir = self.data_dir.clone();
         let edition = self.edition.clone();
+        self.citation = citation.clone();
         let worker = runtime.spawn_blocking(move || {
-            let reading = Library::open_in(&data_dir)?.read_markdown(&edition, citation.as_ref());
-            anyhow::Ok((citation, reading?))
+            Library::open_in(&data_dir)?.read_markdown(&edition, citation.as_ref())
         });
         // Dropping the previous presentation task prevents a late response
         // from scrolling a tab already targeted by a second click.
         self.parsing = None;
         self.pending = None;
-        self.citation = None;
         self.document = None;
         self.status = "Opening Markdown…".into();
         self.loading = Some(cx.spawn(async move |this, cx| {
-            let result = worker.await.map_err(anyhow::Error::from).and_then(|r| r);
+            let result = worker
+                .await
+                .map_err(u_forge_documents::LibraryError::from)
+                .and_then(|r| r);
             this.update(cx, |this, cx| {
                 this.loading = None;
                 match result {
-                    Ok((citation, reading)) => {
-                        this.citation = citation;
-                        if let Some(reading) = reading {
-                            this.show(reading, cx);
-                        } else {
-                            this.status =
-                                "The indexed Markdown conversion is unavailable for this edition."
-                                    .into();
-                        }
-                    }
+                    Ok(Some(reading)) => this.show(reading, cx),
+                    Ok(None) => this.unavailable(),
                     Err(error) => {
                         this.status = format!("Could not open the indexed Markdown: {error}")
                     }
@@ -78,6 +74,45 @@ impl Reader {
             .ok();
         }));
         cx.notify();
+    }
+
+    pub(super) fn unavailable(&mut self) {
+        // Cancel late presentation too. Keep the original citation and pages.
+        self.loading = None;
+        self.parsing = None;
+        self.pending = None;
+        self.document = None;
+        self.status = "The indexed Markdown conversion is unavailable for this edition.".into();
+    }
+
+    pub(crate) fn revalidate(&mut self, runtime: &Handle, cx: &mut Context<Self>) {
+        // Only partial publications can be replaced in place. A different
+        // library handle may have committed while this tab was in the background.
+        if self.document.is_none() || complete(&self.edition) {
+            return;
+        }
+        let data_dir = self.data_dir.clone();
+        let edition = self.edition.clone();
+        let worker =
+            runtime.spawn_blocking(move || Library::open_in(&data_dir)?.has_conversion(&edition));
+        self.loading = Some(cx.spawn(async move |this, cx| {
+            let result = worker
+                .await
+                .map_err(u_forge_documents::LibraryError::from)
+                .and_then(|r| r);
+            this.update(cx, |this, cx| {
+                this.loading = None;
+                match result {
+                    Ok(true) => return,
+                    Ok(false) => this.unavailable(),
+                    Err(error) => {
+                        this.status = format!("Could not verify the indexed Markdown: {error}")
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
     }
 
     fn show(&mut self, reading: Reading, cx: &mut Context<Self>) {

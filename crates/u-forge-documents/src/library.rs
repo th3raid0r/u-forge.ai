@@ -272,6 +272,25 @@ impl Library {
         )
     }
 
+    /// Check a cached reader without fetching or parsing the Markdown again.
+    /// Historical revisions are still readable even when absent from the catalog.
+    pub fn has_conversion(&self, edition: &Edition) -> Result<bool> {
+        let Some(publication) = edition.publication else {
+            return Ok(false);
+        };
+        Ok(self
+            .0
+            .prepare(
+                "SELECT 1 FROM conversions JOIN editions USING (revision)
+             WHERE document_id = ?1 AND revision = ?2 AND publication = ?3",
+            )?
+            .exists(params![
+                edition.source.document_id.to_string(),
+                edition.source.revision,
+                publication.to_string()
+            ])?)
+    }
+
     /// Load the conversion selected in the catalog or search snapshot, including
     /// a retired edition. Match evidence and offsets in the same read snapshot.
     pub fn read_markdown(

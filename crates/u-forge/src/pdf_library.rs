@@ -150,6 +150,7 @@ impl LibraryView {
                         this.groups = groups;
                         this.importer = importer;
                         this.editions = editions;
+                        this.refresh_readers(cx);
                         this.refresh_search(cx);
                         this.status = result.unwrap_or_else(|e| import::message(&e));
                     }
@@ -161,6 +162,27 @@ impl LibraryView {
         });
         self.job = Some(Job::Import(cancel, task));
         cx.notify();
+    }
+
+    fn refresh_readers(&self, cx: &mut Context<Self>) {
+        // The GM can switch back to the old tab before a retry finishes.
+        // A missing catalog entry may just be a retired, still readable file.
+        let Some(owner) = self.owner.as_ref().and_then(|owner| owner.upgrade()) else {
+            return;
+        };
+        for reader in owner.read(cx).readers.clone() {
+            let open = &reader.read(cx).edition;
+            if self
+                .editions
+                .iter()
+                .any(|e| e.source == open.source && e.publication != open.publication)
+            {
+                reader.update(cx, |reader, cx| {
+                    reader.unavailable();
+                    cx.notify();
+                });
+            }
+        }
     }
 
     pub(crate) fn set_standard(&mut self, queue: Option<InferenceQueue>, cx: &mut Context<Self>) {

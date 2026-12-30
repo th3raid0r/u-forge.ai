@@ -2146,21 +2146,22 @@ impl AppView {
                 reader
             }
             None => {
-                let reader = cx.new(|cx| crate::pdf_library::Reader::new(edition, cx));
+                let reader = cx.new(|cx| crate::pdf_library::Reader::new(data_dir, edition, cx));
                 self.readers.push(reader.clone());
                 reader
             }
         };
         reader.update(cx, |r, cx| {
-            r.open(data_dir, citation, self.state.tokio_rt.handle(), cx)
+            r.open(citation, self.state.tokio_rt.handle(), cx)
         });
         self.focus_reader(reader.entity_id(), window, cx);
     }
 
     fn focus_reader(&mut self, id: gpui::EntityId, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.readers.iter().any(|r| r.entity_id() == id) {
+        let Some(reader) = self.readers.iter().find(|r| r.entity_id() == id) else {
             return;
-        }
+        };
+        reader.update(cx, |r, cx| r.revalidate(self.state.tokio_rt.handle(), cx));
         self.remember_current_region_focus(window, cx);
         self.restore_docks(cx);
         self.active_world_canvas_view = WorldCanvasViewId::DocumentReader(id);
