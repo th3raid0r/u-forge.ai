@@ -144,6 +144,7 @@ impl Library {
             M::up(include_str!("groups.sql")),
             M::up(include_str!("conversions.sql")),
             M::up(include_str!("formats.sql")),
+            M::up(include_str!("hq.sql")),
         ])
         .to_latest(&mut db)?;
         Ok(Self(db))

@@ -59,6 +59,7 @@ async fn same_space_republication_supersedes_an_older_rebuild() -> anyhow::Resul
         snapshot.publish(
             &mut library.0,
             b.embedding_space().unwrap(),
+            None,
             vectors,
             &draining
         ),

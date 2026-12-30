@@ -12,7 +12,7 @@ use std::time::Duration;
 pub use docling_pdf::{CancelToken, PageProgress, PageProgressHook};
 use docling_pdf::{Completion, HeadingHierarchyOptions, PdfError, Pipeline};
 pub use format::Format;
-pub use index::Retrieval;
+pub use index::{IndexCoverage, Retrieval};
 pub use library::{Coverage, Edition, Group, Library, LibraryError, Reading, UNGROUPED};
 pub use passage::{Bounds, Header, Location, Passage, Region, TableRow};
 pub use search::{PassageEvidence, PassageHit, PassageMode, PassageSearch, SemanticCoverage};
