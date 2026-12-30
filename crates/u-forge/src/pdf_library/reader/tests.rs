@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     panel_contracts::WorldCanvasViewId,
-    pdf_library::tests::settle,
+    pdf_library::tests::{settle, settle_search},
     ui::{click_control, theme::UiTheme},
 };
 use gpui::{TestAppContext, VisualTestContext, px, size};
@@ -97,7 +97,7 @@ fn desktop_pdf_document_search_compares_passages_and_rejects_a_retry(cx: &mut Te
     click_control(cx, "Search documents");
     cx.simulate_input("ferry");
     cx.simulate_keystrokes("enter");
-    settle(&panel, cx);
+    settle_search(&panel, cx);
 
     let select = |cx: &mut VisualTestContext, phrase: &str| {
         let label = cx.update(|window, _| {
@@ -190,12 +190,23 @@ fn desktop_pdf_reader_opens_the_result_even_after_replacement(cx: &mut TestAppCo
             .unwrap()
             .is_complete()
     );
-    click_control(cx, "Words · All books");
+    let panel = app.update(cx, |a, cx| {
+        a.mount_document_search(profile.path().into(), cx).unwrap();
+        a.document_search.clone().unwrap()
+    });
+    click_control(cx, "Document Search");
+    click_control(cx, "Search documents");
     cx.simulate_input("73");
     cx.simulate_keystrokes("enter");
-    settle(&tab, cx);
-
-    click_control(cx, "Read passage");
+    settle_search(&panel, cx);
+    let hit = cx.update(|window, _| {
+        gpui::base::test_support::snapshots(window)
+            .into_iter()
+            .filter_map(|e| e.label().map(str::to_owned))
+            .find(|label| label.starts_with("Salt") && label.contains("Open the floodgate"))
+            .unwrap()
+    });
+    click_control(cx, &hit);
     let partial = opened(&app, cx);
     for _ in 0..3 {
         cx.update(|w, cx| w.draw(cx).clear(cx));
@@ -234,7 +245,7 @@ fn desktop_pdf_reader_opens_the_result_even_after_replacement(cx: &mut TestAppCo
     });
     click_control(cx, &format!("Close {title}"));
 
-    click_control(cx, "Read passage");
+    click_control(cx, &hit);
     let stale = opened(&app, cx);
     stale.read_with(cx, |r, _| {
         assert!(r.document.is_none() && r.status.contains("unavailable"));
@@ -246,7 +257,7 @@ fn desktop_pdf_reader_opens_the_result_even_after_replacement(cx: &mut TestAppCo
     click_control(cx, &format!("Close {title}"));
     click_control(cx, "Search documents");
     cx.simulate_keystrokes("enter");
-    settle(&tab, cx);
+    settle_search(&panel, cx);
 
     // A second library handle replaces the edition after the fresh search.
     let salt = library.editions().unwrap().remove(0);
@@ -262,7 +273,7 @@ fn desktop_pdf_reader_opens_the_result_even_after_replacement(cx: &mut TestAppCo
         .import(iron.document_id, &bytes, &cancel, None, None)
         .unwrap();
     assert!(library.publish(&import, &cancel).unwrap().is_complete());
-    click_control(cx, "Read passage");
+    click_control(cx, &hit);
     let reader = opened(&app, cx);
     // Kit reveals the off-screen block, measures its grid and then reveals
     // the line within it on the following frames.
@@ -285,6 +296,6 @@ fn desktop_pdf_reader_opens_the_result_even_after_replacement(cx: &mut TestAppCo
         assert!(top.item_ix > 0, "{top:?}");
     });
     click_control(cx, "Document Library");
-    click_control(cx, "Read passage");
+    click_control(cx, &hit);
     assert_eq!(opened(&app, cx), reader);
 }

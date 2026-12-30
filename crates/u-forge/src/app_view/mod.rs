@@ -199,7 +199,7 @@ pub struct AppView {
     pub(crate) graph_canvas: Entity<GraphCanvas>,
     pub(crate) node_panel: Entity<NodePanel>,
     pub(crate) search_panel: Entity<SearchPanel>,
-    pub(crate) document_search: Option<Entity<crate::pdf_library::LibraryView>>,
+    pub(crate) document_search: Option<Entity<crate::pdf_library::Search>>,
     pub(crate) node_editor: Entity<NodeEditorPanel>,
     pub(crate) chat_panel: Entity<ChatPanel>,
     pub(crate) setup_panel: Entity<SetupPanel>,
@@ -2109,15 +2109,10 @@ impl AppView {
     }
 
     fn sync_document_search_config(&self, cx: &mut Context<Self>) {
-        let config = (&self.state.app_config.chat).into();
-        for view in [
-            self.document_search.as_ref(),
-            self.pdf_library.as_ref().map(|(view, _)| view),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            view.update(cx, |view, _| view.search_config = config);
+        if let Some(panel) = &self.document_search {
+            panel.update(cx, |view, _| {
+                view.search_config = (&self.state.app_config.chat).into()
+            });
         }
     }
 
@@ -2165,7 +2160,7 @@ impl AppView {
         let runtime = self.state.tokio_rt.handle().clone();
         let owner = cx.weak_entity();
         self.document_search = Some(cx.new(|cx| {
-            let mut panel = crate::pdf_library::LibraryView::panel(data_dir, world, runtime, cx);
+            let mut panel = crate::pdf_library::Search::new(data_dir, world, runtime, cx);
             panel.owner = Some(owner);
             panel.search_config = (&self.state.app_config.chat).into();
             if self.active_routes.is_some() && !self.profile_pending {
@@ -2301,7 +2296,6 @@ impl AppView {
             library.owner = Some(owner);
             // Only the installed ordinary profile, not an early bootstrap or
             // retiring queue. Activation can finish while the tab is open.
-            library.search_config = (&self.state.app_config.chat).into();
             if self.active_routes.is_some() && !self.profile_pending {
                 library.set_queues(
                     self.state.inference_queue.clone(),

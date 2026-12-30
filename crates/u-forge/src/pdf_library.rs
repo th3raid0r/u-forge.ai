@@ -4,6 +4,7 @@ mod import;
 mod reader;
 mod search;
 pub(crate) use reader::Reader;
+pub(crate) use search::Search;
 #[cfg(test)]
 mod tests;
 
@@ -20,13 +21,8 @@ use gpui::{
     prelude::*,
 };
 use tokio::{runtime::Handle, sync::watch};
-use u_forge_core::{
-    queue::{CancellationToken, InferenceQueue},
-    search::HybridSearchConfig,
-};
-use u_forge_documents::{
-    CancelToken, Edition, Group, Library, PassageMode, PdfImporter, Retrieval, UNGROUPED,
-};
+use u_forge_core::queue::{CancellationToken, InferenceQueue};
+use u_forge_documents::{CancelToken, Edition, Group, Library, PdfImporter, Retrieval, UNGROUPED};
 
 pub(crate) use import::label;
 use import::{Request, complete, coverage};
@@ -65,8 +61,6 @@ pub(crate) struct LibraryView {
     focus: FocusHandle,
     runtime: Handle,
     data_dir: PathBuf,
-    search: Option<search::Search>,
-    in_panel: bool,
     world: uuid::Uuid,
     pub(crate) groups: Vec<Group>,
     editor: Option<groups::Editor>,
@@ -77,7 +71,6 @@ pub(crate) struct LibraryView {
     job: Option<Job>,
     standard: Option<InferenceQueue>,
     hq: Option<InferenceQueue>,
-    pub(crate) search_config: HybridSearchConfig,
     status: String,
 }
 
@@ -88,38 +81,12 @@ impl LibraryView {
         runtime: Handle,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut this = Self::empty(data_dir, world, runtime, cx);
-        this.start(Request::Refresh, cx);
-        this
-    }
-
-    /// Independent search state, without starting catalog management or an import.
-    pub(crate) fn panel(
-        data_dir: PathBuf,
-        world: uuid::Uuid,
-        runtime: Handle,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let mut this = Self::empty(data_dir, world, runtime, cx);
-        this.in_panel = true;
-        this.search = Some(search::Search::new(None, PassageMode::Words, cx));
-        this
-    }
-
-    fn empty(
-        data_dir: PathBuf,
-        world: uuid::Uuid,
-        runtime: Handle,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        Self {
+        let mut this = Self {
             owner: None,
-            in_panel: false,
             scroll: gpui::ScrollHandle::default(),
             focus: cx.focus_handle(),
             runtime,
             data_dir,
-            search: None,
             world,
             groups: vec![],
             editor: None,
@@ -130,15 +97,18 @@ impl LibraryView {
             job: None,
             standard: None,
             hq: None,
-            search_config: HybridSearchConfig::default(),
             status: String::new(),
-        }
+        };
+        this.start(Request::Refresh, cx);
+        this
     }
 
     fn start(&mut self, request: Request, cx: &mut Context<Self>) {
         if self.busy() {
             return;
         }
+        let changed = !matches!(request, Request::Refresh);
+        let owner = self.owner.clone();
         let world = self.world;
         self.status = match &request {
             Request::Refresh => "Opening Document Library…",
@@ -174,6 +144,20 @@ impl LibraryView {
                 .ok();
             }
             let result = worker.await.map_err(anyhow::Error::from).and_then(|r| r);
+            // Closing management detaches the import; staging may already have
+            // committed, even after cancellation. Opening the tab isn't an edit.
+            if changed && let Some(owner) = owner {
+                owner
+                    .update(cx, |app, cx| {
+                        if let Some(panel) = &app.document_search {
+                            panel.update(cx, |panel, cx| {
+                                panel.reload_books(cx);
+                                panel.refresh_search(cx);
+                            });
+                        }
+                    })
+                    .ok();
+            }
             this.update(cx, |this, cx| {
                 this.job = None;
                 match result {
@@ -182,7 +166,6 @@ impl LibraryView {
                         this.importer = importer;
                         this.editions = editions;
                         this.refresh_readers(cx);
-                        this.refresh_search(cx);
                         this.status = result.unwrap_or_else(|e| import::message(&e));
                     }
                     Err(e) => this.status = import::message(&e),
@@ -224,9 +207,6 @@ impl LibraryView {
     ) {
         if let Some(Job::Index(token, _)) = &self.job {
             token.supersede();
-        }
-        if let Some(search) = &mut self.search {
-            search.retire_semantic();
         }
         self.standard = queue;
         self.hq = hq;
@@ -286,7 +266,6 @@ impl LibraryView {
     }
 
     pub(crate) fn cancel_work(&mut self) {
-        self.search = None;
         if let Some(save) = self.saving.take() {
             save.detach();
         }
@@ -313,31 +292,10 @@ impl LibraryView {
         self.start(Request::File(path, replace, group), cx);
     }
 
-    fn read(
-        &self,
-        edition: Edition,
-        citation: Option<u_forge_documents::Passage>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(owner) = self.owner.clone() else {
-            return;
-        };
-        let data_dir = self.data_dir.clone();
-        window.defer(cx, move |window, cx| {
-            owner
-                .update(cx, |app, cx| {
-                    app.open_document(data_dir, edition, citation, window, cx)
-                })
-                .ok();
-        });
-    }
-
     fn book(
         &self,
         i: usize,
         edition: &Edition,
-        subscribed: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let disabled = self.busy();
@@ -351,43 +309,20 @@ impl LibraryView {
                 Button::new(("library-read", i))
                     .label("Read")
                     .accessibility_label(format!("Read {}", label(edition)))
-                    .on_click(
-                        cx.listener(move |this, _, w, cx| this.read(book.clone(), None, w, cx)),
-                    )
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        read(
+                            this.owner.clone(),
+                            this.data_dir.clone(),
+                            book.clone(),
+                            None,
+                            w,
+                            cx,
+                        )
+                    }))
             })
             .when(edition.current, |row| {
-                let scope = edition.clone();
-                let meaning = edition.clone();
-                let best = edition.clone();
                 let target = edition.clone();
                 row.child(
-                    Button::new(("library-words", i))
-                        .label("Words")
-                        .disabled(!subscribed || self.saving.is_some())
-                        .accessibility_label(format!("Words in {}", label(edition)))
-                        .on_click(cx.listener(move |this, _, w, cx| {
-                            this.open_search(Some(scope.clone()), PassageMode::Words, w, cx)
-                        })),
-                )
-                .child(
-                    Button::new(("library-meaning", i))
-                        .label("Meaning")
-                        .disabled(!subscribed || self.saving.is_some())
-                        .accessibility_label(format!("Meaning in {}", label(edition)))
-                        .on_click(cx.listener(move |this, _, w, cx| {
-                            this.open_search(Some(meaning.clone()), PassageMode::Semantic, w, cx)
-                        })),
-                )
-                .child(
-                    Button::new(("library-best", i))
-                        .label("Best Match")
-                        .disabled(!subscribed || self.saving.is_some())
-                        .accessibility_label(format!("Best Match in {}", label(edition)))
-                        .on_click(cx.listener(move |this, _, w, cx| {
-                            this.open_search(Some(best.clone()), PassageMode::Hybrid, w, cx)
-                        })),
-                )
-                .child(
                     Button::new(("library-index", i))
                         .label("Index for Meaning")
                         .accessibility_label(format!("Index {} for Meaning", label(edition)))
@@ -467,15 +402,6 @@ impl LibraryView {
                         replace: None,
                         title: "Import document".into(),
                     }))))
-                .child(Button::new("library-all").label("Words · All books")
-                    .disabled(self.saving.is_some())
-                    .on_click(cx.listener(|this, _, w, cx| this.open_search(None, PassageMode::Words, w, cx))))
-                .child(Button::new("library-meaning-all").label("Meaning · All books")
-                    .disabled(self.saving.is_some())
-                    .on_click(cx.listener(|this, _, w, cx| this.open_search(None, PassageMode::Semantic, w, cx))))
-                .child(Button::new("library-best-all").label("Best Match · All books")
-                    .disabled(self.saving.is_some())
-                    .on_click(cx.listener(|this, _, w, cx| this.open_search(None, PassageMode::Hybrid, w, cx))))
                 .child(Button::new("library-group-add").label("New group…")
                     .disabled(self.busy())
                     .on_click(cx.listener(|this, _, w, cx| this.edit_group(None, w, cx)))))
@@ -500,42 +426,16 @@ impl Focusable for LibraryView {
 
 impl Render for LibraryView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.in_panel {
-            return div()
-                .id("document-search-panel")
-                .track_focus(&self.focus)
-                .size_full()
-                .flex()
-                .flex_col()
-                .overflow_hidden()
-                .p_2()
-                .gap_2()
-                .child("Document Search")
-                .when_some(self.search.as_ref(), |panel, search| {
-                    panel.child(search.panel(&self.scroll, cx))
-                })
-                .into_any_element();
-        }
-        let searching_during_job = self.search.is_some() && self.job.is_some();
         let toolbar = div()
             .flex()
             .flex_none()
             .items_center()
             .gap_2()
-            .when(searching_during_job, |bar| bar.flex_wrap().gap_y_0())
-            .when_some(self.search.as_ref(), |bar, search| {
-                bar.child(
-                    Button::new("library-back")
-                        .label(search.back_label())
-                        .when(searching_during_job, |button| button.xsmall())
-                        .on_click(cx.listener(|this, _, w, cx| this.back(w, cx))),
-                )
-            })
             .when_some(self.job.as_ref(), |bar, job| {
                 bar.child(
                     Button::new("library-cancel")
+                        .xsmall()
                         .label("Cancel")
-                        .when(searching_during_job, |button| button.xsmall())
                         .disabled(job.cancelled())
                         .on_click(cx.listener(|this, _, _, cx| {
                             if let Some(job) = &this.job {
@@ -559,13 +459,9 @@ impl Render for LibraryView {
                         .debug_selector(|| "library-status".into())
                         .flex_1()
                         .min_w_0()
-                        .when(searching_during_job, |status| {
-                            status.flex_basis(gpui::rems(8.))
-                        })
                         .text_sm()
                         .line_height(gpui::rems(1.25))
-                        .h_auto()
-                        .max_h(gpui::rems(2.5))
+                        .h(gpui::rems(2.5))
                         .child(self.status.clone())
                         .overflow_y_scrollbar(),
                 )
@@ -580,29 +476,37 @@ impl Render for LibraryView {
             .overflow_hidden()
             .p_3()
             .gap_2()
-            // Leave a full input row below the two-line progress readout.
-            .when(searching_during_job, |view| view.py_0p5().gap_1())
-            .when(self.search.is_some() || !self.status.is_empty(), |view| {
+            .when(self.job.is_some() || !self.status.is_empty(), |view| {
                 view.child(toolbar)
             })
             .child(
                 div()
-                    .id(if self.search.is_some() {
-                        "library-results"
-                    } else {
-                        "library-books"
-                    })
+                    .id("library-books")
                     .min_h_0()
                     .flex_1()
                     .relative()
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
-                    .child(match &self.search {
-                        Some(search) => search.body(cx),
-                        None => self.books(cx).into_any_element(),
-                    })
+                    .child(self.books(cx))
                     .vertical_scrollbar(&self.scroll),
             )
-            .into_any_element()
     }
+}
+
+fn read(
+    owner: Option<gpui::WeakEntity<crate::AppView>>,
+    data_dir: PathBuf,
+    edition: Edition,
+    citation: Option<u_forge_documents::Passage>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let Some(owner) = owner else { return };
+    window.defer(cx, move |window, cx| {
+        owner
+            .update(cx, |app, cx| {
+                app.open_document(data_dir, edition, citation, window, cx)
+            })
+            .ok();
+    });
 }
