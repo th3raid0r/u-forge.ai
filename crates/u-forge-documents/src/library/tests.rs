@@ -303,10 +303,79 @@ fn upgrade_separates_snapshots_without_changing_citations_or_words() -> anyhow::
     assert_eq!(result.hits.len(), 1);
     assert_eq!(result.hits[0].passage, citations[1]);
     assert_eq!(result.editions[0].group_id, UNGROUPED);
+    assert!(library.read_markdown(&result.editions[0], None)?.is_none());
+    assert!(
+        library
+            .read_markdown(&result.editions[0], Some(&citations[1]))?
+            .is_none()
+    );
     assert_eq!(
         result.editions[0].coverage.as_ref().unwrap().passage_count,
         1
     );
+    Ok(())
+}
+
+#[test]
+fn markdown_follows_the_search_snapshot_through_retry_and_replacement() -> anyhow::Result<()> {
+    let profile = tempfile::tempdir()?;
+    let mut library = Library::open_in(profile.path())?;
+    let salt = library.stage("Harbor", b"Salt")?;
+    let cancel = CancelToken::new();
+    library.publish(&partial(&salt, 1), &cancel)?;
+    let first = library.editions()?.remove(0);
+    let old = extraction(&salt);
+    let passage = &old.passages[0];
+    library.publish(&partial(&salt, 0), &cancel)?;
+    assert!(library.read_markdown(&first, Some(passage))?.is_some());
+    library.publish(&old, &cancel)?;
+    // This one quote survived the retry; the original conversion did not.
+    assert_eq!(library.resolve(passage)?.as_ref(), Some(passage));
+    assert!(library.read_markdown(&first, Some(passage))?.is_none());
+    let found = library.words("arrives", None, 5, &CancellationToken::new())?;
+    let edition = &found.editions[0];
+    let hit = &found
+        .hits
+        .iter()
+        .find(|h| h.passage.regions[0].page_no == 2)
+        .unwrap()
+        .passage;
+    let replacement = library.stage_replacement(salt.document_id, "Harbor", b"Iron")?;
+    let mut document = harbor(true);
+    document.add_heading(2, "New tariffs");
+    let revised = crate::project(
+        replacement,
+        Converted {
+            document,
+            completion: Completion::Complete,
+        },
+        &cancel,
+    )?;
+    library.publish(&revised, &cancel)?;
+    drop(library);
+
+    let library = Library::open_in(profile.path())?;
+    let reading = library.read_markdown(edition, Some(hit))?.unwrap();
+    assert_eq!(reading.text, harbor(true).export_to_markdown());
+    let range = reading.location.unwrap();
+    assert_eq!(&reading.text[range.clone()], hit.text);
+    assert!(reading.text[..range.start].contains(&hit.text));
+    assert_eq!(
+        library.read_markdown(edition, None)?.unwrap().text,
+        reading.text
+    );
+    let current = &library.editions()?[0];
+    assert!(library.read_markdown(current, Some(hit))?.is_none());
+    assert!(
+        library
+            .read_markdown(current, None)?
+            .unwrap()
+            .text
+            .contains("New tariffs")
+    );
+    let mut changed = hit.clone();
+    changed.text.push('?');
+    assert!(library.read_markdown(edition, Some(&changed))?.is_none());
     Ok(())
 }
 
@@ -583,6 +652,7 @@ fn replacement_is_atomic_and_preserves_historical_citations() -> anyhow::Result<
         Err(LibraryError::SourceMismatch)
     ));
     let pending = library.publish(&partial(&iron, 1), &token)?;
+    let before = library.editions()?;
     let mut new = extraction(&iron);
     let stopped = CancelToken::new();
     stopped.cancel();
@@ -604,6 +674,8 @@ fn replacement_is_atomic_and_preserves_historical_citations() -> anyhow::Result<
     assert!(entries[0].current && entries[0].source == salt);
     assert!(!entries[1].current && entries[1].source == iron);
     assert_eq!(entries[1].coverage, Some(pending));
+    assert_eq!(entries, before);
+    assert!(library.read_markdown(&before[1], None)?.is_some());
     new.passages[1].source = iron.clone();
     assert!(library.publish(&new, &token)?.is_complete());
     assert!(matches!(
