@@ -55,6 +55,20 @@ impl LibraryView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let search = Search::new(scope, mode, cx);
+        search.query.focus_handle(cx).focus(window, cx);
+        self.scroll = gpui::ScrollHandle::default();
+        self.search = Some(search);
+        cx.notify();
+    }
+}
+
+impl Search {
+    pub(super) fn new(
+        scope: Option<Edition>,
+        mode: PassageMode,
+        cx: &mut Context<LibraryView>,
+    ) -> Self {
         let query = cx.new(|cx| TextFieldView::new(false, "Search PDF passages", cx));
         let submit = cx.subscribe(&query, |this, _, _: &TextSubmit, cx| this.submit(cx));
         let edit = cx.subscribe(&query, |this, _, _: &TextChanged, cx| {
@@ -67,9 +81,7 @@ impl LibraryView {
                 cx.notify();
             }
         });
-        query.focus_handle(cx).focus(window, cx);
-        self.scroll = gpui::ScrollHandle::default();
-        self.search = Some(Search {
+        Self {
             scope,
             mode,
             query,
@@ -80,10 +92,11 @@ impl LibraryView {
             status: String::new(),
             results: None,
             preview: None,
-        });
-        cx.notify();
+        }
     }
+}
 
+impl LibraryView {
     pub(super) fn refresh_search(&mut self, cx: &mut Context<Self>) {
         let Some(search) = &mut self.search else {
             return;
@@ -100,6 +113,7 @@ impl LibraryView {
             // IME preedit changes the live value without emitting TextChanged.
             // Only Enter and Search may replace the query used by refresh/Back.
             search.submitted = search.query.read(cx).value(cx);
+            self.scroll = gpui::ScrollHandle::default();
             self.run_search(cx);
         }
     }
@@ -438,11 +452,54 @@ impl Search {
             .as_ref()
             .map(label)
             .unwrap_or_else(|| "All books".into());
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .flex_none()
+            .child(format!("{} · {scope}", name(self.mode)))
+            .child(self.controls(cx))
+            .child(self.results_view(false, cx))
+            .into_any_element()
+    }
+
+    pub(super) fn panel(
+        &self,
+        scroll: &gpui::ScrollHandle,
+        cx: &mut Context<LibraryView>,
+    ) -> impl IntoElement + use<> {
+        div()
+            .min_h_0()
+            .flex_1()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .text_sm()
+                    .child(format!("{} · Subscribed groups", name(self.mode))),
+            )
+            .child(self.controls(cx))
+            .child(
+                div()
+                    .id("document-results")
+                    .min_h_0()
+                    .flex_1()
+                    .relative()
+                    .overflow_y_scroll()
+                    .track_scroll(scroll)
+                    .child(self.results_view(true, cx))
+                    .vertical_scrollbar(scroll),
+            )
+    }
+
+    fn controls(&self, cx: &mut Context<LibraryView>) -> impl IntoElement + use<> {
         let other = match self.mode {
             PassageMode::Words => PassageMode::Semantic,
             PassageMode::Semantic => PassageMode::Words,
         };
-        let query = div()
+        div()
+            .flex_none()
             .flex()
             .flex_wrap()
             .items_center()
@@ -487,14 +544,15 @@ impl Search {
                             }
                         })),
                 )
-            });
+            })
+    }
+
+    fn results_view(&self, in_panel: bool, cx: &mut Context<LibraryView>) -> gpui::AnyElement {
         div()
             .flex()
             .flex_col()
             .gap_2()
             .flex_none()
-            .child(format!("{} · {scope}", name(self.mode)))
-            .child(query)
             .when(!self.status.is_empty(), |d| {
                 d.child(div().text_sm().child(self.status.clone()))
             })
@@ -523,6 +581,32 @@ impl Search {
                             this.read(edition.clone(), Some(hit.clone()), w, cx);
                         }
                     };
+                    if in_panel {
+                        let mut location = title(evidence_set, p);
+                        for page in pages {
+                            location.push_str(&format!(" · p. {page}"));
+                        }
+                        return div()
+                            .id(("document-hit", i))
+                            .debug_selector(move || format!("document-hit-{i}"))
+                            .cursor_pointer()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .py_2()
+                            .border_t_1()
+                            .border_color(cx.theme().border)
+                            .hover(|row| row.bg(cx.theme().list_hover))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .child(location),
+                            )
+                            .child(div().text_sm().child(evidence(p)))
+                            .on_click(cx.listener(move |this, _, w, cx| open(this, w, cx)))
+                            .into_any_element();
+                    }
                     let buttons = div()
                         .flex()
                         .flex_wrap()
@@ -556,6 +640,7 @@ impl Search {
                                 .on_click(cx.listener(move |this, _, w, cx| open(this, w, cx))),
                         )
                         .child(buttons)
+                        .into_any_element()
                 }))
             })
             .into_any_element()

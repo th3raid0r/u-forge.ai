@@ -97,7 +97,7 @@ impl DockState {
         if snapshot.version != WORKSPACE_SNAPSHOT_VERSION {
             anyhow::bail!("unsupported workspace state version {}", snapshot.version);
         }
-        if !matches!(snapshot.active_left, PanelId::World | PanelId::Search) {
+        if snapshot.active_left.position() != DockPosition::Left {
             anyhow::bail!("invalid active left panel");
         }
 

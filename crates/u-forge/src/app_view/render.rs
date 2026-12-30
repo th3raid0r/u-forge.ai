@@ -21,7 +21,8 @@ use crate::{
     ClearData, ClearSchema, DetailsCloseTab, DetailsNextTab, DetailsPreviousTab, ExportData,
     ExportWorld, FitGraph, FocusNextRegion, FocusPreviousRegion, ImportData, ImportSchema,
     OpenLemonadeSetup, OpenLibrary, OpenSettings, SaveActiveItem, SaveAllItems, ToggleDetailsPanel,
-    ToggleFocusedPanelZoom, TogglePerfOverlay, ToggleRightPanel, ToggleSearchPanel, ToggleSidebar,
+    ToggleDocumentSearch, ToggleFocusedPanelZoom, TogglePerfOverlay, ToggleRightPanel,
+    ToggleSearchPanel, ToggleSidebar,
 };
 
 use super::{AppView, KeywordStatus, ResizeEditorCanvas, ResizeRightPanel, ResizeSidebar};
@@ -253,7 +254,7 @@ impl Render for AppView {
         let right_panel_open = self.dock_state.is_open(DockPosition::Right);
         let details_open = self.dock_state.is_open(DockPosition::Bottom);
         let zoomed_panel = self.dock_state.zoomed_panel();
-        let left_zoomed = matches!(zoomed_panel, Some(PanelId::World | PanelId::Search));
+        let left_zoomed = zoomed_panel.is_some_and(|p| p.position() == DockPosition::Left);
         let assistant_zoomed = zoomed_panel == Some(PanelId::Assistant);
         let details_zoomed = zoomed_panel == Some(PanelId::Details);
         let any_zoomed = zoomed_panel.is_some();
@@ -398,6 +399,10 @@ impl Render for AppView {
                 }))
                 .on_action(cx.listener(|this, _: &ToggleSearchPanel, window, cx| {
                     this.toggle_dock_panel(PanelId::Search, window, cx);
+                    this.refresh_native_menus(cx);
+                }))
+                .on_action(cx.listener(|this, _: &ToggleDocumentSearch, window, cx| {
+                    this.toggle_dock_panel(PanelId::DocumentSearch, window, cx);
                     this.refresh_native_menus(cx);
                 }))
                 .on_action(cx.listener(|this, _: &ToggleRightPanel, window, cx| {
@@ -560,7 +565,7 @@ impl Render for AppView {
                 body.style().flex_shrink = Some(1.0);
                 body.style().flex_basis = Some(relative(0.).into());
 
-                // World and Search remain mounted even while inactive or while
+                // Left panels remain mounted even while inactive or while
                 // the left dock is closed. Each cached inner view keeps stable
                 // bounds. Clipping alone still paints GPUI tab stops. Invisible
                 // skips paint without removing the view or changing layout.
@@ -568,6 +573,34 @@ impl Render for AppView {
                     sidebar_width
                 } else {
                     0.0
+                };
+                let mount = |panel, id: &'static str, view: AnyView| {
+                    let active = sidebar_tab == panel;
+                    div()
+                        .id(id)
+                        .when(
+                            !active || (!left_zoomed && left_open_width == 0.),
+                            |mount| mount.invisible(),
+                        )
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .when(left_zoomed && active, |mount| mount.w_full())
+                        .when(!left_zoomed || !active, |mount| {
+                            mount.w(px(if active { sidebar_width } else { 0.0 }))
+                        })
+                        .h_full()
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .when(left_zoomed, |inner| inner.w_full())
+                                .when(!left_zoomed, |inner| inner.w(px(sidebar_width)))
+                                .h_full()
+                                .child(view.cached(StyleRefinement::default().size_full())),
+                        )
                 };
                 body = body.child(
                     div()
@@ -578,67 +611,22 @@ impl Render for AppView {
                         .when(!left_zoomed, |dock| dock.w(px(left_open_width)))
                         .h_full()
                         .overflow_hidden()
-                        .child({
-                            let active = sidebar_tab == PanelId::World;
-                            div()
-                                .id("world-panel-mount")
-                                .when(
-                                    !active || (!left_zoomed && left_open_width == 0.),
-                                    |mount| mount.invisible(),
-                                )
-                                .absolute()
-                                .top_0()
-                                .left_0()
-                                .when(left_zoomed && active, |mount| mount.w_full())
-                                .when(!left_zoomed || !active, |mount| {
-                                    mount.w(px(if active { sidebar_width } else { 0.0 }))
-                                })
-                                .h_full()
-                                .overflow_hidden()
-                                .child(
-                                    div()
-                                        .absolute()
-                                        .top_0()
-                                        .left_0()
-                                        .when(left_zoomed, |inner| inner.w_full())
-                                        .when(!left_zoomed, |inner| inner.w(px(sidebar_width)))
-                                        .h_full()
-                                        .child(
-                                            AnyView::from(self.node_panel.clone())
-                                                .cached(StyleRefinement::default().size_full()),
-                                        ),
-                                )
-                        })
-                        .child({
-                            let active = sidebar_tab == PanelId::Search;
-                            div()
-                                .id("search-panel-mount")
-                                .when(
-                                    !active || (!left_zoomed && left_open_width == 0.),
-                                    |mount| mount.invisible(),
-                                )
-                                .absolute()
-                                .top_0()
-                                .left_0()
-                                .when(left_zoomed && active, |mount| mount.w_full())
-                                .when(!left_zoomed || !active, |mount| {
-                                    mount.w(px(if active { sidebar_width } else { 0.0 }))
-                                })
-                                .h_full()
-                                .overflow_hidden()
-                                .child(
-                                    div()
-                                        .absolute()
-                                        .top_0()
-                                        .left_0()
-                                        .when(left_zoomed, |inner| inner.w_full())
-                                        .when(!left_zoomed, |inner| inner.w(px(sidebar_width)))
-                                        .h_full()
-                                        .child(
-                                            AnyView::from(self.search_panel.clone())
-                                                .cached(StyleRefinement::default().size_full()),
-                                        ),
-                                )
+                        .child(mount(
+                            PanelId::World,
+                            "world-panel-mount",
+                            self.node_panel.clone().into(),
+                        ))
+                        .child(mount(
+                            PanelId::Search,
+                            "search-panel-mount",
+                            self.search_panel.clone().into(),
+                        ))
+                        .when_some(self.document_search.as_ref(), |dock, panel| {
+                            dock.child(mount(
+                                PanelId::DocumentSearch,
+                                "document-search-mount",
+                                panel.clone().into(),
+                            ))
                         }),
                 );
 
