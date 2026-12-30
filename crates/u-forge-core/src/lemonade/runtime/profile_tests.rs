@@ -121,10 +121,17 @@ async fn fixture() -> (TcpListener, Arc<LemonadeRuntime>) {
 }
 
 async fn fixture_with_admin(admin: Option<&str>) -> (TcpListener, Arc<LemonadeRuntime>) {
+    fixture_with_ownership(admin, LemonadeOwnership::External).await
+}
+
+async fn fixture_with_ownership(
+    admin: Option<&str>,
+    ownership: LemonadeOwnership,
+) -> (TcpListener, Arc<LemonadeRuntime>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let connection = LemonadeConnection::with_credentials(
         &format!("http://{}/v1", listener.local_addr().unwrap()),
-        LemonadeOwnership::External,
+        ownership,
         Some("ordinary".into()),
         admin.map(str::to_owned),
         Default::default(),
@@ -245,6 +252,55 @@ fn start_assistant(
         cancellation: CancellationToken::new(),
     }
     .start_assistant(|sink| async move { Ok(sink.loaded_context().map(|n| n.to_string())) })
+}
+
+#[tokio::test]
+async fn owned_parallel_load_preserves_context_and_external_load_leaves_capacity_alone() {
+    timeout(WAIT, async {
+        for (ownership, budget, expected) in [
+            (LemonadeOwnership::Embedded, None, Some(3)),
+            (LemonadeOwnership::Embedded, Some(20_000), Some(2)),
+            (LemonadeOwnership::Embedded, Some(8_192), Some(1)),
+            (LemonadeOwnership::External, None, None),
+        ] {
+            let (listener, runtime) = fixture_with_ownership(None, ownership).await;
+            let profile = LemonadeRuntimeProfile::new(
+                "combined",
+                false,
+                ModelLoadOptions {
+                    ctx_size: Some(8192),
+                    chat_context_budget: budget,
+                    ..Default::default()
+                },
+            )
+            .with_backend_profile("gufo", None, None);
+            let (lease, body) = tokio::join!(runtime.acquire(&profile), async {
+                health(&listener, COLD).await;
+                let body = reply(
+                    &listener,
+                    "/v1/load",
+                    "200 OK",
+                    r#"{"status":"success","model_name":"combined"}"#,
+                    0,
+                )
+                .await;
+                health(
+                    &listener,
+                    &assistant_view("combined", "gufo", json!({"ctx_size":8192})),
+                )
+                .await;
+                body
+            });
+            assert!(lease.unwrap().reload_performed);
+            assert_eq!(body["ctx_size"], 8192);
+            assert_eq!(
+                body.get("parallel_requests"),
+                expected.map(|n| json!(n)).as_ref()
+            );
+        }
+    })
+    .await
+    .unwrap();
 }
 
 #[tokio::test]
@@ -512,7 +568,7 @@ async fn cold_then_warm(
             "recipe":profile.recipe, "checkpoint":profile.checkpoint
         });
         let resident = json!({
-            "status":"ok", "version":"2026.51.5", "all_models_loaded":[{
+            "status":"ok", "version":"2026.52.0", "all_models_loaded":[{
                 "model_name":profile.model_id, "recipe":profile.recipe, "type":"llm",
                 "device":profile.device, "checkpoint":profile.checkpoint,
                 "status":"ready", "loaded":true, "backend_alive":true, "backend_health":"ready",
@@ -956,6 +1012,45 @@ fn picker_profile(runtime: &LemonadeRuntime, name: &str, public: &str) -> Lemona
         .model_by_id(name, QualityTier::Standard)
         .unwrap();
     ProviderFactory::prepare_llm(runtime.connection(), &selected).profile
+}
+
+#[tokio::test]
+async fn repeated_picker_alias_shares_only_its_verified_slot() {
+    timeout(WAIT, async {
+        let (listener, runtime) = fixture_with_admin(Some("admin")).await;
+        let alias = picker_profile(&runtime, "story", "A");
+        let mut warm: Value = serde_json::from_str(WARM).unwrap();
+        warm["all_models_loaded"][0]["parallel"] =
+            json!({"requests":3,"kv":"per_request","context_tokens":8192});
+        let warm = warm.to_string();
+        let serve = async || {
+            aliases(&listener, ALIASES).await;
+            builtin_a(&listener).await;
+            health(&listener, &warm).await;
+        };
+        let (first, ()) = tokio::join!(runtime.acquire(&alias), serve());
+        let held = first.unwrap();
+        let mut repeat = Box::pin(runtime.acquire(&alias));
+        assert!(futures::poll!(&mut repeat).is_pending());
+        assert_eq!(runtime.serving.owner().pending_count(), 0);
+        let (second, ()) = tokio::join!(repeat, serve());
+        assert!(!second.unwrap().reload_performed);
+
+        // A remapped alias can still have the same checkpoint. It must not
+        // move the slot to another resident while the first turn is open.
+        let (remapped, ()) = tokio::join!(runtime.activate(&alias), async {
+            writer_metadata(&listener, "story").await;
+            health(&listener, &warm.replace("\"A\"", "\"Writer\"")).await;
+        });
+        assert!(matches!(
+            remapped.unwrap_err().downcast_ref::<InferenceError>(),
+            Some(InferenceError::FabricBusy)
+        ));
+        assert_eq!(runtime.active_profile().unwrap().model_id, "builtin.A");
+        drop(held);
+    })
+    .await
+    .unwrap();
 }
 
 #[tokio::test]

@@ -70,7 +70,7 @@ fn resident(sel: &SelectedModel) -> Value {
 }
 
 fn health(rows: &[Value]) -> Value {
-    json!({"status":"ok","version":"2026.51.5","max_models":{"embedding":2},"all_models_loaded":rows})
+    json!({"status":"ok","version":"2026.52.0","max_models":{"embedding":2},"all_models_loaded":rows})
 }
 
 async fn build(
@@ -293,6 +293,53 @@ fn chat_profile(
 }
 
 #[tokio::test]
+async fn warm_chat_reports_the_per_request_window_for_direct_and_assistant_runs() {
+    use crate::lemonade::{ChatEventSink, ChatRunContext, LemonadeRuntime};
+    let _guard = SHARED_OWNER_TEST.lock().await;
+    let service = Service::new().await;
+    let connection = Arc::new(
+        (*service.connection())
+            .clone()
+            .with_placement_probe(Arc::new(Probe)),
+    );
+    let runtime = Arc::new(LemonadeRuntime::from_connection(connection));
+    let mut windows = Vec::new();
+    for (assistant, size) in [(false, 8192), (true, 65_536)] {
+        for aggregate in [false, true] {
+            let profile = chat_profile(&service, vec![]);
+            {
+                let mut metadata = service.1.lock();
+                let row = &mut metadata.get_mut("/v1/health").unwrap()["all_models_loaded"][0];
+                row["parallel"] = json!({"requests":3,"kv":"per_request","context_tokens":size});
+                if aggregate {
+                    row["recipe_options"]["ctx_size"] = json!(size * 3);
+                }
+            }
+            let context = ChatRunContext {
+                profile: Some((runtime.clone(), profile)),
+                cancellation: CancellationToken::new(),
+            };
+            let report = |sink: ChatEventSink| async move {
+                Ok(sink.loaded_context().map(|n| n.to_string()))
+            };
+            let run = if assistant {
+                context.start_assistant(report)
+            } else {
+                context.start(report)
+            };
+            tokio::select! {
+                result = run.completion => windows.push(result.unwrap()),
+                _ = service.next("POST /v1/load") => panic!("warm chat tried to load"),
+            }
+        }
+    }
+    assert_eq!(
+        windows.iter().map(Option::as_deref).collect::<Vec<_>>(),
+        [Some("8192"), Some("8192"), Some("65536"), Some("65536")]
+    );
+}
+
+#[tokio::test]
 async fn rig_rechecks_residency_after_a_dropped_turn_drains() {
     use crate::lemonade::{ChatRunContext, LemonadeRuntime, LemonadeServerCatalog};
     use futures::StreamExt;
@@ -415,6 +462,20 @@ async fn warm_chat_uses_its_claim_until_completion_and_rejects_a_rediscovered_le
     chat.socket.write_all(end.as_bytes()).await.unwrap();
     while let Some(item) = stream.recv().await {
         item.unwrap();
+    }
+
+    // A changed per-request window invalidates a fitted turn even when
+    // recipe options, registration and placement still match.
+    let stale = acquire().await;
+    {
+        let mut metadata = service.1.lock();
+        let rows = &mut metadata.get_mut("/v1/health").unwrap()["all_models_loaded"];
+        let chat = rows.as_array_mut().unwrap().last_mut().unwrap();
+        chat["parallel"] = json!({"requests":3,"kv":"per_request","context_tokens":8192});
+    }
+    tokio::select! {
+        result = provider.complete_with_lease(prompt(), stale) => assert!(result.unwrap_err().to_string().contains("unchanged resident")),
+        _ = service.next("POST /v1/chat/completions") => panic!("stale window reached inference"),
     }
 
     // Cancellation during the direct stream's serialized verification must

@@ -9,6 +9,8 @@ use u_forge_core::{KnowledgeGraph, ObjectId};
 
 use crate::layout::force_directed_layout_with_fixed;
 
+mod hierarchy;
+
 const NEIGHBOUR_OFFSET: f32 = 60.0;
 
 /// Index by stable object ID rather than node order across snapshot rebuilds.
@@ -711,20 +713,28 @@ fn build_legend(nodes: &[NodeView]) -> (Vec<String>, HashMap<String, usize>) {
     (sorted_types(type_counts.keys().cloned()), type_counts)
 }
 
-fn link_summary(
-    indices: &HashMap<ObjectId, usize>,
-    edges: &[EdgeView],
-    items: &[u_forge_core::EdgeKey],
-) -> (Vec<usize>, Vec<String>) {
-    let mut counts = vec![0; indices.len()];
+fn arrows<'a>(
+    indices: &'a HashMap<ObjectId, usize>,
+    edges: &'a [EdgeView],
+    items: &'a [u_forge_core::EdgeKey],
+) -> impl Iterator<Item = (usize, usize, &'a str)> {
     let ordinary = edges
         .iter()
         .map(|e| (e.source_idx, e.target_idx, e.edge_type.as_str()));
     let anchored = items
         .iter()
         .map(|k| (indices[&k.from], indices[&k.to], k.edge_type.as_str()));
+    ordinary.chain(anchored)
+}
+
+fn link_summary(
+    indices: &HashMap<ObjectId, usize>,
+    edges: &[EdgeView],
+    items: &[u_forge_core::EdgeKey],
+) -> (Vec<usize>, Vec<String>) {
+    let mut counts = vec![0; indices.len()];
     let mut types = HashSet::new();
-    for (from, to, kind) in ordinary.chain(anchored) {
+    for (from, to, kind) in arrows(indices, edges, items) {
         types.insert(kind);
         counts[from] += 1;
         if from != to {
@@ -796,6 +806,37 @@ mod tests {
         let a_pos = snap.nodes[edge.source_idx].position;
         let b_pos = snap.nodes[edge.target_idx].position;
         assert_ne!(a_pos, b_pos, "connected nodes should not overlap");
+    }
+
+    #[test]
+    fn hierarchy_separates_chains_and_keeps_merging_sources_together() -> Result<()> {
+        let (_dir, graph) = test_graph();
+        let add = |name: &str| ObjectBuilder::character(name.into()).add_to_graph(&graph);
+        let baron = add("Baron Kel")?;
+        let spy = add("Ivo the Whisper")?;
+        let courier = add("Linn")?;
+        let crier = add("Old Finn")?;
+        let baker = add("Mara")?;
+        let miller = add("Rilla")?;
+        for (from, to, kind) in [
+            (baron, courier, "hires"),
+            (spy, courier, "bribes"),
+            (courier, crier, "informs"),
+            (baker, miller, "owes"),
+        ] {
+            graph.connect_objects_str(from, to, kind)?;
+        }
+        let mut view = build_snapshot(&graph)?;
+        view.arrange_hierarchy();
+        let pos = |id| view.nodes[view.id_to_idx[&id]].position;
+        assert_eq!(pos(baron).y, pos(spy).y);
+        assert_ne!(pos(baron).x, pos(spy).x);
+        assert!(pos(baron).y < pos(courier).y && pos(courier).y < pos(crier).y);
+        assert!(pos(baker).y < pos(miller).y);
+        for id in [baron, spy, courier, crier] {
+            assert!(pos(id).x < pos(baker).x.min(pos(miller).x));
+        }
+        Ok(())
     }
 
     #[test]

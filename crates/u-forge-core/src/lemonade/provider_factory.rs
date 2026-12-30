@@ -234,12 +234,8 @@ impl ProviderFactory {
     /// Bind the selector's backend so the server doesn't choose a different one.
     fn merge_backend(opts: &ModelLoadOptions, backend: Option<&str>) -> ModelLoadOptions {
         ModelLoadOptions {
-            ctx_size: opts.ctx_size,
-            batch_size: opts.batch_size,
-            ubatch_size: opts.ubatch_size,
             llamacpp_backend: backend.map(String::from),
-            llamacpp_device: opts.llamacpp_device.clone(),
-            llamacpp_args: opts.llamacpp_args.clone(),
+            ..opts.clone()
         }
     }
 
