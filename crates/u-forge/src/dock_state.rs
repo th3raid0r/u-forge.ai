@@ -214,6 +214,14 @@ impl DockState {
         } else {
             slot.active = panel;
             slot.open = true;
+            // A maximized dock follows its visible tab. Otherwise opening a
+            // document restores the previously zoomed tab over the results.
+            if self
+                .zoomed
+                .is_some_and(|old| old.position() == panel.position())
+            {
+                self.zoomed = Some(panel);
+            }
             DockFocusIntent::Panel(panel)
         }
     }

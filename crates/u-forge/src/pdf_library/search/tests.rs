@@ -306,6 +306,14 @@ fn document_search_keeps_the_cited_revision_and_query_across_tabs(cx: &mut TestA
     });
     let (_, cx) = cx.add_window_view(|w, cx| gpui::component::Root::new(app.clone(), w, cx));
     cx.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(800.)));
+    // Switching from maximized graph search must not restore it over
+    // Document Search when the passage opens in the canvas.
+    app.update(cx, |app, cx| {
+        app.dock_state
+            .toggle_zoom(crate::panel_contracts::PanelId::Search);
+        cx.notify();
+    });
+    cx.run_until_parked();
     click_control(cx, "Document Search");
     click_control(cx, "Search PDF passages");
     cx.simulate_input("ferry");
@@ -324,6 +332,7 @@ fn document_search_keeps_the_cited_revision_and_query_across_tabs(cx: &mut TestA
     click_control(cx, &hit);
     let reader = app.read_with(cx, |app, cx| {
         let reader = &app.readers[0];
+        assert!(app.action_context(cx).document_search_open);
         assert_eq!(reader.read(cx).edition, edition);
         assert_eq!(
             app.active_world_canvas_view,
