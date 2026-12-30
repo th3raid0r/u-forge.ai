@@ -254,7 +254,7 @@ fn hidden_connections_count_enabled_arrows_once_across_node_filters(cx: &mut gpu
     canvas.update(cx, |c, cx| {
         *c.snapshot.write() = build_snapshot(&graph).unwrap();
         c.refresh_viewpoint(&graph, cx);
-        c.select_layout(TEMPORARY, cx);
+        c.select_layout(layout::CIRCLE, cx);
         c.zoom = 0.2;
     });
     check(cx, 3);
@@ -307,10 +307,12 @@ fn universe_groups_filter_geometry_not_custom_or_viewpoint(cx: &mut gpui::TestAp
         assert!(Arc::ptr_eq(&lens, c.lens.view.as_ref().unwrap()));
         c.fit_graph(cx);
         assert_eq!(c.camera, Vec2::new(100., 0.));
-        c.select_layout(TEMPORARY, cx);
+        c.select_layout(layout::CIRCLE, cx);
+        assert!(Arc::ptr_eq(&lens, c.lens.view.as_ref().unwrap()));
         let view = c.displayed().read();
         assert_eq!(view.nodes.len(), 1);
         assert_eq!(view.nodes[0].id, shrine);
+        assert_eq!(view.nodes[0].position, Vec2::ZERO);
         assert!(view.edges.is_empty());
         assert_eq!(view.connections, [0]);
     });
@@ -470,7 +472,7 @@ fn edge_labels_follow_the_canvas_not_filters_or_layout(cx: &mut gpui::TestAppCon
     click_control(cx, "Graph type filters");
     click_control(cx, "Links: owes");
     click_control(cx, "Graph type filters");
-    canvas.update(cx, |c, cx| c.select_layout(TEMPORARY, cx));
+    canvas.update(cx, |c, cx| c.select_layout(layout::CIRCLE, cx));
     cx.run_until_parked();
     assert_eq!(checkbox(cx).checked(), Some(false));
     canvas.update(cx, |c, cx| c.select_layout(layout::CUSTOM, cx));
@@ -490,6 +492,88 @@ fn edge_labels_follow_the_canvas_not_filters_or_layout(cx: &mut gpui::TestAppCon
             snap.nodes[snap.id_to_idx[&mara]].position,
             Vec2::new(-120., 0.)
         );
+    });
+}
+
+#[gpui::test]
+fn circle_redistributes_the_cast_and_keeps_picks_on_the_ring(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let graph = Arc::new(KnowledgeGraph::new(dir.path()).unwrap());
+    let chair = add(&graph, "actor", "Chair Mara");
+    let clerk = add(&graph, "actor", "Clerk Ivo");
+    let newcomer = add(&graph, "actor", "Newcomer Linn");
+    let east = add(&graph, "ward", "East Docks");
+    let west = add(&graph, "ward", "West Quay");
+    for (to, kind) in [(clerk, "appoints"), (east, "taxes"), (west, "taxes")] {
+        graph.connect_objects_str(chair, to, kind).unwrap();
+    }
+    graph.save_layout(&[(chair, 900., 200.)]).unwrap();
+    let saved = graph.load_layout().unwrap();
+    let (canvas, cx) = open_canvas(graph.clone(), cx);
+    let ring = |cx: &mut gpui::VisualTestContext, count| {
+        canvas.read_with(cx, |c, _| {
+            let view = c.displayed().read();
+            assert_eq!(view.nodes.len(), count);
+            let mut nodes: Vec<_> = view.nodes.iter().collect();
+            nodes.sort_by_key(|node| node.id.0);
+            let turn = Vec2::from_angle(std::f32::consts::TAU / count as f32);
+            assert!(nodes[0].position.length() > 0.);
+            for pair in nodes.windows(2) {
+                let expected = turn.rotate(pair[0].position);
+                assert!(expected.abs_diff_eq(pair[1].position, 0.001));
+            }
+            nodes.iter().map(|n| (n.id, n.position)).collect::<Vec<_>>()
+        })
+    };
+    click_control(cx, "Layout: Custom");
+    click_control(cx, "Circle");
+    let full = ring(cx, 5);
+    click_control(cx, "Graph type filters");
+    click_control(cx, "Nodes: ward");
+    let actors = ring(cx, 3);
+    canvas.read_with(cx, |c, _| {
+        let view = c.displayed().read();
+        assert_eq!(view.hidden_connections[view.id_to_idx[&chair]], 2);
+        assert_eq!(view.edges.len(), 1);
+        let edge = &view.edges[0];
+        assert_eq!(view.nodes[edge.source_idx].id, chair);
+        assert_eq!(view.nodes[edge.target_idx].id, clerk);
+    });
+    click_control(cx, "Links: None");
+    click_control(cx, "Graph type filters");
+    assert_eq!(ring(cx, 3), actors);
+    let start = canvas.update(cx, |c, cx| {
+        assert!(c.displayed().read().edges.is_empty());
+        c.fit_graph(cx);
+        let (size, origin) = c.canvas_metrics();
+        let position = c.displayed_position(newcomer).unwrap();
+        let hit = origin + c.viewport(size).unwrap().world_to_screen(position);
+        point(px(hit.x), px(hit.y))
+    });
+    cx.run_until_parked();
+    let end = start + point(px(20.), px(10.));
+    let mods = gpui::Modifiers::none();
+    cx.simulate_mouse_down(start, MouseButton::Left, mods);
+    cx.simulate_mouse_move(end, Some(MouseButton::Left), mods);
+    cx.simulate_mouse_up(end, MouseButton::Left, mods);
+    cx.run_until_parked();
+    canvas.read_with(cx, |c, cx| {
+        assert_eq!(c.selection.read(cx).selected_node_id, Some(newcomer));
+        c.save_layout();
+    });
+    assert_eq!(ring(cx, 3), actors);
+    assert_eq!(graph.load_layout().unwrap(), saved);
+    click_control(cx, "Graph type filters");
+    click_control(cx, "Links: All");
+    click_control(cx, "Nodes: All");
+    assert_eq!(ring(cx, 5), full);
+    click_control(cx, "Nodes: actor");
+    ring(cx, 2);
+    click_control(cx, "Layout: Circle");
+    click_control(cx, "Custom");
+    click_control(cx, "Nodes: All");
+    canvas.read_with(cx, |c, _| {
+        assert_eq!(c.displayed_position(chair), Some(Vec2::new(900., 200.)));
     });
 }
 
