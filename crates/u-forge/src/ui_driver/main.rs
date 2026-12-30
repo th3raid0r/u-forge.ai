@@ -1,6 +1,7 @@
 //! Development host only. Keep Kit's hidden Session API at this boundary.
 mod smoke;
 mod streaming;
+mod universe;
 mod viewpoint;
 
 use std::{
@@ -26,6 +27,7 @@ fn is_wayland(mode: &str) -> bool {
     matches!(
         mode,
         "--wayland"
+            | "--wayland-universe"
             | "--wayland-graph"
             | "--wayland-anchors"
             | "--wayland-words"
@@ -148,7 +150,10 @@ fn open_workspace(
     }
     let config = Arc::new(config);
     let mut prepared = prepare_app(&config, &StartupTimeline::default())?;
-    if scenario == Some("--wayland-labels") && prepared.snapshot.nodes.is_empty() {
+    if scenario == Some("--wayland-universe") && prepared.snapshot.nodes.is_empty() {
+        universe::seed(&prepared.graph)?;
+        prepared.snapshot = u_forge_graph_view::build_snapshot(&prepared.graph)?;
+    } else if scenario == Some("--wayland-labels") && prepared.snapshot.nodes.is_empty() {
         ferry_crossing(&prepared.graph)?;
         prepared.snapshot = u_forge_graph_view::build_snapshot(&prepared.graph)?;
     } else if scenario == Some("--wayland-words") {

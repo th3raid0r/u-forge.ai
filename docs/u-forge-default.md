@@ -55,6 +55,18 @@ Each child has at most one immediate parent. Assets can also be `within`
 other Assets. Actors can relate to other Actors via `stance_toward`; all
 seven other types support `within` their own kind.
 
+## Browse the Universe panel
+
+Expand **True AI** to see **Autonomy**. The arrow folds the list without
+hiding anything on the graph; click the name to open Details. In **Groups**,
+a child whose parent belongs to another group stays at the top of its type.
+Actors appear under each faction they are a `member_of`, even if the faction
+is in another group. Actors without memberships appear under **Unaffiliated**.
+
+To list each item once alphabetically, set **Settings → Appearance → Universe
+panel** to **Flat** and save. This applies to both views. For custom schemas,
+see [how to declare the parent end](../.rulesdir/schema-system.mdc#exact-narrative-relationships).
+
 ## Tell one person
 
 In this [separate example](ui-driver.md#viewpoint), Mara is a miller.

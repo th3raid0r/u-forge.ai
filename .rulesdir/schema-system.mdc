@@ -63,11 +63,26 @@ Each `endpoints` entry is one legal combination of `targetType` and optional
 Both endpoints must resolve in the selected rule's namespace.
 
 All sources of a label must agree on description, display-only `inverseLabel`,
-`properties`, `cardinality`, `visibility` and `disclosure`. Don't mix the label
+`parentDirection`, `properties`, `cardinality`, `visibility` and `disclosure`. Don't mix the label
 with other declaration styles. Edge fields are string, text or enum entries in
 `metadata`; validate required fields even on an empty payload. `one` permits
 zero or one outgoing link per **full source endpoint and label**, across all
 target types and selectors. The default is `many`. Neither creates an inverse.
+
+For the Universe panel, set `parentDirection` on an edge rule to identify the
+parent of a plain, same-type link. For example, on Place:
+
+```json
+{"edgeRules":{
+  "governs":{"endpoints":[{"targetType":"place"}],"parentDirection":"source"},
+  "part_of":{"endpoints":[{"targetType":"place"}],"parentDirection":"target"}
+}}
+```
+
+The county **governs** the city; the city is **part of** the county. Declared
+`within` defaults to `target`. No other label implies containment. This changes
+neither validation nor stored direction, and doesn't control canvas layout.
+Actor → Faction `member_of` is a separate affiliation view.
 
 ### Anchors
 

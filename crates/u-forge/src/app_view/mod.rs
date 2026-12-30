@@ -940,7 +940,10 @@ impl AppView {
         next_config.ui.font_size = self.ui_font_size;
         next_config.ui.interface_size = self.ui_interface_size;
         UiTheme::set_sizes(cx, self.ui_interface_size, self.ui_font_size);
-        self.node_panel.update(cx, |_panel, cx| cx.notify());
+        self.node_panel.update(cx, |panel, cx| {
+            panel.set_nesting(next_config.ui.nest_universe_rows);
+            cx.notify();
+        });
         self.search_panel.update(cx, |_panel, cx| cx.notify());
         self.node_editor.update(cx, |_panel, cx| cx.notify());
         self.setup_panel.update(cx, |_panel, cx| cx.notify());
@@ -1288,13 +1291,15 @@ impl AppView {
         let node_panel = {
             let _phase = startup.phase("node_panel_construct");
             cx.new(|cx| {
-                NodePanel::new(
+                let mut panel = NodePanel::new(
                     snapshot_arc.clone(),
                     selection.clone(),
                     graph.clone(),
                     &db_path,
                     cx,
-                )
+                );
+                panel.set_nesting(app_config.ui.nest_universe_rows);
+                panel
             })
         };
         cx.subscribe(
