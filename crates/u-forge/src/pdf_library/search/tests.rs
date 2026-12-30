@@ -88,6 +88,93 @@ fn submitted_words(
 }
 
 #[gpui::test]
+fn library_tab_retains_book_query_results_and_background_index(cx: &mut TestAppContext) {
+    use crate::panel_contracts::WorldCanvasViewId;
+    cx.background_executor.allow_parking();
+    cx.update(UiTheme::init);
+    let profile = tempfile::tempdir().unwrap();
+    let mut library = Library::open_in(profile.path()).unwrap();
+    let salt = library.stage("Salt", &book("Salt")).unwrap();
+    publish(&mut library, salt.clone(), "73", 2);
+    let server = crate::startup_tests::FakeLemonade::fresh();
+    let app = server.desktop(&profile.path().join("app.toml"), cx);
+    let tab = app.update(cx, |app, cx| {
+        app.world_setup = None;
+        app.open_library_in(profile.path().into(), cx)
+    });
+    let (_, cx) = cx.add_window_view(|w, cx| gpui::component::Root::new(app.clone(), w, cx));
+    cx.simulate_resize(gpui::size(gpui::px(1600.), gpui::px(900.)));
+    settle(&tab, cx);
+    let model = Arc::new(common::Model {
+        pause: Some(Default::default()),
+        ..Default::default()
+    });
+    let runtime = tab.read_with(cx, |t, _| t.runtime.clone());
+    let queue = runtime.block_on(async { model.queue() });
+    let title = tab.update(cx, |t, cx| {
+        t.set_standard(Some(queue), cx);
+        label(&t.editions[0])
+    });
+    click_control(cx, &format!("Index {title} for Meaning"));
+    let (started, resume) = model.pause.as_ref().unwrap();
+    runtime.block_on(async {
+        tokio::time::timeout(std::time::Duration::from_secs(5), started.notified())
+            .await
+            .expect("indexing did not start");
+    });
+    click_control(cx, &format!("Words in {title}"));
+    cx.simulate_input("73");
+    cx.simulate_keystrokes("enter");
+    crate::pdf_library::tests::wait_until(&tab, cx, |t| {
+        t.search.as_ref().is_some_and(|s| !s.busy())
+    });
+    let snapshot = tab.read_with(cx, |t, _| {
+        t.search
+            .as_ref()
+            .unwrap()
+            .results
+            .as_ref()
+            .unwrap()
+            .entity_id()
+    });
+    click_control(cx, "Connections");
+    assert_eq!(
+        app.read_with(cx, |a, _| a.active_world_canvas_view),
+        WorldCanvasViewId::Connections
+    );
+    resume.notify_one();
+    settle(&tab, cx);
+    cx.update(|window, cx| window.dispatch_action(Box::new(crate::OpenLibrary), cx));
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        assert_eq!(
+            app.read(cx).active_world_canvas_view,
+            WorldCanvasViewId::EbookLibrary
+        );
+        let t = tab.read(cx);
+        assert!(t.focus.contains_focused(window, cx));
+        assert!(t.status.contains("indexed 1 passages"), "{}", t.status);
+        let search = t.search.as_ref().unwrap();
+        assert_eq!(search.scope.as_ref().unwrap().source, salt);
+        assert_eq!(search.query.read(cx).value(cx), "73");
+        assert_eq!(search.results.as_ref().unwrap().entity_id(), snapshot);
+        assert_eq!(search.snapshot(cx).hits[0].passage.text, "73");
+    });
+    click_control(cx, "Close Ebook Library");
+    assert_eq!(
+        app.read_with(cx, |a, _| a.active_world_canvas_view),
+        WorldCanvasViewId::Connections
+    );
+    assert!(tab.read_with(cx, |t, _| t.search.is_none()));
+    let reopened = app.update(cx, |app, cx| app.open_library_in(profile.path().into(), cx));
+    settle(&reopened, cx);
+    assert_eq!(
+        reopened.read_with(cx, |t, _| t.editions[0].source.clone()),
+        salt
+    );
+}
+
+#[gpui::test]
 fn pdf_exit_on_app_quit(cx: &mut TestAppContext) {
     check_exit(cx, true);
 }
