@@ -7,6 +7,27 @@ search or resolve a citation. `Library::open_in` takes an explicit **profile
 data root** for tests or tools. Keep the library and `PdfImporter` on a
 blocking worker; conversion runs outside the database transaction.
 
+## Choose books for a universe
+
+Open **File → Document Library**. The library shows all books, grouped
+by the headings with checkboxes. Check the groups to search in this
+universe. **All books** means all books in those groups, including for
+Meaning's Words fallback. The Assistant and saved programs use the same
+selection. Clear all checkboxes to search no books. These choices are
+saved separately for each universe.
+
+Use **New group…** or **Rename…**, enter the name and choose **Save group**.
+Choose a group when importing a PDF, or use **Move…** on a book to change
+its group for every universe. Moving keeps the current and pending editions
+together without converting or indexing them again. Duplicate imports,
+retries and replacements keep the existing group.
+
+Existing books and new imports default to **Ungrouped**. Every universe
+starts with only that group checked. Renaming it changes its label, not
+its role as the default. For example, leave travel rules there and put a
+smuggler’s ledger in **Salt Coast**. Check **Salt Coast** only in the harbor
+campaign to keep its clues out of your other campaigns’ searches.
+
 ## Check a source on the desktop
 
 Open **File → Document Library** and choose **Import PDF…**. Paste a path or
@@ -113,7 +134,11 @@ single-page renderer. Only inspection and conversion read the full PDF bytes.
 
 ## Retrieve evidence before answering
 
-Use `Retrieval::from(library)` with a dedicated library handle on Tokio. Call
+Use `Retrieval::for_world(library, graph.world_id()?)` for universe searches.
+Each query reads current subscriptions and membership, not a cached book
+list. An out-of-scope book UUID is treated like an unknown document.
+Use `Retrieval::from(library)` for global operations. Both take a dedicated
+library handle on Tokio. Call
 `retrieval.index(&source, &queue, &cancel).await` explicitly on a current
 edition. The Standard queue embeds each published passage's headings, observed
 repeated labels and body. This includes completed pages of partial imports.
