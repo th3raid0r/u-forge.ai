@@ -338,11 +338,12 @@ impl GraphSnapshot {
                 self.nodes[ring[0]].position = Vec2::ZERO;
                 continue;
             }
-            // Leave room for labels along and between rings. Stagger successive
-            // rings so a spoke doesn't run through every smaller ring's first node.
+            // Allow more room along the rim for names than between rings:
+            // widely spaced tiers can push a fitted cast below label zoom.
             let step = std::f32::consts::TAU / ring.len() as f32;
-            let minimum = if level == 0 { 120. } else { radius + 160. };
+            let minimum = if level == 0 { 120. } else { radius + 112. };
             radius = (160. / step).max(minimum);
+            // Stagger the first spoke, particularly for single-node rings.
             let start = level as f32 * std::f32::consts::FRAC_PI_4;
             for (index, &i) in ring.iter().enumerate() {
                 let (sin, cos) = (start + index as f32 * step).sin_cos();
