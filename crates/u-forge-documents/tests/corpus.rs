@@ -23,6 +23,7 @@ use u_forge_documents::{
 use uuid::Uuid;
 
 const SALT: &[u8] = include_bytes!("../../../benchmarks/documents/Salt.pdf");
+const FERRY: &[u8] = include_bytes!("../../../benchmarks/documents/Ferry.pdf");
 const IRON: &[u8] = include_bytes!("../../../benchmarks/documents/Iron.pdf");
 const BROKEN: &[u8] = include_bytes!("../../../benchmarks/documents/Broken.pdf");
 
@@ -223,6 +224,31 @@ fn packaged_import() {
             row.row
         );
     }
+
+    // One query requires terms from two separate paragraphs. An adjacent
+    // heading must not bleed into that same Words passage.
+    let ferry = library.stage("Ferry", FERRY).unwrap();
+    let import = importer
+        .import(ferry.document_id, FERRY, &token, None, None)
+        .unwrap();
+    assert!(library.publish(&import, &token).unwrap().is_complete());
+    drop(library);
+    let library = Library::open_in(profile.path()).unwrap();
+    let scope = Some(ferry.document_id);
+    let fares = library.words("silver lantern", scope, 3, &search).unwrap();
+    assert_eq!(fares.hits.len(), 1);
+    let rule = &fares.hits[0].passage;
+    assert_eq!(rule.source, ferry);
+    assert_eq!(rule.headings, ["Night fares"]);
+    assert_eq!(rule.regions.len(), 2);
+    assert_eq!(library.resolve(rule).unwrap().as_ref(), Some(rule));
+    assert!(
+        library
+            .words("lantern flag", scope, 3, &search)
+            .unwrap()
+            .hits
+            .is_empty()
+    );
 
     let retry_profile = tempfile::tempdir().unwrap();
     let mut library = Library::open_in(retry_profile.path()).unwrap();

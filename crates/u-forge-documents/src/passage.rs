@@ -107,20 +107,22 @@ pub(super) fn extract(
         }
         let label = item["label"].as_str().unwrap_or_default();
         let item_ref = item["self_ref"].as_str().unwrap_or_default();
-        let table = matches!(label, "table" | "document_index");
-        if table || label == "picture" {
+        // Row zero may itself be data. Use the original grid, not the
+        // Markdown separator row or an inferred column name.
+        if matches!(label, "table" | "document_index" | "picture") {
             section.flush(source, &mut passages, cancel)?;
             for caption in markdown::references(&export, &item["captions"]) {
-                standalone(
+                push_text(
+                    &mut section,
                     caption,
                     caption["text"].as_str().unwrap_or_default(),
-                    &section,
-                    source,
                     issues,
-                    &mut passages,
                 )?;
+                section.flush(source, &mut passages, cancel)?;
             }
-            if table && let Some(regions) = regions(item, issues)? {
+            if label != "picture"
+                && let Some(regions) = regions(item, issues)?
+            {
                 let grid = Vec::<Vec<Cell>>::deserialize(&item["data"]["grid"])?;
                 let mut header = Header::Ambiguous;
                 for (row, cells) in grid.into_iter().enumerate() {
@@ -148,45 +150,43 @@ pub(super) fn extract(
                 }
             }
             for note in markdown::references(&export, &item["footnotes"]) {
-                standalone(
+                push_text(
+                    &mut section,
                     note,
                     note["text"].as_str().unwrap_or_default(),
-                    &section,
-                    source,
                     issues,
-                    &mut passages,
                 )?;
+                section.flush(source, &mut passages, cancel)?;
             }
             continue;
         }
 
-        if label == "list_item" {
-            section.flush(source, &mut passages, cancel)?;
+        let list_text;
+        let body = if label == "list_item" {
             let marker = item["marker"].as_str().unwrap_or_default();
             let body = item["text"].as_str().unwrap_or_default();
-            standalone(
-                item,
-                format!("{marker} {body}").trim(),
-                &section,
-                source,
-                issues,
-                &mut passages,
-            )?;
-            continue;
-        }
-
-        let block = blocks.next().ok_or(ImportError::MarkdownMismatch)?;
-        let body = block.trim();
+            list_text = format!("{marker} {body}");
+            list_text.trim()
+        } else {
+            blocks.next().ok_or(ImportError::MarkdownMismatch)?.trim()
+        };
         if matches!(label, "title" | "section_header") {
             section.flush(source, &mut passages, cancel)?;
             section.heading(body);
-        } else if matches!(label, "checkbox_selected" | "checkbox_unselected") {
+            continue;
+        }
+        // Keep numbered lookups and individual checkbox states discrete,
+        // but split long items with the same heading budget as other prose.
+        let discrete = matches!(
+            label,
+            "list_item" | "checkbox_selected" | "checkbox_unselected"
+        );
+        if discrete {
             section.flush(source, &mut passages, cancel)?;
-            standalone(item, body, &section, source, issues, &mut passages)?;
-        } else if !body.is_empty()
-            && let Some(regions) = regions(item, issues)?
-        {
-            section.push(item_ref.to_owned(), regions, body);
+        }
+        push_text(&mut section, item, body, issues)?;
+        if discrete {
+            section.flush(source, &mut passages, cancel)?;
         }
     }
     if blocks.next().is_some() {
@@ -208,25 +208,20 @@ fn regions(item: &Value, issues: &mut Vec<Issue>) -> Result<Option<Vec<Region>>,
     }
 }
 
-fn standalone(
+fn push_text(
+    section: &mut section::Section,
     item: &Value,
     text: &str,
-    section: &section::Section,
-    source: &Source,
     issues: &mut Vec<Issue>,
-    passages: &mut Vec<Passage>,
 ) -> Result<(), ImportError> {
     if !text.is_empty()
         && let Some(regions) = regions(item, issues)?
     {
-        passages.push(Passage {
-            source: source.clone(),
-            item_ref: item["self_ref"].as_str().unwrap_or_default().to_owned(),
+        section.push(
+            item["self_ref"].as_str().unwrap_or_default().to_owned(),
             regions,
-            headings: section.path(),
-            text: text.to_owned(),
-            table: None,
-        });
+            text,
+        );
     }
     Ok(())
 }

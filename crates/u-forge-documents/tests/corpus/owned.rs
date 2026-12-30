@@ -169,7 +169,7 @@ async fn compare_ferry(queue: &u_forge_core::queue::InferenceQueue) -> Result<()
     let profile = tempfile::tempdir()?;
     let root = profile.path().to_owned();
     let (library, source) = tokio::task::spawn_blocking(move || -> Result<_> {
-        let pdf = include_bytes!("../../../../benchmarks/documents/Ferry.pdf");
+        let pdf = FERRY;
         let mut library = Library::open_in(&root)?;
         let source = library.stage("Ferry", pdf)?;
         let token = CancelToken::new();
