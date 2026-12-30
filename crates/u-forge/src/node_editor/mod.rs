@@ -110,6 +110,8 @@ impl EditorSaveFailure {
 pub(crate) struct EditorSaveResult {
     pub(crate) saved_ids: Vec<ObjectId>,
     pub(crate) group_assignments: Vec<(ObjectId, String)>,
+    // Membership is written after graph commit, independently of tab validation.
+    pub(crate) group_save_error: Option<&'static str>,
     failures: Vec<EditorSaveFailure>,
 }
 
@@ -134,6 +136,9 @@ impl EditorSaveResult {
             (0, unsaved) => format!("{unsaved} unsaved"),
             (saved, unsaved) => format!("{saved} saved · {unsaved} unsaved"),
         };
+        if let Some(error) = self.group_save_error {
+            summary = format!("{error} · {summary}");
+        }
         for failure in &self.failures {
             summary.push('\n');
             summary.push_str(&failure.user_message());
@@ -414,6 +419,7 @@ impl NodeEditorPanel {
         }
         self.reveal_active_tab();
         self.rebuild_field_subscriptions(cx);
+        cx.notify();
     }
 
     pub(crate) fn activate_relative_tab(&mut self, previous: bool, cx: &mut Context<Self>) {

@@ -1262,6 +1262,88 @@ fn grouped_save_all_keeps_keyboard_target_after_rows_shift(cx: &mut TestAppConte
     assert_eq!(requests.try_recv().unwrap().0, county.id);
 }
 
+fn check_failed_group_save(
+    cx: &mut TestAppContext,
+    resolve: impl FnOnce(&mut AppView, &mut Context<AppView>),
+    expected: &str,
+) {
+    let fixture = Fixture::new();
+    let graph = &fixture.graph;
+    let view = fixture.start(build_snapshot(graph).unwrap(), cx);
+    let (_, cx) = ferry_strike_panel(&view, cx);
+    // Keep the real group loaded, but make its atomic file replacement fail.
+    let path = fixture.config.storage.db_path.join(format!(
+        "workspace-groups-{}.json",
+        graph.world_id().unwrap()
+    ));
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    let landing = ObjectMetadata::new("place".into(), "Reed Landing".into());
+    let unnamed = ObjectMetadata::new("place".into(), String::new());
+    view.update(cx, |app, cx| {
+        app.node_editor.update(cx, |editor, cx| {
+            editor.open_new_draft(unnamed.clone(), None, cx);
+            editor.open_new_draft(landing.clone(), Some("Ferry strike".into()), cx);
+        });
+        app.do_save_all(cx);
+    });
+    cx.run_until_parked();
+    view.update(cx, |app, cx| {
+        let status = app.state.data_status.as_deref().unwrap();
+        assert!(status.starts_with("Could not save group membership · 1 saved · 1 unsaved"));
+        assert!(status.contains("Enter a name"));
+        assert!(graph.get_object(landing.id).unwrap().is_some());
+        assert!(graph.get_object(unnamed.id).unwrap().is_none());
+        resolve(app, cx);
+    });
+    cx.run_until_parked();
+    view.read_with(cx, |app, _| {
+        assert_eq!(app.state.data_status.as_deref(), Some(expected));
+        assert!(app.failed_editor_save.is_none());
+    });
+}
+
+#[gpui::test]
+fn grouped_save_all_keeps_membership_error_after_correction(cx: &mut TestAppContext) {
+    check_failed_group_save(
+        cx,
+        |app, cx| {
+            app.node_editor.update(cx, |editor, cx| {
+                let tab = &mut editor.tabs[0];
+                tab.edited_values.insert("name".into(), json!("Net Loft"));
+                tab.recompute_dirty();
+                cx.notify();
+            });
+        },
+        "Could not save group membership",
+    );
+}
+
+#[gpui::test]
+fn grouped_save_all_keeps_membership_error_after_discard(cx: &mut TestAppContext) {
+    check_failed_group_save(
+        cx,
+        |app, cx| {
+            app.node_editor
+                .update(cx, |editor, cx| editor.close_tab(0, cx))
+        },
+        "Could not save group membership",
+    );
+}
+
+#[gpui::test]
+fn grouped_save_all_respects_later_status_on_discard(cx: &mut TestAppContext) {
+    check_failed_group_save(
+        cx,
+        |app, cx| {
+            app.state.data_status = Some("Export complete".into());
+            app.node_editor
+                .update(cx, |editor, cx| editor.close_tab(0, cx));
+        },
+        "Export complete",
+    );
+}
+
 #[gpui::test]
 fn mixed_save_all_keeps_unnamed_draft_and_retries_only_unsaved_tabs(cx: &mut TestAppContext) {
     let fixture = Fixture::new();

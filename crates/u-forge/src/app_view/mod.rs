@@ -1362,7 +1362,7 @@ impl AppView {
                 && !result.failures_still_current(editor.read(cx))
             {
                 if this.state.data_status == result.user_diagnostic() {
-                    this.state.data_status = None;
+                    this.state.data_status = result.group_save_error.map(str::to_owned);
                     cx.notify();
                 }
                 this.failed_editor_save = None;
@@ -2459,15 +2459,15 @@ impl AppView {
         self.finish_editor_save(result, cx);
     }
 
-    fn finish_editor_save(&mut self, result: EditorSaveResult, cx: &mut Context<Self>) {
-        if let Some(mut diagnostic) = result.user_diagnostic() {
-            if !result.group_assignments.is_empty()
-                && !self.node_panel.update(cx, |panel, cx| {
-                    panel.assign_saved_groups(&result.group_assignments, cx)
-                })
-            {
-                diagnostic.insert_str(0, "Could not save group membership · ");
-            }
+    fn finish_editor_save(&mut self, mut result: EditorSaveResult, cx: &mut Context<Self>) {
+        if !result.group_assignments.is_empty()
+            && !self.node_panel.update(cx, |panel, cx| {
+                panel.assign_saved_groups(&result.group_assignments, cx)
+            })
+        {
+            result.group_save_error = Some("Could not save group membership");
+        }
+        if let Some(diagnostic) = result.user_diagnostic() {
             self.state.data_status = Some(diagnostic);
         }
 
