@@ -190,6 +190,158 @@ fn library_management_is_global_but_search_follows_the_open_universe(cx: &mut Te
 }
 
 #[gpui::test]
+fn document_search_scopes_words_meaning_and_fallback_after_group_changes(cx: &mut TestAppContext) {
+    cx.background_executor.allow_parking();
+    cx.update(UiTheme::init);
+    let profile = tempfile::tempdir().unwrap();
+    let mut library = Library::open_in(profile.path()).unwrap();
+    let fares = library.stage("Crossings", b"Rules").unwrap();
+    let signal = library.stage("Watch orders", b"Orders").unwrap();
+    publish(
+        &mut library,
+        fares.clone(),
+        "The ferry costs three silver after sunset.",
+        2,
+    );
+    publish(
+        &mut library,
+        signal.clone(),
+        "Close the ferry when the floodgate opens.",
+        2,
+    );
+    let group = library.create_group("Watch").unwrap();
+    library.move_document(signal.document_id, group).unwrap();
+    let server = crate::startup_tests::FakeLemonade::fresh();
+    for (turn, name) in ["harbor", "inland", "harbor"].iter().enumerate() {
+        let app = server.desktop(&profile.path().join(format!("{name}.toml")), cx);
+        let (panel, tab) = app.update(cx, |a, cx| {
+            a.world_setup = None;
+            a.mount_document_search(profile.path().into(), cx).unwrap();
+            (
+                a.document_search.clone().unwrap(),
+                a.open_library_in(profile.path().into(), cx).unwrap(),
+            )
+        });
+        let (_, cx) = cx.add_window_view(|w, cx| gpui::component::Root::new(app.clone(), w, cx));
+        cx.simulate_resize(gpui::size(gpui::px(1600.), gpui::px(950.)));
+        settle(&tab, cx);
+        if !app.read_with(cx, |app, cx| app.action_context(cx).document_search_open) {
+            click_control(cx, "Document Search");
+        }
+        click_control(cx, "Search PDF passages");
+        cx.simulate_input("ferry");
+        cx.simulate_keystrokes("enter");
+        let check = |cx: &mut VisualTestContext, expected: &Source, fallback| {
+            settle(&panel, cx);
+            panel.read_with(cx, |view, cx| {
+                let search = view.search.as_ref().unwrap();
+                assert_eq!(search.query.read(cx).value(cx), "ferry");
+                assert_eq!(search.status.contains("Words fallback"), fallback);
+                let evidence = search.snapshot(cx);
+                assert_eq!(evidence.hits.len(), 1);
+                assert_eq!(&evidence.hits[0].passage.source, expected);
+            });
+        };
+        let expected = if turn == 2 { &signal } else { &fares };
+        check(cx, expected, false);
+        click_control(cx, "Search Meaning");
+        check(cx, expected, true);
+        if turn == 0 {
+            click_control(cx, "Watch");
+            settle(&tab, cx);
+            panel.read_with(cx, |v, _| {
+                assert!(v.search.as_ref().unwrap().results.is_none())
+            });
+            click_control(cx, "Ungrouped");
+            settle(&tab, cx);
+            click_control(cx, "Search PDF passages");
+            cx.simulate_keystrokes("enter");
+            check(cx, &signal, true);
+            let rt = panel.read_with(cx, |v, _| v.runtime.clone());
+            let queue = rt.block_on(async {
+                let queue = Arc::new(common::Model::default()).queue();
+                let retrieval = Retrieval::from(Library::open_in(profile.path()).unwrap());
+                for source in [&signal, &fares] {
+                    retrieval
+                        .index(source, &queue, &CancellationToken::new())
+                        .await
+                        .unwrap();
+                }
+                queue
+            });
+            panel.update(cx, |v, cx| v.set_standard(Some(queue), cx));
+            cx.simulate_keystrokes("enter");
+            check(cx, &signal, false);
+            panel.read_with(cx, |v, cx| {
+                assert!(
+                    v.search
+                        .as_ref()
+                        .unwrap()
+                        .snapshot(cx)
+                        .standard_semantic
+                        .is_some()
+                )
+            });
+        }
+    }
+}
+
+#[gpui::test]
+fn document_search_keeps_the_cited_revision_and_query_across_tabs(cx: &mut TestAppContext) {
+    use crate::panel_contracts::WorldCanvasViewId;
+    cx.background_executor.allow_parking();
+    cx.update(UiTheme::init);
+    let profile = tempfile::tempdir().unwrap();
+    let mut library = Library::open_in(profile.path()).unwrap();
+    let source = library.stage("River", b"Crossing rules").unwrap();
+    let text = "After curfew the west ferry patrol checks wagons for salt.";
+    publish(&mut library, source.clone(), text, 2);
+    let edition = library.editions().unwrap().remove(0);
+    let server = crate::startup_tests::FakeLemonade::fresh();
+    let app = server.desktop(&profile.path().join("harbor.toml"), cx);
+    let panel = app.update(cx, |a, cx| {
+        a.world_setup = None;
+        a.mount_document_search(profile.path().into(), cx).unwrap();
+        a.document_search.clone().unwrap()
+    });
+    let (_, cx) = cx.add_window_view(|w, cx| gpui::component::Root::new(app.clone(), w, cx));
+    cx.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(800.)));
+    click_control(cx, "Document Search");
+    click_control(cx, "Search PDF passages");
+    cx.simulate_input("ferry");
+    cx.simulate_keystrokes("enter");
+    settle(&panel, cx);
+    let snapshot = panel.read_with(cx, |v, _| {
+        v.search.as_ref().unwrap().results.clone().unwrap()
+    });
+    // A replacement has the same title and quote, but a different revision.
+    let replacement = library
+        .stage_replacement(source.document_id, "River", b"Revised crossing rules")
+        .unwrap();
+    publish(&mut library, replacement, text, 2);
+    assert_ne!(source, library.editions().unwrap()[0].source);
+    let hit = format!("{} · p. 2: {text}", label(&edition));
+    click_control(cx, &hit);
+    let reader = app.read_with(cx, |app, cx| {
+        let reader = &app.readers[0];
+        assert_eq!(reader.read(cx).edition, edition);
+        assert_eq!(
+            app.active_world_canvas_view,
+            WorldCanvasViewId::DocumentReader(reader.entity_id())
+        );
+        reader.clone()
+    });
+    click_control(cx, "Connections");
+    click_control(cx, &hit);
+    app.read_with(cx, |app, _| assert_eq!(app.readers, [reader]));
+    panel.read_with(cx, |v, cx| {
+        let search = v.search.as_ref().unwrap();
+        assert_eq!(search.query.read(cx).value(cx), "ferry");
+        assert_eq!(search.results.as_ref(), Some(&snapshot));
+    });
+}
+
+#[gpui::test]
 fn library_tab_retains_book_query_results_and_background_index(cx: &mut TestAppContext) {
     use crate::panel_contracts::WorldCanvasViewId;
     use gpui::{px, size};
