@@ -128,7 +128,7 @@ fn queued_chat_and_reopened_retry_ignore_tool_routing_and_refresh_evidence(
         assert_eq!(messages[2]["content"], "At dawn.");
         assert_eq!(messages[3]["content"], "Grey Gull?");
         let system = messages[0]["content"].as_str().unwrap();
-        assert_eq!(system.matches("[cite: ").count(), 1, "{system}");
+        assert_eq!(system.matches("](cite:location:").count(), 1, "{system}");
         assert_eq!(system.contains("new dockmaster"), index > 0);
         turn.reply
             .send(tool_response(

@@ -35,16 +35,17 @@ impl ContextHook {
                 .unwrap();
             }
             for item in &evidence.excerpts[..count] {
+                text.push_str("\n\n[");
+                for ch in item.name.chars() {
+                    if matches!(ch, '\\' | '[' | ']') {
+                        text.push('\\');
+                    }
+                    text.push(ch);
+                }
                 write!(
                     text,
-                    "\n\n{} ({}) [cite: {}] [id: {}] · chunk {} · {}\n{}",
-                    item.name,
-                    item.object_type,
-                    item.handle,
-                    item.id,
-                    item.chunk,
-                    item.signal,
-                    item.text
+                    "](cite:{}) ({}) [id: {}] · chunk {} · {}\n{}",
+                    item.handle, item.object_type, item.id, item.chunk, item.signal, item.text
                 )
                 .unwrap();
             }

@@ -19,7 +19,8 @@ fn params() -> AgentParams {
 async fn best_match_and_first_pi_request_share_order_chunks_and_coverage() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let graph = Arc::new(KnowledgeGraph::new(dir.path())?);
-    let register = ObjectBuilder::location("Harbor register".into()).add_to_graph(&graph)?;
+    let register =
+        ObjectBuilder::location("Harbor register [Berth Six]".into()).add_to_graph(&graph)?;
     let crew = ObjectBuilder::location("Crew quarters".into()).add_to_graph(&graph)?;
     graph.add_text_chunk(register, REGISTER.into(), ChunkType::UserNote)?;
     let note = graph.add_text_chunk(crew, NOTE.into(), ChunkType::UserNote)?[0];
@@ -75,15 +76,13 @@ async fn best_match_and_first_pi_request_share_order_chunks_and_coverage() -> Re
     assert!(!system.contains("Tool-use") && !system.contains("codemode"));
     assert!(system.contains(&expected.coverage));
     assert!(system.find(NOTE).unwrap() < system.find(REGISTER).unwrap());
-    for item in expected.excerpts {
-        for value in [
-            item.name,
-            item.handle,
-            item.chunk.to_string(),
-            item.id.to_string(),
-        ] {
-            assert!(system.contains(&value));
-        }
+    let labels = ["Crew quarters", r"Harbor register \[Berth Six\]"];
+    for (item, label) in expected.excerpts.iter().zip(labels) {
+        let excerpt = format!(
+            "[{label}](cite:{}) ({}) [id: {}] · chunk {} · {}\n{}",
+            item.handle, item.object_type, item.id, item.chunk, item.signal, item.text
+        );
+        assert!(system.contains(&excerpt), "{system}");
     }
     Ok(())
 }
