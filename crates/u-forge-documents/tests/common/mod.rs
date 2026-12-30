@@ -45,6 +45,13 @@ impl EmbeddingProvider for Model {
             resume.notified().await;
         }
         anyhow::ensure!(text != "fail", "query failed");
+        // The HQ fixture associates the alarm exception with the vault rule.
+        if self.version == 3 && text == "alarm" {
+            return Ok(Self::vector("vault"));
+        }
+        if text == "alarm" {
+            return Ok(Self::vector("floodgate"));
+        }
         Ok(Self::vector(text))
     }
 

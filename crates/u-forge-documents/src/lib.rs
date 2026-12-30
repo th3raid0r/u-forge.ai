@@ -15,7 +15,9 @@ pub use format::Format;
 pub use index::{IndexCoverage, Retrieval};
 pub use library::{Coverage, Edition, Group, Library, LibraryError, Reading, UNGROUPED};
 pub use passage::{Bounds, Header, Location, Passage, Region, TableRow};
-pub use search::{PassageEvidence, PassageHit, PassageMode, PassageSearch, SemanticCoverage};
+pub use search::{
+    PassageEvidence, PassageHit, PassageMode, PassageRequest, PassageSearch, SemanticCoverage,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;

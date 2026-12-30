@@ -790,7 +790,7 @@ pub async fn rerank(
     cancellation: &CancellationToken,
     caller: SearchCaller,
     service_unavailable: bool,
-) -> Result<Reranking> {
+) -> Result<Reranking, InferenceError> {
     use Reranking::{Applied, Retained};
     cancellation.check_cancelled()?;
     let count = documents.len();

@@ -1,4 +1,6 @@
 mod common;
+#[path = "retrieval/hybrid.rs"]
+mod hybrid;
 
 use u_forge_core::search::{SearchStageStatus as Status, WindowEnd};
 use u_forge_documents::{
