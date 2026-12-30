@@ -2,6 +2,9 @@ use super::*;
 use docling_core::{DoclingDocument, Node, Table};
 use docling_pdf::Converted;
 
+#[path = "../tests/common/mod.rs"]
+pub(super) mod common;
+
 fn project_pages(doc: DoclingDocument, completion: Completion) -> Import {
     project(
         Source {

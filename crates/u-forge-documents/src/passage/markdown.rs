@@ -1,32 +1,37 @@
 //! Pair Docling's streaming Markdown export with its JSON source map. PDF
 //! body children are in reading order, including identical paragraphs. Never
 //! locate a quote by searching for its text in the document.
+use std::ops::Range;
+
 use docling_core::{DoclingDocument, ImageMode, MarkdownStreamer, Node};
 use serde_json::Value;
 
 use crate::{CancelToken, ImportError};
 
-pub(super) fn blocks(
-    doc: &DoclingDocument,
-    cancel: &CancelToken,
-) -> Result<Vec<String>, ImportError> {
+#[derive(Default)]
+pub(super) struct Markdown {
+    pub text: String,
+    pub blocks: Vec<Range<usize>>,
+}
+
+pub(super) fn export(doc: &DoclingDocument, cancel: &CancelToken) -> Result<Markdown, ImportError> {
     let mut stream = MarkdownStreamer::new(
         doc.strict_markdown,
         ImageMode::Placeholder,
         doc.compact_tables,
     );
-    let mut blocks = Vec::new();
+    let mut markdown = Markdown::default();
     let mut links = doc.links.as_slice();
-    render(doc.nodes(), &mut stream, &mut links, &mut blocks, cancel)?;
-    stream.finish();
-    Ok(blocks)
+    render(doc.nodes(), &mut stream, &mut links, &mut markdown, cancel)?;
+    markdown.text.push_str(&stream.finish());
+    Ok(markdown)
 }
 
 fn render(
     nodes: &[Node],
     stream: &mut MarkdownStreamer,
     links: &mut &[(String, String)],
-    blocks: &mut Vec<String>,
+    markdown: &mut Markdown,
     cancel: &CancelToken,
 ) -> Result<(), ImportError> {
     // A list run is a single Markdown block, but the JSON has the original
@@ -45,10 +50,13 @@ fn render(
             node = inner;
         }
         if let Node::Group { children, .. } = node {
-            render(children, stream, links, blocks, cancel)?;
+            render(children, stream, links, markdown, cancel)?;
             continue;
         }
-        let md = stream.push(run, std::mem::take(links));
+        let start = markdown.text.len();
+        markdown
+            .text
+            .push_str(&stream.push(run, std::mem::take(links)));
         if matches!(
             node,
             Node::Heading { .. }
@@ -59,7 +67,7 @@ fn render(
                 | Node::Formula { .. }
                 | Node::Caption { .. }
         ) {
-            blocks.push(md);
+            markdown.blocks.push(start..markdown.text.len());
         }
     }
     Ok(())

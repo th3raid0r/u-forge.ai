@@ -13,9 +13,38 @@ pub(super) struct Section {
 }
 
 struct Span {
-    bytes: Range<usize>,
+    chars: Range<usize>,
     item_ref: String,
     regions: Vec<Region>,
+}
+
+impl Span {
+    fn cite(&self, chunk: Range<usize>, out: &mut Vec<Region>) {
+        // Docling can join one paragraph across several PDF pages. Intersect
+        // item-local character spans, never byte offsets. If Markdown added
+        // markup (e.g. code fences), keep the original item boxes rather than
+        // claim a character mapping we don't have.
+        if self
+            .regions
+            .last()
+            .is_none_or(|r| r.charspan[1] != self.chars.len())
+        {
+            out.extend_from_slice(&self.regions);
+            return;
+        }
+        let start = chunk.start.saturating_sub(self.chars.start);
+        let end = chunk.end - self.chars.start;
+        for r in &self.regions {
+            let left = start.max(r.charspan[0]);
+            let right = end.min(r.charspan[1]);
+            if left < right {
+                out.push(Region {
+                    charspan: [left, right],
+                    ..r.clone()
+                });
+            }
+        }
+    }
 }
 
 impl Section {
@@ -37,10 +66,10 @@ impl Section {
         if !self.body.is_empty() {
             self.body.push_str("\n\n");
         }
-        let start = self.body.len();
+        let start = self.spans.last().map_or(0, |s| s.chars.end + 2);
         self.body.push_str(markdown);
         self.spans.push(Span {
-            bytes: start..self.body.len(),
+            chars: start..start + markdown.chars().count(),
             item_ref,
             regions,
         });
@@ -65,28 +94,28 @@ impl Section {
         };
         let capacity = MAX_CHUNK_TOKENS.saturating_sub(prefix).max(1);
         let mut spans = self.spans.as_slice();
-        for (offset, part) in text::splitter(capacity).chunk_indices(&self.body) {
+        for part in text::splitter(capacity).chunk_char_indices(&self.body) {
             if cancel.is_cancelled() {
                 return Err(ImportError::Cancelled);
             }
-            let body = part.trim();
+            let body = part.chunk.trim();
             if body.is_empty() {
                 continue;
             }
-            let start = offset + part.len() - part.trim_start().len();
-            let end = start + body.len();
-            spans = &spans[spans.partition_point(|span| span.bytes.end <= start)..];
+            let start =
+                part.char_offset + part.chunk.chars().take_while(|c| c.is_whitespace()).count();
+            let end = start + body.chars().count();
+            spans = &spans[spans.partition_point(|span| span.chars.end <= start)..];
             let first = &spans[0];
             // A second piece of the same item needs a distinct storage key.
             let mut item_ref = first.item_ref.clone();
-            if start > first.bytes.start {
-                item_ref.push_str(&format!("@{}", start - first.bytes.start));
+            if start > first.chars.start {
+                item_ref.push_str(&format!("@{}", start - first.chars.start));
             }
-            let regions = spans
-                .iter()
-                .take_while(|s| s.bytes.start < end)
-                .flat_map(|s| s.regions.iter().cloned())
-                .collect();
+            let mut regions = Vec::new();
+            for span in spans.iter().take_while(|s| s.chars.start < end) {
+                span.cite(start..end, &mut regions);
+            }
             passages.push(Passage {
                 source: source.clone(),
                 item_ref,

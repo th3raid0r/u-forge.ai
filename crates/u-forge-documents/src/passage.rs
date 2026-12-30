@@ -1,18 +1,19 @@
 use std::collections::HashSet;
 
 use docling_core::DoclingDocument;
-
-mod markdown;
-mod section;
-#[cfg(test)]
-mod tests;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{CancelToken, ImportError, Issue, Source};
 
-/// Within a source revision, a Docling item ref plus an optional zero-based
-/// table row locates the passage. Preserve all regions of joined paragraphs.
+mod markdown;
+mod section;
+#[cfg(test)]
+mod tests;
+
+/// A passage is anchored at its first Docling item. A continuation appends
+/// `@<character offset>` within that rendered item. Grid rows keep the exact
+/// table ref and zero-based row instead. Regions are in reading order.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Passage {
     pub source: Source,
@@ -91,7 +92,11 @@ pub(super) fn extract(
 ) -> Result<Vec<Passage>, ImportError> {
     let export = doc.export_to_json_value();
     let repeated = repeated_first_rows(&export);
-    let mut blocks = markdown::blocks(doc, cancel)?.into_iter();
+    let markdown = markdown::export(doc, cancel)?;
+    let mut blocks = markdown
+        .blocks
+        .iter()
+        .map(|range| &markdown.text[range.clone()]);
     let mut items = Vec::new();
     markdown::body(&export, &export["body"], &mut items);
     let mut passages = Vec::new();

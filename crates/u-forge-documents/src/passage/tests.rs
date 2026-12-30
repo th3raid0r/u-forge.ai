@@ -59,6 +59,10 @@ fn adjacent_paragraphs_share_pages_but_not_the_next_heading() {
     paragraph(&mut doc, "Take the ridge trail when the red flag flies.");
     doc.add_heading(2, "Flood warning");
     paragraph(&mut doc, "Return to the dock when the flag falls.");
+    assert_eq!(
+        markdown::export(&doc, &CancelToken::new()).unwrap().text,
+        doc.export_to_markdown()
+    );
     let found = passages(&doc);
     assert_eq!(found.len(), 3);
     assert_eq!(found[0].headings, ["Crossings", "Night fares"]);
@@ -81,17 +85,51 @@ fn adjacent_paragraphs_share_pages_but_not_the_next_heading() {
     assert_ne!(found[1].item_ref, found[2].item_ref);
 }
 
-#[test]
-fn oversized_item_splits_with_unique_locations_and_heading_budget() {
+#[tokio::test]
+async fn oversized_item_splits_with_unique_locations_and_heading_budget() -> anyhow::Result<()> {
+    use crate::{Library, Retrieval, tests::common::Model};
+    use std::sync::Arc;
+    use u_forge_core::queue::CancellationToken;
+
     let mut doc = DoclingDocument::new("Ferry");
     page(&mut doc, 1);
     doc.add_heading(1, "Crossings");
     doc.add_heading(2, "Fares");
     let long = "é銀".repeat(2400);
     paragraph(&mut doc, &long);
+    doc.push(Node::ProvContinuation {
+        location: [10, 5, 420, 60],
+        prev_end: 2400,
+        span: [2400, 4800],
+        page_skip: 1,
+        exact: None,
+    });
+    page(&mut doc, 2);
     doc.add_heading(1, "The ridge");
     paragraph(&mut doc, "Camp above the trail.");
-    let mut found = passages(&doc);
+    let root = tempfile::tempdir()?;
+    let mut library = Library::open_in(root.path())?;
+    let source = library.stage("Ferry", b"Crossing the Blackwater")?;
+    let import = crate::project(
+        source.clone(),
+        docling_pdf::Converted {
+            document: doc,
+            completion: docling_pdf::Completion::Complete,
+        },
+        &CancelToken::new(),
+    )?;
+    assert!(library.publish(&import, &CancelToken::new())?.is_complete());
+    let cancel = CancellationToken::new();
+    let model = Arc::new(Model::default());
+    let count = Retrieval::from(library)
+        .index(&source, &model.queue(), &cancel)
+        .await?;
+    let library = Library::open_in(root.path())?;
+    let mut found = import.passages;
+    assert_eq!(count, found.len());
+    let inputs = model.inputs.lock().unwrap();
+    assert_eq!(inputs.len(), count);
+    assert_eq!(inputs.last().unwrap(), "The ridge\nCamp above the trail.");
     assert_eq!(found.pop().unwrap().headings, ["The ridge"]);
     assert!(found.len() > 1);
     assert_eq!(
@@ -106,11 +144,20 @@ fn oversized_item_splits_with_unique_locations_and_heading_budget() {
         found.iter().map(|p| p.text.as_str()).collect::<String>(),
         long
     );
-    for p in &found {
+    assert_eq!(found[0].regions.len(), 1);
+    assert_eq!(found[0].regions[0].page_no, 1);
+    let tail = found.last().unwrap();
+    assert_eq!(tail.regions.len(), 1);
+    assert_eq!(tail.regions[0].page_no, 2);
+    assert_eq!(tail.regions[0].charspan[1], 4800);
+    for (p, input) in found.iter().zip(inputs.iter()) {
+        assert_eq!(library.resolve(p)?.as_ref(), Some(p));
         assert_eq!(p.headings, ["Crossings", "Fares"]);
-        assert!(
-            count_tokens(&format!("Crossings Fares\n{}", p.text)) <= u_forge_core::MAX_CHUNK_TOKENS
-        );
-        assert_eq!(p.regions.len(), 1);
+        assert_eq!(input, &format!("Crossings Fares\n{}", p.text));
+        assert!(count_tokens(input) <= u_forge_core::MAX_CHUNK_TOKENS);
+        let [start, _] = p.regions[0].charspan;
+        let [_, end] = p.regions.last().unwrap().charspan;
+        assert_eq!(p.text.chars().count(), end - start);
     }
+    Ok(())
 }
