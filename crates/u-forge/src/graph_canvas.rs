@@ -479,6 +479,11 @@ impl Render for GraphCanvas {
                 }
 
                 if let Some(drag_id) = this.dragging_node {
+                    if !this.layout.draggable {
+                        // Keep click and double-click handling, but never displace a fixed node.
+                        this.first_click = None;
+                        return;
+                    }
                     let world_delta = Vec2::new(
                         f32::from(delta.x) / this.zoom,
                         f32::from(delta.y) / this.zoom,

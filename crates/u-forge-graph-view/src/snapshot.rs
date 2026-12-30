@@ -316,6 +316,27 @@ impl GraphSnapshot {
             .collect()
     }
 
+    /// Arrange a display snapshot clockwise from the top. Sort references, not
+    /// rows: edge endpoints and per-node counts use the original indices.
+    pub fn arrange_circle(&mut self) {
+        let mut ring: Vec<_> = self.nodes.iter_mut().collect();
+        ring.sort_unstable_by_key(|node| node.id.0);
+        match ring.len() {
+            0 => return,
+            1 => ring[0].position = Vec2::ZERO,
+            count => {
+                // Grow the circumference with the cast, leaving space for labels.
+                let step = std::f32::consts::TAU / count as f32;
+                let radius = (160. / step).max(120.);
+                for (index, node) in ring.into_iter().enumerate() {
+                    let (sin, cos) = (index as f32 * step).sin_cos();
+                    node.position = Vec2::new(sin, -cos) * radius;
+                }
+            }
+        }
+        self.spatial_index = build_spatial_index(&self.nodes);
+    }
+
     /// Move one node without invalidating hit tests or bulk-loading the tree.
     pub fn move_node(&mut self, index: usize, position: Vec2) {
         let node = &mut self.nodes[index];

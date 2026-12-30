@@ -36,6 +36,7 @@ fn add(graph: &KnowledgeGraph, kind: &str, name: &str) -> ObjectId {
 // Exercise the same layout switch and write paths without offering a mock in the menu.
 const TEMPORARY: layout::Layout = layout::Layout {
     name: "Temporary",
+    draggable: true,
     arrange: Some(|view| {
         for index in 0..view.nodes.len() {
             let position = view.nodes[index].position + Vec2::new(0., 80.);

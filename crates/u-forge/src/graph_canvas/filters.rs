@@ -132,9 +132,13 @@ impl GraphCanvas {
         if let Some(arrange) = self.layout.arrange {
             arrange(&mut view);
         }
-        let dragging =
-            reconcile_dragged_node(self.dragging_node, &self.displayed().read(), &mut view);
-        self.dragging_node = dragging;
+        self.dragging_node = if self.layout.draggable {
+            reconcile_dragged_node(self.dragging_node, &self.displayed().read(), &mut view)
+        } else {
+            // A press on a fixed node must not copy its old position over a new ring.
+            self.dragging_node
+                .filter(|id| view.id_to_idx.contains_key(id))
+        };
         self.view = Some(Arc::new(RwLock::new(view)));
     }
 
