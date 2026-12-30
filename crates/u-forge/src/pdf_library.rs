@@ -7,7 +7,7 @@ mod tests;
 use std::path::PathBuf;
 
 use gpui::{
-    App, Context, Entity, FocusHandle, Focusable, Task, Window,
+    App, Context, EventEmitter, FocusHandle, Focusable, Task, Window,
     component::{
         ActiveTheme, Disableable,
         button::{Button, ButtonVariants},
@@ -19,11 +19,14 @@ use tokio::{runtime::Handle, sync::watch};
 use u_forge_core::queue::{CancellationToken, InferenceQueue};
 use u_forge_documents::{CancelToken, Edition, Library, PassageMode, PdfImporter, Retrieval};
 
-use crate::{
-    editable::TextFieldView,
-    path_picker::{BrowseRequest, PickerMode, path_row},
-};
 use import::{Request, complete, coverage, label};
+
+pub(crate) struct PickPdf {
+    pub replace: Option<uuid::Uuid>,
+    pub title: String,
+}
+
+impl EventEmitter<PickPdf> for LibraryView {}
 
 enum Job {
     Import(CancelToken, Task<()>),
@@ -50,9 +53,6 @@ pub(crate) struct LibraryView {
     focus: FocusHandle,
     runtime: Handle,
     data_dir: PathBuf,
-    path: Entity<TextFieldView>,
-    browse: BrowseRequest,
-    replacing: Option<Edition>,
     search: Option<search::Search>,
     editions: Vec<Edition>,
     importer: Option<Box<PdfImporter>>,
@@ -67,9 +67,6 @@ impl LibraryView {
             focus: cx.focus_handle(),
             runtime,
             data_dir,
-            path: cx.new(|cx| TextFieldView::new(false, "PDF path", cx)),
-            browse: BrowseRequest::default(),
-            replacing: None,
             search: None,
             editions: vec![],
             importer: None,
@@ -85,7 +82,6 @@ impl LibraryView {
         if self.job.is_some() {
             return;
         }
-        self.browse.invalidate();
         self.status = match &request {
             Request::Refresh => "Opening library…",
             Request::Retry(_) => "Loading saved PDF…",
@@ -146,7 +142,7 @@ impl LibraryView {
     }
 
     fn index(&mut self, edition: &Edition, cx: &mut Context<Self>) {
-        if self.job.is_some() || self.replacing.is_some() || !self.editions.contains(edition) {
+        if self.job.is_some() || !self.editions.contains(edition) {
             return;
         }
         let Some(queue) = self.standard.clone() else {
@@ -154,7 +150,6 @@ impl LibraryView {
             cx.notify();
             return;
         };
-        self.browse.invalidate();
         let data_dir = self.data_dir.clone();
         let source = edition.source.clone();
         let name = label(edition);
@@ -188,7 +183,6 @@ impl LibraryView {
 
     pub(crate) fn cancel_work(&mut self) {
         self.search = None;
-        self.browse.invalidate();
         if let Some(job) = self.job.take() {
             job.cancel();
             match job {
@@ -197,60 +191,18 @@ impl LibraryView {
         }
     }
 
-    fn select_replacement(
+    pub(crate) fn import_file(
         &mut self,
-        target: Option<Edition>,
-        window: &mut Window,
+        path: PathBuf,
+        replace: Option<uuid::Uuid>,
         cx: &mut Context<Self>,
     ) {
-        self.replacing = target;
-        self.browse.invalidate();
-        self.path.update(cx, |field, cx| field.set_content("", cx));
-        self.path.focus_handle(cx).focus(window, cx);
-        self.status.clear();
-        cx.notify();
-    }
-
-    fn file_row(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let replacing = self.replacing.is_some();
-        let path = path_row(
-            self.path.clone(),
-            cx.listener(|this, _, _, cx| {
-                this.browse
-                    .start(PickerMode::File, this.path.clone(), cx, |s| &s.browse);
-            }),
-        );
-        let submit = Button::new("library-import")
-            .label(if replacing {
-                "Replace PDF"
-            } else {
-                "Import PDF"
-            })
-            .primary()
-            .disabled(self.job.is_some())
-            .on_click(cx.listener(|this, _, _, cx| {
-                let path = PathBuf::from(this.path.read(cx).value(cx).as_ref());
-                if path.as_os_str().is_empty() {
-                    this.status = "Choose a PDF file or enter its path.".into();
-                    cx.notify();
-                    return;
-                }
-                let target = this.replacing.take().map(|e| e.source.document_id);
-                this.start(Request::File(path, target), cx);
-            }));
-        div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .child(div().flex_1().min_w_0().child(path))
-            .when(replacing, |row| {
-                row.child(
-                    Button::new("library-keep").label("Back").on_click(
-                        cx.listener(|this, _, w, cx| this.select_replacement(None, w, cx)),
-                    ),
-                )
-            })
-            .child(submit)
+        if path.as_os_str().is_empty() {
+            self.status = "Choose a PDF file or enter its path.".into();
+            cx.notify();
+            return;
+        }
+        self.start(Request::File(path, replace), cx);
     }
 
     fn book(
@@ -259,7 +211,7 @@ impl LibraryView {
         edition: &Edition,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let disabled = self.job.is_some() || self.replacing.is_some();
+        let disabled = self.job.is_some();
         let actions = div()
             .flex()
             .gap_2()
@@ -310,13 +262,17 @@ impl LibraryView {
                 )
             })
             .when(edition.current, |row| {
-                let target = edition.clone();
+                let replace = Some(edition.source.document_id);
+                let title = format!("Replace {}", label(edition));
                 row.child(
                     Button::new(("library-replace", i))
                         .label("Replace…")
                         .disabled(disabled)
-                        .on_click(cx.listener(move |this, _, w, cx| {
-                            this.select_replacement(Some(target.clone()), w, cx)
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.emit(PickPdf {
+                                replace,
+                                title: title.clone(),
+                            })
                         })),
                 )
             });
@@ -338,11 +294,13 @@ impl LibraryView {
     fn books(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         div().flex().flex_col().gap_2()
             .child("Books are shared across universes. Words works offline. Index a book with Standard embeddings to search by meaning.")
-            .when_some(self.replacing.as_ref(), |d, e| {
-                d.child(format!("Replacing {}. Words keeps using this edition until the replacement is complete.", label(e)))
-            })
-            .child(self.file_row(cx))
             .child(div().flex().flex_wrap().gap_2()
+                .child(Button::new("library-import").label("Import PDF…").primary()
+                    .disabled(self.job.is_some())
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(PickPdf {
+                        replace: None,
+                        title: "Import PDF".into(),
+                    }))))
                 .child(Button::new("library-all").label("Words · All books")
                     .on_click(cx.listener(|this, _, w, cx| this.open_search(None, PassageMode::Words, w, cx))))
                 .child(Button::new("library-meaning-all").label("Meaning · All books")

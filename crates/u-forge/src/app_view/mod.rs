@@ -248,6 +248,7 @@ pub struct AppView {
     pub(crate) active_world_canvas_view: WorldCanvasViewId,
     pub(crate) settings_view: Option<Entity<SettingsView>>,
     _settings_subs: Vec<Subscription>,
+    pdf_library: Option<(Entity<crate::pdf_library::LibraryView>, Subscription)>,
     pub(crate) ui_font_size: f32,
     pub(crate) ui_interface_size: f32,
     pub(crate) show_advanced_controls: bool,
@@ -269,7 +270,6 @@ pub struct AppView {
     // ── Path picker modal ─────────────────────────────────────────────────────
     /// One-step, session-only return path. Never an undo of authored data.
     previous_schemas: Option<u_forge_core::PreviousSchemas>,
-    pdf_library: Option<Entity<crate::pdf_library::LibraryView>>,
     /// Active path-picker dialog and which field it's editing, or None.
     pub(crate) path_picker: Option<(PathPickerKind, Entity<PathPickerModal>)>,
     /// Subscriptions for the active path picker's confirm/cancel events.
@@ -472,6 +472,7 @@ impl AppView {
                     .pdf_library
                     .as_ref()
                     .expect("open library tab")
+                    .0
                     .read(cx)
                     .focus_handle(cx),
             },
@@ -1108,7 +1109,7 @@ impl AppView {
     fn stop_panels_for_exit(&self, cx: &mut App) {
         // Fence publication before joining chat or shutting down the runtime.
         // The window can retain the library beyond the root's release.
-        if let Some(library) = &self.pdf_library {
+        if let Some((library, _)) = &self.pdf_library {
             library.update(cx, |library, _| library.cancel_work());
         }
         self.join_chat_for_exit(cx);
@@ -2045,7 +2046,7 @@ impl AppView {
             panel.library_standard = queue.clone().map(Arc::new);
             panel.macro_hq = hq.map(Arc::new);
         });
-        if let Some(library) = &self.pdf_library {
+        if let Some((library, _)) = &self.pdf_library {
             library.update(cx, |library, cx| library.set_standard(queue, cx));
         }
     }
@@ -2071,7 +2072,7 @@ impl AppView {
     }
 
     fn close_library(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(library) = self.pdf_library.take() {
+        if let Some((library, _)) = self.pdf_library.take() {
             library.update(cx, |library, _| library.cancel_work());
         }
         if self.active_world_canvas_view == WorldCanvasViewId::EbookLibrary {
@@ -2095,7 +2096,22 @@ impl AppView {
             }
             library
         });
-        self.pdf_library = Some(library.clone());
+        let pick = cx.subscribe(
+            &library,
+            |app, library, request: &crate::pdf_library::PickPdf, cx| {
+                app.show_path_picker(
+                    PathPickerKind::Pdf {
+                        replace: request.replace,
+                    },
+                    PickerMode::File,
+                    &request.title,
+                    "",
+                    library.focus_handle(cx),
+                    cx,
+                );
+            },
+        );
+        self.pdf_library = Some((library.clone(), pick));
         self.active_world_canvas_view = WorldCanvasViewId::EbookLibrary;
         cx.notify();
         library
@@ -2380,14 +2396,33 @@ impl AppView {
         let return_focus = window
             .focused(cx)
             .unwrap_or_else(|| self.graph_canvas.read(cx).focus_handle(cx));
-        let schema = matches!(kind, PathPickerKind::SchemaDir);
-        let handoff = matches!(kind, PathPickerKind::WorldExportDir);
+        self.show_path_picker(kind, mode, title, initial_path, return_focus, cx);
+    }
+
+    fn show_path_picker(
+        &mut self,
+        kind: PathPickerKind,
+        mode: PickerMode,
+        title: &str,
+        initial_path: &str,
+        return_focus: FocusHandle,
+        cx: &mut Context<Self>,
+    ) {
         let modal = cx.new(|cx| {
-            let label = if schema { "Preview" } else { title };
+            let label = match kind {
+                PathPickerKind::SchemaDir => "Preview",
+                PathPickerKind::Pdf { replace: Some(_) } => "Replace PDF",
+                _ => title,
+            };
             let mut picker =
                 PathPickerModal::new(mode, title, label, initial_path, return_focus.clone(), cx);
-            picker.offer_previous = schema && self.previous_schemas.is_some();
-            picker.description = handoff.then_some("Choose a folder. Export Universe saves the committed rules and facts, including secrets, in a new subfolder.");
+            picker.offer_previous = matches!(kind, PathPickerKind::SchemaDir) && self.previous_schemas.is_some();
+            picker.description = match kind {
+                PathPickerKind::WorldExportDir => Some("Choose a folder. Export Universe saves the committed rules and facts, including secrets, in a new subfolder."),
+                PathPickerKind::Pdf { replace: Some(_) } => Some("Choose a PDF or paste its path. Words keeps using the current edition until the replacement is complete."),
+                PathPickerKind::Pdf { replace: None } => Some("Choose a PDF or paste its path. The book will be available in all universes."),
+                _ => None,
+            };
             picker
         });
 
@@ -2407,6 +2442,13 @@ impl AppView {
         let confirm_sub = cx.subscribe(&modal, move |this, _modal, event: &PathConfirmed, cx| {
             let path = event.0.clone();
             match this.path_picker.as_ref().map(|(k, _)| k) {
+                Some(PathPickerKind::Pdf { replace }) => {
+                    if let Some((library, _)) = &this.pdf_library {
+                        library.update(cx, |library, cx| library.import_file(path, *replace, cx));
+                    }
+                    this.path_picker = None;
+                    this._path_picker_subs.clear();
+                }
                 Some(PathPickerKind::DataFile) => {
                     this.state.data_file = path;
                     this.path_picker = None;

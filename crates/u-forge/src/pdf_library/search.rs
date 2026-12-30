@@ -1,8 +1,8 @@
 use super::*;
 #[cfg(test)]
 mod tests;
-use crate::editable::{TextChanged, TextSubmit};
-use gpui::{Image, ImageFormat, SharedString, Subscription, img};
+use crate::editable::{TextChanged, TextFieldView, TextSubmit};
+use gpui::{Entity, Image, ImageFormat, SharedString, Subscription, img};
 use std::sync::Arc;
 use u_forge_core::search::{SearchStageOutcome, SearchStageStatus, WindowEnd};
 use u_forge_documents::{Header, Passage, PassageEvidence, PassageSearch, Retrieval};
@@ -55,7 +55,6 @@ impl LibraryView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.browse.invalidate();
         let query = cx.new(|cx| TextFieldView::new(false, "Search PDF passages", cx));
         let submit = cx.subscribe(&query, |this, _, _: &TextSubmit, cx| this.submit(cx));
         let edit = cx.subscribe(&query, |this, _, _: &TextChanged, cx| {
@@ -252,7 +251,7 @@ impl LibraryView {
             self.run_search(cx);
         } else {
             self.search = None;
-            self.path.focus_handle(cx).focus(window, cx);
+            self.focus.focus(window, cx);
             cx.notify();
         }
     }

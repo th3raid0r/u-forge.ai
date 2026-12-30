@@ -843,9 +843,10 @@ impl Render for AppView {
                             WorldCanvasViewId::Settings | WorldCanvasViewId::BackendSettings => {
                                 self.settings_view.clone().map(AnyView::from)
                             }
-                            WorldCanvasViewId::EbookLibrary => {
-                                self.pdf_library.clone().map(AnyView::from)
-                            }
+                            WorldCanvasViewId::EbookLibrary => self
+                                .pdf_library
+                                .as_ref()
+                                .map(|(library, _)| AnyView::from(library.clone())),
                         };
                         if let Some(page) = page {
                             views = views
