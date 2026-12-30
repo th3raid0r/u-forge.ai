@@ -110,14 +110,23 @@ pub(super) fn extract(
         // Row zero may itself be data. Use the original grid, not the
         // Markdown separator row or an inferred column name.
         if matches!(label, "table" | "document_index" | "picture") {
+            // A decorative image contributes no passage or section break.
+            let annotations = |key: &str| {
+                markdown::references(&export, &item[key])
+                    .filter_map(|a| {
+                        let text = a["text"].as_str()?;
+                        (!text.trim().is_empty()).then_some((a, text))
+                    })
+                    .peekable()
+            };
+            let mut captions = annotations("captions");
+            let mut notes = annotations("footnotes");
+            if label == "picture" && captions.peek().is_none() && notes.peek().is_none() {
+                continue;
+            }
             section.flush(source, &mut passages, cancel)?;
-            for caption in markdown::references(&export, &item["captions"]) {
-                push_text(
-                    &mut section,
-                    caption,
-                    caption["text"].as_str().unwrap_or_default(),
-                    issues,
-                )?;
+            for (caption, text) in captions {
+                push_text(&mut section, caption, text, issues)?;
                 section.flush(source, &mut passages, cancel)?;
             }
             if label != "picture"
@@ -149,13 +158,8 @@ pub(super) fn extract(
                     }
                 }
             }
-            for note in markdown::references(&export, &item["footnotes"]) {
-                push_text(
-                    &mut section,
-                    note,
-                    note["text"].as_str().unwrap_or_default(),
-                    issues,
-                )?;
+            for (note, text) in notes {
+                push_text(&mut section, note, text, issues)?;
                 section.flush(source, &mut passages, cancel)?;
             }
             continue;

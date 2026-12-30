@@ -1,6 +1,9 @@
+use std::sync::Arc;
+
 use super::*;
+use crate::{Library, Retrieval, tests::common::Model};
 use docling_core::Node;
-use u_forge_core::text::count_tokens;
+use u_forge_core::{queue::CancellationToken, text::count_tokens};
 
 fn page(doc: &mut DoclingDocument, page_no: usize) {
     doc.push(Node::PageInfo {
@@ -96,10 +99,6 @@ async fn escaped_prose_cites_only_the_contributing_pages() -> anyhow::Result<()>
 }
 
 async fn check_split(page_text: &str) -> anyhow::Result<()> {
-    use crate::{Library, Retrieval, tests::common::Model};
-    use std::sync::Arc;
-    use u_forge_core::queue::CancellationToken;
-
     let mut doc = DoclingDocument::new("Ferry");
     page(&mut doc, 1);
     doc.add_heading(1, "Crossings");
@@ -120,27 +119,7 @@ async fn check_split(page_text: &str) -> anyhow::Result<()> {
     let boxes = Vec::<Region>::deserialize(&doc.export_to_json_value()["texts"][2]["prov"])?;
     assert_ne!(boxes[0].bbox, boxes[1].bbox);
     let root = tempfile::tempdir()?;
-    let mut library = Library::open_in(root.path())?;
-    let source = library.stage("Ferry", b"Crossing the Blackwater")?;
-    let import = crate::project(
-        source.clone(),
-        docling_pdf::Converted {
-            document: doc,
-            completion: docling_pdf::Completion::Complete,
-        },
-        &CancelToken::new(),
-    )?;
-    assert!(library.publish(&import, &CancelToken::new())?.is_complete());
-    let cancel = CancellationToken::new();
-    let model = Arc::new(Model::default());
-    let count = Retrieval::from(library)
-        .index(&source, &model.queue(), &cancel)
-        .await?;
-    let library = Library::open_in(root.path())?;
-    let mut found = import.passages;
-    assert_eq!(count, found.len());
-    let inputs = model.inputs.lock().unwrap();
-    assert_eq!(inputs.len(), count);
+    let (mut found, inputs) = index_and_reopen(doc, root.path()).await?;
     assert_eq!(inputs.last().unwrap(), "The ridge\nCamp above the trail.");
     assert_eq!(found.pop().unwrap().headings, ["The ridge"]);
     assert!(found.len() > 1);
@@ -164,7 +143,6 @@ async fn check_split(page_text: &str) -> anyhow::Result<()> {
     assert_eq!(tail.regions[0].charspan[1], 2 * page_len);
     let mut offset = 0;
     for (p, input) in found.iter().zip(inputs.iter()) {
-        assert_eq!(library.resolve(p)?.as_ref(), Some(p));
         assert_eq!(p.headings, ["Crossings", "Fares"]);
         assert_eq!(input, &format!("Crossings Fares\n{}", p.text));
         assert!(count_tokens(input) <= u_forge_core::MAX_CHUNK_TOKENS);
@@ -181,4 +159,89 @@ async fn check_split(page_text: &str) -> anyhow::Result<()> {
         offset = end;
     }
     Ok(())
+}
+
+#[tokio::test]
+async fn decorative_picture_keeps_the_rule_and_exception_together() -> anyhow::Result<()> {
+    let mut doc = DoclingDocument::new("Ferry");
+    page(&mut doc, 1);
+    doc.add_heading(2, "Night fares");
+    let picture = |caption: Option<&str>| Node::Picture {
+        caption: caption.map(str::to_owned),
+        caption_href: None,
+        image: None,
+        classification: None,
+        description: None,
+        caption_parent: docling_core::CaptionParent::Item,
+        caption_location: caption.map(|_| [20, 200, 440, 240]),
+    };
+    paragraph(&mut doc, "Pay three silver after sunset.");
+    doc.push(picture(None));
+    paragraph(&mut doc, "A lit shrine lantern waives the fare.");
+    doc.push(picture(Some("The ferryman's seal")));
+    doc.push(Node::Located {
+        location: [20, 300, 440, 340],
+        inner: Box::new(Node::LabeledText {
+            label: "footnote".into(),
+            text: "A counterfeit seal turns blue in moonlight.".into(),
+            href: None,
+            level: None,
+        }),
+    });
+
+    assert_eq!(
+        markdown::export(&doc, &CancelToken::new())?.text,
+        doc.export_to_markdown()
+    );
+    let root = tempfile::tempdir()?;
+    let (found, inputs) = index_and_reopen(doc, root.path()).await?;
+    let words = Library::open_in(root.path())?.words(
+        "silver lantern",
+        None,
+        3,
+        &CancellationToken::new(),
+    )?;
+    assert_eq!(words.hits.len(), 1);
+    assert_eq!(words.hits[0].passage, found[0]);
+    assert_eq!(found[0].regions.len(), 2);
+    assert_eq!(
+        inputs,
+        [
+            "Night fares\nPay three silver after sunset.\n\nA lit shrine lantern waives the fare.",
+            "Night fares\nThe ferryman's seal",
+            "Night fares\nA counterfeit seal turns blue in moonlight.",
+        ]
+    );
+    Ok(())
+}
+
+async fn index_and_reopen(
+    doc: DoclingDocument,
+    root: &std::path::Path,
+) -> anyhow::Result<(Vec<Passage>, Vec<String>)> {
+    let mut library = Library::open_in(root)?;
+    let source = library.stage("Ferry", b"Crossing the Blackwater")?;
+    let import = crate::project(
+        source.clone(),
+        docling_pdf::Converted {
+            document: doc,
+            completion: docling_pdf::Completion::Complete,
+        },
+        &CancelToken::new(),
+    )?;
+    assert!(library.publish(&import, &CancelToken::new())?.is_complete());
+    let cancel = CancellationToken::new();
+    let model = Arc::new(Model::default());
+    let count = Retrieval::from(library)
+        .index(&source, &model.queue(), &cancel)
+        .await?;
+    let library = Library::open_in(root)?;
+    let found = import.passages;
+    assert_eq!(count, found.len());
+    let inputs = model.inputs.lock().unwrap().clone();
+    assert_eq!(inputs.len(), count);
+    for p in &found {
+        assert_eq!(library.resolve(p)?.as_ref(), Some(p));
+    }
+    Ok((found, inputs))
 }

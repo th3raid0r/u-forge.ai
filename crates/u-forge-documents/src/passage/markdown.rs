@@ -57,6 +57,14 @@ fn render(
         markdown
             .text
             .push_str(&stream.push(run, std::mem::take(links)));
+        // Placeholder mode holds a bare picture for lookahead until the
+        // next push. Close its block with an empty child list so its caption
+        // and marker don't become part of the next paragraph or heading.
+        if matches!(run[0], Node::Picture { .. }) {
+            markdown
+                .text
+                .push_str(&stream.push(&[Node::PictureChildren(Vec::new())], &[]));
+        }
         if matches!(
             node,
             Node::Heading { .. }
