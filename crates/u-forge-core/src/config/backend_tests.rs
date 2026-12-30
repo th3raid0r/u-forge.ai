@@ -72,6 +72,73 @@ fn desktop_generation_and_regeneration_are_ready_before_discovery() -> Result<()
 }
 
 #[test]
+fn previous_bge_factory_pair_keeps_first_discovery_pending() -> Result<()> {
+    let (_dir, path, app) = load(include_str!("../../../../defaults/config/u-forge.toml"));
+    let mut pair = app.backend_profiles();
+    // Before #678 the template set Performance batches, while desktop
+    // generation materialized only the Rust context default for Power Saver.
+    let models = &mut pair.performance.models;
+    let bge = models.load_params.get_mut(factory::RERANKER).unwrap();
+    bge.batch_size = Some(2048);
+    bge.ubatch_size = Some(2048);
+    let mut custom = app.persist_backend_profiles(&pair)?;
+    assert!(!custom.initialize_hardware_profile(&Default::default()));
+
+    let models = &mut pair.power_saver.models;
+    let bge = models.load_params.get_mut(factory::RERANKER).unwrap();
+    bge.batch_size = None;
+    bge.ubatch_size = None;
+    custom.persist_backend_profiles(&pair)?;
+    let saved = fs::read_to_string(&path)?;
+    let mut pending = AppConfig::load_desktop_profile(&path)?;
+    assert_eq!(fs::read_to_string(&path)?, saved);
+    assert!(!pending.custom_hardware_profile);
+    assert!(pending.initialize_hardware_profile(&Default::default()));
+    assert_eq!(
+        pending.models.load_params,
+        pair.performance.models.load_params
+    );
+    assert_eq!(pending.backend_profiles().power_saver, pair.power_saver);
+
+    pair.power_saver.embedding.standard.llamacpp_device = LlamaCppDevice::Disabled;
+    let mut edited = AppConfig::load_desktop_profile(&path)?.persist_backend_profiles(&pair)?;
+    assert!(!edited.initialize_hardware_profile(&Default::default()));
+    assert_eq!(edited.backend_profiles(), pair);
+    Ok(())
+}
+
+#[test]
+fn previous_flat_factory_keeps_discovery_pending_across_migration_and_restart() -> Result<()> {
+    // Packaged defaults/config/u-forge.toml from 1476faf6, not today's defaults.
+    let flat = include_str!("fixtures/flat-factory.toml");
+    let (_dir, path, original) = load(flat);
+    let migrated = AppConfig::load_desktop_profile(&path)?;
+    assert!(!migrated.lemonade.hardware_profile_initialized);
+    assert!(!migrated.custom_hardware_profile);
+    let saved = fs::read_to_string(&path)?;
+    let mut reopened = AppConfig::load_desktop_profile(&path)?;
+    assert_eq!(fs::read_to_string(&path)?, saved);
+    assert!(reopened.initialize_hardware_profile(&Default::default()));
+    assert_eq!(reopened.models.load_params, original.models.load_params);
+    assert_eq!(
+        reopened.models.default_gpu_runtime,
+        GpuRuntimePreference::Vulkan
+    );
+
+    let edited = flat.replace("preferred_device = \"auto\"", "preferred_device = \"cpu\"");
+    let (_dir, path, original) = load(&edited);
+    let mut custom = AppConfig::load_desktop_profile(&path)?;
+    assert!(!custom.initialize_hardware_profile(&Default::default()));
+    assert_eq!(custom.chat.preferred_device, ChatDevice::Cpu);
+    assert_eq!(custom.models, original.models);
+    assert_eq!(
+        custom.backend_profiles().power_saver,
+        original.backend_profiles().power_saver
+    );
+    Ok(())
+}
+
+#[test]
 fn interrupted_flat_install_keeps_first_discovery_pending() -> Result<()> {
     let mut flat =
         AppConfig::parse_profile(include_str!("../../../../defaults/config/u-forge.toml"))?;
@@ -270,6 +337,30 @@ fn packaged_models_keep_factory_preferences_and_shared_contexts() {
             assert!(picker.backends.is_empty());
         }
     }
+}
+
+#[test]
+fn bge_load_params_match_context_unless_explicitly_configured() -> Result<()> {
+    let (_dir, path, app) = load(include_str!("../../../../defaults/config/u-forge.toml"));
+    let mut pair = app.backend_profiles();
+    for mode in [Performance, PowerSaver] {
+        let opts = pair.get(mode).models.load_options_for(factory::RERANKER);
+        assert_eq!(opts.ctx_size, Some(8192));
+        assert_eq!(opts.batch_size, opts.ctx_size);
+        assert_eq!(opts.ubatch_size, opts.ctx_size);
+    }
+
+    let models = &mut pair.performance.models;
+    models.reranker_model_preferences = vec!["custom-ranker".into()];
+    let bge = models.load_params.get_mut(factory::RERANKER).unwrap();
+    bge.batch_size = Some(2048);
+    bge.ubatch_size = Some(2048);
+    app.persist_backend_profiles(&pair)?;
+    let saved = fs::read_to_string(&path)?;
+    let reopened = AppConfig::load_desktop_profile(&path)?;
+    assert_eq!(reopened.models, pair.performance.models);
+    assert_eq!(fs::read_to_string(path)?, saved);
+    Ok(())
 }
 
 #[test]

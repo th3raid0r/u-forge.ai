@@ -1983,7 +1983,7 @@ async fn admin_denial_of_cold_rerank_does_not_disable_plain_embedding_batches() 
     assert_eq!(load.body["model_name"], model);
     assert_eq!(
         load.body["llamacpp_args"],
-        "--ubatch-size 2048 --batch-size 2048"
+        "--ubatch-size 8192 --batch-size 8192"
     );
     load.reply_status("403 Forbidden", json!({"error":{
         "message":"Admin authorization is required to change backend arguments or collection manifest sources",

@@ -110,3 +110,17 @@ sections. On desktop startup an old flat file's `[chat].routing_preference`
 (default `performance`) selects which profile inherits the settings.
 Explicit device choices stay explicit. See [portable choices](logical-catalog.md).
 Top-level `manual_routing_preference` selects a different, [isolated CPU pilot](native-cpu-embedding.md).
+
+### BGE reranker batches
+
+New profiles use 8192 for both `batch_size` and `ubatch_size` on
+`bge-reranker-v2-m3-GGUF`, matching its context. This lets Best Match score
+longer query and document pairs. Existing modes without a `load_params` table
+also pick up these defaults. An explicit table replaces the defaults; the app
+won't add missing entries or change saved values.
+
+If a mode still specifies 2048, close the app and edit its BGE entry under
+`[backend.performance.models.load_params]` or `[backend.power_saver.models.load_params]`
+in `u-forge.toml`. Set both batch sizes to 8192, keep your other settings and
+restart. If you set batch flags in `llamacpp_args`, update those too: they take
+precedence over the corresponding fields.

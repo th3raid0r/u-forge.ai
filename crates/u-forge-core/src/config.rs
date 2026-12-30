@@ -1386,7 +1386,7 @@ impl AppConfig {
             profiles.sampling.legacy.extend(legacy);
             let mut projected = profiles.project(&config);
             if versioned && !config.lemonade.hardware_profile_initialized {
-                projected.custom_hardware_profile = profiles != backend_file::factory_profiles()?;
+                projected.custom_hardware_profile = !backend_file::is_factory_pair(&profiles)?;
             }
             return Ok((projected, migrated));
         }
@@ -1951,7 +1951,15 @@ fn default_model_load_params() -> BTreeMap<String, ModelLoadParams> {
     for profile in [QwenProfile::DEFAULT, QwenProfile::LEGACY] {
         m.insert(profile.model.to_string(), ctx(profile.context));
     }
-    m.insert(factory::RERANKER.into(), ctx(8192));
+    // BGE must fit a whole query/document pair in one physical batch.
+    m.insert(
+        factory::RERANKER.into(),
+        ModelLoadParams {
+            batch_size: Some(8192),
+            ubatch_size: Some(8192),
+            ..ctx(8192)
+        },
+    );
     m
 }
 
