@@ -26,6 +26,7 @@ fn publish(library: &mut Library, source: Source, text: &str, pages_done: usize)
     let passage = Passage {
         source: source.clone(),
         item_ref: "#/texts/0".into(),
+        location: None,
         regions: vec![Region {
             page_no: 2,
             bbox: Bounds {
@@ -45,6 +46,7 @@ fn publish(library: &mut Library, source: Source, text: &str, pages_done: usize)
         .publish(
             &Import {
                 conversion: None,
+                format: u_forge_documents::Format::PDF,
                 source,
                 pages_done,
                 pages_selected: 2,

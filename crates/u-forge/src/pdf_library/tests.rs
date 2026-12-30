@@ -41,6 +41,7 @@ fn browse_and_replace_are_explicit_and_reopening_lists_saved_pdfs(cx: &mut TestA
         .publish(
             &Import {
                 conversion: None,
+                format: u_forge_documents::Format::PDF,
                 source: source.clone(),
                 pages_done: 0,
                 pages_selected: 2,

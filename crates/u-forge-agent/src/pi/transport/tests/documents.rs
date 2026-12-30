@@ -16,6 +16,7 @@ fn book(library: &mut Library, title: &str, action: &str, pages: usize) -> Resul
     library.publish(
         &Import {
             conversion: None,
+            format: u_forge_documents::Format::PDF,
             source: source.clone(),
             pages_done: pages,
             pages_selected: pages,
@@ -23,6 +24,7 @@ fn book(library: &mut Library, title: &str, action: &str, pages: usize) -> Resul
             passages: vec![Passage {
                 source: source.clone(),
                 item_ref: "#/tables/1".into(),
+                location: None,
                 regions: vec![Region {
                     page_no: 2,
                     bbox: Bounds {

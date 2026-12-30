@@ -10,6 +10,8 @@ use serde_json::Value;
 use crate::{CancelToken, Conversion, ImportError, Issue, Source};
 
 mod markdown;
+mod unpaged;
+pub(super) use unpaged::extract as unpaged;
 mod section;
 #[cfg(test)]
 mod tests;
@@ -22,9 +24,26 @@ pub struct Passage {
     pub source: Source,
     pub item_ref: String,
     pub regions: Vec<Region>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<Location>,
     pub headings: Vec<String>,
     pub text: String,
     pub table: Option<TableRow>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Location {
+    /// Byte range in this revision's Markdown, not in the original file.
+    MarkdownBytes(Range<usize>),
+    /// One-based CSV record (including the first row).
+    Record(usize),
+    /// One-based absolute worksheet coordinates, independent of grid offsets.
+    Sheet {
+        name: String,
+        row: usize,
+        first_column: usize,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -59,6 +78,7 @@ pub struct TableRow {
 #[serde(rename_all = "snake_case")]
 pub enum Header {
     RepeatedFirstRow(Vec<String>),
+    Columns(Vec<String>),
     Ambiguous,
 }
 
@@ -183,6 +203,7 @@ pub(super) fn extract(
                                 source: source.clone(),
                                 item_ref: item_ref.to_owned(),
                                 regions: regions.clone(),
+                                location: None,
                                 headings: section.path(),
                                 text: cells.join("\t"),
                                 table: Some(TableRow {

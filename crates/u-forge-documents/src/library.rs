@@ -81,6 +81,8 @@ pub struct Reading {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Coverage {
+    #[serde(default)]
+    pub unpaged: bool,
     pub pages_done: usize,
     pub pages_selected: usize,
     pub issues: Vec<Issue>,
@@ -90,6 +92,7 @@ pub struct Coverage {
 impl From<&Import> for Coverage {
     fn from(import: &Import) -> Self {
         Self {
+            unpaged: import.format != Format::PDF,
             pages_done: import.pages_done,
             pages_selected: import.pages_selected,
             issues: import.issues.clone(),
@@ -101,7 +104,7 @@ impl From<&Import> for Coverage {
 impl Coverage {
     pub fn is_complete(&self) -> bool {
         self.issues.is_empty()
-            && self.pages_done > 0
+            && (self.unpaged || self.pages_done > 0)
             && self.pages_done == self.pages_selected
             && self.passage_count > 0
     }
@@ -140,10 +143,7 @@ impl Library {
             M::up("ALTER TABLE semantic_editions ADD COLUMN generation TEXT;"),
             M::up(include_str!("groups.sql")),
             M::up(include_str!("conversions.sql")),
-            M::up(
-                "ALTER TABLE editions ADD COLUMN format TEXT NOT NULL DEFAULT 'pdf';
-                   ALTER TABLE snapshots RENAME COLUMN pdf TO bytes;",
-            ),
+            M::up(include_str!("formats.sql")),
         ])
         .to_latest(&mut db)?;
         Ok(Self(db))
@@ -377,7 +377,7 @@ impl Library {
         check_cancelled(cancel)?;
         let edition = editions(&tx, Scope::book(Some(source.document_id)))?
             .into_iter()
-            .find(|e| e.source == *source)
+            .find(|e| e.source == *source && e.format == import.format)
             .ok_or(LibraryError::SourceMismatch)?;
         let coverage = Coverage::from(import);
         if let Some(old) = edition.coverage

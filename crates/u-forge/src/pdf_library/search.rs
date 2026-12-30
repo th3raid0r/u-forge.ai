@@ -380,6 +380,7 @@ pub(super) fn evidence(p: &Passage) -> String {
             Header::RepeatedFirstRow(labels) => {
                 format!("Repeated first row: {}", labels.join(" | "))
             }
+            Header::Columns(labels) => format!("Columns: {}", labels.join(" | ")),
             Header::Ambiguous => "Ambiguous header · no repeated first row".into(),
         });
         lines.push(row.cells.join(" | "));
@@ -392,7 +393,7 @@ pub(super) fn evidence(p: &Passage) -> String {
 fn snippet(p: &Passage, query: &str) -> String {
     let mut lines = p.headings.clone();
     let body = if let Some(row) = &p.table {
-        if let Header::RepeatedFirstRow(labels) = &row.header {
+        if let Header::RepeatedFirstRow(labels) | Header::Columns(labels) = &row.header {
             lines.push(labels.join(" | "));
         }
         row.cells.join(" | ")

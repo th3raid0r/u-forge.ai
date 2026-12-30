@@ -14,7 +14,7 @@ use docling_pdf::{Completion, HeadingHierarchyOptions, PdfError, Pipeline};
 pub use format::Format;
 pub use index::Retrieval;
 pub use library::{Coverage, Edition, Group, Library, LibraryError, Reading, UNGROUPED};
-pub use passage::{Bounds, Header, Passage, Region, TableRow};
+pub use passage::{Bounds, Header, Location, Passage, Region, TableRow};
 pub use search::{PassageEvidence, PassageHit, PassageMode, PassageSearch, SemanticCoverage};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -41,6 +41,7 @@ impl Source {
 
 #[derive(Debug, Serialize)]
 pub struct Import {
+    pub format: Format,
     pub source: Source,
     pub pages_done: usize,
     pub pages_selected: usize,
@@ -75,7 +76,9 @@ impl Import {
 
 #[derive(Debug, Error)]
 pub enum ImportError {
-    #[error("PDF import cancelled")]
+    #[error("Docling conversion: {0}")]
+    Document(#[from] docling::ConversionError),
+    #[error("Document import cancelled")]
     Cancelled,
     #[error("Docling layout model missing at {0}")]
     MissingLayout(String),
@@ -102,6 +105,66 @@ impl From<PdfError> for ImportError {
             }
             _ => Self::Conversion(error),
         }
+    }
+}
+
+impl Edition {
+    /// Convert the staged bytes according to the stored format, even after
+    /// a rename. Only PDFs need a cached layout pipeline and page progress.
+    pub fn convert(
+        &self,
+        bytes: Vec<u8>,
+        pdf: &mut Option<Box<PdfImporter>>,
+        cancel: &CancelToken,
+        progress: Option<PageProgressHook>,
+    ) -> Result<Import, ImportError> {
+        if cancel.is_cancelled() {
+            return Err(ImportError::Cancelled);
+        }
+        if self.format == Format::PDF {
+            if pdf.is_none() {
+                *pdf = Some(Box::new(PdfImporter::new()?));
+            }
+            return pdf.as_mut().unwrap().import(
+                self.source.document_id,
+                &bytes,
+                cancel,
+                None,
+                progress,
+            );
+        }
+        let source = Source::new(self.source.document_id, &bytes);
+        let input = docling::SourceDocument::from_bytes(
+            format!("document.{}", self.format.extension()),
+            self.format.0,
+            bytes,
+        );
+        let result =
+            docling::DocumentConverter::with_allowed_formats([self.format.0]).convert(input)?;
+        let issues = result
+            .errors
+            .into_iter()
+            .map(|e| Issue::ConversionNotice(e.error_message))
+            .chain(
+                result
+                    .document
+                    .notices
+                    .iter()
+                    .filter(|n| !n.is_error())
+                    .map(|n| Issue::ConversionNotice(n.message.clone())),
+            )
+            .collect();
+        let (passages, conversion) =
+            passage::unpaged(&result.document, &source, self.format, cancel)?;
+        Ok(Import {
+            source,
+            format: self.format,
+            pages_done: 0,
+            pages_selected: 0,
+            issues,
+            passages,
+            conversion: Some(conversion),
+        })
     }
 }
 
@@ -188,6 +251,7 @@ fn project(
         return Err(ImportError::Cancelled);
     }
     Ok(Import {
+        format: Format::PDF,
         source,
         pages_done,
         pages_selected,
