@@ -341,16 +341,18 @@ impl LemonadeRuntime {
         // current run. Carry the one grant into the provider, not a reacquire.
         let guard = self.gate.clone().lock_owned().await;
         let mut serving = self.serving.clone();
-        if self.connection.placement.is_some()
-            && self
-                .active
-                .lock()
-                .expect("runtime state mutex poisoned")
-                .as_ref()
-                .is_none_or(|old| {
-                    old.health_id == profile.model_id || old.key.model_id == profile.model_id
-                })
-        {
+        // Switching slots may require an unload, even when another runtime
+        // already serves the target. Wait for an exclusive grant up front;
+        // never try to upgrade a shared ticket while a peer is streaming.
+        let switching = self
+            .active
+            .lock()
+            .expect("runtime state mutex poisoned")
+            .as_ref()
+            .is_some_and(|old| {
+                old.health_id != profile.model_id && old.key.model_id != profile.model_id
+            });
+        if self.connection.placement.is_some() && !switching {
             let client = LemonadeHttpClient::from_connection(self.connection.clone());
             let (key, _) = profile.key_and_options(mode)?;
             let claim = super::topology::FabricClaim::resident(
@@ -380,7 +382,9 @@ impl LemonadeRuntime {
         } else {
             None
         };
-        let session = if let Some(chat) = &chat {
+        let session = if let Some(chat) = &chat
+            && !switching
+        {
             ServiceSession::new(
                 serving
                     .owner()

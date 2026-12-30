@@ -504,6 +504,46 @@ async fn queued_stream_holds_through_http_end_then_allows_queued_completion() {
 }
 
 #[tokio::test]
+async fn switching_slots_waits_for_a_peer_stream_before_retiring_the_old_model() {
+    let _serial = SHARED_OWNER_TEST.lock().await;
+    timeout(WAIT, async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let chat = provider(&listener);
+        let connection = chat.runtime.connection().clone();
+        let (first, ()) = tokio::join!(
+            chat.runtime.activate(&chat.profile),
+            json(&listener, "/v1/health", WARM)
+        );
+        assert!(!first.unwrap());
+
+        let mut target = chat.profile.clone();
+        target.model_id = "replacement".into();
+        let peer = Arc::new(LemonadeRuntime::from_connection(connection.clone()));
+        let mut run = LemonadeChatProvider::from_connection(connection.clone(), "replacement")
+            .start_run(prompt(), ChatRunContext {
+                profile: Some((peer, target.clone())),
+                cancellation: CancellationToken::new(),
+            });
+        let both = r#"{"status":"ok","all_models_loaded":[{"model_name":"model","recipe":"gufo"},{"model_name":"replacement","recipe":"gufo","parallel":{"requests":3,"kv":"per_request","context_tokens":8192}}]}"#;
+        let mut open = stream_on(&listener, both, DELTA, FINAL).await;
+        assert_eq!(run.events.recv().await, Some(ChatEvent::TextDelta("first".into())));
+
+        let switch = chat.runtime.activate(&target);
+        tokio::pin!(switch);
+        assert!(poll!(&mut switch).is_pending());
+        assert_eq!(connection.serving_admission().owner().pending_count(), 1);
+        open.write_all(FINAL.as_bytes()).await.unwrap();
+        run.completion.await.unwrap();
+        let (reloaded, ()) = tokio::join!(switch, async {
+            json(&listener, "/v1/health", both).await;
+            json(&listener, "/v1/unload", r#"{"status":"success","model_name":"model"}"#).await;
+            json(&listener, "/v1/health", &WARM.replace("\"model\"", "\"replacement\"")).await;
+        });
+        assert!(!reloaded.unwrap());
+    }).await.unwrap();
+}
+
+#[tokio::test]
 async fn superseded_unload_drains_without_loading_or_unloading_twice() {
     let _serial = SHARED_OWNER_TEST.lock().await;
     timeout(WAIT, async {
