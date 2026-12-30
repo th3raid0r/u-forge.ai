@@ -614,7 +614,7 @@ impl ContextHook {
 
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     pub(crate) fn include_documents(&mut self) {
-        self.script_guidance.push_str("\nPDF: help('pdf')");
+        self.script_guidance.push_str("\nDocuments: help('pdf')");
     }
 
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
