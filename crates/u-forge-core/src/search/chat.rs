@@ -32,6 +32,7 @@ impl SearchResponse {
         let coverage = self.coverage;
         let mut notes = Vec::new();
         let mut searched = false;
+        let mut candidates_capped = false;
         for (name, stage, window) in [
             ("Words", stages.fts, coverage.fts),
             (
@@ -50,6 +51,7 @@ impl SearchResponse {
                 Applied => match window {
                     Some(w) => {
                         searched = true;
+                        candidates_capped |= w.end != WindowEnd::Exhausted;
                         let cap = match w.end {
                             WindowEnd::Exhausted => "",
                             WindowEnd::AtLimit => " (at limit)",
@@ -83,7 +85,10 @@ impl SearchResponse {
         if self.results.is_empty() {
             notes.insert(
                 0,
-                if coverage.missing_nodes > 0 || coverage.nodes.end != WindowEnd::Exhausted {
+                if candidates_capped
+                    || coverage.missing_nodes > 0
+                    || coverage.nodes.end != WindowEnd::Exhausted
+                {
                     "No records returned"
                 } else {
                     "No matches in the completed search"

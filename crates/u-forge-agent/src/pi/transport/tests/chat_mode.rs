@@ -168,6 +168,35 @@ async fn unsolicited_edits_never_reach_pi_or_the_graph() -> Result<()> {
 }
 
 #[tokio::test]
+async fn capped_words_match_is_not_reported_as_absent_to_gm_or_model() -> Result<()> {
+    let (graph, _dir, guardian, ..) = crate::tests::graph_with_edge_contract();
+    graph.add_text_chunk(guardian, REGISTER.into(), ChunkType::UserNote)?;
+    let response = delta(json!({"content":"I need the register."}), json!("stop"));
+    let exchange = exchange_on(graph, params(), QUESTION, &[response], |mut agent| {
+        agent.set_search_config(HybridSearchConfig {
+            alpha: 0.,
+            fts_limit: 0,
+            ..Default::default()
+        });
+        agent
+    })
+    .await?;
+    exchange.outcome.unwrap();
+    let ChatEvent::ContextUsed(context) = &exchange.events[0] else {
+        panic!("missing search coverage")
+    };
+    assert!(context.excerpts.is_empty());
+    let system = exchange.requests[0]["messages"][0]["content"]
+        .as_str()
+        .unwrap();
+    assert!(system.contains(&context.coverage));
+    assert!(context.coverage.contains("Words: 0 (truncated)"));
+    assert!(!system.contains("No matches"), "{system}");
+    assert!(context.coverage.contains("No records returned"));
+    Ok(())
+}
+
+#[tokio::test]
 async fn saved_all_meaning_falls_back_and_successful_empty_search_still_answers() -> Result<()> {
     let (graph, _dir, guardian, ..) = crate::tests::graph_with_edge_contract();
     graph.add_text_chunk(guardian, REGISTER.into(), ChunkType::UserNote)?;
