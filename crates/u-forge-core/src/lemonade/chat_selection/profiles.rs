@@ -411,7 +411,7 @@ impl ChatProfiles {
                 {
                     continue;
                 }
-                let load_options = selector.load_options_for(model);
+                let load_options = selector.options_for_backend(model, Some(&backend));
                 let fit = assess_fit(
                     catalog,
                     model,

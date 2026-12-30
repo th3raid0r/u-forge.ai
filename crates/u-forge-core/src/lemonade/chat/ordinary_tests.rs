@@ -81,7 +81,11 @@ async fn json(listener: &TcpListener, path: &str, body: &str) {
 
 // Leave the HTTP message incomplete even when the SSE terminator has arrived.
 async fn streaming(listener: &TcpListener, first: &str, tail: &str) -> TcpStream {
-    json(listener, "/v1/health", WARM).await;
+    stream_on(listener, WARM, first, tail).await
+}
+
+async fn stream_on(listener: &TcpListener, health: &str, first: &str, tail: &str) -> TcpStream {
+    json(listener, "/v1/health", health).await;
     let mut socket = request(listener, "/v1/chat/completions").await;
     socket.write_all(format!(
         "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{first}",
@@ -256,6 +260,153 @@ fn queue(listener: &TcpListener) -> crate::queue::InferenceQueue {
 }
 
 #[tokio::test]
+async fn parallel_queued_streams_share_one_residency_and_drain_independently() {
+    let _serial = SHARED_OWNER_TEST.lock().await;
+    timeout(WAIT, async {
+        for (reported, admitted) in [(8, 3), (2, 2), (1, 1)] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let queue = queue(&listener);
+            let mut health: serde_json::Value = serde_json::from_str(WARM).unwrap();
+            health["all_models_loaded"][0]["parallel"] = serde_json::json!({
+                "requests":reported, "kv":"per_request", "context_tokens":8192
+            });
+            let health = health.to_string();
+            let mut open = Vec::new();
+            for name in ["Bell", "Ferry", "Pier"].into_iter().take(admitted) {
+                let mut job = queue.submit_generate_stream(prompt()).unwrap();
+                let socket =
+                    stream_on(&listener, &health, &DELTA.replace("first", name), FINAL).await;
+                assert_eq!(
+                    job.stream.recv().await.unwrap().unwrap(),
+                    StreamToken::Content(name.into())
+                );
+                open.push((job, socket));
+            }
+            let mut next = queue.submit_generate_stream(prompt()).unwrap();
+            let (cancelled, mut draining) = open.remove(0);
+            cancelled.cancel();
+            let result = cancelled.completion.await;
+            assert!(
+                matches!(result, Err(InferenceError::Cancelled)),
+                "{result:?} at {reported}"
+            );
+            let serving = provider(&listener).runtime.connection().serving_admission();
+            while serving.owner().pending_count() == 0 {
+                tokio::task::yield_now().await;
+            }
+            assert!(poll!(Box::pin(listener.accept())).is_pending());
+            draining.write_all(FINAL.as_bytes()).await.unwrap();
+            let _replacement = stream_on(&listener, &health, FINAL, "").await;
+            assert_eq!(
+                next.stream.recv().await.unwrap().unwrap(),
+                StreamToken::FinishReason("stop".into())
+            );
+            next.completion.await.unwrap();
+            for (mut job, mut socket) in open {
+                socket.write_all(FINAL.as_bytes()).await.unwrap();
+                assert_eq!(
+                    job.stream.recv().await.unwrap().unwrap(),
+                    StreamToken::FinishReason("stop".into())
+                );
+                job.completion.await.unwrap();
+            }
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn auto_assistant_waits_for_small_window_then_shares_the_raised_context() {
+    let _serial = SHARED_OWNER_TEST.lock().await;
+    timeout(WAIT, async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let chat = provider(&listener);
+        let small = r#"{"status":"ok","all_models_loaded":[{"model_name":"model","recipe":"gufo","recipe_options":{"ctx_size":8192},"parallel":{"requests":3,"kv":"per_request","context_tokens":8192}}]}"#;
+        let raised = small.replace("8192", "65536");
+        let (lease, ()) = tokio::join!(
+            chat.runtime.acquire(&chat.profile),
+            json(&listener, "/v1/health", small)
+        );
+        let lease = lease.unwrap();
+        let cancellation = CancellationToken::new();
+        let assistant = chat.runtime.acquire_assistant(&chat.profile, &cancellation);
+        tokio::pin!(assistant);
+        assert!(poll!(&mut assistant).is_pending());
+        assert_eq!(chat.runtime.connection().serving_admission().owner().pending_count(), 1);
+        drop(lease);
+        let (lease, ()) = tokio::join!(assistant, async {
+            json(&listener, "/v1/health", small).await;
+            json(&listener, "/v1/load", r#"{"status":"success","model_name":"model"}"#).await;
+            json(&listener, "/v1/health", &raised).await;
+        });
+        let assistant = lease.unwrap();
+        assert!(assistant.reload_performed);
+        let (direct, ()) = tokio::join!(
+            chat.runtime.acquire(&chat.profile),
+            json(&listener, "/v1/health", &raised)
+        );
+        assert!(!direct.unwrap().reload_performed);
+    }).await.unwrap();
+}
+
+#[tokio::test]
+async fn parallel_agent_tool_delta_isolation_and_transport_drain() {
+    let _serial = SHARED_OWNER_TEST.lock().await;
+    timeout(WAIT, async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let chat = provider(&listener);
+        let health = r#"{"status":"ok","all_models_loaded":[{"model_name":"model","recipe":"gufo","parallel":{"requests":2,"kv":"per_request","context_tokens":8192}}]}"#;
+        let start = || {
+            let connection = chat.runtime.connection().clone();
+            ChatRunContext {
+                profile: Some((chat.runtime.clone(), chat.profile.clone())),
+                cancellation: CancellationToken::new(),
+            }.start(move |mut sink| async move {
+                let agent = sink.agent_chat(connection, "model").await.unwrap();
+                let body = serde_json::json!({"model":"model","stream":true});
+                let stream = agent.stream(body.clone());
+                tokio::pin!(stream);
+                while let Some(chunk) = stream.next().await {
+                    let chunk = chunk.unwrap();
+                    if let Some(data) = chunk.strip_prefix(b"data: ")
+                        && let Ok(event) = serde_json::from_slice::<serde_json::Value>(data)
+                        && let Some(id) = event["choices"][0]["delta"]["tool_calls"][0]["id"].as_str()
+                    {
+                        sink.send(ChatEvent::TextDelta(id.to_owned())).await?;
+                    }
+                }
+                let continuation = agent.stream(body);
+                tokio::pin!(continuation);
+                while let Some(chunk) = continuation.next().await {
+                    chunk.unwrap();
+                }
+                Ok(None)
+            })
+        };
+        let tool = |id: &str| {
+            let call = serde_json::json!({"index":0,"id":id,"function":{"name":"lookup","arguments":"{}"}});
+            let event = serde_json::json!({"choices":[{"delta":{"tool_calls":[call]}}]});
+            format!("data: {event}\n\n")
+        };
+        let end = FINAL.replace("stop", "tool_calls");
+        let mut a = start();
+        let mut first = stream_on(&listener, health, &tool("bell"), &end).await;
+        assert_eq!(a.events.recv().await, Some(ChatEvent::TextDelta("bell".into())));
+        let mut b = start();
+        let mut second = stream_on(&listener, health, &tool("mill"), &end).await;
+        assert_eq!(b.events.recv().await, Some(ChatEvent::TextDelta("mill".into())));
+        a.cancellation.cancel();
+        assert!(matches!(a.completion.await, Err(ChatRunError::Interrupted(InferenceError::Cancelled))));
+        second.write_all(end.as_bytes()).await.unwrap();
+        let _reply = stream_on(&listener, health, FINAL, "").await;
+        b.completion.await.unwrap();
+        first.write_all(end.as_bytes()).await.unwrap();
+        chat.runtime.connection().wait_for_serving_drain().await.unwrap();
+    }).await.unwrap();
+}
+
+#[tokio::test]
 async fn cancelled_queued_first_token_wait_does_not_release_to_a_new_queue() {
     let _serial = SHARED_OWNER_TEST.lock().await;
     timeout(WAIT, async {
@@ -383,6 +534,46 @@ async fn queued_stream_holds_through_http_end_then_allows_queued_completion() {
         json(&listener, "/v1/chat/completions",
             r#"{"id":"done","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"second"}}]}"#).await;
         assert_eq!(next.await.unwrap().first_content(), Some("second"));
+    }).await.unwrap();
+}
+
+#[tokio::test]
+async fn switching_slots_waits_for_a_peer_stream_before_retiring_the_old_model() {
+    let _serial = SHARED_OWNER_TEST.lock().await;
+    timeout(WAIT, async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let chat = provider(&listener);
+        let connection = chat.runtime.connection().clone();
+        let (first, ()) = tokio::join!(
+            chat.runtime.activate(&chat.profile),
+            json(&listener, "/v1/health", WARM)
+        );
+        assert!(!first.unwrap());
+
+        let mut target = chat.profile.clone();
+        target.model_id = "replacement".into();
+        let peer = Arc::new(LemonadeRuntime::from_connection(connection.clone()));
+        let mut run = LemonadeChatProvider::from_connection(connection.clone(), "replacement")
+            .start_run(prompt(), ChatRunContext {
+                profile: Some((peer, target.clone())),
+                cancellation: CancellationToken::new(),
+            });
+        let both = r#"{"status":"ok","all_models_loaded":[{"model_name":"model","recipe":"gufo"},{"model_name":"replacement","recipe":"gufo","parallel":{"requests":3,"kv":"per_request","context_tokens":8192}}]}"#;
+        let mut open = stream_on(&listener, both, DELTA, FINAL).await;
+        assert_eq!(run.events.recv().await, Some(ChatEvent::TextDelta("first".into())));
+
+        let switch = chat.runtime.activate(&target);
+        tokio::pin!(switch);
+        assert!(poll!(&mut switch).is_pending());
+        assert_eq!(connection.serving_admission().owner().pending_count(), 1);
+        open.write_all(FINAL.as_bytes()).await.unwrap();
+        run.completion.await.unwrap();
+        let (reloaded, ()) = tokio::join!(switch, async {
+            json(&listener, "/v1/health", both).await;
+            json(&listener, "/v1/unload", r#"{"status":"success","model_name":"model"}"#).await;
+            json(&listener, "/v1/health", &WARM.replace("\"model\"", "\"replacement\"")).await;
+        });
+        assert!(!reloaded.unwrap());
     }).await.unwrap();
 }
 

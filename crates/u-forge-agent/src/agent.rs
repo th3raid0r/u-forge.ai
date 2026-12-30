@@ -30,7 +30,7 @@ pub fn select_history_window(
     current_msg: &str,
     max_context_tokens: usize,
 ) -> Vec<HistoryMessage> {
-    budget::select_history_window(history, system_prompt, current_msg, 0, max_context_tokens)
+    budget::select_history_window(history, system_prompt, current_msg, 0, max_context_tokens).0
 }
 
 /// Prompt, tool and generation settings for one agent run.

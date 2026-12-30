@@ -237,6 +237,57 @@ pub(crate) fn device_generation<'a>(
     }
 }
 
+struct DirectTurn {
+    request: ChatRequest,
+    text: String,
+    history: Vec<HistoryMessage>,
+    system: String,
+    context: usize,
+}
+
+impl DirectTurn {
+    fn start(mut self, provider: &LemonadeChatProvider, context: ChatRunContext) -> ChatRunHandle {
+        let ceiling = self
+            .request
+            .max_tokens
+            .unwrap_or(provider.default_max_tokens);
+        provider.start_run_with(context, move |loaded| {
+            let Some(loaded) = loaded else {
+                return Ok(self.unprofiled());
+            };
+            let (history, generation) = u_forge_agent::fit_direct_history(
+                &self.history,
+                &self.system,
+                &self.text,
+                self.context.min(loaded),
+                ceiling,
+            )?;
+            self.request.max_tokens = Some(generation);
+            Ok(self.finish(history))
+        })
+    }
+
+    fn unprofiled(self) -> ChatRequest {
+        let history = select_history_window(&self.history, &self.system, &self.text, self.context);
+        self.finish(history)
+    }
+
+    fn finish(mut self, history: Vec<HistoryMessage>) -> ChatRequest {
+        if !self.system.is_empty() {
+            self.request.messages.push(ChatMessage::system(self.system));
+        }
+        for msg in history {
+            self.request.messages.push(match msg.role.as_str() {
+                "user" => ChatMessage::user(msg.content),
+                "system" => ChatMessage::system(msg.content),
+                _ => ChatMessage::assistant(msg.content),
+            });
+        }
+        self.request.messages.push(ChatMessage::user(self.text));
+        self.request
+    }
+}
+
 /// Activation captures identity and generation limits, not sampling.
 #[derive(Debug, Clone)]
 pub(crate) struct AvailableModel {
@@ -1330,7 +1381,8 @@ impl ChatPanel {
                             system_prompt,
                             thinking,
                             sampling,
-                        ),
+                        )
+                        .unprofiled(),
                         cancellation,
                     ) {
                         Ok(handle) => {
@@ -1391,10 +1443,9 @@ impl ChatPanel {
             );
             self.observe_run(handle, Some(report), cx);
         } else if let Some(provider) = &self.chat_provider {
-            let handle = provider.start_run(
-                Self::direct_request(text, history, selected, system_prompt, thinking, sampling),
-                context,
-            );
+            let handle =
+                Self::direct_request(text, history, selected, system_prompt, thinking, sampling)
+                    .start(provider, context);
             self.observe_run(handle, None, cx);
         } else {
             self.apply_run_event(ChatRunEvent::Terminal(ChatRunTerminal::Unavailable), cx);
@@ -1422,29 +1473,13 @@ impl ChatPanel {
         system_prompt: &str,
         thinking: bool,
         sampling: SamplingOverrides,
-    ) -> ChatRequest {
+    ) -> DirectTurn {
         let active_context = selected_model
             .as_ref()
             .and_then(|model| model.effective_limits.as_ref())
             .map_or(usize::MAX, |limits| limits.context);
-        let history = select_history_window(&history, system_prompt, &text, active_context);
-
-        // Build the message list for the API (system prompt + windowed history).
-        let mut api_messages = Vec::new();
-        if !system_prompt.is_empty() {
-            api_messages.push(ChatMessage::system(system_prompt));
-        }
-        for msg in &history {
-            match msg.role.as_str() {
-                "user" => api_messages.push(ChatMessage::user(&msg.content)),
-                "system" => api_messages.push(ChatMessage::system(&msg.content)),
-                _ => api_messages.push(ChatMessage::assistant(&msg.content)),
-            }
-        }
-        api_messages.push(ChatMessage::user(&text));
-
         // Determine model override if user selected a different model.
-        let mut req = ChatRequest::new(api_messages)
+        let mut req = ChatRequest::new(Vec::new())
             .with_thinking(thinking)
             .with_sampling(&sampling);
         if let Some(model) = selected_model {
@@ -1455,7 +1490,13 @@ impl ChatPanel {
             }
         }
 
-        req
+        DirectTurn {
+            request: req,
+            text,
+            history,
+            system: system_prompt.to_owned(),
+            context: active_context,
+        }
     }
 
     fn observe_run(
@@ -1661,6 +1702,97 @@ mod tests {
             assert_eq!(self.input_field.read(cx).value(cx), "unsent");
             assert!(!self.has_active_run());
         }
+    }
+
+    #[tokio::test]
+    async fn direct_history_uses_the_activated_per_request_window() {
+        tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            direct_history_exchange(),
+        )
+        .await
+        .unwrap();
+    }
+
+    async fn direct_history_exchange() {
+        use tokio::{io::AsyncWriteExt, net::TcpListener};
+        use u_forge_core::lemonade::{LemonadeConnection, model_fixture};
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/v1", listener.local_addr().unwrap());
+        let connection = Arc::new(LemonadeConnection::external(&url).unwrap());
+        let provider = LemonadeChatProvider::from_connection(connection.clone(), "model");
+        let runtime = Arc::new(LemonadeRuntime::from_connection(connection));
+        let profile = LemonadeRuntimeProfile::new("model", false, Default::default())
+            .with_backend_profile("gufo", None, None);
+        let mut selected = picker_test_model("model");
+        selected.effective_limits = Some(EffectiveChatLimits {
+            load_context: None,
+            context: 131072,
+            direct_generation: 1024,
+            agent_generation: 1024,
+            diagnostics: vec![],
+        });
+        let history = [
+            ("user", "What did the ledger say?".into()),
+            ("assistant", " payment".repeat(12000)),
+            ("user", "Who owes the ferry crew?".into()),
+            ("assistant", "Baron Roland owes three months of pay.".into()),
+        ]
+        .into_iter()
+        .map(|(role, content)| HistoryMessage {
+            role: role.into(),
+            content,
+        })
+        .collect();
+        let system = "Speak as the ferryman.";
+        let current = "What would get the ferry running again?";
+        let request = ChatPanel::direct_request(
+            current.into(),
+            history,
+            Some(selected),
+            system,
+            false,
+            Default::default(),
+        );
+        let context = ChatRunContext {
+            profile: Some((runtime, profile)),
+            cancellation: Default::default(),
+        };
+        let run = request.start(&provider, context);
+        let socket = model_fixture::accept(&listener, |path| {
+            if path == "/v1/health" {
+                return Some(serde_json::json!({"status":"ok","all_models_loaded":[{
+                    "model_name":"model","recipe":"gufo","recipe_options":{"ctx_size":24576},
+                    "parallel":{"requests":3,"kv":"per_request","context_tokens":8192}
+                }]}));
+            }
+            model_fixture::direct(path, "gufo", "chat")
+        })
+        .await;
+        let (mut socket, body) = model_fixture::read_request(socket, "/v1/chat/completions").await;
+        let end = "data: {\"choices\":[{\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+        socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{end}",end.len()).as_bytes()).await.unwrap();
+        run.completion.await.unwrap();
+        let messages = body["messages"].as_array().unwrap();
+        let cost = u_forge_agent::count_tokens(&body["messages"].to_string());
+        assert!(
+            cost + 1024 <= 8192,
+            "sent {cost} input tokens plus 1024 generation"
+        );
+        assert_eq!(body["max_completion_tokens"], 1024);
+        assert_eq!(messages.len(), 5);
+        assert_eq!(messages[0]["content"], system);
+        assert_eq!(
+            messages[1]["content"],
+            u_forge_core::lemonade::chat::HISTORY_OMISSION_NOTICE
+        );
+        assert_eq!(messages[2]["content"], "Who owes the ferry crew?");
+        assert_eq!(
+            messages[3]["content"],
+            "Baron Roland owes three months of pay."
+        );
+        assert_eq!(messages[4]["content"], current);
     }
 
     pub(super) fn picker_test_model(model_id: &str) -> AvailableModel {

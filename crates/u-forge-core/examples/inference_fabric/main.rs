@@ -111,8 +111,8 @@ impl Model {
         let mut args = self.options().llamacpp_args?;
         if self.parallel.is_none()
             && self.backend == "cpu"
-            && self.backend_version == "b12973"
-            && runtime == Some("2026.51.5")
+            && self.backend_version == "b13171"
+            && runtime == Some("2026.52.0")
             && model_type == "embedding"
         {
             // The pinned runtime appends one engine slot to embedding loads
@@ -1193,11 +1193,11 @@ mod tests {
         ))
         .unwrap();
         config.validate().unwrap();
-        assert_eq!(config.runtime_version, "2026.51.5");
+        assert_eq!(config.runtime_version, "2026.52.0");
         assert_eq!(config.embeddings.len(), 1);
         assert!(config.concurrent.is_empty() && config.search.is_none());
         let cpu = &config.embeddings["cpu"];
-        assert_eq!(cpu.backend_version, "b12973");
+        assert_eq!(cpu.backend_version, "b13171");
         assert!(cpu.device.is_none());
         assert_eq!(
             cpu.options(),

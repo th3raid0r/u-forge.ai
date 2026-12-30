@@ -85,8 +85,7 @@ impl WeakChatEventSink {
 }
 
 impl ChatEventSink {
-    /// Effective context reported by the serving model at Assistant activation.
-    /// Unknown for unprofiled, remote, and non-Assistant runs.
+    /// Effective per-request context at activation, when reported by a local model.
     pub fn loaded_context(&self) -> Option<usize> {
         self.loaded_context
     }
@@ -163,7 +162,7 @@ impl ChatRunContext {
                             .await
                             .map_err(|e| ChatRunError::Runtime(format!("{e:#}")))?;
                         (
-                            Some(lease.profile_guard),
+                            lease.profile_guard,
                             Some(lease.session),
                             lease.loaded_context,
                         )
