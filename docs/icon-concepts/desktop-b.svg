@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <g fill="#1C1634" stroke="#1C1634" stroke-width="32" stroke-linejoin="round">
+    <path d="M132 331C-23 221 96 129 232 181L332 190Q480 230 401 343Z"/>
+    <g transform="translate(312 114) rotate(13)">
+      <path d="M-33 -20L-250 -27Q-261 -27 -261 -16V16Q-261 27 -250 27L-33 20Z"/>
+      <path d="M-32 -83H32L53 -38V21L67 34V72H-67V34L-53 21V-38Z"/>
+    </g>
+    <path d="M34 333H354V348H478Q438 397 337 397H322C281 397 286 424 349 448V471H113V448Q160 433 160 410Q160 377 80 377H34Z"/>
+  </g>
+  <g transform="translate(312 114) rotate(13)">
+    <path fill="#FFB124" d="M-69 -21L-250 -27Q-261 -27 -261 -16V16Q-261 27 -250 27L-69 21Z"/>
+    <path fill="#FFE386" d="M-69 -21L-250 -27Q-261 -27 -261 -16V-9L-69 -6Z"/>
+    <path fill="#FFBE21" d="M-32 -83H32L53 -38V21L67 34V72H-67V34L-53 21V-38Z"/>
+    <path fill="#FFE889" d="M-32 -83H32L53 -38H-53Z"/>
+    <path fill="#EA8B15" d="M-53 21H53L67 34H-67Z"/>
+    <path fill="#FFD453" d="M-67 34H67V72H-67Z"/>
+  </g>
+  <path fill="#9DBEE1" d="M34 333H354V348H478Q438 397 337 397H322C281 397 286 424 349 448V471H113V448Q160 433 160 410Q160 377 80 377H34Z"/>
+  <path fill="#DBF1FF" d="M34 333H354V355H34Z"/>
+  <path fill="#749ACA" d="M113 448H349V471H113Z"/>
+  <g transform="translate(246 254) scale(-1 1) rotate(-13)">
+    <g transform="scale(1.76 .79) rotate(55)">
+      <path fill="#C487FF" d="M31 -5C33 30 -9 51 -42 27C-85 -4 -62 -92 59 -89C-96 -130 -126 48 -36 65C16 75 58 35 31 -5Z"/>
+      <path fill="#9652FF" transform="rotate(180)" d="M31 -5C33 30 -9 51 -42 27C-85 -4 -62 -92 59 -89C-96 -130 -126 48 -36 65C16 75 58 35 31 -5Z"/>
+    </g>
+    <path fill="#FAEAFF" transform="rotate(13) scale(1.2 .91)" d="M0 -20Q3 -3 20 0Q3 3 0 20Q-3 3 -20 0Q-3 -3 0 -20Z"/>
+  </g>
+  <path stroke="#1C1634" stroke-width="22" stroke-linejoin="round" d="M370 204L413 119L444 139L387 206L464 180L469 213L397 217Z"/>
+  <path fill="#FFCA44" d="M383 199L413 119L444 139ZM402 209L464 180L469 213Z"/>
+</svg>
