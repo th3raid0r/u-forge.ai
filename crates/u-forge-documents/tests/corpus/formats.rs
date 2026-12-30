@@ -63,9 +63,20 @@ fn prose_search_reopens_the_exact_markdown_for_every_format() -> Result<()> {
             assert!(hit.headings.is_empty() && hit.text.contains("# Three knocks"));
         } else if name == "Signal.md" {
             assert_eq!(hit.headings, ["The lighthouse", "Smugglers’ code"]);
-            let choices = library.words("bridge", None, 5, &CancellationToken::new())?;
-            let choice = &choices.hits[0].passage;
-            assert!(choice.text.contains("Two flashes") && !choice.text.contains("One flash"));
+            for (query, expected) in [
+                ("bridge", "- Two flashes: hide the cargo under the bridge."),
+                (
+                    "dockmaster",
+                    "- One flash: unload at the wharf.  \nLeave a crate for the dockmaster.",
+                ),
+            ] {
+                let choices = library.words(query, None, 5, &CancellationToken::new())?;
+                assert_eq!(choices.hits.len(), 1);
+                let choice = &choices.hits[0].passage;
+                assert_eq!(choice.text, expected);
+                let reading = library.read_markdown(&edition, Some(choice))?.unwrap();
+                assert_eq!(&reading.text[reading.location.unwrap()], expected);
+            }
         }
         let reading = library.read_markdown(&edition, Some(hit))?.unwrap();
         let range = reading.location.unwrap();
