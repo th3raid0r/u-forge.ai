@@ -138,7 +138,7 @@ open Details. Links in Markdown are inactive; remote images aren’t fetched.
 
 ## Development
 
-Source builds include **File → PDF Library** for [importing PDFs and checking
+Source builds include **File → Ebook Library** for [importing PDFs and checking
 passages](crates/u-forge-documents/README.md#check-a-source-on-the-desktop)
 across universes. Books stay outside campaign exports.
 

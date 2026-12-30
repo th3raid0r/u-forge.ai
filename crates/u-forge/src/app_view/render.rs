@@ -1,3 +1,4 @@
+use gpui::base::ElementExt;
 use gpui::component::{
     Disableable, Selectable, Sizable, WindowExt,
     button::{Button, ButtonGroup, ButtonVariants},
@@ -705,6 +706,8 @@ impl Render for AppView {
                 // World Canvas center views. Keep Connections mounted while
                 // another tab is active so graph viewport state is preserved.
                 let active_canvas_view = self.active_world_canvas_view;
+                let selected = self.canvas_tab_index();
+                let tabs = self.canvas_tab_scroll.clone();
                 let open_connections = handle.clone();
 
                 let connections_tab = Tab::new()
@@ -796,19 +799,17 @@ impl Render for AppView {
                         div()
                             .flex_none()
                             .min_h(theme.metrics.panel_header_height)
+                            .relative()
+                            .on_prepaint(move |bounds, _, _| {
+                                // A dock resize can hide the active tab's close button.
+                                if bounds.size.width < tabs.bounds().size.width {
+                                    tabs.scroll_to_item(selected);
+                                }
+                            })
                             .child(
                                 TabBar::new("world-canvas-tab-bar")
-                                    .selected_index(match active_canvas_view {
-                                        WorldCanvasViewId::Connections => 0,
-                                        WorldCanvasViewId::Settings => 1,
-                                        WorldCanvasViewId::BackendSettings => {
-                                            1 + usize::from(self.application_tab)
-                                        }
-                                        WorldCanvasViewId::EbookLibrary => {
-                                            1 + usize::from(self.application_tab)
-                                                + usize::from(self.backend_tab)
-                                        }
-                                    })
+                                    .track_scroll(&self.canvas_tab_scroll)
+                                    .selected_index(selected)
                                     .child(connections_tab)
                                     .when(self.application_tab, |bar| {
                                         bar.child(preferences_tab(false))

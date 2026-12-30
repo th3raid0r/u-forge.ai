@@ -246,6 +246,7 @@ pub struct AppView {
     pub(crate) world_setup: Option<Entity<WorldSetupModal>>,
     _world_setup_subs: Vec<Subscription>,
     pub(crate) active_world_canvas_view: WorldCanvasViewId,
+    canvas_tab_scroll: gpui::ScrollHandle,
     pub(crate) settings_view: Option<Entity<SettingsView>>,
     _settings_subs: Vec<Subscription>,
     pdf_library: Option<(Entity<crate::pdf_library::LibraryView>, Subscription)>,
@@ -644,6 +645,17 @@ impl AppView {
         }
     }
 
+    fn canvas_tab_index(&self) -> usize {
+        match self.active_world_canvas_view {
+            WorldCanvasViewId::Connections => 0,
+            WorldCanvasViewId::Settings => 1,
+            WorldCanvasViewId::BackendSettings => 1 + usize::from(self.application_tab),
+            WorldCanvasViewId::EbookLibrary => {
+                1 + usize::from(self.application_tab) + usize::from(self.backend_tab)
+            }
+        }
+    }
+
     fn select_preferences(&mut self, backend: bool, cx: &mut Context<Self>) {
         self.restore_docks(cx);
         if self.settings_view.is_none() {
@@ -690,6 +702,8 @@ impl AppView {
         } else {
             WorldCanvasViewId::Settings
         };
+        self.canvas_tab_scroll
+            .scroll_to_item(self.canvas_tab_index());
         self.settings_view
             .as_ref()
             .unwrap()
@@ -706,6 +720,7 @@ impl AppView {
 
     pub(crate) fn show_connections(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.active_world_canvas_view = WorldCanvasViewId::Connections;
+        self.canvas_tab_scroll.scroll_to_item(0);
         self.graph_canvas
             .read(cx)
             .focus_handle(cx)
@@ -730,6 +745,7 @@ impl AppView {
             }
         }
         self.active_world_canvas_view = WorldCanvasViewId::Connections;
+        self.canvas_tab_scroll.scroll_to_item(0);
         if !self.state.schema_loaded && !self.backend_tab {
             self.open_world_setup(cx);
         }
@@ -1562,6 +1578,7 @@ impl AppView {
             world_setup: None,
             _world_setup_subs: vec![],
             active_world_canvas_view: WorldCanvasViewId::Connections,
+            canvas_tab_scroll: gpui::ScrollHandle::new(),
             settings_view: None,
             _settings_subs: vec![],
             ui_font_size,
@@ -2066,6 +2083,8 @@ impl AppView {
         }
         self.restore_docks(cx);
         self.active_world_canvas_view = WorldCanvasViewId::EbookLibrary;
+        self.canvas_tab_scroll
+            .scroll_to_item(self.canvas_tab_index());
         let focus = self.region_focus_handle(FocusRegion::WorldCanvas, cx);
         window.defer(cx, move |window, cx| focus.focus(window, cx));
         cx.notify();

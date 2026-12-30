@@ -9,12 +9,16 @@ blocking worker; conversion runs outside the database transaction.
 
 ## Check a source on the desktop
 
-Open **File → PDF Library**. Browse or paste a PDF path and click **Import
-PDF**. Conversion uses the bundled [Docling layout model](#exercise-the-converter-and-library),
+Open **File → Ebook Library** and choose **Import PDF…**. Paste a path or
+browse for a file, then click **Import PDF**. Switch to **Connections** while
+the book converts. Returning to the tab or choosing **File → Ebook Library**
+again shows the current progress and preserves any open search.
+
+Conversion uses the bundled [Docling layout model](#exercise-the-converter-and-library),
 not a Lemonade model. If the model is missing, reinstall or repair the app,
 then use **Retry** on the saved copy. Retry also works after a failed or
-cancelled conversion. Closing the dialog during import requests cancellation
-too. It may take a page to stop.
+cancelled conversion. Closing the library tab during import requests
+cancellation too. It may take a page to stop.
 
 Use **Words** on a book or **Words · All books**. Type `Roll d100 73` and
 press Enter. **Show p. 2** displays the matched revision's stored PDF page.
@@ -35,7 +39,7 @@ Choose **Meaning** on a book or **Meaning · All books**, type a question
 and press Enter. Try `release water?` for Salt or `protect riches!` for Iron.
 Check the nearest passages and each edition's compatible indexed count, not
 just its converted page count. Missing or incompatible indexes can leave a
-book out of the results. If Meaning can't run, the dialog explains why and
+book out of the results. If Meaning can't run, the tab explains why and
 tries Words. **Search Words** runs the same text independently. Prefer
 Words for exact rolls; semantic ranking can miss the relevant row. After
 replacing or re-extracting a book, index its new passages again.

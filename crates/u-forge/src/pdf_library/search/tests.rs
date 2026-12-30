@@ -144,6 +144,8 @@ fn library_tab_retains_book_query_results_and_background_index(cx: &mut TestAppC
     );
     resume.notify_one();
     settle(&tab, cx);
+    cx.update(|window, cx| app.update(cx, |app, cx| app.open_settings(window, cx)));
+    cx.run_until_parked();
     cx.update(|window, cx| window.dispatch_action(Box::new(crate::OpenLibrary), cx));
     cx.run_until_parked();
     cx.update(|window, cx| {
@@ -160,6 +162,10 @@ fn library_tab_retains_book_query_results_and_background_index(cx: &mut TestAppC
         assert_eq!(search.results.as_ref().unwrap().entity_id(), snapshot);
         assert_eq!(search.snapshot(cx).hits[0].passage.text, "73");
     });
+    // Both settings and the library are still open. At minimum canvas width
+    // the strip needs to scroll to keep the active close button reachable.
+    cx.simulate_resize(gpui::size(gpui::px(646.), gpui::px(700.)));
+    cx.run_until_parked();
     click_control(cx, "Close Ebook Library");
     assert_eq!(
         app.read_with(cx, |a, _| a.active_world_canvas_view),
