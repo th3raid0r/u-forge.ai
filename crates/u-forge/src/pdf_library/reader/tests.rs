@@ -94,7 +94,7 @@ fn desktop_pdf_document_search_compares_passages_and_rejects_a_retry(cx: &mut Te
     let (_, cx) = cx.add_window_view(|w, cx| gpui::component::Root::new(app.clone(), w, cx));
     cx.simulate_resize(size(px(1400.), px(1000.)));
     click_control(cx, "Document Search");
-    click_control(cx, "Search PDF passages");
+    click_control(cx, "Search documents");
     cx.simulate_input("ferry");
     cx.simulate_keystrokes("enter");
     settle(&panel, cx);
@@ -225,7 +225,7 @@ fn desktop_pdf_reader_opens_the_result_even_after_replacement(cx: &mut TestAppCo
     });
     let title = stale.read_with(cx, |r, _| label(&r.edition));
     click_control(cx, &format!("Close {title}"));
-    click_control(cx, "Search PDF passages");
+    click_control(cx, "Search documents");
     cx.simulate_keystrokes("enter");
     settle(&tab, cx);
 

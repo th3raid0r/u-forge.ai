@@ -86,7 +86,7 @@ fn browse_and_replace_are_explicit_and_reopening_lists_saved_pdfs(cx: &mut TestA
         assert!(app.read(cx).path_picker.is_none());
         assert!(tab.read(cx).focus.contains_focused(window, cx));
     });
-    click_control(cx, "Import PDF…");
+    click_control(cx, "Import document…");
     click_control(cx, "Browse for a path");
     cx.simulate_path_prompt_response(|_| None);
     cx.run_until_parked();
@@ -97,6 +97,26 @@ fn browse_and_replace_are_explicit_and_reopening_lists_saved_pdfs(cx: &mut TestA
     cx.simulate_keystrokes("escape");
     assert!(app.read_with(cx, |app, cx| app.path_picker.is_none()
         && tab.read(cx).job.is_none()));
+
+    // Browse returns the same editable path as a paste; confirmation should
+    // import a non-PDF file through the same worker.
+    click_control(cx, "Import document…");
+    click_control(cx, "Browse for a path");
+    cx.simulate_path_prompt_response(|_| {
+        Some(vec![
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../benchmarks/documents/Signal.md"),
+        ])
+    });
+    cx.run_until_parked();
+    click_control(cx, "Import document");
+    settle(&tab, cx);
+    tab.read_with(cx, |d, _| {
+        assert!(
+            d.editions
+                .iter()
+                .any(|e| e.title == "Signal" && complete(e))
+        );
+    });
 
     // A failed path must leave enough of the smallest canvas for another import.
     cx.simulate_resize(gpui::size(gpui::px(646.), gpui::px(360.)));
@@ -111,8 +131,67 @@ fn browse_and_replace_are_explicit_and_reopening_lists_saved_pdfs(cx: &mut TestA
     assert!(tab.read_with(cx, |t, _| t.status.contains(missing.to_str().unwrap())));
     click_control(cx, "Connections");
     click_control(cx, "Document Library");
-    click_control(cx, "Import PDF…");
+    click_control(cx, "Import document…");
     assert!(app.read_with(cx, |app, _| app.path_picker.is_some()));
+}
+
+#[test]
+fn retry_after_reopening_uses_the_pending_format_and_keeps_the_old_citation() -> anyhow::Result<()>
+{
+    use u_forge_documents::Format;
+    let profile = tempfile::tempdir()?;
+    let mut library = Library::open_in(profile.path())?;
+    let group = library.create_group("Harbor")?;
+    let token = CancelToken::new();
+    let run = |library: &mut Library, request| {
+        import::run(
+            library,
+            &mut None,
+            request,
+            &token,
+            watch::channel(String::new()).0,
+        )
+    };
+    let path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../benchmarks/documents/Tides.epub");
+    run(&mut library, Request::File(path, None, group))?;
+    let original = library.editions()?.remove(0);
+    let id = original.source.document_id;
+    let words = library.words("Ebb beacon", Some(id), 5, &CancellationToken::new())?;
+    let chapter = &words.hits[0].passage;
+    let saved = library.read_markdown(&original, Some(chapter))?.unwrap();
+    let bytes = include_bytes!("../../../../benchmarks/documents/Password.txt");
+    let pending = library.stage_with_cancellation(
+        Some(id),
+        UNGROUPED,
+        "Password",
+        Format::from_path(std::path::Path::new("Password.txt")).unwrap(),
+        bytes,
+        &token,
+    )?;
+    drop(library);
+
+    let mut library = Library::open_in(profile.path())?;
+    assert_eq!(library.editions()?.len(), 2);
+    run(&mut library, Request::Retry(pending.clone()))?;
+    let library = Library::open_in(profile.path())?;
+    let editions = library.editions()?;
+    assert_eq!(editions.len(), 1);
+    assert_eq!(editions[0].source, pending);
+    assert!(editions[0].current && complete(&editions[0]));
+    assert_eq!(editions[0].group_id, group);
+    let words = library.words("kingfisher", Some(id), 5, &CancellationToken::new())?;
+    assert!(words.hits[0].passage.headings.is_empty());
+    assert!(
+        library
+            .words("beacon", Some(id), 5, &CancellationToken::new())?
+            .hits
+            .is_empty()
+    );
+    let historical = library.read_markdown(&original, Some(chapter))?.unwrap();
+    assert_eq!(historical.text, saved.text);
+    assert_eq!(historical.location, saved.location);
+    Ok(())
 }
 
 #[test]

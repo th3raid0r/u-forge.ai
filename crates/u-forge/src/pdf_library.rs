@@ -135,8 +135,8 @@ impl LibraryView {
         let world = self.world;
         self.status = match &request {
             Request::Refresh => "Opening Document Library…",
-            Request::Retry(_) => "Loading saved PDF…",
-            Request::File(..) => "Reading PDF…",
+            Request::Retry(_) => "Loading saved document…",
+            Request::File(..) => "Reading document…",
         }
         .into();
         let cancel = CancelToken::new();
@@ -281,7 +281,7 @@ impl LibraryView {
         cx: &mut Context<Self>,
     ) {
         if path.as_os_str().is_empty() {
-            self.status = "Choose a PDF file or enter its path.".into();
+            self.status = "Choose a document or enter its path.".into();
             cx.notify();
             return;
         }
@@ -426,11 +426,11 @@ impl LibraryView {
         div().flex().flex_col().gap_2()
             .child("Manage all books here. Check groups to include them in this universe’s search and Assistant results.")
             .child(div().flex().flex_wrap().gap_2()
-                .child(Button::new("library-import").label("Import PDF…").primary()
+                .child(Button::new("library-import").label("Import document…").primary()
                     .disabled(self.busy())
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(PickPdf {
                         replace: None,
-                        title: "Import PDF".into(),
+                        title: "Import document".into(),
                     }))))
                 .child(Button::new("library-all").label("Words · All books")
                     .disabled(self.saving.is_some())
@@ -504,7 +504,7 @@ impl Render for LibraryView {
                                 job.cancel();
                                 this.status = match job {
                                     Job::Import(..) => {
-                                        "Cancelling… A running page may finish first."
+                                        "Cancelling… The current conversion step may finish first."
                                     }
                                     Job::Index(..) => "Cancelling indexing…",
                                 }

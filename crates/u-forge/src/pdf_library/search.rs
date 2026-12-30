@@ -5,7 +5,7 @@ use crate::editable::{TextChanged, TextFieldView, TextSubmit};
 use gpui::{Entity, Image, ImageFormat, SharedString, Subscription, img};
 use std::sync::Arc;
 use u_forge_core::search::{SearchStageOutcome, SearchStageStatus, WindowEnd};
-use u_forge_documents::{Header, Passage, PassageEvidence, PassageSearch, Retrieval};
+use u_forge_documents::{Header, Location, Passage, PassageEvidence, PassageSearch, Retrieval};
 
 pub(super) struct Search {
     scope: Option<Edition>,
@@ -69,7 +69,7 @@ impl Search {
         mode: PassageMode,
         cx: &mut Context<LibraryView>,
     ) -> Self {
-        let query = cx.new(|cx| TextFieldView::new(false, "Search PDF passages", cx));
+        let query = cx.new(|cx| TextFieldView::new(false, "Search documents", cx));
         let submit = cx.subscribe(&query, |this, _, _: &TextSubmit, cx| this.submit(cx));
         let edit = cx.subscribe(&query, |this, _, _: &TextChanged, cx| {
             // An edit is not a submission. Drop the task (and cancel its
@@ -370,17 +370,24 @@ fn summary(result: &PassageEvidence) -> String {
 }
 
 pub(super) fn evidence(p: &Passage) -> String {
-    let mut lines = p.headings.clone();
+    let mut lines = if p.location.is_none() {
+        p.headings.clone()
+    } else {
+        vec![]
+    };
     if let Some(row) = &p.table {
-        lines.push(format!(
-            "{} · grid row {} (zero-based)",
-            p.item_ref, row.row
-        ));
+        if p.location.is_none() {
+            lines.push(format!(
+                "{} · grid row {} (zero-based)",
+                p.item_ref, row.row
+            ));
+        }
         lines.push(match &row.header {
             Header::RepeatedFirstRow(labels) => {
                 format!("Repeated first row: {}", labels.join(" | "))
             }
             Header::Columns(labels) => format!("Columns: {}", labels.join(" | ")),
+            Header::Ambiguous if p.location.is_some() => "No column labels".into(),
             Header::Ambiguous => "Ambiguous header · no repeated first row".into(),
         });
         lines.push(row.cells.join(" | "));
@@ -391,7 +398,11 @@ pub(super) fn evidence(p: &Passage) -> String {
 }
 
 fn snippet(p: &Passage, query: &str) -> String {
-    let mut lines = p.headings.clone();
+    let mut lines = if p.location.is_none() {
+        p.headings.clone()
+    } else {
+        vec![]
+    };
     let body = if let Some(row) = &p.table {
         if let Header::RepeatedFirstRow(labels) | Header::Columns(labels) = &row.header {
             lines.push(labels.join(" | "));
@@ -446,6 +457,53 @@ pub(super) fn pages(p: &Passage) -> Vec<usize> {
     pages.sort_unstable();
     pages.dedup();
     pages
+}
+
+fn column(mut n: usize) -> String {
+    let mut letters = Vec::new();
+    while n > 0 {
+        n -= 1;
+        letters.push((b'A' + (n % 26) as u8) as char);
+        n /= 26;
+    }
+    letters.into_iter().rev().collect()
+}
+
+pub(super) fn located(mut title: String, p: &Passage) -> String {
+    match &p.location {
+        None => {
+            for page in pages(p) {
+                title.push_str(&format!(" · p. {page}"));
+            }
+        }
+        Some(Location::Sheet {
+            name,
+            row,
+            first_column,
+        }) => {
+            let last = first_column
+                + p.table
+                    .as_ref()
+                    .map_or(0, |t| t.cells.len().saturating_sub(1));
+            title.push_str(&format!(
+                " · {name} · {}{row}:{}{row}",
+                column(*first_column),
+                column(last)
+            ));
+        }
+        Some(Location::Record(n)) => title.push_str(&format!(" · Record {n}")),
+        Some(Location::MarkdownBytes(range)) => {
+            if !p.headings.is_empty() {
+                title.push_str(&format!(" · {}", p.headings.join(" › ")));
+            }
+            if let Some(table) = &p.table {
+                title.push_str(&format!(" · Row {}", table.row + 1));
+            } else if p.headings.is_empty() {
+                title.push_str(&format!(" · Markdown bytes {}–{}", range.start, range.end));
+            }
+        }
+    }
+    title
 }
 
 fn title(evidence_set: &PassageEvidence, p: &Passage) -> String {
@@ -624,7 +682,7 @@ impl Search {
                 let evidence_set = results.read(cx);
                 d.children(evidence_set.hits.iter().enumerate().map(|(i, hit)| {
                     let p = &hit.passage;
-                    let pages = pages(p);
+                    let location = located(title(evidence_set, p), p);
                     let open = move |this: &mut LibraryView,
                                      w: &mut Window,
                                      cx: &mut Context<LibraryView>| {
@@ -645,10 +703,6 @@ impl Search {
                         }
                     };
                     if in_panel {
-                        let mut location = title(evidence_set, p);
-                        for page in pages {
-                            location.push_str(&format!(" · p. {page}"));
-                        }
                         let text = snippet(p, &self.submitted);
                         return Button::new(format!("document-hit-{snapshot}-{i}"))
                             .ghost()
@@ -684,7 +738,7 @@ impl Search {
                                 .label("Read passage")
                                 .on_click(cx.listener(move |this, _, w, cx| open(this, w, cx))),
                         )
-                        .children(pages.into_iter().map(|page| {
+                        .children(pages(p).into_iter().map(|page| {
                             Button::new(format!("library-page-{snapshot}-{i}-{page}"))
                                 .label(format!("Show p. {page}"))
                                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -698,7 +752,7 @@ impl Search {
                         .pt_2()
                         .border_t_1()
                         .border_color(cx.theme().border)
-                        .child(title(evidence_set, p))
+                        .child(location)
                         .child(
                             div()
                                 .id(("library-snippet", i))

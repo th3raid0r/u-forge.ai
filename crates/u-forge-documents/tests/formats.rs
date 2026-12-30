@@ -27,26 +27,123 @@ fn import(library: &mut Library, name: &str, bytes: &[u8]) -> Result<Edition> {
         .context("published edition")
 }
 
+fn fixture(name: &str) -> Vec<u8> {
+    std::fs::read(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../benchmarks/documents")
+            .join(name),
+    )
+    .unwrap()
+}
+
 #[test]
-fn csv_headers_find_the_record_and_its_markdown_row() -> Result<()> {
+fn prose_search_reopens_the_exact_markdown_for_every_format() -> Result<()> {
+    let profile = tempfile::tempdir()?;
+    for (name, query, phrase) in [
+        ("Signal.md", "violet", "watch has been bribed"),
+        ("Password.txt", "kingfisher", "opens the wicket"),
+        ("Warrant.docx", "amnesty", "name the fence"),
+        ("Oath.odt", "witness", "drowned court"),
+        ("Curse.rtf", "brine", "surrender a memory"),
+        ("Ferry.html", "pearls", "in lieu of silver"),
+    ] {
+        let bytes = fixture(name);
+        let edition = import(&mut Library::open_in(profile.path())?, name, &bytes)?;
+        let library = Library::open_in(profile.path())?;
+        let result = library.words(query, None, 5, &CancellationToken::new())?;
+        assert_eq!(result.hits.len(), 1, "{name}");
+        let hit = &result.hits[0].passage;
+        assert_eq!(hit.source, edition.source);
+        assert_eq!(library.original(&edition.source)?.unwrap(), bytes);
+        assert!(
+            hit.regions.is_empty() && hit.text.contains(phrase),
+            "{name}: {hit:?}"
+        );
+        if name == "Password.txt" {
+            assert!(hit.headings.is_empty() && hit.text.contains("# Three knocks"));
+        } else if name == "Signal.md" {
+            assert_eq!(hit.headings, ["The lighthouse", "Smugglers’ code"]);
+        }
+        let reading = library.read_markdown(&edition, Some(hit))?.unwrap();
+        let range = reading.location.unwrap();
+        assert!(
+            reading.text[range.clone()].contains(phrase),
+            "{name}: {reading:?}",
+            reading = reading.text
+        );
+        assert_eq!(hit.location, Some(Location::MarkdownBytes(range)));
+    }
+    Ok(())
+}
+
+#[test]
+fn epub_spine_and_chapter_disambiguate_the_same_signal() -> Result<()> {
     let profile = tempfile::tempdir()?;
     let mut library = Library::open_in(profile.path())?;
-    let edition = import(
-        &mut library,
-        "Tolls.csv",
-        b"Boat,Day,Night\nSkiff,One brass,Two brass\nBarge,One silver,Closed\n",
-    )?;
-    let words = library.words("Barge Night", None, 5, &CancellationToken::new())?;
-    assert_eq!(words.hits.len(), 1);
-    let hit = &words.hits[0].passage;
-    assert_eq!(hit.location, Some(Location::Record(3)));
-    let row = hit.table.as_ref().unwrap();
-    assert_eq!(
-        row.header,
-        Header::Columns(vec!["Boat".into(), "Day".into(), "Night".into()])
-    );
-    assert_eq!(row.cells[2], "Closed");
-    let reading = library.read_markdown(&edition, Some(hit))?.unwrap();
-    assert!(reading.text[reading.location.unwrap()].contains("Closed"));
+    let edition = import(&mut library, "Tides.epub", &fixture("Tides.epub"))?;
+    let mut last = 0;
+    for (chapter, action) in [("Flood", "lifeboat"), ("Ebb", "tunnel")] {
+        let words = library.words(
+            &format!("{chapter} beacon"),
+            None,
+            5,
+            &CancellationToken::new(),
+        )?;
+        assert_eq!(words.hits.len(), 1, "{words:?}");
+        let hit = &words.hits[0].passage;
+        assert!(hit.regions.is_empty());
+        assert!(hit.headings.last().unwrap().ends_with(chapter));
+        let reading = library.read_markdown(&edition, Some(hit))?.unwrap();
+        let range = reading.location.unwrap();
+        assert!(range.start > last);
+        last = range.end;
+        let marked = &reading.text[range];
+        assert!(marked.contains(action) && marked.contains("Light the blue beacon."));
+    }
+    Ok(())
+}
+
+#[test]
+fn labels_retrieve_the_right_record_and_absolute_sheet_coordinates() -> Result<()> {
+    let profile = tempfile::tempdir()?;
+    let mut library = Library::open_in(profile.path())?;
+    for (file, query, location, columns, cells) in [
+        (
+            "Tolls.csv",
+            "Barge Night",
+            Location::Record(3),
+            ["Boat", "Day", "Night"],
+            ["Barge", "One silver", "Closed"],
+        ),
+        (
+            "Patrols.xlsx",
+            "Estuary Dusk 2",
+            Location::Sheet {
+                name: "Estuary".into(),
+                first_column: 3,
+                row: 7,
+            },
+            ["Roll", "Dawn", "Dusk"],
+            ["2", "Raise the boom", "Release the decoy"],
+        ),
+    ] {
+        let edition = import(&mut library, file, &fixture(file))?;
+        let words = library.words(query, None, 5, &CancellationToken::new())?;
+        assert_eq!(words.hits.len(), 1, "{words:?}");
+        let hit = &words.hits[0].passage;
+        assert!(hit.regions.is_empty());
+        assert_eq!(hit.location, Some(location));
+        let row = hit.table.as_ref().unwrap();
+        assert_eq!(
+            row.header,
+            Header::Columns(columns.map(String::from).to_vec())
+        );
+        assert_eq!(row.row, 2);
+        assert_eq!(row.cells, cells);
+        let reading = library.read_markdown(&edition, Some(hit))?.unwrap();
+        let marked = &reading.text[reading.location.unwrap()];
+        assert!(marked.contains(cells[1]) && marked.contains(cells[2]));
+        assert!(!marked.contains(columns[2]));
+    }
     Ok(())
 }
