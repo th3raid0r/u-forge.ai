@@ -586,6 +586,102 @@ fn circle_redistributes_the_cast_and_keeps_picks_on_the_ring(cx: &mut gpui::Test
 }
 
 #[gpui::test]
+fn grid_compacts_partial_rows_and_picks_every_visible_record(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let graph = Arc::new(KnowledgeGraph::new(dir.path()).unwrap());
+    let captain = add(&graph, "actor", "Captain Mara");
+    let pilot = add(&graph, "actor", "Pilot Ivo");
+    let lookout = add(&graph, "actor", "Lookout Alba");
+    let eclipse = add(&graph, "event", "The Eclipse");
+    graph.connect_objects_str(captain, pilot, "hires").unwrap();
+    graph
+        .connect_objects_str(captain, lookout, "hires")
+        .unwrap();
+    for port in [
+        "Salt Pier",
+        "West Quay",
+        "Rill",
+        "Long Key",
+        "Flood Shrine",
+        "Crow Rock",
+        "Beacon Isle",
+    ] {
+        let place = add(&graph, "place", port);
+        graph.connect_objects_str(pilot, place, "visits").unwrap();
+    }
+    graph.save_layout(&[(pilot, -810., 92.)]).unwrap();
+    let saved = graph.load_layout().unwrap();
+    let (canvas, cx) = open_canvas(graph.clone(), cx);
+    // At the normal desktop pane size the first cell must clear Viewpoint.
+    cx.simulate_resize(size(px(874.), px(612.)));
+    cx.run_until_parked();
+    let grid = |cx: &mut gpui::VisualTestContext, count: usize, columns: usize| {
+        let (mut cells, viewport, origin) = canvas.read_with(cx, |c, _| {
+            let (size, origin) = c.canvas_metrics();
+            let view = c.displayed().read();
+            let cells: Vec<_> = view.nodes.iter().map(|n| (n.id, n.position)).collect();
+            (cells, c.viewport(size).unwrap(), origin)
+        });
+        cells.sort_by_key(|(id, _)| id.0);
+        assert_eq!(cells.len(), count);
+        let step = cells[1].1.x - cells[0].1.x;
+        assert!(step > 0.);
+        for (i, &(id, position)) in cells.iter().enumerate() {
+            let offset = Vec2::new((i % columns) as f32, (i / columns) as f32);
+            assert_eq!(position, cells[0].1 + offset * step);
+            let hit = origin + viewport.world_to_screen(position);
+            cx.simulate_click(point(px(hit.x), px(hit.y)), gpui::Modifiers::none());
+            cx.run_until_parked();
+            canvas.read_with(cx, |c, cx| {
+                assert_eq!(c.selection.read(cx).selected_node_id, Some(id), "cell {i}");
+            });
+        }
+        cells
+    };
+    click_control(cx, "Layout: Custom");
+    click_control(cx, "Grid");
+    let full = grid(cx, 11, 4);
+    click_control(cx, "Graph type filters");
+    click_control(cx, "Nodes: place");
+    click_control(cx, "Graph type filters");
+    let crew = grid(cx, 4, 2);
+    canvas.read_with(cx, |c, _| {
+        let view = c.displayed().read();
+        assert_eq!(view.hidden_connections[view.id_to_idx[&pilot]], 7);
+        assert_eq!(view.edges.len(), 2);
+    });
+    click_control(cx, "Graph type filters");
+    click_control(cx, "Links: None");
+    click_control(cx, "Graph type filters");
+    assert_eq!(grid(cx, 4, 2), crew);
+    canvas.read_with(cx, |c, _| {
+        assert!(c.displayed().read().edges.is_empty());
+        c.save_layout();
+    });
+    click_control(cx, "Graph type filters");
+    click_control(cx, "Nodes: actor");
+    canvas.read_with(cx, |c, _| {
+        assert_eq!(c.displayed_position(eclipse), Some(Vec2::ZERO));
+    });
+    click_control(cx, "Nodes: event");
+    assert!(canvas.read_with(cx, |c, _| c.displayed().read().nodes.is_empty()));
+    click_control(cx, "Nodes: All");
+    click_control(cx, "Graph type filters");
+    assert_eq!(grid(cx, 11, 4), full);
+    click_control(cx, "Graph type filters");
+    click_control(cx, "Links: All");
+    click_control(cx, "Graph type filters");
+    assert_eq!(grid(cx, 11, 4), full);
+    assert_eq!(
+        KnowledgeGraph::open_existing(dir.path())
+            .unwrap()
+            .load_layout()
+            .unwrap(),
+        saved
+    );
+}
+
+#[gpui::test]
 fn large_circle_fits_after_restore_and_zooms_around_a_pick(cx: &mut gpui::TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let graph = Arc::new(KnowledgeGraph::new(dir.path()).unwrap());

@@ -337,6 +337,25 @@ impl GraphSnapshot {
         self.spatial_index = build_spatial_index(&self.nodes);
     }
 
+    /// Fill a centered grid in stable ID order without reordering the rows
+    /// referenced by edges and hidden-connection counts.
+    pub fn arrange_grid(&mut self) {
+        let count = self.nodes.len();
+        if count == 0 {
+            return;
+        }
+        let columns = (count - 1).isqrt() + 1;
+        let rows = count.div_ceil(columns);
+        let center = Vec2::new((columns - 1) as f32, (rows - 1) as f32) * 0.5;
+        let mut cells: Vec<_> = self.nodes.iter_mut().collect();
+        cells.sort_unstable_by_key(|node| node.id.0);
+        for (index, node) in cells.into_iter().enumerate() {
+            let cell = Vec2::new((index % columns) as f32, (index / columns) as f32);
+            node.position = (cell - center) * 160.;
+        }
+        self.spatial_index = build_spatial_index(&self.nodes);
+    }
+
     /// Move one node without invalidating hit tests or bulk-loading the tree.
     pub fn move_node(&mut self, index: usize, position: Vec2) {
         let node = &mut self.nodes[index];

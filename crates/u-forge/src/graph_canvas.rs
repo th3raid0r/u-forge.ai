@@ -275,7 +275,8 @@ impl GraphCanvas {
             .iter()
             .map(|node| node.position)
             .collect::<Vec<_>>();
-        match Viewport::fit_points(&positions, canvas_size, 48.0) {
+        let padding = self.layout.fit_padding(canvas_size);
+        match Viewport::fit_points(&positions, canvas_size, padding) {
             Ok(viewport) => {
                 self.camera = viewport.center();
                 // A large ring can fit below the usual wheel limit. Leave room
