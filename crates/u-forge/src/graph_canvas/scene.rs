@@ -22,6 +22,8 @@ pub(super) struct NodeCmd {
     pub(super) selected: bool,
     pub(super) emphasis: Availability,
     pub(super) likely: bool,
+    pub(super) hidden_connections: usize,
+    pub(super) id: u_forge_core::ObjectId,
 }
 
 /// A text primitive (node label, etc.) in screen space.
@@ -157,6 +159,8 @@ pub(super) fn prepare_scene(
             selected: is_selected,
             emphasis,
             likely: lens.is_some_and(|view| view.likely.contains(&node.id)),
+            hidden_connections: snapshot.hidden_connections[idx],
+            id: node.id,
         });
 
         if lod == LodLevel::Full {
@@ -189,7 +193,6 @@ impl RTreeObject for LabelBox {
 }
 
 impl LabelBox {
-    #[cfg(test)]
     fn overlaps(self, other: Self) -> bool {
         (self.center - other.center)
             .abs()
@@ -279,7 +282,7 @@ impl NodeCmd {
 
 impl PreparedScene {
     pub(super) fn label_obstacles(&self) -> RTree<LabelBox> {
-        if self.labels.is_empty() {
+        if self.labels.is_empty() && self.nodes.iter().all(|node| node.hidden_connections == 0) {
             return RTree::new();
         }
         let mut boxes: Vec<_> = self.nodes.iter().map(NodeCmd::clearance).collect();
@@ -409,6 +412,72 @@ impl PreparedScene {
         } else {
             offset().or_else(inline)
         }
+    }
+
+    /// Keep the count next to its own icon, above the Viewpoint cap when
+    /// possible. Prefer crossing a shaft to covering a head or item marker.
+    pub(super) fn place_badge(
+        &self,
+        node: &NodeCmd,
+        size: Vec2,
+        canvas: Vec2,
+        placed: &RTree<LabelBox>,
+        overlays: &[Option<LabelBox>],
+    ) -> LabelBox {
+        let icon = node.clearance();
+        let half = size * 0.5;
+        let gap = icon.half + half + Vec2::splat(2.);
+        // If there's no room below, align a tall side badge with the icon's
+        // top so the name can sit above both. Otherwise prefer centering it,
+        // keeping top alignment as a fallback just below a panel.
+        let shift = (half.y - icon.half.y).max(0.);
+        let (first, second) = if icon.center.y + gap.y + half.y > canvas.y {
+            (shift, 0.)
+        } else {
+            (0., shift)
+        };
+        let sides = [
+            -Vec2::Y * gap.y,
+            Vec2::new(gap.x, first),
+            Vec2::new(-gap.x, first),
+            Vec2::new(gap.x, second),
+            Vec2::new(-gap.x, second),
+            Vec2::Y * gap.y,
+        ];
+        let corners = [
+            Vec2::new(gap.x, -gap.y),
+            -gap,
+            gap,
+            Vec2::new(-gap.x, gap.y),
+        ];
+        let candidate = |offset: Vec2| LabelBox {
+            center: (icon.center + offset).min(canvas - half).max(half),
+            half,
+        };
+        let blocked = |rect: LabelBox| overlays.iter().flatten().any(|panel| rect.overlaps(*panel));
+        // Try diagonals only when neighboring marks block every side.
+        for offsets in [sides.as_slice(), corners.as_slice()] {
+            let mut crossing = None;
+            for rect in offsets.iter().copied().map(candidate) {
+                if !blocked(rect) && rect.fits(canvas, placed) {
+                    if self.offset_is_clear(rect) {
+                        return rect;
+                    }
+                    crossing.get_or_insert(rect);
+                }
+            }
+            if let Some(rect) = crossing {
+                return rect;
+            }
+        }
+        // A saturated view may require overlapping another graph mark.
+        // Stay in the pane and protect the owning icon and controls first.
+        sides
+            .into_iter()
+            .chain(corners)
+            .map(candidate)
+            .min_by_key(|rect| (rect.overlaps(icon), blocked(*rect)))
+            .unwrap()
     }
 
     /// Prefer a caption below the icon. Slide it along that row to clear
@@ -767,6 +836,133 @@ mod tests {
     }
 
     #[test]
+    fn badge_fits_diagonally_between_isolates_at_the_top_edge() -> anyhow::Result<()> {
+        let mut scene = single_link(Vec2::ZERO, Vec2::new(1000., 0.), 1.)?;
+        scene.edges.clear();
+        let mut isolate = scene.nodes[0].clone();
+        isolate.radius = 8.;
+        let canvas = Vec2::splat(800.);
+        for (x, dx, dy) in [(400., 30., 26.), (600., 22., 22.)] {
+            let owner = Vec2::new(x, 9.);
+            scene.nodes = [Vec2::ZERO, -Vec2::X * dx, Vec2::X * dx, Vec2::Y * dy]
+                .map(|offset| NodeCmd {
+                    center: owner + offset,
+                    hidden_connections: usize::from(offset == Vec2::ZERO),
+                    ..isolate.clone()
+                })
+                .into();
+            let placed = scene.label_obstacles();
+            let size = Vec2::new(35., 23.);
+            let badge = scene.place_badge(&scene.nodes[0], size, canvas, &placed, &[]);
+            assert!(
+                badge.fits(canvas, &placed),
+                "{owner}: badge at {}",
+                badge.center
+            );
+            let gap = (badge.center - owner).abs() - badge.half;
+            assert!(gap.max_element() <= isolate.radius + 2., "{owner}: {gap}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn side_badge_leaves_room_for_the_name_beside_the_actor_legend() -> anyhow::Result<()> {
+        let mut scene = single_link(Vec2::ZERO, Vec2::new(1000., 0.), 1.)?;
+        scene.edges.clear();
+        let canvas = Vec2::splat(800.);
+        let legend = LabelBox {
+            center: canvas - Vec2::new(88., 26.),
+            half: Vec2::new(80., 18.),
+        };
+        // Mara at the height of the single actor row, then nearer the bottom edge.
+        let name_size = Vec2::new(33., 17.);
+        let badge_size = Vec2::new(53., 34.) / 1.5; // Wayland capture at 150%
+        for inset in [Vec2::new(179., 26.), Vec2::new(178., 19.)] {
+            scene.nodes[0].center = canvas - inset;
+            scene.nodes[0].radius = 8.;
+            scene.nodes[0].hidden_connections = 0;
+            let mut placed = scene.label_obstacles();
+            placed.insert(legend);
+            scene
+                .place_label(0, name_size, canvas, &placed)
+                .expect("Mara fits without a badge");
+
+            scene.nodes[0].hidden_connections = 3;
+            let badge = scene.place_badge(
+                &scene.nodes[0],
+                badge_size,
+                canvas,
+                &placed,
+                &[Some(legend)],
+            );
+            assert!(badge.fits(canvas, &placed));
+            placed.insert(badge);
+            let name = scene
+                .place_label(0, name_size, canvas, &placed)
+                .expect("Mara must still fit beside the legend with the count of 3");
+            assert!(name.fits(canvas, &placed));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn badge_keeps_clear_of_caps_and_leaves_the_name_room_at_pane_edges() -> anyhow::Result<()> {
+        let mut scene = single_link(Vec2::ZERO, Vec2::new(1000., 0.), 1.)?;
+        scene.edges.clear();
+        let size = Vec2::splat(300.);
+        let mut node = scene.nodes[0].clone();
+        node.likely = true;
+        node.selected = true;
+        node.hidden_connections = 12;
+        for center in [Vec2::new(299., 140.), Vec2::splat(5.)] {
+            node.center = center;
+            scene.nodes[0] = node.clone();
+            let mut placed = scene.label_obstacles();
+            let badge = scene.place_badge(&node, Vec2::new(44., 24.), size, &placed, &[]);
+            assert!(badge.fits(size, &placed));
+            placed.insert(badge);
+            let name = scene
+                .place_label(0, Vec2::new(72., 18.), size, &placed)
+                .unwrap();
+            assert!(!name.overlaps(badge));
+            if center.x > 290. {
+                assert!(badge.center.y < node.center.y && name.center.y > node.center.y);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn hidden_item_links_count_each_selector_but_not_self_loops_or_disabled_types()
+    -> anyhow::Result<()> {
+        let temp = TempDir::new()?;
+        let graph = KnowledgeGraph::new(temp.path())?;
+        let [mara, ivo, stranger, ..] = super::super::viewpoint_fixture::connections(&graph)?;
+        let full = build_snapshot(&graph)?;
+        let view = Viewpoint::read(&graph, stranger)?;
+        let viewport = Viewport::new(Vec2::ZERO, Vec2::splat(800.), 1.)?;
+        for (hide, disabled, expected) in [
+            (ivo, None, 3), // two disclosures plus the incoming stance
+            (ivo, Some("shared_with"), 1),
+            (ivo, Some("stance_toward"), 2),
+            (mara, None, 3),
+        ] {
+            let snap = full.filtered(
+                |n| n.id != hide,
+                &disabled.into_iter().map(str::to_owned).collect(),
+            );
+            for lens in [None, Some(&view)] {
+                let scene =
+                    prepare_scene(&snap, &viewport, None, 1., lens, &Default::default(), true);
+                let other = if hide == ivo { mara } else { ivo };
+                let node = scene.nodes.iter().find(|n| n.id == other).unwrap();
+                assert_eq!(node.hidden_connections, expected);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn filtered_viewpoint_keeps_only_enabled_directed_items_and_their_degrees() -> anyhow::Result<()>
     {
         let temp = TempDir::new()?;
@@ -786,6 +982,7 @@ mod tests {
                 let scene =
                     prepare_scene(&snap, &viewport, None, 1., view, &Default::default(), true);
                 assert_eq!(scene.nodes.len(), 4);
+                assert!(scene.nodes.iter().all(|n| n.hidden_connections == 0));
                 assert_eq!(scene.edges.len(), count);
                 assert!(scene.edges.iter().all(|arrow| arrow.item == item));
                 let right = viewport.world_to_screen(Vec2::new(180., 0.));
