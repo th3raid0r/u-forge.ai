@@ -213,15 +213,23 @@ impl AgentChat {
         turns.previous = PreviousTurn::Sent;
         let client = self.client.clone();
         let local_model = self.remote.is_none().then(|| self.model.clone());
-        let events = self.events.clone();
-        self.session
+        // Stage capacity on the logical run. The arm must never wait on a
+        // backpressured observer, nor may a detached drain keep it alive.
+        let staged;
+        let session = if let Some(context) = context {
+            let slot = self.events.reserve().await.map_err(|error| match error {
+                super::ChatRunError::Interrupted(error) => anyhow::Error::from(error),
+                _ => anyhow::anyhow!("chat event receiver closed"),
+            })?;
+            staged = self.session.with_dispatch_receipt(move || {
+                slot.send(super::ChatEvent::ContextUsed(context));
+            });
+            &staged
+        } else {
+            &self.session
+        };
+        session
             .request(&self.cancellation, &self.client, move |wire| async move {
-                // Admission has committed this POST. Report the fitted context
-                // even if no response arrives. A closed observer cannot abort
-                // the transport's obligation to settle the exchange.
-                if let Some(context) = context {
-                    let _ = events.send(super::ChatEvent::ContextUsed(context)).await;
-                }
                 stream_response(
                     &client,
                     &body,

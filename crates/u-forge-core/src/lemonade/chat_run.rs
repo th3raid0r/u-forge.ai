@@ -68,13 +68,17 @@ pub(super) struct WeakChatEventSink {
 
 #[allow(dead_code)]
 impl WeakChatEventSink {
-    pub(super) async fn send(&self, event: ChatEvent) -> Result<(), ChatRunError> {
+    pub(super) async fn reserve(&self) -> Result<mpsc::OwnedPermit<ChatEvent>, ChatRunError> {
         let tx = self.tx.upgrade().ok_or(ChatRunError::ReceiverClosed)?;
-        let slot = tokio::select! {
+        tokio::select! {
             biased;
-            _ = self.cancellation.cancelled() => return Err(ChatRunError::Interrupted(self.cancellation.error())),
-            slot = tx.reserve() => slot.map_err(|_| ChatRunError::ReceiverClosed)?,
-        };
+            _ = self.cancellation.cancelled() => Err(ChatRunError::Interrupted(self.cancellation.error())),
+            slot = tx.reserve_owned() => slot.map_err(|_| ChatRunError::ReceiverClosed),
+        }
+    }
+
+    pub(super) async fn send(&self, event: ChatEvent) -> Result<(), ChatRunError> {
+        let slot = self.reserve().await?;
         let _publish = self
             .cancellation
             .dispatch_permit()
