@@ -1,11 +1,12 @@
 //! Keep Rig's serialized requests and SSE events, not a second tool loop.
 use super::{
     CancellationToken, LemonadeConnection, LemonadeHttpClient, ServiceSession, StreamPublisher,
-    stream_response,
+    WeakChatEventSink, stream_response,
 };
 use crate::lemonade::{
     ChatEventSink, LemonadeRuntime, LemonadeRuntimeProfile, runtime::ProfileMode,
 };
+use crate::search::ChatContext;
 use anyhow::{Result, ensure};
 use futures::{Stream, StreamExt, stream};
 use std::sync::Arc;
@@ -22,6 +23,7 @@ pub struct AgentChat {
     profile: Option<(Arc<LemonadeRuntime>, LemonadeRuntimeProfile)>,
     cancellation: CancellationToken,
     turns: Arc<Mutex<TurnState>>,
+    events: WeakChatEventSink,
 }
 
 struct TurnState {
@@ -65,6 +67,7 @@ impl ChatEventSink {
             session,
             profile: self.profile.clone(),
             cancellation: self.cancellation.clone(),
+            events: self.downgrade(),
             turns: Arc::new(Mutex::new(TurnState {
                 mode: match self.mode {
                     ProfileMode::Assistant => {
@@ -105,7 +108,7 @@ impl AgentChat {
         &self,
         body: serde_json::Value,
     ) -> impl Stream<Item = Result<Vec<u8>>> + Send + 'static {
-        self.stream_fitted(body, 0)
+        self.stream_fitted(body, 0, None)
     }
 
     /// Carry the fitted input cost out of band in case the first usable
@@ -114,14 +117,16 @@ impl AgentChat {
         &self,
         body: serde_json::Value,
         input: usize,
+        context: Option<ChatContext>,
     ) -> impl Stream<Item = Result<Vec<u8>>> + Send + 'static {
         let run = self.clone();
         let (tx, rx) = mpsc::channel(1);
         let events = stream::unfold(rx, |mut rx| async move {
             rx.recv().await.map(|event| (Ok(event), rx))
         });
-        let terminal = stream::once(async move { run.turn(body, input, tx).await.err().map(Err) })
-            .filter_map(std::future::ready);
+        let terminal =
+            stream::once(async move { run.turn(body, input, context, tx).await.err().map(Err) })
+                .filter_map(std::future::ready);
         stream::select(events, terminal)
     }
 
@@ -129,6 +134,7 @@ impl AgentChat {
         &self,
         mut body: serde_json::Value,
         input: usize,
+        context: Option<ChatContext>,
         tx: mpsc::Sender<Vec<u8>>,
     ) -> Result<()> {
         ensure!(
@@ -207,8 +213,15 @@ impl AgentChat {
         turns.previous = PreviousTurn::Sent;
         let client = self.client.clone();
         let local_model = self.remote.is_none().then(|| self.model.clone());
+        let events = self.events.clone();
         self.session
             .request(&self.cancellation, &self.client, move |wire| async move {
+                // Admission has committed this POST. Report the fitted context
+                // even if no response arrives. A closed observer cannot abort
+                // the transport's obligation to settle the exchange.
+                if let Some(context) = context {
+                    let _ = events.send(super::ChatEvent::ContextUsed(context)).await;
+                }
                 stream_response(
                     &client,
                     &body,

@@ -161,7 +161,7 @@ fn queued_chat_and_reopened_retry_ignore_tool_routing_and_refresh_evidence(
 }
 
 #[gpui::test]
-fn failed_lookup_offers_read_only_retry_and_stop_discards_queued_delivery(cx: &mut TestAppContext) {
+fn failed_lookup_offers_read_only_retry_without_sent_context(cx: &mut TestAppContext) {
     cx.update(UiTheme::init);
     let dir = tempfile::tempdir().unwrap();
     let graph = Arc::new(KnowledgeGraph::new(dir.path()).unwrap());
@@ -185,39 +185,79 @@ fn failed_lookup_offers_read_only_retry_and_stop_discards_queued_delivery(cx: &m
         ));
         panel.read_with(cx, |p, cx| {
             assert!(p.messages[1].read(cx).text().contains("Retry"));
-            assert!(p.messages[0].read(cx).mutation_run.is_none());
+            let prompt = p.messages[0].read(cx);
+            assert!(prompt.mutation_run.is_none());
+            assert!(prompt.chat.as_ref().unwrap().context.is_none());
         });
         assert!(!server.saw_any_request());
     }
+}
+
+#[gpui::test]
+fn stop_keeps_sent_context_but_discards_queued_answer(cx: &mut TestAppContext) {
+    before_first_event(cx, true);
+}
+
+#[gpui::test]
+fn empty_response_keeps_sent_context(cx: &mut TestAppContext) {
+    before_first_event(cx, false);
+}
+
+fn before_first_event(cx: &mut TestAppContext, stop: bool) {
+    cx.update(UiTheme::init);
+    let dir = tempfile::tempdir().unwrap();
+    let graph = Arc::new(KnowledgeGraph::new(dir.path()).unwrap());
+    let pier = ObjectBuilder::location("South pier".into())
+        .add_to_graph(&graph)
+        .unwrap();
+    let note = "The ferryman keeps watch at the pier until dawn.";
+    graph
+        .add_text_chunk(pier, note.into(), ChunkType::UserNote)
+        .unwrap();
+    let server = FakeLemonade::configured();
+    let panel = open(cx, dir.path(), &graph);
     let turns = server.hold_turns();
     let (resume, gate) = tokio::sync::oneshot::channel();
     panel.update(cx, |p, cx| {
-        p.set_assistant_mode(AssistantMode::Chat);
+        connect(p, &graph, &server, true);
         p.observer_gate = Some(gate);
-        p.send_with_text("Where is the ferryman?".into(), cx);
+        p.send_with_text("Ferryman?".into(), cx);
     });
     let turn = turns.recv_timeout(WAIT).unwrap();
-    panel.update(cx, |p, cx| p.stop_stream(cx));
-    turn.reply
-        .send(tool_response(
-            json!({"role":"assistant","content":"At the pier."}),
-            "stop",
-        ))
-        .unwrap();
-    assert!(matches!(
-        finish(&panel, cx, resume),
-        Err(u_forge_core::lemonade::ChatRunError::Interrupted(_))
-    ));
-    panel.read_with(cx, |p, cx| {
-        assert_eq!(p.messages.last().unwrap().read(cx).text(), "[Cancelled]");
-        assert!(
-            p.messages[2]
-                .read(cx)
-                .chat
-                .as_ref()
-                .unwrap()
-                .context
-                .is_none()
-        );
-    });
+    let system = turn.request["messages"][0]["content"].as_str().unwrap();
+    assert!(system.contains(note), "{system}");
+    if stop {
+        panel.update(cx, |p, cx| p.stop_stream(cx));
+        turn.reply
+            .send(tool_response(
+                json!({"role":"assistant","content":"At the pier."}),
+                "stop",
+            ))
+            .unwrap();
+        assert!(matches!(
+            finish(&panel, cx, resume),
+            Err(u_forge_core::lemonade::ChatRunError::Interrupted(_))
+        ));
+    } else {
+        turn.reply.send(String::new()).unwrap();
+        assert!(matches!(
+            finish(&panel, cx, resume),
+            Err(u_forge_core::lemonade::ChatRunError::Provider(_))
+        ));
+    }
+    let reopened = open(cx, dir.path(), &graph);
+    for view in [&panel, &reopened] {
+        view.read_with(cx, |p, cx| {
+            assert_eq!(p.messages.len(), 2);
+            if stop {
+                assert_eq!(p.messages[1].read(cx).text(), "[Cancelled]");
+            }
+            let prompt = p.messages[0].read(cx);
+            let context = prompt.chat.as_ref().unwrap().context.as_ref().unwrap();
+            assert_eq!(context.world, graph.world_id().unwrap());
+            assert_eq!(context.excerpts.len(), 1);
+            assert_eq!(context.excerpts[0].id, pier);
+            assert_eq!(context.excerpts[0].text, note);
+        });
+    }
 }

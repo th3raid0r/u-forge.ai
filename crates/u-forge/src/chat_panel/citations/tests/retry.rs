@@ -6,7 +6,9 @@ fn retry_retains_legacy_recovery_pins_through_queued_stop(cx: &mut TestAppContex
 }
 
 #[gpui::test]
-fn chat_retry_retains_pinned_saves_before_dispatch_without_a_write_binding(cx: &mut TestAppContext) {
+fn chat_retry_retains_pinned_saves_before_dispatch_without_a_write_binding(
+    cx: &mut TestAppContext,
+) {
     legacy_recovery(cx, Scenario::ChatRetry);
 }
 

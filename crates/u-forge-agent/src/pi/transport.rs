@@ -573,14 +573,15 @@ pub(super) async fn drive_with(
                     partial: Arc::new(reply.clone()),
                 })
                 .await;
+            let chat_only = evidence.is_some();
             let reason = stream(
-                chat.stream_fitted(body, input),
+                chat.stream_fitted(body, input, evidence.take()),
                 &mut producer,
                 &mut reply,
                 sink,
                 publish,
                 &mut first_delta,
-                evidence.take(),
+                chat_only,
             )
             .await
             .map_err(|e| Failure::Provider(format!("{e:#}")))?;
@@ -653,13 +654,12 @@ async fn stream(
     sink: &ChatEventSink,
     publish: bool,
     first_delta: &mut Option<tokio::sync::oneshot::Sender<()>>,
-    mut evidence: Option<u_forge_core::search::ChatContext>,
+    chat_only: bool,
 ) -> Result<DoneReason> {
     let blocks = blocks
         .map_ok(bytes::Bytes::from)
         .map_err(std::io::Error::other);
     let mut events = std::pin::pin!(sse_stream::SseByteStream::new(blocks));
-    let chat_only = evidence.is_some();
     let mut calls = BTreeMap::<u64, Call>::new();
     let mut finish = None;
     let mut usage = None;
@@ -669,11 +669,6 @@ async fn stream(
         let Some(data) = event?.data else {
             continue;
         };
-        if let Some(context) = evidence.take() {
-            sink.send(ChatEvent::ContextUsed(context))
-                .await
-                .map_err(|e| anyhow::anyhow!("{e:?}"))?;
-        }
         if data == "[DONE]" {
             continue;
         }

@@ -91,10 +91,10 @@ impl ChatEventSink {
     }
 
     #[allow(dead_code)]
-    pub(super) fn downgrade(self) -> WeakChatEventSink {
+    pub(super) fn downgrade(&self) -> WeakChatEventSink {
         WeakChatEventSink {
             tx: self.tx.downgrade(),
-            cancellation: self.cancellation,
+            cancellation: self.cancellation.clone(),
         }
     }
 

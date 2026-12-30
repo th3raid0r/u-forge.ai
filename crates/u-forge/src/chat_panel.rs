@@ -1620,8 +1620,11 @@ impl ChatPanel {
                 let _ = gate.await;
             }
             while let Some(event) = events.recv().await {
-                if !cancellation.is_cancelled()
-                    && let Some(event) = ChatRunEvent::from_producer(event)
+                // Stop suppresses buffered answer data, not the record of a
+                // dispatched request. Generation and world checks still apply.
+                if let Some(event) = ChatRunEvent::from_producer(event)
+                    && (!cancellation.is_cancelled()
+                        || matches!(event, ChatRunEvent::ContextUsed(_)))
                 {
                     this.update(cx, |view, cx| {
                         view.apply_generation_event(generation, event, cx);
@@ -1635,7 +1638,7 @@ impl ChatPanel {
                 None => None,
             };
             // Stop can arrive after producer exit but before buffered events
-            // are presented. Those events were discarded intentionally.
+            // are presented. Buffered answer data was discarded intentionally.
             let terminal = ChatRunTerminal::from(
                 cancellation
                     .check_cancelled()

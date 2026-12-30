@@ -134,6 +134,11 @@ async fn chat_mode_search_precedes_generation_and_stop_spans_both() {
                 );
                 assert!((1..1024).contains(&wire["max_tokens"].as_u64().unwrap()));
                 assert!(wire.get("tools").is_none());
+                // No response headers or SSE data yet.
+                assert!(matches!(
+                    run.events.recv().await,
+                    Some(ChatEvent::ContextUsed(_))
+                ));
                 let late =
                     delta(json!({"content":"the crew."}), json!("stop")) + "data: [DONE]\\n\\n";
                 reply(
@@ -143,10 +148,6 @@ async fn chat_mode_search_precedes_generation_and_stop_spans_both() {
                     late.len(),
                 )
                 .await;
-                assert!(matches!(
-                    run.events.recv().await,
-                    Some(ChatEvent::ContextUsed(_))
-                ));
                 assert_eq!(
                     run.events.recv().await,
                     Some(ChatEvent::TextDelta("Ask ".into()))
