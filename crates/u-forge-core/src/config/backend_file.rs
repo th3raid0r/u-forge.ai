@@ -31,6 +31,13 @@ pub(super) fn factory_profiles() -> Result<BackendProfiles> {
     Ok(template.backend)
 }
 
+fn set_bge_batches(profile: &mut BackendProfile, batch: Option<usize>) {
+    if let Some(bge) = profile.models.load_params.get_mut(factory::RERANKER) {
+        bge.batch_size = batch;
+        bge.ubatch_size = batch;
+    }
+}
+
 pub(super) fn is_factory_pair(profiles: &BackendProfiles) -> Result<bool> {
     let mut template = factory_profiles()?;
     if profiles == &template {
@@ -39,15 +46,26 @@ pub(super) fn is_factory_pair(profiles: &BackendProfiles) -> Result<bool> {
     // Before #678 the desktop saved the template's explicit Performance
     // batches and Rust's context-only Power Saver row. Compare the whole
     // previous pair without changing either saved profile.
-    for (mode, batch) in [(Mode::Performance, Some(2048)), (Mode::PowerSaver, None)] {
-        let models = &mut template.get_mut(mode).models;
-        let Some(bge) = models.load_params.get_mut(factory::RERANKER) else {
-            return Ok(false);
-        };
-        bge.batch_size = batch;
-        bge.ubatch_size = batch;
-    }
+    set_bge_batches(&mut template.performance, Some(2048));
+    set_bge_batches(&mut template.power_saver, None);
     Ok(profiles == &template)
+}
+
+/// For a flat install without a routing choice, Power Saver is synthesized.
+/// If the entire backend matches the old flat defaults, reproduce the old
+/// desktop's pending pair. Mixing old Performance with new Power Saver would
+/// look like an explicit Performance edit on restart.
+fn migrate_flat_factory(profiles: &mut BackendProfiles) -> Result<bool> {
+    let mut template = factory_profiles()?;
+    if *profiles == template {
+        return Ok(true);
+    }
+    set_bge_batches(&mut template.performance, Some(2048));
+    if *profiles != template {
+        return Ok(false);
+    }
+    set_bge_batches(&mut profiles.power_saver, None);
+    Ok(true)
 }
 
 // Older pairs wrote both limits. Validate their original types but keep
@@ -181,7 +199,7 @@ impl AppConfig {
                 if !config.lemonade.hardware_profile_initialized
                     && (config.inactive_backend.is_some()
                         || config.chat.routing_preference.is_some()
-                        || profiles != factory_profiles()?)
+                        || !migrate_flat_factory(&mut profiles)?)
                 {
                     document["lemonade"]["hardware_profile_initialized"] = toml_edit::value(true);
                 }

@@ -108,6 +108,37 @@ fn previous_bge_factory_pair_keeps_first_discovery_pending() -> Result<()> {
 }
 
 #[test]
+fn previous_flat_factory_keeps_discovery_pending_across_migration_and_restart() -> Result<()> {
+    // Packaged defaults/config/u-forge.toml from 1476faf6, not today's defaults.
+    let flat = include_str!("fixtures/flat-factory.toml");
+    let (_dir, path, original) = load(flat);
+    let migrated = AppConfig::load_desktop_profile(&path)?;
+    assert!(!migrated.lemonade.hardware_profile_initialized);
+    assert!(!migrated.custom_hardware_profile);
+    let saved = fs::read_to_string(&path)?;
+    let mut reopened = AppConfig::load_desktop_profile(&path)?;
+    assert_eq!(fs::read_to_string(&path)?, saved);
+    assert!(reopened.initialize_hardware_profile(&Default::default()));
+    assert_eq!(reopened.models.load_params, original.models.load_params);
+    assert_eq!(
+        reopened.models.default_gpu_runtime,
+        GpuRuntimePreference::Vulkan
+    );
+
+    let edited = flat.replace("preferred_device = \"auto\"", "preferred_device = \"cpu\"");
+    let (_dir, path, original) = load(&edited);
+    let mut custom = AppConfig::load_desktop_profile(&path)?;
+    assert!(!custom.initialize_hardware_profile(&Default::default()));
+    assert_eq!(custom.chat.preferred_device, ChatDevice::Cpu);
+    assert_eq!(custom.models, original.models);
+    assert_eq!(
+        custom.backend_profiles().power_saver,
+        original.backend_profiles().power_saver
+    );
+    Ok(())
+}
+
+#[test]
 fn interrupted_flat_install_keeps_first_discovery_pending() -> Result<()> {
     let mut flat =
         AppConfig::parse_profile(include_str!("../../../../defaults/config/u-forge.toml"))?;
