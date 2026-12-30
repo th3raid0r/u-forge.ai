@@ -33,6 +33,7 @@ const RING_SCALE: f32 = 1.45;
 const ANCHOR_RADIUS: f32 = 4.;
 const TICK_RADIUS: f32 = 5.;
 const LEGEND_PAD: f32 = 8.;
+const DEFAULT_MIN_ZOOM: f32 = 0.05;
 // Portrait geometry, in multiples of the displayed icon radius.
 const AVATAR_CORNER: f32 = 0.4;
 const BADGE_OFFSET: f32 = 0.55;
@@ -54,6 +55,7 @@ pub(crate) struct GraphCanvas {
     /// Camera center in world space.
     camera: Vec2,
     zoom: f32,
+    min_zoom: f32,
     by_connections: bool,
     show_edge_labels: bool,
     /// True when the user is panning the canvas (drag on empty space).
@@ -110,6 +112,7 @@ impl GraphCanvas {
             selection,
             camera: Vec2::ZERO,
             zoom: 1.0,
+            min_zoom: DEFAULT_MIN_ZOOM,
             by_connections: true,
             show_edge_labels: true,
             panning: false,
@@ -275,7 +278,14 @@ impl GraphCanvas {
         match Viewport::fit_points(&positions, canvas_size, 48.0) {
             Ok(viewport) => {
                 self.camera = viewport.center();
-                self.zoom = viewport.zoom();
+                // A large ring can fit below the usual wheel limit. Leave room
+                // to zoom out from Fit and back in without a jump.
+                self.min_zoom = if self.layout.is_custom() {
+                    DEFAULT_MIN_ZOOM
+                } else {
+                    DEFAULT_MIN_ZOOM.min(viewport.zoom() * 0.5)
+                };
+                self.zoom = viewport.zoom().max(self.min_zoom);
             }
             Err(error) => tracing::warn!(%error, "Unable to fit invalid graph viewport"),
         }
@@ -536,7 +546,7 @@ impl Render for GraphCanvas {
                 };
                 let world_under_mouse = vp.screen_to_world(mouse_screen);
 
-                let next_zoom = (this.zoom * factor).clamp(0.05, 20.0);
+                let next_zoom = (this.zoom * factor).clamp(this.min_zoom, 20.0);
                 let Ok(new_vp) = Viewport::new(this.camera, canvas_size, next_zoom) else {
                     return;
                 };

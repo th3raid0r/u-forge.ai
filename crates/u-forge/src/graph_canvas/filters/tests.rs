@@ -586,6 +586,66 @@ fn circle_redistributes_the_cast_and_keeps_picks_on_the_ring(cx: &mut gpui::Test
 }
 
 #[gpui::test]
+fn large_circle_fits_after_restore_and_zooms_around_a_pick(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let graph = Arc::new(KnowledgeGraph::new(dir.path()).unwrap());
+    add(&graph, "actor", "Harbormaster");
+    for i in 1..512 {
+        add(&graph, "place", &format!("Berth {i}"));
+    }
+    let (canvas, cx) = open_canvas(graph, cx);
+    let fitted = |cx: &mut gpui::VisualTestContext, count| {
+        canvas.read_with(cx, |c, _| {
+            let (size, _) = c.canvas_metrics();
+            let (min, max) = c.viewport(size).unwrap().world_rect();
+            let view = c.displayed().read();
+            assert_eq!(view.nodes.len(), count);
+            assert_eq!(view.nodes_in_viewport(min, max).len(), count);
+            c.zoom
+        })
+    };
+    click_control(cx, "Layout: Custom");
+    click_control(cx, "Circle");
+    let zoom = fitted(cx, 512);
+    click_control(cx, "Graph type filters");
+    click_control(cx, "Nodes: place");
+    assert!(fitted(cx, 1) > zoom);
+    click_control(cx, "Nodes: All");
+    click_control(cx, "Graph type filters");
+    let restored = fitted(cx, 512);
+
+    let (id, mouse) = canvas.read_with(cx, |c, _| {
+        let view = c.displayed().read();
+        let right = view
+            .nodes
+            .iter()
+            .max_by(|a, b| a.position.x.total_cmp(&b.position.x))
+            .unwrap();
+        let (size, origin) = c.canvas_metrics();
+        let hit = origin + c.viewport(size).unwrap().world_to_screen(right.position);
+        (right.id, point(px(hit.x), px(hit.y)))
+    });
+    // Back out from Fit, then zoom in far enough to crop the opposite rim.
+    for (lines, scale) in [(-1., 0.9), (5., 1.35)] {
+        cx.simulate_event(ScrollEvent {
+            position: mouse,
+            delta: ScrollDelta::Lines(point(0., lines)),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        let actual = canvas.read_with(cx, |c, _| c.zoom / restored);
+        assert!((actual - scale).abs() < 0.001, "zoom ratio {actual}");
+    }
+    cx.simulate_click(mouse, gpui::Modifiers::none());
+    cx.run_until_parked();
+    canvas.read_with(cx, |c, cx| {
+        assert_eq!(c.selection.read(cx).selected_node_id, Some(id));
+    });
+    canvas.update(cx, |c, cx| c.fit_graph(cx));
+    fitted(cx, 512);
+}
+
+#[gpui::test]
 fn returning_to_unfiltered_custom_during_a_temporary_drag_discards_it(
     cx: &mut gpui::TestAppContext,
 ) {
