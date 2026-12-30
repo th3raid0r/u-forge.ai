@@ -1,7 +1,6 @@
 use super::*;
 
-#[path = "../../tests/common/mod.rs"]
-mod common;
+use crate::tests::common;
 
 #[tokio::test]
 async fn same_space_republication_supersedes_an_older_rebuild() -> anyhow::Result<()> {

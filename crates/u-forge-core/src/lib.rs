@@ -20,7 +20,7 @@ pub mod routing_activation;
 pub mod routing_policy;
 pub mod schema;
 pub mod search;
-pub(crate) mod text;
+pub mod text;
 pub mod types;
 
 // ── Re-exports ────────────────────────────────────────────────────────────────

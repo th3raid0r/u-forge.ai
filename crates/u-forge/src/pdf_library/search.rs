@@ -1,8 +1,8 @@
 use super::*;
 #[cfg(test)]
 mod tests;
-use crate::editable::{TextChanged, TextSubmit};
-use gpui::{Image, ImageFormat, SharedString, Subscription, img};
+use crate::editable::{TextChanged, TextFieldView, TextSubmit};
+use gpui::{Entity, Image, ImageFormat, SharedString, Subscription, img};
 use std::sync::Arc;
 use u_forge_core::search::{SearchStageOutcome, SearchStageStatus, WindowEnd};
 use u_forge_documents::{Header, Passage, PassageEvidence, PassageSearch, Retrieval};
@@ -47,7 +47,7 @@ struct Preview {
     status: String,
 }
 
-impl LibraryDialog {
+impl LibraryView {
     pub(super) fn open_search(
         &mut self,
         scope: Option<Edition>,
@@ -55,7 +55,6 @@ impl LibraryDialog {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.browse.invalidate();
         let query = cx.new(|cx| TextFieldView::new(false, "Search PDF passages", cx));
         let submit = cx.subscribe(&query, |this, _, _: &TextSubmit, cx| this.submit(cx));
         let edit = cx.subscribe(&query, |this, _, _: &TextChanged, cx| {
@@ -252,7 +251,7 @@ impl LibraryDialog {
             self.run_search(cx);
         } else {
             self.search = None;
-            self.path.focus_handle(cx).focus(window, cx);
+            self.focus.focus(window, cx);
             cx.notify();
         }
     }
@@ -385,7 +384,7 @@ impl Search {
         }
     }
 
-    pub(super) fn body(&self, cx: &mut Context<LibraryDialog>) -> gpui::AnyElement {
+    pub(super) fn body(&self, cx: &mut Context<LibraryView>) -> gpui::AnyElement {
         if let (Some(preview), Some(evidence_set)) = (&self.preview, &self.results) {
             let evidence_set = evidence_set.read(cx);
             let p = &evidence_set.hits[preview.hit].passage;
@@ -434,9 +433,16 @@ impl Search {
         };
         let query = div()
             .flex()
+            .flex_wrap()
             .items_center()
             .gap_2()
-            .child(div().min_w_0().flex_1().child(self.query.clone()))
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .flex_basis(gpui::rems(8.))
+                    .child(self.query.clone()),
+            )
             .child(
                 Button::new("library-search")
                     .label("Search")

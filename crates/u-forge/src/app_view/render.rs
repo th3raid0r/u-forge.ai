@@ -1,3 +1,4 @@
+use gpui::base::ElementExt;
 use gpui::component::{
     Disableable, Selectable, Sizable, WindowExt,
     button::{Button, ButtonGroup, ButtonVariants},
@@ -307,7 +308,6 @@ impl Render for AppView {
         // Base contains Tab, but workspace shortcuts (including F6) can
         // otherwise move focus out from under an open dialog.
         let app_root = if self.path_picker.is_some()
-            || self.pdf_library.is_some()
             || self.confirmation.is_some()
             || self.world_setup.is_some()
         {
@@ -338,7 +338,9 @@ impl Render for AppView {
                     this._world_setup_subs.clear();
                     this.open_backend_settings(window, cx);
                 }))
-                .on_action(cx.listener(|this, _: &OpenLibrary, _, cx| this.open_library(cx)))
+                .on_action(
+                    cx.listener(|this, _: &OpenLibrary, window, cx| this.open_library(window, cx)),
+                )
                 .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
                     this.open_settings(window, cx);
                 }))
@@ -702,8 +704,10 @@ impl Render for AppView {
                 );
 
                 // World Canvas center views. Keep Connections mounted while
-                // Settings is active so graph viewport state is preserved.
+                // another tab is active so graph viewport state is preserved.
                 let active_canvas_view = self.active_world_canvas_view;
+                let selected = self.canvas_tab_index();
+                let tabs = self.canvas_tab_scroll.clone();
                 let open_connections = handle.clone();
 
                 let connections_tab = Tab::new()
@@ -766,6 +770,24 @@ impl Render for AppView {
                                 .ok();
                         })
                 };
+                let library_tab = || {
+                    let title = WorldCanvasViewId::DocumentLibrary.title();
+                    Tab::new()
+                        .label(title)
+                        .aria_label(title)
+                        .suffix(
+                            Button::new("library-tab-close")
+                                .ghost()
+                                .icon(crate::assets::TAB_CLOSE)
+                                .accessibility_label("Close Document Library")
+                                .tooltip("Close Document Library")
+                                .on_click(cx.listener(|view, _, window, cx| {
+                                    cx.stop_propagation();
+                                    view.close_library(window, cx);
+                                })),
+                        )
+                        .on_click(cx.listener(|view, _, window, cx| view.open_library(window, cx)))
+                };
                 let mut graph_pane = div()
                     .id("world-canvas")
                     .flex()
@@ -777,21 +799,35 @@ impl Render for AppView {
                         div()
                             .flex_none()
                             .min_h(theme.metrics.panel_header_height)
+                            .relative()
+                            .on_prepaint(move |bounds, _, _| {
+                                // A dock resize can hide the active tab's close button.
+                                if bounds.size.width < tabs.bounds().size.width {
+                                    tabs.scroll_to_item(selected);
+                                }
+                            })
                             .child(
                                 TabBar::new("world-canvas-tab-bar")
-                                    .selected_index(match active_canvas_view {
-                                        WorldCanvasViewId::Connections => 0,
-                                        WorldCanvasViewId::Settings => 1,
-                                        WorldCanvasViewId::BackendSettings => {
-                                            1 + usize::from(self.application_tab)
-                                        }
-                                    })
+                                    .track_scroll(&self.canvas_tab_scroll)
+                                    .selected_index(selected)
                                     .child(connections_tab)
                                     .when(self.application_tab, |bar| {
                                         bar.child(preferences_tab(false))
                                     })
-                                    .when(self.backend_tab, |bar| bar.child(preferences_tab(true))),
-                            ),
+                                    .when(self.backend_tab, |bar| bar.child(preferences_tab(true)))
+                                    .when(self.pdf_library.is_some(), |bar| {
+                                        bar.child(library_tab())
+                                    }),
+                            )
+                            // Use TabBar's own scroll handle for keyboard reveal. A
+                            // scrollbar overlay here would intercept the close buttons.
+                            .map(|strip| {
+                                gpui::base::Scrollbar::bind_scroll_parent(
+                                    strip,
+                                    std::rc::Rc::new(self.canvas_tab_scroll.clone()),
+                                    gpui::base::ScrollbarAxis::Horizontal,
+                                )
+                            }),
                     )
                     .child({
                         let mut views = div().relative().min_h_0().overflow_hidden().child(
@@ -812,17 +848,19 @@ impl Render for AppView {
                                 .overflow_hidden()
                                 .child(self.graph_canvas.clone()),
                         );
-                        if active_canvas_view != WorldCanvasViewId::Connections
-                            && let Some(settings) = &self.settings_view
-                        {
-                            views = views.child(
-                                div()
-                                    .absolute()
-                                    .top_0()
-                                    .left_0()
-                                    .size_full()
-                                    .child(settings.clone()),
-                            );
+                        let page = match active_canvas_view {
+                            WorldCanvasViewId::Connections => None,
+                            WorldCanvasViewId::Settings | WorldCanvasViewId::BackendSettings => {
+                                self.settings_view.clone().map(AnyView::from)
+                            }
+                            WorldCanvasViewId::DocumentLibrary => self
+                                .pdf_library
+                                .as_ref()
+                                .map(|(library, _)| AnyView::from(library.clone())),
+                        };
+                        if let Some(page) = page {
+                            views = views
+                                .child(div().absolute().top_0().left_0().size_full().child(page));
                         }
                         views.style().flex_grow = Some(1.0);
                         views.style().flex_shrink = Some(1.0);
@@ -1071,9 +1109,6 @@ impl Render for AppView {
                 root.child(menu.layer(window))
             })
             // ── Path picker modal ─────────────────────────────────────────────
-            .when_some(self.pdf_library.as_ref(), |root, (dialog, _)| {
-                root.child(dialog.clone())
-            })
             .when(self.path_picker.is_some(), |root| {
                 root.child(self.path_picker.as_ref().unwrap().1.clone())
             })

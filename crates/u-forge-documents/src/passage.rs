@@ -1,16 +1,19 @@
 use std::collections::HashSet;
 
-use docling_core::{
-    DoclingDocument,
-    chunker::{ChunkItemKind, HierarchicalChunker, TableFormat},
-};
+use docling_core::DoclingDocument;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{CancelToken, ImportError, Issue, Source};
 
-/// Within a source revision, a Docling item ref plus an optional zero-based
-/// table row locates the passage. Preserve all regions of joined paragraphs.
+mod markdown;
+mod section;
+#[cfg(test)]
+mod tests;
+
+/// A passage is anchored at its first Docling item. A continuation appends
+/// `@<character offset>` within that rendered item. Grid rows keep the exact
+/// table ref and zero-based row instead. Regions are in reading order.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Passage {
     pub source: Source,
@@ -87,91 +90,143 @@ pub(super) fn extract(
     issues: &mut Vec<Issue>,
     cancel: &CancelToken,
 ) -> Result<Vec<Passage>, ImportError> {
-    // Docling's hierarchical items point directly into its JSON export.
-    // Use its heading path and reading order, not the rendered table text:
-    // triplets drop row zero and can turn a data cell into a column name.
-    let mut items = Vec::new();
-    HierarchicalChunker.chunk_with_format(doc, TableFormat::Markdown, &mut |chunk| {
-        items.push(chunk);
-        !cancel.is_cancelled()
-    });
-    if cancel.is_cancelled() {
-        return Err(ImportError::Cancelled);
-    }
     let export = doc.export_to_json_value();
     let repeated = repeated_first_rows(&export);
+    let markdown = markdown::export(doc, cancel)?;
+    let mut blocks = markdown
+        .blocks
+        .iter()
+        .map(|range| &markdown.text[range.clone()]);
+    let mut items = Vec::new();
+    markdown::body(&export, &export["body"], &mut items);
     let mut passages = Vec::new();
-    for chunk in items {
-        let headings = chunk.headings.unwrap_or_default();
-        for item in chunk.doc_items {
-            if cancel.is_cancelled() {
-                return Err(ImportError::Cancelled);
-            }
-            let Some(value) = item
-                .self_ref
-                .strip_prefix('#')
-                .and_then(|path| export.pointer(path))
-                .filter(|v| v["prov"].as_array().is_some_and(|p| !p.is_empty()))
-            else {
-                issues.push(Issue::MissingProvenance(item.self_ref));
+    let mut section = section::Section::default();
+    for item in items {
+        if cancel.is_cancelled() {
+            return Err(ImportError::Cancelled);
+        }
+        let label = item["label"].as_str().unwrap_or_default();
+        let item_ref = item["self_ref"].as_str().unwrap_or_default();
+        // Row zero may itself be data. Use the original grid, not the
+        // Markdown separator row or an inferred column name.
+        if matches!(label, "table" | "document_index" | "picture") {
+            // A decorative image contributes no passage or section break.
+            let annotations = |key: &str| {
+                markdown::references(&export, &item[key])
+                    .filter_map(|a| {
+                        let text = a["text"].as_str()?;
+                        (!text.trim().is_empty()).then_some((a, text))
+                    })
+                    .peekable()
+            };
+            let mut captions = annotations("captions");
+            let mut notes = annotations("footnotes");
+            if label == "picture" && captions.peek().is_none() && notes.peek().is_none() {
                 continue;
-            };
-            let regions = Vec::<Region>::deserialize(&value["prov"])?;
-            let passage = |text, table| Passage {
-                source: source.clone(),
-                item_ref: item.self_ref.clone(),
-                regions: regions.clone(),
-                headings: headings.clone(),
-                text,
-                table,
-            };
-            if item.kind == ChunkItemKind::Table {
-                let grid = Vec::<Vec<Cell>>::deserialize(&value["data"]["grid"])?;
+            }
+            section.flush(source, &mut passages, cancel)?;
+            for (caption, text) in captions {
+                push_text(&mut section, caption, text, issues)?;
+                section.flush(source, &mut passages, cancel)?;
+            }
+            if label != "picture"
+                && let Some(regions) = regions(item, issues)?
+            {
+                let grid = Vec::<Vec<Cell>>::deserialize(&item["data"]["grid"])?;
                 let mut header = Header::Ambiguous;
                 for (row, cells) in grid.into_iter().enumerate() {
                     if cancel.is_cancelled() {
                         return Err(ImportError::Cancelled);
                     }
                     let cells: Vec<_> = cells.into_iter().map(|c| c.text).collect();
-                    if row == 0 && repeated.contains(item.self_ref.as_str()) {
+                    if row == 0 && repeated.contains(item_ref) {
                         header = Header::RepeatedFirstRow(cells.clone());
                     }
                     if cells.iter().any(|text| !text.trim().is_empty()) {
-                        passages.push(passage(
-                            cells.join("\t"),
-                            Some(TableRow {
+                        passages.push(Passage {
+                            source: source.clone(),
+                            item_ref: item_ref.to_owned(),
+                            regions: regions.clone(),
+                            headings: section.path(),
+                            text: cells.join("\t"),
+                            table: Some(TableRow {
                                 row,
                                 cells,
                                 header: header.clone(),
                             }),
-                        ));
+                        });
                     }
                 }
-            } else {
-                // The export keeps full inline prose but separates the list
-                // marker from its body. Docling renders checkbox state in the
-                // chunk, not in the exported option text.
-                let label = value["label"].as_str();
-                let text = if item.kind != ChunkItemKind::Text
-                    || matches!(label, Some("checkbox_selected" | "checkbox_unselected"))
-                {
-                    item.text.to_string()
-                } else if label == Some("list_item")
-                    && let Some(marker) = value["marker"].as_str().filter(|s| !s.is_empty())
-                    && let Some(body) = value["text"].as_str()
-                {
-                    format!("{marker} {body}")
-                } else {
-                    value["text"].as_str().unwrap_or(&item.text).to_owned()
-                };
-                if !text.trim().is_empty() {
-                    passages.push(passage(text, None));
-                }
             }
+            for (note, text) in notes {
+                push_text(&mut section, note, text, issues)?;
+                section.flush(source, &mut passages, cancel)?;
+            }
+            continue;
+        }
+
+        let list_text;
+        let body = if label == "list_item" {
+            let marker = item["marker"].as_str().unwrap_or_default();
+            let body = item["text"].as_str().unwrap_or_default();
+            list_text = format!("{marker} {body}");
+            list_text.trim()
+        } else {
+            blocks.next().ok_or(ImportError::MarkdownMismatch)?.trim()
+        };
+        if matches!(label, "title" | "section_header") {
+            section.flush(source, &mut passages, cancel)?;
+            section.heading(body);
+            continue;
+        }
+        // Keep numbered lookups and individual checkbox states discrete,
+        // but split long items with the same heading budget as other prose.
+        let discrete = matches!(
+            label,
+            "list_item" | "checkbox_selected" | "checkbox_unselected"
+        );
+        if discrete {
+            section.flush(source, &mut passages, cancel)?;
+        }
+        push_text(&mut section, item, body, issues)?;
+        if discrete {
+            section.flush(source, &mut passages, cancel)?;
         }
     }
-    if cancel.is_cancelled() {
-        return Err(ImportError::Cancelled);
+    if blocks.next().is_some() {
+        return Err(ImportError::MarkdownMismatch);
     }
+    section.flush(source, &mut passages, cancel)?;
     Ok(passages)
+}
+
+fn regions(item: &Value, issues: &mut Vec<Issue>) -> Result<Option<Vec<Region>>, ImportError> {
+    let regions = Vec::<Region>::deserialize(&item["prov"])?;
+    if regions.is_empty() {
+        issues.push(Issue::MissingProvenance(
+            item["self_ref"].as_str().unwrap_or_default().to_owned(),
+        ));
+        Ok(None)
+    } else {
+        Ok(Some(regions))
+    }
+}
+
+fn push_text(
+    section: &mut section::Section,
+    item: &Value,
+    text: &str,
+    issues: &mut Vec<Issue>,
+) -> Result<(), ImportError> {
+    if !text.is_empty()
+        && let Some(regions) = regions(item, issues)?
+    {
+        section.push(
+            item["self_ref"].as_str().unwrap_or_default().to_owned(),
+            regions,
+            text,
+            item["text"].as_str().unwrap_or_default(),
+        );
+    }
+    Ok(())
 }

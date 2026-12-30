@@ -9,7 +9,7 @@ use crate::graph::MAX_CHUNK_TOKENS;
 /// Domain text chunks do not need special-token recognition. The ordinary path
 /// avoids rebuilding allowed-special handling and scanning for special tokens on
 /// every import-time count.
-pub(crate) fn count_tokens(text: &str) -> usize {
+pub fn count_tokens(text: &str) -> usize {
     o200k_harmony_singleton().count_ordinary(text)
 }
 
@@ -36,7 +36,8 @@ pub(crate) fn split_text_with_counts(text: &str) -> Vec<(String, usize)> {
 }
 
 // text-splitter 0.33.6 implements ChunkSizer for CoreBPE using count_ordinary.
-pub(crate) fn splitter(capacity: usize) -> text_splitter::TextSplitter<&'static CoreBPE> {
+/// Split with the same ordinary-token budget as graph indexing, retaining offsets.
+pub fn splitter(capacity: usize) -> text_splitter::TextSplitter<&'static CoreBPE> {
     text_splitter::TextSplitter::new(
         text_splitter::ChunkConfig::new(capacity)
             .with_sizer(o200k_harmony_singleton())
