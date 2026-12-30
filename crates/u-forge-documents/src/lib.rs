@@ -70,6 +70,8 @@ pub enum ImportError {
     MissingLayout(String),
     #[error("Docling conversion: {0}")]
     Conversion(#[source] PdfError),
+    #[error("Docling Markdown blocks do not match source locations")]
+    MarkdownMismatch,
     #[error("invalid Docling item: {0}")]
     Item(#[from] serde_json::Error),
 }
