@@ -316,6 +316,14 @@ fn universe_groups_filter_geometry_not_custom_or_viewpoint(cx: &mut gpui::TestAp
         assert!(view.edges.is_empty());
         assert_eq!(view.connections, [0]);
     });
+    // Restoring a group after fitting one node must not strand the ring offscreen.
+    click_control(cx, "Show Ferry strike on graph");
+    canvas.read_with(cx, |c, _| {
+        let (size, _) = c.canvas_metrics();
+        let (min, max) = c.viewport(size).unwrap().world_rect();
+        assert_eq!(c.displayed().read().nodes_in_viewport(min, max).len(), 3);
+    });
+    click_control(cx, "Hide Ferry strike on graph");
     click_control(cx, "Hide Default on graph");
     canvas.update(cx, |c, cx| {
         c.select_layout(layout::CUSTOM, cx);

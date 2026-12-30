@@ -259,6 +259,11 @@ impl GraphCanvas {
 
     /// Fit the displayed graph into the current canvas.
     pub(crate) fn fit_graph(&mut self, cx: &mut Context<Self>) {
+        self.fit_camera();
+        cx.notify();
+    }
+
+    fn fit_camera(&mut self) {
         let (canvas_size, _) = self.canvas_metrics();
         let positions = self
             .displayed()
@@ -271,7 +276,6 @@ impl GraphCanvas {
             Ok(viewport) => {
                 self.camera = viewport.center();
                 self.zoom = viewport.zoom();
-                cx.notify();
             }
             Err(error) => tracing::warn!(%error, "Unable to fit invalid graph viewport"),
         }
