@@ -248,8 +248,9 @@ impl ChatPanel {
         let mut summary = context.coverage.clone();
         if context.omitted > 0 {
             summary.push_str(&format!(
-                "; {} excerpts omitted for context",
-                context.omitted
+                "; {} excerpt{} omitted for context",
+                context.omitted,
+                if context.omitted == 1 { "" } else { "s" }
             ));
         }
         let owner = panel.downgrade();
@@ -276,8 +277,10 @@ impl ChatPanel {
                     .on_click(move |_, _, cx| {
                         let _ = owner.update(cx, |panel, cx| {
                             target.update(cx, |row, _| row.context_open = !row.context_open);
-                            if expanded
-                                && panel.transcript.read(cx).logical_scroll_top().item_ix == ix
+                            // Don't follow the tail past the first source when a
+                            // long context opens on the most recent turn.
+                            if !expanded
+                                || panel.transcript.read(cx).logical_scroll_top().item_ix == ix
                             {
                                 panel
                                     .transcript
