@@ -110,6 +110,7 @@ impl LibraryView {
         let query = search.submitted.clone();
         let mode = search.mode;
         let standard = self.standard.clone();
+        let world = self.world;
         let scope = search.scope.as_ref().map(|e| e.source.document_id);
         search.results = None;
         search.preview = None;
@@ -125,7 +126,7 @@ impl LibraryView {
                 PassageMode::Words => PassageSearch::Words,
                 PassageMode::Semantic => PassageSearch::UserSemantic(standard.as_ref()),
             };
-            Retrieval::from(library)
+            Retrieval::for_world(library, world)
                 .search(&query, scope, 25, route, &stop)
                 .await
         });

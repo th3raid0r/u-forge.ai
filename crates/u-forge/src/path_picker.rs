@@ -102,6 +102,8 @@ pub(crate) struct PreviousRequested;
 pub(crate) struct PathPickerModal {
     mode: PickerMode,
     pub(crate) offer_previous: bool,
+    pub(crate) pdf_groups: Vec<u_forge_documents::Group>,
+    pub(crate) pdf_group: i64,
     pub(crate) description: Option<&'static str>,
     title: String,
     confirm_label: String,
@@ -128,6 +130,8 @@ impl PathPickerModal {
         Self {
             mode,
             offer_previous: false,
+            pdf_groups: Vec::new(),
+            pdf_group: u_forge_documents::UNGROUPED,
             description: None,
             title: title.to_string(),
             confirm_label: confirm_label.to_string(),
@@ -185,6 +189,20 @@ impl PathPickerModal {
                 self.path_field.clone(),
                 cx.listener(|this, _, _, cx| this.browse(cx)),
             ))
+            .when(!self.pdf_groups.is_empty(), |dialog| {
+                dialog.child(div().flex().items_center().gap_2().flex_wrap()
+                    .child("Group for new books:")
+                    .children(self.pdf_groups.iter().map(|group| {
+                        let id = group.id;
+                        gpui::component::radio::Radio::new(format!("pdf-group-{id}"))
+                            .label(group.name.clone())
+                            .checked(id == self.pdf_group)
+                            .on_change(cx.listener(move |this, _, _, cx| {
+                                this.pdf_group = id;
+                                cx.notify();
+                            }))
+                    })))
+            })
             .when(matches!(self.mode, PickerMode::Schema), |dialog| {
                 dialog.child(
                     Button::new("browse-schema-file")

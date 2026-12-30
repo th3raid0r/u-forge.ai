@@ -76,7 +76,14 @@ fn submitted_words(
     let salt = library.stage("Salt", &book("Salt")).unwrap();
     publish(&mut library, salt, "73", pages_done);
     let runtime = tokio::runtime::Runtime::new().unwrap();
-    let dialog = cx.new(|cx| LibraryView::new(profile.path().into(), runtime.handle().clone(), cx));
+    let dialog = cx.new(|cx| {
+        LibraryView::new(
+            profile.path().into(),
+            uuid::Uuid::new_v4(),
+            runtime.handle().clone(),
+            cx,
+        )
+    });
     let (_, cx) = cx.add_window_view(|w, cx| gpui::component::Root::new(dialog.clone(), w, cx));
     cx.update(|window, _| window.refresh());
     settle(&dialog, cx);
@@ -85,6 +92,100 @@ fn submitted_words(
     cx.simulate_keystrokes("enter");
     settle(&dialog, cx);
     test(&dialog, &mut library, cx);
+}
+
+#[gpui::test]
+fn library_management_is_global_but_search_follows_the_open_universe(cx: &mut TestAppContext) {
+    cx.background_executor.allow_parking();
+    cx.update(UiTheme::init);
+    let profile = tempfile::tempdir().unwrap();
+    let mut library = Library::open_in(profile.path()).unwrap();
+    let ledger = library.stage("Smuggler’s ledger", b"Ledger").unwrap();
+    publish(
+        &mut library,
+        ledger.clone(),
+        "The ferry carries contraband at dawn.",
+        2,
+    );
+    let rules = library.stage("Travel", b"Rules").unwrap();
+    publish(
+        &mut library,
+        rules.clone(),
+        "Crossing by ferry costs a silver piece.",
+        2,
+    );
+    let server = crate::startup_tests::FakeLemonade::fresh();
+    for (turn, universe) in ["harbor", "inland", "harbor", "inland"]
+        .into_iter()
+        .enumerate()
+    {
+        let app = server.desktop(&profile.path().join(format!("{universe}.toml")), cx);
+        let tab = app.update(cx, |app, cx| {
+            app.world_setup = None;
+            app.open_library_in(profile.path().into(), cx).unwrap()
+        });
+        let (_, cx) = cx.add_window_view(|w, cx| gpui::component::Root::new(app.clone(), w, cx));
+        cx.simulate_resize(gpui::size(gpui::px(1800.), gpui::px(1100.)));
+        settle(&tab, cx);
+        let find = |cx: &mut VisualTestContext, count| {
+            click_control(cx, "Meaning · All books");
+            cx.simulate_input("ferry");
+            cx.simulate_keystrokes("enter");
+            settle(&tab, cx);
+            tab.read_with(cx, |view, cx| {
+                let result = view.search.as_ref().unwrap().snapshot(cx);
+                assert_eq!(result.editions.len(), count);
+                assert_eq!(result.hits.len(), count);
+                if count == 1 {
+                    assert_eq!(result.hits[0].passage.source, rules);
+                }
+            });
+            click_control(cx, "Back to books");
+        };
+        let title = tab.read_with(cx, |view, _| {
+            assert_eq!(view.editions.len(), 2);
+            label(view.editions.iter().find(|e| e.source == ledger).unwrap())
+        });
+        match turn {
+            0 => {
+                click_control(cx, "New group…");
+                cx.simulate_input("Coast");
+                click_control(cx, "Save group");
+                settle(&tab, cx);
+                click_control(cx, "Rename Coast");
+                cx.simulate_keystrokes("ctrl-a");
+                cx.simulate_input("Salt Coast");
+                click_control(cx, "Save group");
+                settle(&tab, cx);
+                click_control(cx, &format!("Move {title}"));
+                click_control(cx, "Move to Salt Coast");
+                settle(&tab, cx);
+                find(cx, 1);
+                click_control(cx, "Salt Coast");
+                settle(&tab, cx);
+                find(cx, 2);
+            }
+            1 => {
+                find(cx, 1);
+                click_control(cx, "Ungrouped");
+                settle(&tab, cx);
+                find(cx, 0);
+            }
+            2 => {
+                find(cx, 2);
+                click_control(cx, &format!("Move {title}"));
+                click_control(cx, "Move to Ungrouped");
+                settle(&tab, cx);
+            }
+            _ => {
+                find(cx, 0);
+                click_control(cx, "Ungrouped");
+                settle(&tab, cx);
+                find(cx, 2);
+            }
+        }
+        click_control(cx, "Close Document Library");
+    }
 }
 
 #[gpui::test]
@@ -101,7 +202,7 @@ fn library_tab_retains_book_query_results_and_background_index(cx: &mut TestAppC
     let app = server.desktop(&profile.path().join("app.toml"), cx);
     let tab = app.update(cx, |app, cx| {
         app.world_setup = None;
-        app.open_library_in(profile.path().into(), cx)
+        app.open_library_in(profile.path().into(), cx).unwrap()
     });
     let (_, cx) = cx.add_window_view(|w, cx| gpui::component::Root::new(app.clone(), w, cx));
     cx.simulate_resize(size(px(1600.), px(900.)));
@@ -220,7 +321,9 @@ fn library_tab_retains_book_query_results_and_background_index(cx: &mut TestAppC
         WorldCanvasViewId::Connections
     );
     assert!(tab.read_with(cx, |t, _| t.search.is_none()));
-    let reopened = app.update(cx, |app, cx| app.open_library_in(profile.path().into(), cx));
+    let reopened = app.update(cx, |app, cx| {
+        app.open_library_in(profile.path().into(), cx).unwrap()
+    });
     settle(&reopened, cx);
     assert_eq!(
         reopened.read_with(cx, |t, _| t.editions[0].source.clone()),
@@ -258,7 +361,7 @@ fn check_exit(cx: &mut TestAppContext, quit: bool) {
     });
     let dialog = view.update(cx, |v, cx| {
         v.world_setup = None;
-        v.open_library_in(profile.path().into(), cx)
+        v.open_library_in(profile.path().into(), cx).unwrap()
     });
     let (root, cx) =
         cx.add_window_view(|window, cx| gpui::base::Root::new(view.clone(), window, cx));
@@ -378,7 +481,7 @@ fn tab_reveals_book_and_result_actions(cx: &mut TestAppContext) {
         click_control(cx, "Back to books");
         let words = dialog.read_with(cx, |d, _| format!("Words in {}", label(&d.editions[0])));
         assert!(!control(cx, &words).visible());
-        cx.simulate_keystrokes("tab tab tab tab");
+        cx.simulate_keystrokes("tab tab tab tab tab tab tab");
         focus(cx, &words);
     });
 }
@@ -769,7 +872,14 @@ fn words_query_failure_is_not_an_empty_result(cx: &mut TestAppContext) {
     cx.update(UiTheme::init);
     let profile = tempfile::tempdir().unwrap();
     let runtime = tokio::runtime::Runtime::new().unwrap();
-    let dialog = cx.new(|cx| LibraryView::new(profile.path().into(), runtime.handle().clone(), cx));
+    let dialog = cx.new(|cx| {
+        LibraryView::new(
+            profile.path().into(),
+            uuid::Uuid::new_v4(),
+            runtime.handle().clone(),
+            cx,
+        )
+    });
     let (_, cx) = cx.add_window_view(|w, cx| gpui::base::Root::new(dialog.clone(), w, cx));
     cx.update(|window, _| window.refresh());
     settle(&dialog, cx);
@@ -811,7 +921,14 @@ fn editing_words_cancels_inflight_search_and_prevents_import_refresh(cx: &mut Te
         .max_blocking_threads(1)
         .build()
         .unwrap();
-    let dialog = cx.new(|cx| LibraryView::new(profile.path().into(), runtime.handle().clone(), cx));
+    let dialog = cx.new(|cx| {
+        LibraryView::new(
+            profile.path().into(),
+            uuid::Uuid::new_v4(),
+            runtime.handle().clone(),
+            cx,
+        )
+    });
     let (_, cx) = cx.add_window_view(|w, cx| gpui::base::Root::new(dialog.clone(), w, cx));
     cx.update(|window, _| window.refresh());
     settle(&dialog, cx);
@@ -863,14 +980,23 @@ fn desktop_pdf_corpus(cx: &mut TestAppContext) {
     cx.update(UiTheme::init);
     let profile = tempfile::tempdir().unwrap();
     let runtime = tokio::runtime::Runtime::new().unwrap();
-    let dialog = cx.new(|cx| LibraryView::new(profile.path().into(), runtime.handle().clone(), cx));
+    let dialog = cx.new(|cx| {
+        LibraryView::new(
+            profile.path().into(),
+            uuid::Uuid::new_v4(),
+            runtime.handle().clone(),
+            cx,
+        )
+    });
     let (_, cx) = cx.add_window_view(|w, cx| gpui::base::Root::new(dialog.clone(), w, cx));
     cx.update(|window, _| window.refresh());
     settle(&dialog, cx);
     let corpus = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../benchmarks/documents");
     for name in ["Salt", "Salt", "Iron"] {
         let path = corpus.join(format!("{name}.pdf"));
-        dialog.update(cx, |d, cx| d.start(Request::File(path, None), cx));
+        dialog.update(cx, |d, cx| {
+            d.start(Request::File(path, None, UNGROUPED), cx)
+        });
         settle(&dialog, cx);
         dialog.read_with(cx, |d, _| {
             assert!(d.editions.iter().all(complete), "{}", d.status)
@@ -1003,7 +1129,10 @@ fn desktop_pdf_corpus(cx: &mut TestAppContext) {
     }
     let broken = corpus.join("Broken.pdf");
     dialog.update(cx, |d, cx| {
-        d.start(Request::File(broken, Some(salt.source.document_id)), cx)
+        d.start(
+            Request::File(broken, Some(salt.source.document_id), UNGROUPED),
+            cx,
+        )
     });
     settle(&dialog, cx);
     click_control(cx, "Words · All books");

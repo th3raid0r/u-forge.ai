@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 pub(super) enum Request {
     Refresh,
-    File(PathBuf, Option<Uuid>),
+    File(PathBuf, Option<Uuid>, i64),
     Retry(Source),
 }
 
@@ -21,10 +21,10 @@ pub(super) fn run(
     progress: watch::Sender<String>,
 ) -> Result<String> {
     ensure!(!cancel.is_cancelled(), ImportError::Cancelled);
-    let ordinary_import = matches!(request, Request::File(_, None));
+    let ordinary_import = matches!(request, Request::File(_, None, _));
     let (source, bytes) = match request {
         Request::Refresh => return Ok(String::new()),
-        Request::File(path, replace) => {
+        Request::File(path, replace, group) => {
             let bytes =
                 std::fs::read(&path).with_context(|| format!("Reading {}", path.display()))?;
             ensure!(!cancel.is_cancelled(), ImportError::Cancelled);
@@ -32,13 +32,7 @@ pub(super) fn run(
                 .file_stem()
                 .context("Choose a PDF file")?
                 .to_string_lossy();
-            let source = library.stage_with_cancellation(
-                replace,
-                u_forge_documents::UNGROUPED,
-                &title,
-                &bytes,
-                cancel,
-            )?;
+            let source = library.stage_with_cancellation(replace, group, &title, &bytes, cancel)?;
             (source, bytes)
         }
         Request::Retry(source) => {
