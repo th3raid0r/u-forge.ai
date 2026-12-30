@@ -1,24 +1,19 @@
-use super::{GraphSnapshot, Vec2, build_spatial_index};
+use super::{GraphSnapshot, Vec2, arrows, build_spatial_index};
 use std::cmp::Reverse;
 use std::collections::VecDeque;
 
 impl GraphSnapshot {
-    /// Lay out each connected group independently. Only the traversal uses
-    /// unique neighbours: parallel arrows, loops and item links stay intact.
+    /// Arrange the displayed relationships without changing any arrow or row index.
     pub fn arrange_hierarchy(&mut self) {
         let count = self.nodes.len();
         let mut outgoing = vec![Vec::new(); count];
         let mut incoming = vec![Vec::new(); count];
-        let arrows = self.edges.iter().map(|e| (e.source_idx, e.target_idx));
-        let items = self
-            .item_links
-            .iter()
-            .map(|k| (self.id_to_idx[&k.from], self.id_to_idx[&k.to]));
-        for (from, to) in arrows.chain(items) {
+        for (from, to, _) in arrows(&self.id_to_idx, &self.edges, &self.item_links) {
             if from != to {
                 outgoing[from].push(to);
             }
         }
+        // Count distinct branches, not the number of parallel arrows.
         for (from, targets) in outgoing.iter_mut().enumerate() {
             targets.sort_unstable_by_key(|&i| self.nodes[i].id.0);
             targets.dedup();
@@ -27,75 +22,26 @@ impl GraphSnapshot {
             }
         }
 
-        // Find weak components first so merging branches share a drawing
-        // and disconnected groups never interleave on a row.
-        let mut seen = vec![false; count];
-        let mut groups = Vec::new();
-        for start in 0..count {
-            if seen[start] {
-                continue;
-            }
-            seen[start] = true;
-            let mut group = vec![start];
-            let mut cursor = 0;
-            while cursor < group.len() {
-                let i = group[cursor];
-                cursor += 1;
-                for &j in outgoing[i].iter().chain(&incoming[i]) {
-                    if !seen[j] {
-                        seen[j] = true;
-                        group.push(j);
-                    }
-                }
-            }
-            group.sort_unstable_by_key(|&i| self.nodes[i].id.0);
-            groups.push(group);
-        }
-        groups.sort_unstable_by_key(|g| (Reverse(g.len()), self.nodes[g[0]].id.0));
-
+        // Start from sources. If a cycle has no source, prefer a hub with
+        // broad first and second levels, then break ties by stable object ID.
+        let mut order: Vec<_> = (0..count).collect();
+        order.sort_by_cached_key(|&i| {
+            let next = outgoing[i]
+                .iter()
+                .map(|&j| outgoing[j].len())
+                .sum::<usize>();
+            (
+                !incoming[i].is_empty(),
+                Reverse(outgoing[i].len()),
+                Reverse(next),
+                self.nodes[i].id.0,
+            )
+        });
+        let groups = components(&order, &outgoing, &incoming);
         let mut placed = vec![false; count];
         let mut left = 0.;
-        for mut group in groups {
-            // Start all sources together. In a cycle without a source, fan
-            // out from the widest hub, breaking ties by stable object ID.
-            group.sort_unstable_by_key(|&i| {
-                (
-                    !incoming[i].is_empty(),
-                    Reverse(outgoing[i].len()),
-                    incoming[i].len(),
-                    self.nodes[i].id.0,
-                )
-            });
-            let mut queue = VecDeque::new();
-            for &i in &group {
-                if incoming[i].is_empty() {
-                    placed[i] = true;
-                    queue.push_back((i, 0));
-                }
-            }
-            let mut rows: Vec<Vec<usize>> = Vec::new();
-            let mut seeds = group.into_iter();
-            loop {
-                if queue.is_empty() {
-                    let Some(i) = seeds.find(|&i| !placed[i]) else {
-                        break;
-                    };
-                    placed[i] = true;
-                    queue.push_back((i, 0));
-                }
-                let (i, depth) = queue.pop_front().unwrap();
-                if rows.len() == depth {
-                    rows.push(Vec::new());
-                }
-                rows[depth].push(i);
-                for &j in &outgoing[i] {
-                    if !placed[j] {
-                        placed[j] = true;
-                        queue.push_back((j, depth + 1));
-                    }
-                }
-            }
-
+        for group in groups {
+            let rows = levels(&group, &outgoing, &incoming, &mut placed);
             let width = rows.iter().map(Vec::len).max().unwrap();
             for (depth, row) in rows.iter().enumerate() {
                 let offset = left + (width - row.len()) as f32 * 0.5;
@@ -108,4 +54,72 @@ impl GraphSnapshot {
         }
         self.spatial_index = build_spatial_index(&self.nodes);
     }
+}
+
+/// Follow both directions so branches that converge share one drawing.
+/// Keep seed priority within each group and put isolates after larger groups.
+fn components(
+    order: &[usize],
+    outgoing: &[Vec<usize>],
+    incoming: &[Vec<usize>],
+) -> Vec<Vec<usize>> {
+    let mut membership = vec![None::<usize>; order.len()];
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+    for &start in order {
+        if let Some(group) = membership[start] {
+            groups[group].push(start);
+            continue;
+        }
+        let group = groups.len();
+        groups.push(vec![start]);
+        membership[start] = Some(group);
+        let mut stack = vec![start];
+        while let Some(i) = stack.pop() {
+            for &j in outgoing[i].iter().chain(&incoming[i]) {
+                if membership[j].is_none() {
+                    membership[j] = Some(group);
+                    stack.push(j);
+                }
+            }
+        }
+    }
+    groups.sort_by_key(|g| Reverse(g.len()));
+    groups
+}
+
+/// Breadth-first discovery keeps siblings together and visits a shared
+/// descendant only once. A source may not reach every cycle in its group.
+fn levels(
+    group: &[usize],
+    outgoing: &[Vec<usize>],
+    incoming: &[Vec<usize>],
+    placed: &mut [bool],
+) -> Vec<Vec<usize>> {
+    let mut rows: Vec<Vec<usize>> = Vec::new();
+    let mut queue = VecDeque::new();
+    for &i in group {
+        if incoming[i].is_empty() {
+            placed[i] = true;
+            queue.push_back((i, 0));
+        }
+    }
+    for &seed in group {
+        if !placed[seed] {
+            placed[seed] = true;
+            queue.push_back((seed, 0));
+        }
+        while let Some((i, depth)) = queue.pop_front() {
+            if rows.len() == depth {
+                rows.push(Vec::new());
+            }
+            rows[depth].push(i);
+            for &j in &outgoing[i] {
+                if !placed[j] {
+                    placed[j] = true;
+                    queue.push_back((j, depth + 1));
+                }
+            }
+        }
+    }
+    rows
 }

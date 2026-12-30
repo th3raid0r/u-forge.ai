@@ -784,6 +784,131 @@ fn concentric_ranks_only_visible_arrows_and_picks_the_new_hub(cx: &mut gpui::Tes
 }
 
 #[gpui::test]
+fn hierarchy_tracks_filtered_orders_and_keeps_custom_on_reopen(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let graph = Arc::new(KnowledgeGraph::new(dir.path()).unwrap());
+    let captain = add(&graph, "actor", "Captain Mara");
+    let dawn = add(&graph, "crew", "Dawn Watch");
+    let dusk = add(&graph, "crew", "Dusk Watch");
+    let office = add(&graph, "place", "Harbor Office");
+    let tide = add(&graph, "event", "The Red Tide");
+    let orders = [
+        (captain, dawn, "directs"),
+        (captain, dusk, "directs"),
+        (dawn, dusk, "relieves"),
+        (dawn, office, "reports"),
+        (dusk, office, "reports"),
+        (office, captain, "pays"),
+    ];
+    for (from, to, kind) in orders {
+        graph.connect_objects_str(from, to, kind).unwrap();
+    }
+    graph
+        .save_layout(&[(captain, 800., -50.), (office, -300., 95.)])
+        .unwrap();
+    let saved = graph.load_layout().unwrap();
+    let (_, canvas, cx) = open_group_workspace(graph, dir.path(), cx);
+    let positions =
+        |cx: &mut gpui::VisualTestContext, count, links: &[(ObjectId, ObjectId, &str)]| {
+            canvas.read_with(cx, |c, _| {
+                let view = c.displayed().read();
+                let (size, _) = c.canvas_metrics();
+                let (min, max) = c.viewport(size).unwrap().world_rect();
+                assert_eq!(view.nodes.len(), count);
+                assert_eq!(view.nodes_in_viewport(min, max).len(), count);
+                for (i, node) in view.nodes.iter().enumerate() {
+                    assert_eq!(view.node_at_position(node.position, 1.), Some(i));
+                }
+                assert_eq!(view.edges.len(), links.len());
+                for edge in &view.edges {
+                    assert!(links.contains(&(
+                        view.nodes[edge.source_idx].id,
+                        view.nodes[edge.target_idx].id,
+                        edge.edge_type.as_str(),
+                    )));
+                }
+                view.nodes
+                    .iter()
+                    .map(|n| (n.id, n.position))
+                    .collect::<std::collections::HashMap<_, _>>()
+            })
+        };
+
+    click_control(cx, "Layout: Custom");
+    click_control(cx, "Hierarchy");
+    let full = positions(cx, 5, &orders);
+    assert!(full[&captain].y < full[&dawn].y && full[&dawn].y < full[&office].y);
+    assert_eq!(full[&dawn].y, full[&dusk].y);
+    assert_ne!(full[&dawn].x, full[&dusk].x);
+    assert!(full.contains_key(&tide));
+
+    click_control(cx, "Groups");
+    click_control(cx, "New group name");
+    cx.simulate_input("Night shift");
+    click_control(cx, "Create group");
+    click_control(cx, "Move Dusk Watch to group");
+    click_control(cx, "Night shift");
+    click_control(cx, "Hide Night shift on graph");
+    assert!(!positions(cx, 4, &[orders[0], orders[3], orders[5]]).contains_key(&dusk));
+    click_control(cx, "Show Night shift on graph");
+    assert_eq!(positions(cx, 5, &orders), full);
+
+    click_control(cx, "Edge labels");
+    click_control(cx, "Graph type filters");
+    click_control(cx, "Links: pays");
+    assert_eq!(positions(cx, 5, &orders[..5]), full);
+    click_control(cx, "Nodes: crew");
+    let reduced = positions(cx, 3, &[]);
+    assert_ne!(reduced[&office], full[&office]);
+    click_control(cx, "Nodes: All");
+    click_control(cx, "Graph type filters");
+    assert_eq!(positions(cx, 5, &orders[..5]), full);
+
+    let mods = gpui::Modifiers::none();
+    let start = canvas.read_with(cx, |c, _| c.canvas_bounds.get().center());
+    let end = start + point(px(25.), px(10.));
+    cx.simulate_mouse_down(start, MouseButton::Left, mods);
+    cx.simulate_mouse_move(end, Some(MouseButton::Left), mods);
+    cx.simulate_mouse_up(end, MouseButton::Left, mods);
+    cx.run_until_parked();
+    let hit = canvas.read_with(cx, |c, _| {
+        let (size, origin) = c.canvas_metrics();
+        let p = origin + c.viewport(size).unwrap().world_to_screen(full[&office]);
+        point(px(p.x), px(p.y))
+    });
+    cx.simulate_event(ScrollEvent {
+        position: hit,
+        delta: ScrollDelta::Lines(point(0., 1.)),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    cx.simulate_click(hit, mods);
+    cx.run_until_parked();
+    canvas.update(cx, |c, cx| {
+        assert_eq!(c.selection.read(cx).selected_node_id, Some(office));
+        assert!(!c.show_edge_labels);
+        c.fit_graph(cx);
+        c.save_layout();
+    });
+    click_control(cx, "Graph type filters");
+    click_control(cx, "Links: All");
+    assert_eq!(positions(cx, 5, &orders), full);
+    click_control(cx, "Graph type filters");
+    click_control(cx, "Layout: Hierarchy");
+    click_control(cx, "Custom");
+    canvas.read_with(cx, |c, _| {
+        assert_eq!(c.displayed_position(office), Some(Vec2::new(-300., 95.)));
+    });
+    assert_eq!(
+        KnowledgeGraph::open_existing(dir.path())
+            .unwrap()
+            .load_layout()
+            .unwrap(),
+        saved
+    );
+}
+
+#[gpui::test]
 fn large_circle_fits_after_restore_and_zooms_around_a_pick(cx: &mut gpui::TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let graph = Arc::new(KnowledgeGraph::new(dir.path()).unwrap());
