@@ -149,7 +149,7 @@ impl Search {
             this.update(cx, |this, cx| {
                 this.loading = None;
                 match result {
-                    Ok(books) => this.set_books(books),
+                    Ok(books) => this.set_books(&books),
                     Err(error) => {
                         this.books.clear();
                         this.status = format!("Could not list subscribed books: {error}");
@@ -167,8 +167,8 @@ impl Search {
         cx.notify();
     }
 
-    fn set_books(&mut self, books: Vec<Edition>) {
-        self.books = books.into_iter().filter(|e| e.current).collect();
+    fn set_books(&mut self, books: &[Edition]) {
+        self.books = books.iter().filter(|e| e.current).cloned().collect();
         let Some(scope) = &self.scope else { return };
         // Follow replacements by document ID, but never replay an opted-out
         // query against a wider collection.
@@ -295,6 +295,15 @@ impl Search {
                 match result {
                     Ok(evidence_set) => {
                         this.status = summary(&evidence_set);
+                        // Collection evidence includes every subscribed edition, not
+                        // just matching books. Supersede any older catalog read.
+                        if scope.is_none() {
+                            this.loading = None;
+                            this.set_books(&evidence_set.editions);
+                        } else if this.books.is_empty() && this.loading.is_none() {
+                            // A scoped result cannot rebuild a failed collection list.
+                            this.reload_books(cx);
+                        }
                         if let Some(scope) = &this.scope
                             && let Some(current) = evidence_set.editions.iter().find(|e| e.current)
                             && scope.source != current.source

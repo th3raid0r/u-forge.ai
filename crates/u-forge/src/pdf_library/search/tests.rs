@@ -218,6 +218,70 @@ fn failed_conversion_still_refreshes_the_staged_book(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn collection_search_recovers_book_picker_after_catalog_error(cx: &mut TestAppContext) {
+    cx.background_executor.allow_parking();
+    cx.update(UiTheme::init);
+    let profile = tempfile::tempdir().unwrap();
+    let mut library = Library::open_in(profile.path()).unwrap();
+    for (name, rule) in [
+        ("Salt", "The ferry costs a silver."),
+        ("Iron", "The ferry stops at dusk."),
+    ] {
+        let source = library.stage(name, name.as_bytes()).unwrap();
+        publish(&mut library, source, rule, 2);
+    }
+    let books = library.editions().unwrap();
+    let lock = rusqlite::Connection::open(profile.path().join("documents/library.db")).unwrap();
+    lock.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let panel = cx.new(|cx| {
+        Search::new(
+            profile.path().into(),
+            uuid::Uuid::new_v4(),
+            runtime.handle().clone(),
+            cx,
+        )
+    });
+    let (_, cx) = cx.add_window_view(|w, cx| gpui::component::Root::new(panel.clone(), w, cx));
+    cx.update(|window, _| window.refresh());
+    settle_search(&panel, cx);
+    panel.read_with(cx, |s, _| {
+        assert!(s.status.contains("Could not list subscribed books"))
+    });
+    lock.execute_batch("ROLLBACK").unwrap();
+    click_control(cx, "Search documents");
+    cx.simulate_input("ferry");
+    cx.simulate_keystrokes("enter");
+    settle_search(&panel, cx);
+    panel.read_with(cx, |s, cx| {
+        assert_eq!(s.snapshot(cx).hits.len(), 2);
+        assert_eq!(s.books.len(), 2);
+    });
+    choose(&panel, cx, &label(&books[0]));
+    // A failed refresh must not widen the active query or leave only
+    // the selected book in the picker once the catalog recovers.
+    lock.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    panel.update(cx, |s, cx| s.reload_books(cx));
+    settle_search(&panel, cx);
+    panel.read_with(cx, |s, _| assert!(s.books.is_empty()));
+    lock.execute_batch("ROLLBACK").unwrap();
+    click_control(cx, "Search documents");
+    cx.simulate_keystrokes("enter");
+    settle_search(&panel, cx);
+    let scoped = |book: &Edition, cx: &mut VisualTestContext| {
+        panel.read_with(cx, |s, cx| {
+            assert_eq!(s.books.len(), 2);
+            let hits = &s.snapshot(cx).hits;
+            assert_eq!(hits.len(), 1);
+            assert_eq!(hits[0].passage.source, book.source);
+        });
+    };
+    scoped(&books[0], cx);
+    choose(&panel, cx, &label(&books[1]));
+    scoped(&books[1], cx);
+}
+
+#[gpui::test]
 fn library_management_is_global_but_search_follows_the_open_universe(cx: &mut TestAppContext) {
     cx.background_executor.allow_parking();
     cx.update(UiTheme::init);
