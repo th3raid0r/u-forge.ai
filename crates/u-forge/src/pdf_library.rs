@@ -1,7 +1,9 @@
 //! A profile-level library. Use the active Standard queue, never world storage.
 mod groups;
 mod import;
+mod reader;
 mod search;
+pub(crate) use reader::Reader;
 #[cfg(test)]
 mod tests;
 
@@ -23,7 +25,8 @@ use u_forge_documents::{
     CancelToken, Edition, Group, Library, PassageMode, PdfImporter, Retrieval, UNGROUPED,
 };
 
-use import::{Request, complete, coverage, label};
+pub(crate) use import::label;
+use import::{Request, complete, coverage};
 
 pub(crate) struct PickPdf {
     pub replace: Option<uuid::Uuid>,
@@ -54,6 +57,7 @@ impl Job {
 }
 
 pub(crate) struct LibraryView {
+    pub(crate) owner: Option<gpui::WeakEntity<crate::AppView>>,
     scroll: gpui::ScrollHandle,
     focus: FocusHandle,
     runtime: Handle,
@@ -79,6 +83,7 @@ impl LibraryView {
         cx: &mut Context<Self>,
     ) -> Self {
         let mut this = Self {
+            owner: None,
             scroll: gpui::ScrollHandle::default(),
             focus: cx.focus_handle(),
             runtime,
@@ -237,6 +242,26 @@ impl LibraryView {
         self.start(Request::File(path, replace, group), cx);
     }
 
+    fn read(
+        &self,
+        edition: Edition,
+        citation: Option<u_forge_documents::Passage>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(owner) = self.owner.clone() else {
+            return;
+        };
+        let data_dir = self.data_dir.clone();
+        window.defer(cx, move |window, cx| {
+            owner
+                .update(cx, |app, cx| {
+                    app.open_document(data_dir, edition, citation, window, cx)
+                })
+                .ok();
+        });
+    }
+
     fn book(
         &self,
         i: usize,
@@ -250,6 +275,15 @@ impl LibraryView {
             .flex()
             .gap_2()
             .flex_wrap()
+            .child({
+                let book = edition.clone();
+                Button::new(("library-read", i))
+                    .label("Read")
+                    .accessibility_label(format!("Read {}", label(edition)))
+                    .on_click(
+                        cx.listener(move |this, _, w, cx| this.read(book.clone(), None, w, cx)),
+                    )
+            })
             .when(edition.current, |row| {
                 let scope = edition.clone();
                 let meaning = edition.clone();

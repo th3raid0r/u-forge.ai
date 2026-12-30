@@ -250,6 +250,7 @@ pub struct AppView {
     pub(crate) settings_view: Option<Entity<SettingsView>>,
     _settings_subs: Vec<Subscription>,
     pdf_library: Option<(Entity<crate::pdf_library::LibraryView>, Subscription)>,
+    pub(crate) readers: Vec<Entity<crate::pdf_library::Reader>>,
     pub(crate) ui_font_size: f32,
     pub(crate) ui_interface_size: f32,
     pub(crate) show_advanced_controls: bool,
@@ -469,6 +470,12 @@ impl AppView {
                     .expect("open preferences tab")
                     .read(cx)
                     .focus_handle(cx),
+                WorldCanvasViewId::DocumentReader(id) => self
+                    .readers
+                    .iter()
+                    .find(|r| r.entity_id() == id)
+                    .expect("open document tab")
+                    .focus_handle(cx),
                 WorldCanvasViewId::DocumentLibrary => self
                     .pdf_library
                     .as_ref()
@@ -650,6 +657,16 @@ impl AppView {
             WorldCanvasViewId::Connections => 0,
             WorldCanvasViewId::Settings => 1,
             WorldCanvasViewId::BackendSettings => 1 + usize::from(self.application_tab),
+            WorldCanvasViewId::DocumentReader(id) => {
+                1 + usize::from(self.application_tab)
+                    + usize::from(self.backend_tab)
+                    + usize::from(self.pdf_library.is_some())
+                    + self
+                        .readers
+                        .iter()
+                        .position(|r| r.entity_id() == id)
+                        .expect("open document tab")
+            }
             WorldCanvasViewId::DocumentLibrary => {
                 1 + usize::from(self.application_tab) + usize::from(self.backend_tab)
             }
@@ -1603,6 +1620,7 @@ impl AppView {
             import_generation: 0,
             previous_schemas: None,
             pdf_library: None,
+            readers: Vec::new(),
             path_picker: None,
             _path_picker_subs: vec![],
             confirmation: None,
@@ -2101,6 +2119,70 @@ impl AppView {
         cx.notify();
     }
 
+    /// Pass the edition and hit from the same search snapshot. The search
+    /// owner keeps the results and scroll handle; no re-query on return.
+    pub(crate) fn open_document(
+        &mut self,
+        data_dir: std::path::PathBuf,
+        edition: u_forge_documents::Edition,
+        citation: Option<u_forge_documents::Passage>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let existing = self
+            .readers
+            .iter()
+            .find(|reader| {
+                let open = &reader.read(cx).edition;
+                open.source == edition.source && open.publication == edition.publication
+            })
+            .cloned();
+        let reader = match existing {
+            Some(reader) => {
+                if citation.is_none() {
+                    self.focus_reader(reader.entity_id(), window, cx);
+                    return;
+                }
+                reader
+            }
+            None => {
+                let reader = cx.new(|cx| crate::pdf_library::Reader::new(edition, cx));
+                self.readers.push(reader.clone());
+                reader
+            }
+        };
+        reader.update(cx, |r, cx| {
+            r.open(data_dir, citation, self.state.tokio_rt.handle(), cx)
+        });
+        self.focus_reader(reader.entity_id(), window, cx);
+    }
+
+    fn focus_reader(&mut self, id: gpui::EntityId, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.readers.iter().any(|r| r.entity_id() == id) {
+            return;
+        }
+        self.remember_current_region_focus(window, cx);
+        self.restore_docks(cx);
+        self.active_world_canvas_view = WorldCanvasViewId::DocumentReader(id);
+        self.canvas_tab_scroll
+            .scroll_to_item(self.canvas_tab_index());
+        let focus = self.region_focus_handle(FocusRegion::WorldCanvas, cx);
+        window.defer(cx, move |window, cx| focus.focus(window, cx));
+        cx.notify();
+    }
+
+    fn close_reader(&mut self, id: gpui::EntityId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.active_world_canvas_view == WorldCanvasViewId::DocumentReader(id) {
+            if self.pdf_library.is_some() {
+                self.open_library(window, cx);
+            } else {
+                self.show_connections(window, cx);
+            }
+        }
+        self.readers.retain(|r| r.entity_id() != id);
+        cx.notify();
+    }
+
     fn close_library(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some((library, _)) = self.pdf_library.take() {
             library.update(cx, |library, _| library.cancel_work());
@@ -2118,8 +2200,10 @@ impl AppView {
     ) -> anyhow::Result<Entity<crate::pdf_library::LibraryView>> {
         let world = self.state.graph.world_id()?;
         let runtime = self.state.tokio_rt.handle().clone();
+        let owner = cx.weak_entity();
         let library = cx.new(|cx| {
             let mut library = crate::pdf_library::LibraryView::new(data_dir, world, runtime, cx);
+            library.owner = Some(owner);
             // Only the installed ordinary profile, not an early bootstrap or
             // retiring queue. Activation can finish while the tab is open.
             if self.active_routes.is_some() && !self.profile_pending {
