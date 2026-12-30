@@ -89,6 +89,51 @@ async fn best_match_and_first_pi_request_share_order_chunks_and_coverage() -> Re
 }
 
 #[tokio::test]
+async fn tight_wire_keeps_the_question_and_tracks_only_supplied_excerpts() -> Result<()> {
+    let (graph, _dir, guardian, ..) = crate::tests::graph_with_edge_contract();
+    graph.add_text_chunk(guardian, REGISTER.into(), ChunkType::UserNote)?;
+    graph.add_text_chunk(
+        guardian,
+        format!(
+            "{} {}",
+            REGISTER,
+            "Cargo tally: salt, oak, linen. ".repeat(100)
+        ),
+        ChunkType::UserNote,
+    )?;
+    let mut settings = params();
+    settings.budget.context_tokens = 512;
+    let response = delta(json!({"content":"At Berth Six."}), json!("stop"));
+    let exchange = exchange_on(
+        graph.clone(),
+        settings.clone(),
+        QUESTION,
+        &[response],
+        |agent| agent,
+    )
+    .await?;
+    exchange.outcome.unwrap();
+    let ChatEvent::ContextUsed(context) = &exchange.events[0] else {
+        panic!("missing fitted context")
+    };
+    assert_eq!(context.excerpts.len(), 1);
+    assert_eq!(context.omitted, 1);
+    let wire = &exchange.requests[0];
+    assert_eq!(wire["messages"][1]["content"], QUESTION);
+    assert_eq!(wire["max_tokens"], 96);
+    let system = wire["messages"][0]["content"].as_str().unwrap();
+    assert!(system.contains(REGISTER) && !system.contains("Cargo tally"));
+    assert!(system.contains("omitted for context"));
+    settings.budget.context_tokens = 100;
+    let exchange = exchange_on(graph, settings, QUESTION, &[], |agent| agent).await?;
+    assert!(
+        matches!(exchange.outcome, Err(ChatRunError::ContextOverflow {reason, diagnostics}) if reason.contains("Best Match found") && diagnostics.model_calls == 0)
+    );
+    assert!(exchange.events.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
 async fn unsolicited_edits_never_reach_pi_or_the_graph() -> Result<()> {
     let (graph, _dir, guardian, ..) = crate::tests::graph_with_edge_contract();
     graph.add_text_chunk(guardian, NOTE.into(), ChunkType::UserNote)?;

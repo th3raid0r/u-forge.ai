@@ -292,8 +292,14 @@ tool guidance and check those saves before asking for the remaining work.
 ## Assistant scripts
 
 In **Application Settings → Assistant**, choose **Assistant mode** and save.
-The next send or retry uses the saved choice. Queued and running turns keep
-their original mode. For a model with tool calling:
+Queued and running turns keep the mode and settings accepted at Send.
+
+- **Chat** looks up the current message in this universe before requesting
+  one Pi answer. It uses the Search panel's saved Best Match settings, not
+  conversation history as a query. It works with or without model tool support
+  on ordinary Lemonade routes, including CPU. It does not use the direct-only
+  CPU pilot, search documents, run scripts or edit the graph. Standalone
+  **Run** still runs the saved macro.
 
 - **Tool** offers the six ordinary graph tools and, when bound, two document
   tools without loading the script plugin.
@@ -303,9 +309,24 @@ their original mode. For a model with tool calling:
   plugin, direct-chat-only route or skipped call gives an error instead
   of falling back. Tool and Hybrid still allow direct chat without tools.
 
-The shared `[chat]` setting is `assistant_mode = "tool"`, `"hybrid"` or
+The shared `[chat]` setting is `assistant_mode = "chat"`, `"tool"`, `"hybrid"` or
 `"code"`. Older `force_code_mode = false` and `true` settings load as
 Hybrid and Code respectively. Saving application settings writes the new key.
+
+Ask “Why is the Grey Gull still tied up?” Expand **Context used** to see
+the ranked excerpts, their sources and what contributed (Words, Meaning or
+both). The stage summary distinguishes unavailable, skipped and failed
+stages and reports limits. A completed search can return no matches. A
+failed lookup with no usable retrieval stage offers Retry without sending
+an answer request.
+
+Chat retrieves before taking the generation lease and fits the question,
+instructions, conversation, source identities and reply into the direct-sized
+window. It omits older history before lower-ranked excerpts. Supplied context
+is stored with the prompt for inspection, not replayed as conversation.
+Retry repeats a Chat lookup on current records in the original universe, even
+after changing modes or reopening the app. Other turns use the saved mode
+at Retry. Stop cancels lookup and streaming under the same run.
 
 In Asterion Station, try “Which secret did Rhea Olos reference in her
 warning to Bren Kada, and what did she actually say? Check the universe records

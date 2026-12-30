@@ -1498,6 +1498,12 @@ impl ChatPanel {
             // Save replaced the installed agent or active profile.
             let mut agent = agent.clone();
             let mut params = model.agent_params(assistant_mode, sampling);
+            if chat_only {
+                // Discovery may have retired graph retrieval while leaving
+                // the answer route connected. Match the Search panel at release.
+                Arc::make_mut(&mut agent)
+                    .set_graph_queues(self.library_standard.clone(), self.macro_hq.clone());
+            }
             if let Some(chat) = chat {
                 Arc::make_mut(&mut agent).set_search_config(chat.into());
                 params.system_prompt = Some(chat.system_prompt.clone());

@@ -1,3 +1,4 @@
+mod chat_mode;
 mod delivery;
 mod queued;
 mod retry;

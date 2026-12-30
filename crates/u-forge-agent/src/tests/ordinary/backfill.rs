@@ -83,6 +83,88 @@ async fn registered_queue(listener: &TcpListener, url: &str) -> Arc<InferenceQue
     )
 }
 
+#[tokio::test]
+async fn chat_mode_search_precedes_generation_and_stop_spans_both() {
+    timeout(WAIT, async {
+        for stop_search in [true, false] {
+            let (graph, _dir, guardian, ..) = graph_with_edge_contract();
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}/v1", listener.local_addr().unwrap());
+            let queue = registered_queue(&listener, &url).await;
+            let note = "The ferrymen refuse to sail until the baron pays them.";
+            let chunk = graph
+                .add_text_chunk(guardian, note.into(), ChunkType::UserNote)
+                .unwrap()[0];
+            graph
+                .upsert_chunk_embedding(queue.embedding_space().unwrap(), chunk, &[1.; 768])
+                .unwrap();
+            let agent = Arc::new(GraphAgent::new(&url, graph, queue, None, "system").unwrap());
+            let question = "Why is the Grey Gull still tied up?";
+            let mut run = agent.start_run(AgentRunRequest {
+                model_id: "model".into(),
+                prompt: question.into(),
+                history: vec![],
+                reasoning: ReasoningPolicy::Default,
+                params: AgentParams {
+                    assistant_mode: u_forge_core::AssistantMode::Chat,
+                    max_tokens: Some(8192),
+                    ..Default::default()
+                },
+                context: ChatRunContext {
+                    profile: Some((Arc::new(LemonadeRuntime::new(&url)), profile())),
+                    cancellation: Default::default(),
+                },
+            });
+            let (socket, input) = batch(&listener).await;
+            assert_eq!(input, json!([question]));
+            if stop_search {
+                run.cancellation.cancel();
+                vectors(socket, 1).await;
+            } else {
+                vectors(socket, 1).await;
+                let mut warm: Value = serde_json::from_str(WARM).unwrap();
+                warm["all_models_loaded"][0]["recipe_options"]["ctx_size"] = json!(1024);
+                health(&listener, &warm.to_string()).await;
+                let (mut socket, wire) = receive(&listener, "/v1/chat/completions").await;
+                assert!(
+                    wire["messages"][0]["content"]
+                        .as_str()
+                        .unwrap()
+                        .contains(note)
+                );
+                assert!((1..1024).contains(&wire["max_tokens"].as_u64().unwrap()));
+                assert!(wire.get("tools").is_none());
+                let late =
+                    delta(json!({"content":"the crew."}), json!("stop")) + "data: [DONE]\\n\\n";
+                reply(
+                    &mut socket,
+                    "text/event-stream",
+                    &delta(json!({"content":"Ask "}), Value::Null),
+                    late.len(),
+                )
+                .await;
+                assert!(matches!(
+                    run.events.recv().await,
+                    Some(ChatEvent::ContextUsed(_))
+                ));
+                assert_eq!(
+                    run.events.recv().await,
+                    Some(ChatEvent::TextDelta("Ask ".into()))
+                );
+                run.cancellation.cancel();
+                let _ = socket.write_all(late.as_bytes()).await;
+            }
+            assert!(matches!(
+                run.completion.await,
+                Err(ChatRunError::Interrupted(InferenceError::Cancelled))
+            ));
+            assert!(run.events.recv().await.is_none());
+        }
+    })
+    .await
+    .unwrap();
+}
+
 // Give the waiting peer a chance to dispatch. Race the wire against a real
 // bounded admission decision, not a sleep or a single poll of accept.
 async fn assert_occupied(listener: &TcpListener, graph: &KnowledgeGraph, queue: &InferenceQueue) {
