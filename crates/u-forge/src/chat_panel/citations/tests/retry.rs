@@ -6,6 +6,13 @@ fn retry_retains_legacy_recovery_pins_through_queued_stop(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+fn chat_retry_retains_pinned_saves_before_dispatch_without_a_write_binding(
+    cx: &mut TestAppContext,
+) {
+    legacy_recovery(cx, Scenario::ChatRetry);
+}
+
+#[gpui::test]
 fn retry_while_pinning_is_locked_keeps_the_transcript(cx: &mut TestAppContext) {
     legacy_recovery(cx, Scenario::Locked);
 }
@@ -23,6 +30,7 @@ fn stale_save_after_winners_new_chat_cannot_erase_legacy_pins(cx: &mut TestAppCo
 #[derive(PartialEq)]
 enum Scenario {
     Retry,
+    ChatRetry,
     Locked,
     NewChat,
     ReplacedRows,
@@ -48,6 +56,7 @@ fn legacy_recovery(cx: &mut TestAppContext, scenario: Scenario) {
     });
     let messages = [
         StoredChatMessage {
+            chat: None,
             role: StoredRole::User,
             mutation_run: Some(binding.clone()),
             citations: None,
@@ -55,6 +64,7 @@ fn legacy_recovery(cx: &mut TestAppContext, scenario: Scenario) {
             tool_call: None,
         },
         StoredChatMessage {
+            chat: None,
             role: StoredRole::Recovery,
             mutation_run: None,
             citations: None,
@@ -147,28 +157,40 @@ fn legacy_recovery(cx: &mut TestAppContext, scenario: Scenario) {
         return;
     }
     let pre_dispatch = panel.update(cx, |p, cx| {
+        if scenario == Scenario::ChatRetry {
+            p.set_assistant_mode(AssistantMode::Chat);
+        }
         p.retry_message(p.messages[1].entity_id(), cx);
-        assert_eq!(
-            p.queued_send.as_ref().unwrap().binding.as_ref(),
-            Some(&binding)
-        );
+        let queued = p.queued_send.as_ref().unwrap();
+        if scenario == Scenario::ChatRetry {
+            assert_eq!(queued.assistant_mode, AssistantMode::Chat);
+        }
+        let expected = (scenario != Scenario::ChatRetry).then_some(&binding);
+        assert_eq!(queued.binding.as_ref(), expected);
         let saved = store.load_messages(&session).unwrap();
         assert_eq!(saved.len(), 2);
-        assert_eq!(saved[0].mutation_run.as_ref(), Some(&binding));
+        assert_eq!(saved[0].mutation_run.as_ref(), expected);
         assert_eq!(
             serde_json::from_str::<serde_json::Value>(&saved[1].text).unwrap()["earlier"],
             true
         );
-        p.stop_stream(cx);
-        assert!(!p.has_active_run());
+        assert!(p.has_active_run());
         saved
     });
+    if scenario != Scenario::ChatRetry {
+        panel.update(cx, |p, cx| p.stop_stream(cx));
+    }
     graph.delete_object(pier).unwrap();
     let mut replacement = echo("Replacement");
     replacement.id = pier;
     graph.add_object(replacement).unwrap();
     let reopened = open(cx, dir.path(), &graph);
     reopened.read_with(cx, |p, cx| {
+        if scenario == Scenario::ChatRetry {
+            let prompt = p.messages[0].read(cx);
+            assert_eq!(prompt.chat.as_ref().unwrap().world, world);
+            assert!(prompt.mutation_run.is_none());
+        }
         let row = p.messages[1].read(cx);
         assert!(row.copy_text().contains("Earlier attempt"));
         assert!(row.copy_text().contains("Item save: Pier"));
@@ -182,4 +204,8 @@ fn legacy_recovery(cx: &mut TestAppContext, scenario: Scenario) {
         assert_eq!(row.citations, pinned[1].1.citations);
     });
     assert_eq!(pre_dispatch[1].citations, pinned[1].1.citations);
+    if scenario == Scenario::ChatRetry {
+        panel.update(cx, |p, cx| p.stop_stream(cx));
+    }
+    panel.read_with(cx, |p, _| assert!(!p.has_active_run()));
 }

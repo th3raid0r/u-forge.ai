@@ -104,6 +104,7 @@ fn assistant_mode_upgrades_on_save_and_round_trips() -> Result<()> {
         let mut saved = AppConfig::load_desktop_profile(&path)?;
         for mode in [
             expected,
+            AssistantMode::Chat,
             AssistantMode::Tool,
             AssistantMode::Hybrid,
             AssistantMode::Code,

@@ -33,6 +33,126 @@ async fn asterion_via_provider_factory() -> Result<()> {
     ASTERION.owned().await
 }
 
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "make test-owned-pi PI_CASE=chat_mode_via_provider_factory"]
+async fn chat_mode_via_provider_factory() -> Result<()> {
+    use u_forge_core::{
+        ChatDevice, ChunkType, EmbeddingTarget, ObjectBuilder, ingest::embed_all_chunks,
+        lemonade::model_fixture,
+    };
+    let connection = model_fixture::owned_connection()
+        .await
+        .context("owned fixture required")?;
+    let catalog = LemonadeServerCatalog::discover_with_connection(connection.clone()).await?;
+    let selected = ModelSelector::new(&catalog, &Default::default(), &Default::default())
+        .chat_picker_models(&ChatDevice::Cpu)
+        .into_iter()
+        .find(|m| m.model_id == MODEL && m.backend.as_deref() == Some("cpu"))
+        .context("requires cached Gemma and installed llama.cpp CPU backend")?;
+    let (embedding, queue, trace) = model_fixture::standard_embeddings(connection.clone())
+        .await?
+        .context("requires cached Standard CPU EmbeddingGemma")?;
+    let dir = tempfile::tempdir()?;
+    let graph = Arc::new(KnowledgeGraph::new(dir.path())?);
+    let register = ObjectBuilder::location("Harbor register".into()).add_to_graph(&graph)?;
+    let crew = ObjectBuilder::location("Crew quarters".into()).add_to_graph(&graph)?;
+    graph.add_text_chunk(register, "The Grey Gull is still tied up at Berth Six. Ask the harbor master why before selling tickets.".into(), ChunkType::UserNote)?;
+    graph.add_text_chunk(
+        crew,
+        "The baron owes the ferrymen three months’ pay. They refuse to sail.".into(),
+        ChunkType::UserNote,
+    )?;
+    embed_all_chunks(&graph, &queue, EmbeddingTarget::Standard).await?;
+    trace.take();
+    let limits = selected.reconcile_chat_limits(512, 512)?;
+    let ProviderSlot::Chat(provider) = ProviderFactory::build_with_connection(
+        &selected,
+        Capability::TextGeneration,
+        connection.clone(),
+        1,
+        &[],
+    )
+    .await?
+    .provider
+    else {
+        anyhow::bail!("expected chat provider")
+    };
+    let agent = crate::GraphAgent::new_with_connection(
+        connection,
+        graph,
+        Arc::new(queue),
+        None,
+        "Answer briefly.",
+    )?;
+    let mut run = Arc::new(agent).start_with_provider(
+        crate::AgentRunRequest {
+            model_id: selected.model_id.clone(),
+            history: vec![],
+            prompt: "Why is the Grey Gull still tied up?".into(),
+            reasoning: ReasoningPolicy::Disabled,
+            params: AgentParams {
+                assistant_mode: AssistantMode::Chat,
+                max_tokens: Some(limits.direct_generation as u64),
+                budget: AgentBudgetConfig::default().reconcile(limits.context)?,
+                ..Default::default()
+            },
+            context: ChatRunContext {
+                profile: Some((provider.runtime.clone(), provider.profile.clone())),
+                cancellation: Default::default(),
+            },
+        },
+        Some(provider.provider.clone()),
+    );
+    let mut supplied = false;
+    let mut deltas = 0;
+    let mut calls = 0;
+    while let Some(event) = run.events.recv().await {
+        match event {
+            ChatEvent::ContextUsed(context) => {
+                eprintln!(
+                    "CPU {embedding} → {MODEL}: {}; {} excerpts",
+                    context.coverage,
+                    context.excerpts.len()
+                );
+                ensure!(
+                    context
+                        .excerpts
+                        .iter()
+                        .any(|e| e.id == crew && e.signal.contains("Meaning"))
+                );
+                ensure!(
+                    context
+                        .excerpts
+                        .iter()
+                        .any(|e| e.id == register && e.signal.contains("Words"))
+                );
+                supplied = true;
+            }
+            ChatEvent::TextDelta(text) if !text.is_empty() => {
+                ensure!(supplied);
+                deltas += 1;
+            }
+            ChatEvent::AgentDiagnostics(stats) => calls = stats.model_calls,
+            ChatEvent::ToolCallStart { .. } | ChatEvent::ToolResult { .. } => {
+                anyhow::bail!("unexpected tool")
+            }
+            _ => {}
+        }
+    }
+    run.completion
+        .await
+        .map_err(|error| anyhow::anyhow!("{error:?}"))?;
+    let measurements = trace.take();
+    eprintln!(
+        "CPU retrieval batches {:?}; {calls} Pi answer call(s), {deltas} text deltas",
+        measurements.request_items
+    );
+    ensure!(measurements.calls.iter().any(|c| c.succeeded && !c.bulk));
+    ensure!(deltas > 0 && calls == 1);
+    Ok(())
+}
+
 enum Pause {
     FirstDelta(oneshot::Sender<()>),
     Nested(mpsc::Sender<tokio_util::sync::CancellationToken>),
@@ -45,6 +165,7 @@ fn start(
     pause: Option<Pause>,
 ) -> ChatRunHandle {
     let snapshot = Snapshot {
+        evidence: None,
         history: vec![],
         model: provider.provider.model.clone(),
         params,

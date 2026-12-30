@@ -351,6 +351,85 @@ async fn auto_assistant_waits_for_small_window_then_shares_the_raised_context() 
 }
 
 #[tokio::test]
+async fn chat_context_and_post_commit_together_across_stop() {
+    use crate::lemonade::{model_fixture, serving_admission::transport::StopAtArm};
+    use crate::search::{ChatContext, ChatExcerpt};
+    use crate::types::{ChunkId, ObjectId};
+
+    let _serial = SHARED_OWNER_TEST.lock().await;
+    for stop in [StopAtArm::Before, StopAtArm::After] {
+        timeout(WAIT, async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let connection = provider(&listener).runtime.connection().clone();
+            let target = connection.clone();
+            let context = ChatContext {
+                world: uuid::Uuid::new_v4(),
+                coverage: "Words: 1".into(),
+                omitted: 1,
+                excerpts: vec![ChatExcerpt {
+                    id: ObjectId::new_v4(),
+                    name: "Grey Gull".into(),
+                    object_type: "ship".into(),
+                    handle: "ship:grey-gull".into(),
+                    chunk: ChunkId::new_v4(),
+                    signal: "Words".into(),
+                    text: "Her crew refuses to sail until the baron pays their wages.".into(),
+                }],
+            };
+            let fitted = context.clone();
+            let mut run = ChatRunContext {
+                profile: None,
+                cancellation: CancellationToken::new(),
+            }
+            .start(move |mut sink| async move {
+                let mut session =
+                    ServiceSession::generation(&target.serving_admission(), &sink.cancellation)
+                        .await
+                        .unwrap();
+                session.stop_at_arm = Some(stop);
+                sink.session = Some(session);
+                let agent = sink.agent_chat(target, "user.model").await.unwrap();
+                let body = serde_json::json!({
+                    "model": "user.model", "stream": true,
+                    "messages": [{"role": "system", "content": fitted.excerpts[0].text}]
+                });
+                let stream = agent.stream_fitted(body, 0, Some(fitted));
+                tokio::pin!(stream);
+                assert!(!matches!(stream.next().await, Some(Ok(_))));
+                Ok(None)
+            });
+            let model = model_fixture::row("model", "gufo", "chat", "weights");
+            json(&listener, "/v1/models/user.model", &model.to_string()).await;
+            assert!(matches!(
+                run.completion.await,
+                Err(ChatRunError::Interrupted(InferenceError::Cancelled))
+            ));
+            // The logical event channel must close even with the POST still draining.
+            let retained = run.events.recv().await;
+            assert!(run.events.recv().await.is_none());
+            if matches!(stop, StopAtArm::After) {
+                let (socket, _) = listener.accept().await.unwrap();
+                let (mut socket, body) =
+                    model_fixture::read_request(socket, "/v1/chat/completions").await;
+                let reply = format!("{DELTA}{FINAL}");
+                socket.write_all(format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                    reply.len()
+                ).as_bytes()).await.unwrap();
+                assert_eq!(body["messages"][0]["content"], context.excerpts[0].text);
+                assert_eq!(retained, Some(ChatEvent::ContextUsed(context)));
+            } else {
+                assert_eq!(retained, None);
+            }
+            connection.wait_for_serving_drain().await.unwrap();
+            assert!(poll!(Box::pin(listener.accept())).is_pending());
+        })
+        .await
+        .unwrap();
+    }
+}
+
+#[tokio::test]
 async fn parallel_agent_tool_delta_isolation_and_transport_drain() {
     let _serial = SHARED_OWNER_TEST.lock().await;
     timeout(WAIT, async {

@@ -1,11 +1,12 @@
 //! Keep Rig's serialized requests and SSE events, not a second tool loop.
 use super::{
     CancellationToken, LemonadeConnection, LemonadeHttpClient, ServiceSession, StreamPublisher,
-    stream_response,
+    WeakChatEventSink, stream_response,
 };
 use crate::lemonade::{
     ChatEventSink, LemonadeRuntime, LemonadeRuntimeProfile, runtime::ProfileMode,
 };
+use crate::search::ChatContext;
 use anyhow::{Result, ensure};
 use futures::{Stream, StreamExt, stream};
 use std::sync::Arc;
@@ -22,6 +23,7 @@ pub struct AgentChat {
     profile: Option<(Arc<LemonadeRuntime>, LemonadeRuntimeProfile)>,
     cancellation: CancellationToken,
     turns: Arc<Mutex<TurnState>>,
+    events: WeakChatEventSink,
 }
 
 struct TurnState {
@@ -65,6 +67,7 @@ impl ChatEventSink {
             session,
             profile: self.profile.clone(),
             cancellation: self.cancellation.clone(),
+            events: self.downgrade(),
             turns: Arc::new(Mutex::new(TurnState {
                 mode: match self.mode {
                     ProfileMode::Assistant => {
@@ -105,7 +108,7 @@ impl AgentChat {
         &self,
         body: serde_json::Value,
     ) -> impl Stream<Item = Result<Vec<u8>>> + Send + 'static {
-        self.stream_fitted(body, 0)
+        self.stream_fitted(body, 0, None)
     }
 
     /// Carry the fitted input cost out of band in case the first usable
@@ -114,14 +117,16 @@ impl AgentChat {
         &self,
         body: serde_json::Value,
         input: usize,
+        context: Option<ChatContext>,
     ) -> impl Stream<Item = Result<Vec<u8>>> + Send + 'static {
         let run = self.clone();
         let (tx, rx) = mpsc::channel(1);
         let events = stream::unfold(rx, |mut rx| async move {
             rx.recv().await.map(|event| (Ok(event), rx))
         });
-        let terminal = stream::once(async move { run.turn(body, input, tx).await.err().map(Err) })
-            .filter_map(std::future::ready);
+        let terminal =
+            stream::once(async move { run.turn(body, input, context, tx).await.err().map(Err) })
+                .filter_map(std::future::ready);
         stream::select(events, terminal)
     }
 
@@ -129,6 +134,7 @@ impl AgentChat {
         &self,
         mut body: serde_json::Value,
         input: usize,
+        context: Option<ChatContext>,
         tx: mpsc::Sender<Vec<u8>>,
     ) -> Result<()> {
         ensure!(
@@ -174,7 +180,8 @@ impl AgentChat {
                 self.profile.is_none(),
                 "Remote chat cannot use a local lease"
             );
-            route.verify(&self.client, &self.model, true).await?;
+            let needs_tools = body.get("tools").is_some() || body.get("tool_choice").is_some();
+            route.verify(&self.client, &self.model, needs_tools).await?;
             // Lemonade forwards unknown extensions and may add max_tokens
             // alongside max_completion_tokens. Send one portable budget.
             let obj = body.as_object_mut().expect("checked request object");
@@ -206,7 +213,22 @@ impl AgentChat {
         turns.previous = PreviousTurn::Sent;
         let client = self.client.clone();
         let local_model = self.remote.is_none().then(|| self.model.clone());
-        self.session
+        // Stage capacity on the logical run. The arm must never wait on a
+        // backpressured observer, nor may a detached drain keep it alive.
+        let staged;
+        let session = if let Some(context) = context {
+            let slot = self.events.reserve().await.map_err(|error| match error {
+                super::ChatRunError::Interrupted(error) => anyhow::Error::from(error),
+                _ => anyhow::anyhow!("chat event receiver closed"),
+            })?;
+            staged = self.session.with_dispatch_receipt(move || {
+                slot.send(super::ChatEvent::ContextUsed(context));
+            });
+            &staged
+        } else {
+            &self.session
+        };
+        session
             .request(&self.cancellation, &self.client, move |wire| async move {
                 stream_response(
                     &client,

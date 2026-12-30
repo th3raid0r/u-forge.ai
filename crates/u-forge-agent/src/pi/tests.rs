@@ -8,6 +8,7 @@ use serde_json::json;
 
 fn snapshot(graph: &u_forge_core::KnowledgeGraph) -> transport::Snapshot {
     transport::Snapshot {
+        evidence: None,
         history: vec![],
         model: "model".into(),
         ontology: graph.ontology(),

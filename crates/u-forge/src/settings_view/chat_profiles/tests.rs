@@ -529,6 +529,7 @@ fn assistant_mode_applies_on_save(cx: &mut TestAppContext) {
     cx.update(|window, cx| app.update(cx, |app, cx| app.open_settings(window, cx)));
     cx.run_until_parked();
     for (label, mode) in [
+        ("Chat", AssistantMode::Chat),
         ("Tool", AssistantMode::Tool),
         ("Code", AssistantMode::Code),
         ("Hybrid", AssistantMode::Hybrid),

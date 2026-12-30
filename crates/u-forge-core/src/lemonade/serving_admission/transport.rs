@@ -3,6 +3,7 @@
 
 use std::{
     future::Future,
+    sync::{Arc, Weak},
     task::Poll,
     time::{Duration, Instant},
 };
@@ -262,12 +263,24 @@ impl ServingAdmission {
     }
 }
 
+#[cfg(test)]
+#[derive(Clone, Copy)]
+pub(in crate::lemonade) enum StopAtArm {
+    Before,
+    After,
+}
+
+type DispatchReceipt = parking_lot::Mutex<Option<Box<dyn FnOnce() + Send>>>;
+
 /// A reservation retained across separately driven ordinary service exchanges.
 /// The mutex belongs to this attempt, not the server. A cancelled caller can
 /// leave an exchange draining, but cannot start a second one on the claim.
 #[derive(Clone)]
 pub(in crate::lemonade) struct ServiceSession {
     attempt: std::sync::Arc<tokio::sync::Mutex<ExclusiveAttempt>>,
+    receipt: Option<Arc<DispatchReceipt>>,
+    #[cfg(test)]
+    pub(in crate::lemonade) stop_at_arm: Option<StopAtArm>,
     #[cfg(test)]
     pub(in crate::lemonade) exchange_started: std::sync::Arc<tokio::sync::Notify>,
     pub(in crate::lemonade) binding: Option<std::sync::Arc<ResidentBinding>>,
@@ -277,6 +290,9 @@ impl ServiceSession {
     pub(in crate::lemonade) fn new(attempt: ExclusiveAttempt) -> Self {
         Self {
             attempt: std::sync::Arc::new(tokio::sync::Mutex::new(attempt)),
+            receipt: None,
+            #[cfg(test)]
+            stop_at_arm: None,
             #[cfg(test)]
             exchange_started: Default::default(),
             binding: None,
@@ -336,6 +352,18 @@ impl ServiceSession {
             }
         }
         Ok(())
+    }
+
+    /// Stage a one-shot, nonblocking publication for this request only.
+    /// The caller owns it; the transport borrows it only while arming.
+    pub(in crate::lemonade) fn with_dispatch_receipt(
+        &self,
+        publish: impl FnOnce() + Send + 'static,
+    ) -> Self {
+        Self {
+            receipt: Some(Arc::new(parking_lot::Mutex::new(Some(Box::new(publish))))),
+            ..self.clone()
+        }
     }
 
     /// The caller must consume and validate the complete service response.
@@ -398,6 +426,9 @@ impl ServiceSession {
             .binding
             .clone()
             .map(|binding| (binding, client.clone()));
+        let receipt = self.receipt.as_ref().map(Arc::downgrade);
+        #[cfg(test)]
+        let stop_at_arm = self.stop_at_arm;
         // Only the transport owns the on-wire future. Drop of the waiter
         // closes finished and selects the same bounded drain as staged calls.
         tokio::spawn(
@@ -413,7 +444,23 @@ impl ServiceSession {
                     if let Some((binding, client)) = resident {
                         transport.prepare(binding.verify(&client)).await?;
                     }
-                    transport.ordinary_exchange(dispatch).await
+                    #[cfg(test)]
+                    let dispatch = {
+                        let token = transport.control.cancellation.clone();
+                        if matches!(stop_at_arm, Some(StopAtArm::Before)) {
+                            token.cancel();
+                        }
+                        move |wire| {
+                            // First instruction after the arm, before any adapter code.
+                            if matches!(stop_at_arm, Some(StopAtArm::After)) {
+                                token.cancel();
+                            }
+                            dispatch(wire)
+                        }
+                    };
+                    transport
+                        .exchange_inner(dispatch, ExchangeKind::Ordinary(receipt))
+                        .await
                 }
                 .await;
                 drop(attempt);
@@ -446,7 +493,7 @@ pub(crate) struct OwnedTransport<'a, T> {
 }
 
 enum ExchangeKind {
-    Ordinary,
+    Ordinary(Option<Weak<DispatchReceipt>>),
     Staged,
 }
 
@@ -491,7 +538,8 @@ impl<T> OwnedTransport<'_, T> {
     where
         Wire: Future<Output = WireOutcome<U>>,
     {
-        self.exchange_inner(dispatch, ExchangeKind::Ordinary).await
+        self.exchange_inner(dispatch, ExchangeKind::Ordinary(None))
+            .await
     }
 
     async fn exchange_inner<U, Wire>(
@@ -523,6 +571,15 @@ impl<T> OwnedTransport<'_, T> {
             // Retirement may close ingress on another thread, even after
             // readiness returned. Order close against this exact POST arm.
             let _open = gate.as_ref().map(AdmissionGate::permit).transpose()?;
+            // Take the staged publication while cancellation is excluded.
+            // A dropped waiter cannot leave a receipt-less POST behind.
+            let publish = match &kind {
+                ExchangeKind::Ordinary(Some(receipt)) => {
+                    let receipt = receipt.upgrade().ok_or(InferenceError::Cancelled)?;
+                    Some(receipt.lock().take().ok_or(InferenceError::Cancelled)?)
+                }
+                _ => None,
+            };
             let armed = match policy.take() {
                 Some(PolicyDispatch {
                     prepared,
@@ -547,9 +604,12 @@ impl<T> OwnedTransport<'_, T> {
                 },
             };
             *quiescent = false;
+            if let Some(publish) = publish {
+                publish();
+            }
             armed
         };
-        if matches!(kind, ExchangeKind::Ordinary) {
+        if matches!(kind, ExchangeKind::Ordinary(_)) {
             execution.release_on_uncertainty();
         }
         let discard_output = DrainSignal::new();

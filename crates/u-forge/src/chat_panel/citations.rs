@@ -28,6 +28,7 @@ pub(super) struct TurnEvidence {
 
 #[derive(Default)]
 pub(super) struct RetryHistory {
+    pub(super) chat_world: Option<Uuid>,
     reports: Vec<(crate::chat_message::Recovery, Option<CitationBindings>)>,
     // Tool rows also pin operations, but don't replace a saved report.
     reported: HashSet<Uuid>,
@@ -71,6 +72,12 @@ impl TurnEvidence {
     ) -> Vec<(crate::chat_message::Recovery, Option<CitationBindings>)> {
         self.operations = history.operations;
         history.reports
+    }
+
+    pub(super) fn observe_context(&mut self, context: &u_forge_core::search::ChatContext) {
+        for item in &context.excerpts {
+            observe(&mut self.observed, item.id, Some(item.handle.clone()));
+        }
     }
 
     fn observe_script(&mut self, row: &ChatMessageView) {
@@ -204,8 +211,16 @@ impl ChatPanel {
                     evidence = TurnEvidence::default();
                     origin = origin_for_turn(
                         session.world_id,
-                        row.mutation_run.as_ref().map(MutationRun::world_id),
+                        row.chat
+                            .as_ref()
+                            .map(|turn| turn.world)
+                            .or_else(|| row.mutation_run.as_ref().map(MutationRun::world_id)),
                     );
+                    if let Some(context) = row.chat.as_ref().and_then(|turn| turn.context.as_ref())
+                        && Some(context.world) == origin
+                    {
+                        evidence.observe_context(context);
+                    }
                 }
                 if let Some(binding) = &mut row.citations {
                     // Contradictory provenance is not a fresh lookup opportunity.
@@ -294,11 +309,18 @@ impl ChatPanel {
         let binding = row.citations.as_ref()?;
         let world = binding.world?;
         let handle = binding.handles.get(&id)?;
-        let (graph, _) = self.workspace.as_ref()?;
+        self.current_citation(world, id, handle)
+            .then_some((world, handle))
+    }
+
+    pub(super) fn current_citation(&self, world: Uuid, id: ObjectId, handle: &str) -> bool {
+        let Some((graph, _)) = &self.workspace else {
+            return false;
+        };
         let mut cache = self.citation_cache.borrow_mut();
         let current = cache
             .entry((world, id))
             .or_insert_with(|| graph.citation_handle(world, id).ok().flatten());
-        (current.as_ref() == Some(handle)).then_some((world, handle))
+        current.as_deref() == Some(handle)
     }
 }

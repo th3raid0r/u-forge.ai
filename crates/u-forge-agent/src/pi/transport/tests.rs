@@ -11,6 +11,7 @@ use u_forge_core::{
 };
 
 mod awaited;
+mod chat_mode;
 mod documents;
 mod parallel;
 
