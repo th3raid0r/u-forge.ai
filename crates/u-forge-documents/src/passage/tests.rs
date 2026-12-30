@@ -23,7 +23,7 @@ fn paragraph(doc: &mut DoclingDocument, text: &str) {
 fn passages(doc: &DoclingDocument) -> Vec<Passage> {
     let mut issues = Vec::new();
     let source = Source::new(uuid::Uuid::nil(), b"Crossing the Blackwater");
-    let passages = extract(doc, &source, &mut issues, &CancelToken::new()).unwrap();
+    let (passages, _) = extract(doc, &source, &mut issues, &CancelToken::new()).unwrap();
     assert!(issues.is_empty(), "{issues:?}");
     assert!(passages.iter().all(|p| p.source == source));
     passages

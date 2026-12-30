@@ -4,7 +4,7 @@ use docling_core::DoclingDocument;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{CancelToken, ImportError, Issue, Source};
+use crate::{CancelToken, Conversion, ImportError, Issue, Source};
 
 mod markdown;
 mod section;
@@ -89,7 +89,7 @@ pub(super) fn extract(
     source: &Source,
     issues: &mut Vec<Issue>,
     cancel: &CancelToken,
-) -> Result<Vec<Passage>, ImportError> {
+) -> Result<(Vec<Passage>, Conversion), ImportError> {
     let export = doc.export_to_json_value();
     let repeated = repeated_first_rows(&export);
     let markdown = markdown::export(doc, cancel)?;
@@ -197,7 +197,12 @@ pub(super) fn extract(
         return Err(ImportError::MarkdownMismatch);
     }
     section.flush(source, &mut passages, cancel)?;
-    Ok(passages)
+    Ok((
+        passages,
+        Conversion {
+            text: markdown.text,
+        },
+    ))
 }
 
 fn regions(item: &Value, issues: &mut Vec<Issue>) -> Result<Option<Vec<Region>>, ImportError> {

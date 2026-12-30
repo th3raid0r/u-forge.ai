@@ -62,7 +62,10 @@ pub(super) fn harbor(repeat: bool) -> DoclingDocument {
 #[test]
 fn cites_local_grid_and_keeps_headerless_row_zero() {
     for repeat in [true, false] {
-        let import = project_pages(harbor(repeat), Completion::Complete);
+        let doc = harbor(repeat);
+        let markdown = doc.export_to_markdown();
+        let import = project_pages(doc, Completion::Complete);
+        assert_eq!(import.conversion.as_ref().unwrap().text, markdown);
         assert!(import.is_complete(), "{import:#?}");
         assert_eq!(import.pages_done, 2);
         let passage = import

@@ -44,6 +44,14 @@ pub struct Import {
     pub pages_selected: usize,
     pub issues: Vec<Issue>,
     pub passages: Vec<Passage>,
+    /// The converter's output is for the reader, not citation payloads.
+    #[serde(skip)]
+    pub conversion: Option<Conversion>,
+}
+
+#[derive(Debug)]
+pub struct Conversion {
+    pub text: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -163,7 +171,7 @@ fn project(
             (pages_done, pages_selected)
         }
     };
-    let passages = passage::extract(&doc, &source, &mut issues, cancel)?;
+    let (passages, conversion) = passage::extract(&doc, &source, &mut issues, cancel)?;
     let cited = passages
         .iter()
         .flat_map(|p| p.regions.iter().map(|r| r.page_no))
@@ -182,6 +190,7 @@ fn project(
         pages_selected,
         issues,
         passages,
+        conversion: Some(conversion),
     })
 }
 

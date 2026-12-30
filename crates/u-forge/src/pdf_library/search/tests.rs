@@ -44,6 +44,7 @@ fn publish(library: &mut Library, source: Source, text: &str, pages_done: usize)
     let coverage = library
         .publish(
             &Import {
+                conversion: None,
                 source,
                 pages_done,
                 pages_selected: 2,

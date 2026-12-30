@@ -15,6 +15,7 @@ use u_forge_documents::{
 
 fn partial(source: &Source, text: &str) -> Import {
     Import {
+        conversion: None,
         source: source.clone(),
         pages_done: 1,
         pages_selected: 2,
