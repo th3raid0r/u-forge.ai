@@ -37,6 +37,7 @@ impl GraphOnlyDriver {
         let title = "Moonrise";
         let id = store.create_session(title, Some(world))?;
         let message = |role, text: &str| StoredChatMessage {
+            chat: None,
             role,
             citations: None,
             text: text.into(),

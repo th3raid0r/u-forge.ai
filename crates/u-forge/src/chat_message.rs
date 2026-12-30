@@ -75,6 +75,8 @@ pub(crate) struct ChatMessageView {
     pub(crate) citations: Option<crate::chat_history::CitationBindings>,
     /// Uncommitted legacy lookup: never displayed or serialized as evidence.
     pub(crate) pending_pin: Option<(i64, crate::chat_history::CitationBindings)>,
+    pub(crate) chat: Option<crate::chat_history::ChatTurn>,
+    pub(crate) context_open: bool,
     pub(crate) mutation_run: Option<u_forge_core::MutationRun>,
     /// Main text content (or tool name for `ToolCall` entries).
     /// Stored as SharedString so render clones are O(1) Arc refcount bumps
@@ -117,6 +119,8 @@ impl ChatMessageView {
             pending_pin: None,
             citations: None,
             mutation_run: None,
+            chat: None,
+            context_open: false,
             text: SharedString::new(text),
             tool_args: None,
             tool_result: None,
@@ -145,6 +149,8 @@ impl ChatMessageView {
             pending_pin: None,
             citations: None,
             mutation_run: None,
+            chat: None,
+            context_open: false,
             text: SharedString::new(name),
             tool_args: Some(args),
             tool_result: None,
@@ -207,6 +213,7 @@ impl ChatMessageView {
         }
         row.citations = msg.citations;
         row.mutation_run = msg.mutation_run;
+        row.chat = msg.chat;
         if role == ChatMessageRole::Assistant {
             row.supplied_sources = sources;
             row.finish_answer(markdown::restored_answer_end(row.text()), cx);
@@ -235,6 +242,7 @@ impl ChatMessageView {
         };
         StoredChatMessage {
             role: stored_role,
+            chat: self.chat.clone(),
             citations: self.citations.clone(),
             mutation_run: self.mutation_run.clone(),
             text: self.recovery.as_ref().map_or_else(

@@ -132,7 +132,22 @@ impl ChatRunContext {
         F: FnOnce(ChatEventSink) -> Fut + Send + 'static,
         Fut: Future<Output = ChatRunOutcome> + Send + 'static,
     {
-        self.start_with_mode(ProfileMode::Default, drive)
+        self.start_after(async { Ok(()) }, move |(), sink| drive(sink))
+    }
+
+    /// Run retrieval under the same Stop and completion as the answer, but
+    /// before reserving generation. Keep direct-sized profiles for Chat.
+    pub fn start_after<T, F, Fut>(
+        self,
+        prepare: impl Future<Output = Result<T, ChatRunError>> + Send + 'static,
+        drive: F,
+    ) -> ChatRunHandle
+    where
+        T: Send + 'static,
+        F: FnOnce(T, ChatEventSink) -> Fut + Send + 'static,
+        Fut: Future<Output = ChatRunOutcome> + Send + 'static,
+    {
+        self.start_with_mode(ProfileMode::Default, prepare, drive)
     }
 
     /// Opt ordinary Assistant runs into live Lemonade context sizing.
@@ -142,12 +157,20 @@ impl ChatRunContext {
         F: FnOnce(ChatEventSink) -> Fut + Send + 'static,
         Fut: Future<Output = ChatRunOutcome> + Send + 'static,
     {
-        self.start_with_mode(ProfileMode::Assistant, drive)
+        self.start_with_mode(ProfileMode::Assistant, async { Ok(()) }, move |(), sink| {
+            drive(sink)
+        })
     }
 
-    fn start_with_mode<F, Fut>(self, mode: ProfileMode, drive: F) -> ChatRunHandle
+    fn start_with_mode<T, F, Fut>(
+        self,
+        mode: ProfileMode,
+        prepare: impl Future<Output = Result<T, ChatRunError>> + Send + 'static,
+        drive: F,
+    ) -> ChatRunHandle
     where
-        F: FnOnce(ChatEventSink) -> Fut + Send + 'static,
+        T: Send + 'static,
+        F: FnOnce(T, ChatEventSink) -> Fut + Send + 'static,
         Fut: Future<Output = ChatRunOutcome> + Send + 'static,
     {
         let (tx, events) = mpsc::channel(64);
@@ -155,6 +178,10 @@ impl ChatRunContext {
         let parent = cancellation.clone();
         let driver = tokio::spawn(async move {
             let operation = async {
+                let prepared = prepare.await?;
+                parent
+                    .check_cancelled()
+                    .map_err(ChatRunError::Interrupted)?;
                 let (_profile_guard, session, loaded_context) = match &self.profile {
                     Some((runtime, profile)) => {
                         let lease = runtime
@@ -169,14 +196,17 @@ impl ChatRunContext {
                     }
                     None => (None, None, None),
                 };
-                drive(ChatEventSink {
-                    session,
-                    profile: self.profile,
-                    mode,
-                    loaded_context,
-                    tx: tx.clone(),
-                    cancellation: parent.clone(),
-                })
+                drive(
+                    prepared,
+                    ChatEventSink {
+                        session,
+                        profile: self.profile,
+                        mode,
+                        loaded_context,
+                        tx: tx.clone(),
+                        cancellation: parent.clone(),
+                    },
+                )
                 .await
             };
             let outcome = tokio::select! {

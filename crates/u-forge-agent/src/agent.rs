@@ -112,7 +112,7 @@ pub struct GraphAgent {
     pub(crate) queue: Arc<InferenceQueue>,
     pub(crate) hq_queue: Option<Arc<InferenceQueue>>,
     pub(crate) search_config: HybridSearchConfig,
-    base_prompt: String,
+    pub(crate) base_prompt: String,
     tool_guidance: String,
     tool_definition_tokens: TokenEstimate,
 }
@@ -147,6 +147,11 @@ impl GraphAgent {
             hq_queue,
             system_prompt.into(),
         )
+    }
+
+    /// A queued read-only turn must still target the workspace that accepted it.
+    pub fn uses_graph(&self, graph: &Arc<KnowledgeGraph>) -> bool {
+        Arc::ptr_eq(&self.graph, graph)
     }
 
     /// Bind the global library with this graph's subscriptions.

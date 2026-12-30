@@ -826,10 +826,12 @@ impl Default for EffectiveAgentBudget {
     }
 }
 
-/// Tools offered on an ordinary, tool-capable Assistant turn.
+/// Retrieval and tool policy captured for an Assistant turn.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum AssistantMode {
+    /// Best Match followed by one read-only answer.
+    Chat,
     /// Ordinary graph tools only.
     Tool,
     /// Add run_js when the worker is ready.

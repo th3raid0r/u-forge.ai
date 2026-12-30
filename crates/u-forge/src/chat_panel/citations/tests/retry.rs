@@ -48,6 +48,7 @@ fn legacy_recovery(cx: &mut TestAppContext, scenario: Scenario) {
     });
     let messages = [
         StoredChatMessage {
+            chat: None,
             role: StoredRole::User,
             mutation_run: Some(binding.clone()),
             citations: None,
@@ -55,6 +56,7 @@ fn legacy_recovery(cx: &mut TestAppContext, scenario: Scenario) {
             tool_call: None,
         },
         StoredChatMessage {
+            chat: None,
             role: StoredRole::Recovery,
             mutation_run: None,
             citations: None,

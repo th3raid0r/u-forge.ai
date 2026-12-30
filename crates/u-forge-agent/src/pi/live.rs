@@ -45,6 +45,7 @@ fn start(
     pause: Option<Pause>,
 ) -> ChatRunHandle {
     let snapshot = Snapshot {
+        evidence: None,
         history: vec![],
         model: provider.provider.model.clone(),
         params,

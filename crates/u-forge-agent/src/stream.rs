@@ -125,6 +125,9 @@ impl GraphAgent {
         request: AgentRunRequest,
         provider: Option<u_forge_core::lemonade::LemonadeChatProvider>,
     ) -> ChatRunHandle {
+        if request.params.assistant_mode == u_forge_core::AssistantMode::Chat {
+            return self.start_chat(request, provider);
+        }
         let run = match self.graph.begin_mutation_run(None, true) {
             Ok(run) => run,
             Err(error) => {
@@ -153,6 +156,10 @@ impl GraphAgent {
         provider: Option<u_forge_core::lemonade::LemonadeChatProvider>,
         run: MutationRun,
     ) -> (ChatRunHandle, crate::WriteReportHandle) {
+        if request.params.assistant_mode == u_forge_core::AssistantMode::Chat {
+            let report = crate::report::WriteLog::default().handle(self.graph.clone());
+            return (self.start_chat(request, provider), report);
+        }
         self.start_pi(request, provider, run)
     }
 }

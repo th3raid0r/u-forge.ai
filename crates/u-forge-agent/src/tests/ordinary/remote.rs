@@ -14,6 +14,7 @@ async fn metadata(listener: &TcpListener, path: &str, body: Value) {
 async fn remote_chat_dispatches_only_verified_leaves_including_tool_continuations() {
     for case in [
         "proxy",
+        "chat_mode",
         "tools",
         "auth_removed",
         "wire",
@@ -64,7 +65,7 @@ async fn run_case(case: &str) {
     };
     let (graph, _temp, ..) = graph_with_edge_contract();
     let (queue, _) = counting_embedding_queue();
-    let mut run = if tools {
+    let mut run = if tools || case == "chat_mode" {
         let agent =
             GraphAgent::new_with_connection(connection, graph, queue, None, "system").unwrap();
         Arc::new(agent).start_with_provider(
@@ -74,6 +75,11 @@ async fn run_case(case: &str) {
                 history: vec![],
                 reasoning: ReasoningPolicy::Disabled,
                 params: AgentParams {
+                    assistant_mode: if case == "chat_mode" {
+                        u_forge_core::AssistantMode::Chat
+                    } else {
+                        Default::default()
+                    },
                     top_k: Some(12),
                     max_tokens: Some(100),
                     ..Default::default()
@@ -170,7 +176,7 @@ async fn run_case(case: &str) {
     tokio::select! {
         _=listener.accept()=>panic!("unexpected request after {case}"),
         outcome=run.completion=>{
-            if matches!(case,"tools"|"proxy") {
+            if matches!(case,"tools"|"proxy"|"chat_mode") {
                 outcome.unwrap();
                 let mut ready=false;
                 while let Some(event)=run.events.recv().await {ready|=event==ChatEvent::TextDelta("ready".into());}

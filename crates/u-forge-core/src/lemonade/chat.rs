@@ -149,6 +149,8 @@ pub enum StreamToken {
 /// Transport-neutral events consumed above direct HTTP and Rig adapters.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ChatEvent {
+    /// Matched excerpts included on this Chat request, after fitting.
+    ContextUsed(crate::search::ChatContext),
     ReasoningDelta(String),
     TextDelta(String),
     ToolCallStart {

@@ -687,7 +687,10 @@ impl ChatPanel {
         }
         self.assistant_mode = mode;
         // Recompute a direct-chat notice without hiding connection or retry errors.
-        if matches!(self.composer_notice, Some(ComposerNotice::Profile(_))) {
+        if matches!(
+            self.composer_notice,
+            None | Some(ComposerNotice::Profile(_))
+        ) {
             self.apply_selected_chat_profile();
         }
     }
@@ -697,7 +700,13 @@ impl ChatPanel {
             return;
         };
         let mut notes = Vec::new();
-        if !model.tool_capable {
+        if self.assistant_mode == AssistantMode::Chat {
+            notes.push(if self.cpu_only {
+                "Chat mode needs a Lemonade Assistant route, not the direct-only CPU pilot.".into()
+            } else {
+                "Chat · Best Match before answering · no tools or edits.".into()
+            });
+        } else if !model.tool_capable {
             notes.push(if self.assistant_mode == AssistantMode::Code {
                 "Code mode requires a model with tool calling.".into()
             } else if self.cpu_only {
@@ -706,7 +715,8 @@ impl ChatPanel {
                 "Selected model does not advertise tool calling; using direct chat.".into()
             });
         }
-        if model.tool_capable
+        if self.assistant_mode != AssistantMode::Chat
+            && model.tool_capable
             && model.recipe != "cloud"
             && let Some(tokens) = model.load_options.ctx_size
             && tokens < u_forge_core::lemonade::ASSISTANT_MIN_CONTEXT
@@ -830,8 +840,9 @@ impl ChatPanel {
             return;
         };
 
-        let assistant =
-            self.agent.is_some() && self.available_models[self.selected_model_idx].tool_capable;
+        let assistant = self.assistant_mode != AssistantMode::Chat
+            && self.agent.is_some()
+            && self.available_models[self.selected_model_idx].tool_capable;
         self.toolbar_menu = None;
         self.profile_reload_state = ProfileReloadState::Reloading;
         let tokio_rt = self.tokio_rt.clone();
@@ -1067,23 +1078,23 @@ impl ChatPanel {
     }
 
     fn can_retry(&self) -> bool {
+        self.can_retry_mode(self.assistant_mode)
+    }
+
+    fn can_retry_mode(&self, mode: AssistantMode) -> bool {
         // Retrying replaces saved rows. Don't truncate them for a route
         // that cannot run a required script.
         !self.controls_locked()
             && !self.connecting
             && self.has_provider()
-            && !self.code_mode_unavailable(self.assistant_mode)
+            && !self.code_mode_unavailable(mode)
+            && !(mode == AssistantMode::Chat && self.cpu_only)
     }
 
     /// Re-run the user turn at or before `msg_entity_id`.
     /// If the clicked message is itself a User message, replays it directly.
     /// Otherwise walks backwards to find the nearest preceding User message.
     fn retry_message(&mut self, msg_entity_id: EntityId, cx: &mut Context<Self>) {
-        if !self.can_retry() {
-            tracing::debug!("retry_message suppressed: Assistant is busy or disconnected");
-            return;
-        }
-
         let msg_idx = match self
             .messages
             .iter()
@@ -1101,9 +1112,31 @@ impl ChatPanel {
         if user.role != ChatMessageRole::User {
             return;
         }
+        let chat_world = user.chat.as_ref().map(|turn| turn.world);
+        let mode = if chat_world.is_some() {
+            AssistantMode::Chat
+        } else {
+            self.assistant_mode
+        };
+        if !self.can_retry_mode(mode) {
+            return;
+        }
+        if let Some(world) = chat_world
+            && self
+                .workspace
+                .as_ref()
+                .and_then(|(graph, _)| graph.world_id().ok())
+                != Some(world)
+        {
+            self.composer_notice = Some(ComposerNotice::Error(
+                "Reopen the original universe to retry this Chat turn.".into(),
+            ));
+            cx.notify();
+            return;
+        }
         // Activation can still select a tool model. Refuse before replacing
         // any rows, without a terminal event that would save over the session.
-        if user.mutation_run.is_none() && self.may_dispatch_agent() {
+        if mode != AssistantMode::Chat && user.mutation_run.is_none() && self.may_dispatch_agent() {
             self.composer_notice = Some(ComposerNotice::Error(
                 "No original edit binding. Send a new message instead of retrying this turn."
                     .into(),
@@ -1112,7 +1145,11 @@ impl ChatPanel {
             return;
         }
         let user_text = user.text().to_string();
-        let binding = user.mutation_run.clone();
+        let binding = if mode == AssistantMode::Chat {
+            None
+        } else {
+            user.mutation_run.clone()
+        };
 
         // Retry rebuilds the retained reports without their original row IDs.
         // Resolve pending pins while those rows are still intact, before we
@@ -1131,6 +1168,7 @@ impl ChatPanel {
         // A retry replaces the answer, not writes that already happened. Keep
         // only this turn's host reports, never a later user's or macro's.
         let mut earlier = citations::RetryHistory::default();
+        earlier.chat_world = chat_world;
         for row in &self.messages[response] {
             earlier.remember(row.read(cx));
         }
@@ -1183,7 +1221,7 @@ impl ChatPanel {
         let binding = self
             .workspace
             .as_ref()
-            .filter(|_| self.may_dispatch_agent())
+            .filter(|_| self.assistant_mode != AssistantMode::Chat && self.may_dispatch_agent())
             .map(|(graph, selection)| {
                 graph.begin_mutation_run(selection.read(cx).selected_node_id, true)
             })
@@ -1240,6 +1278,34 @@ impl ChatPanel {
             (ChatMessageRole::User, self.turn_history(cx))
         };
         let user = self.push_text_message(role, text.clone(), cx);
+        let assistant_mode = if earlier.chat_world.is_some() {
+            AssistantMode::Chat
+        } else {
+            self.assistant_mode
+        };
+        if script.is_none() && assistant_mode == AssistantMode::Chat {
+            let Some(world) = self
+                .workspace
+                .as_ref()
+                .and_then(|(graph, _)| graph.world_id().ok())
+            else {
+                self.apply_run_event(
+                    ChatRunEvent::Terminal(ChatRunTerminal::AgentFailure(
+                        "Best Match needs an open universe.".into(),
+                    )),
+                    cx,
+                );
+                return;
+            };
+            self.run_reducer.turn_world = Some(world);
+            user.update(cx, |row, _| {
+                row.chat = Some(crate::chat_history::ChatTurn {
+                    world,
+                    context: None,
+                })
+            });
+            self.save_current_session(cx);
+        }
         for (report, citations) in self.run_reducer.evidence.retry(earlier) {
             let row = cx.new(|cx| {
                 let mut row = ChatMessageView::new_recovery(report, cx);
@@ -1313,7 +1379,7 @@ impl ChatPanel {
         // A settings save during discovery applies to the next send or retry.
         let send = QueuedSend {
             thinking_requested: self.reasoning_enabled,
-            assistant_mode: self.assistant_mode,
+            assistant_mode,
             request_config: self.request_config.clone(),
             binding,
             expected: self.demand_target.clone(),
@@ -1370,6 +1436,22 @@ impl ChatPanel {
         if let (Some(model), Some(chat)) = (&mut selected, chat) {
             model.apply_request_settings(chat);
         }
+        let chat_only = assistant_mode == AssistantMode::Chat;
+        if chat_only
+            && (self.cpu_only
+                || selected.is_none()
+                || !self.workspace.as_ref().is_some_and(|(graph, _)| {
+                    self.agent
+                        .as_ref()
+                        .is_some_and(|agent| agent.uses_graph(graph))
+                        && graph.world_id().ok() == self.run_reducer.turn_world
+                }))
+        {
+            self.apply_run_event(ChatRunEvent::Terminal(ChatRunTerminal::AgentFailure(
+                "Chat needs a Lemonade Assistant connected to this universe. Reconnect and retry.".into()
+            )), cx);
+            return;
+        }
         if self.cpu_only {
             let terminal = match &self.cpu_chat {
                 Some(chat) => {
@@ -1408,13 +1490,10 @@ impl ChatPanel {
         };
         let runtime = self.tokio_rt.clone();
         let _entered = runtime.enter();
-        if let (Some(agent), Some(model)) =
-            (&self.agent, selected.as_ref().filter(|m| m.tool_capable))
-        {
-            let Some(binding) = binding else {
-                self.apply_run_event(ChatRunEvent::Terminal(ChatRunTerminal::AgentFailure("No original edit binding. Send a new message instead of retrying this turn.".into())),cx);
-                return;
-            };
+        if let (Some(agent), Some(model)) = (
+            &self.agent,
+            selected.as_ref().filter(|m| chat_only || m.tool_capable),
+        ) {
             // Use the accepted send's snapshot even if discovery or a later
             // Save replaced the installed agent or active profile.
             let mut agent = agent.clone();
@@ -1425,23 +1504,28 @@ impl ChatPanel {
                 params.max_tool_turns = chat.max_tool_turns;
                 params.budget.repeated_call_limit = chat.agent.repeated_call_limit;
             }
-            let (handle, report) = agent.start_bound_reported(
-                AgentRunRequest {
-                    model_id: model.model_id.clone(),
-                    prompt: text,
-                    history,
-                    reasoning: if thinking {
-                        ReasoningPolicy::Enabled
-                    } else {
-                        ReasoningPolicy::Disabled
-                    },
-                    params,
-                    context,
+            let request = AgentRunRequest {
+                model_id: model.model_id.clone(),
+                prompt: text,
+                history,
+                reasoning: if thinking {
+                    ReasoningPolicy::Enabled
+                } else {
+                    ReasoningPolicy::Disabled
                 },
-                self.chat_provider.clone(),
-                binding,
-            );
-            self.observe_run(handle, Some(report), cx);
+                params,
+                context,
+            };
+            if chat_only {
+                let handle = agent.start_with_provider(request, self.chat_provider.clone());
+                self.observe_run(handle, None, cx);
+            } else if let Some(binding) = binding {
+                let (handle, report) =
+                    agent.start_bound_reported(request, self.chat_provider.clone(), binding);
+                self.observe_run(handle, Some(report), cx);
+            } else {
+                self.apply_run_event(ChatRunEvent::Terminal(ChatRunTerminal::AgentFailure("No original edit binding. Send a new message instead of retrying this turn.".into())),cx);
+            }
         } else if let Some(provider) = &self.chat_provider {
             let handle =
                 Self::direct_request(text, history, selected, system_prompt, thinking, sampling)
@@ -2262,6 +2346,7 @@ mod tests {
         let store = ChatHistoryStore::open(dir.path()).unwrap();
         let id = store.create_session("Legacy", None).unwrap();
         let row = |role, text: &str, mutation_run| StoredChatMessage {
+            chat: None,
             role,
             citations: None,
             text: text.into(),

@@ -239,6 +239,104 @@ impl ChatPanel {
         })
     }
 
+    fn context_used(&self, ix: usize, panel: &Entity<Self>, cx: &App) -> Option<gpui::Div> {
+        let message = &self.messages[ix];
+        let row = message.read(cx);
+        let context = row.chat.as_ref()?.context.as_ref()?;
+        let world = context.world;
+        let expanded = row.context_open;
+        let mut summary = context.coverage.clone();
+        if context.omitted > 0 {
+            summary.push_str(&format!(
+                "; {} excerpts omitted for context",
+                context.omitted
+            ));
+        }
+        let owner = panel.downgrade();
+        let target = message.clone();
+        let mut section = div()
+            .flex()
+            .flex_col()
+            .items_start()
+            .w_full()
+            .px_2()
+            .gap_1()
+            .text_sm()
+            .text_color(rgb(0xbac2de))
+            .child(
+                Button::new(("context-used", ix))
+                    .ghost()
+                    .small()
+                    .label(format!("Context used ({})", context.excerpts.len()))
+                    .icon(if expanded {
+                        Glyph::ChevronDown
+                    } else {
+                        Glyph::ChevronRight
+                    })
+                    .on_click(move |_, _, cx| {
+                        let _ = owner.update(cx, |panel, cx| {
+                            target.update(cx, |row, _| row.context_open = !row.context_open);
+                            if expanded
+                                && panel.transcript.read(cx).logical_scroll_top().item_ix == ix
+                            {
+                                panel
+                                    .transcript
+                                    .update(cx, |state, cx| state.scroll_to_item(ix, cx));
+                            }
+                            cx.notify();
+                        });
+                    }),
+            )
+            .child(div().w_full().child(summary));
+        if expanded {
+            section = section.child(div().w_full().child(format!("Universe: {world}")));
+            for item in &context.excerpts {
+                let id = item.id;
+                let handle = item.handle.clone();
+                let label = format!("{} · {} · {}", item.name, item.object_type, item.signal);
+                let owner = panel.downgrade();
+                let available = self.current_citation(world, id, &handle);
+                section = section.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .w_full()
+                        .py_1()
+                        .child(div().w_full().child(label))
+                        .child(
+                            Button::new(format!("context-{}", item.chunk))
+                                .link()
+                                .small()
+                                .max_w_full()
+                                .label(if available {
+                                    "Open in Details"
+                                } else {
+                                    "Record unavailable"
+                                })
+                                .accessibility_label(format!(
+                                    "Open {} · {id} in Details",
+                                    item.name
+                                ))
+                                .tooltip(format!("{} · {id} · chunk {}", item.handle, item.chunk))
+                                .disabled(!available)
+                                .on_click(move |_, _, cx| {
+                                    let _ = owner.update(cx, |panel, cx| {
+                                        panel.open_reference(world, &handle, id, cx)
+                                    });
+                                }),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .text_color(rgb(0xcdd6f4))
+                                .child(item.text.clone()),
+                        ),
+                );
+            }
+        }
+        Some(section)
+    }
+
     /// Build message rows at the parent render site so actions need no per-message subscriptions.
     fn build_message_list(&self, cx: &mut Context<Self>) -> impl IntoElement + Styled + use<> {
         let list_entity = cx.entity().clone();
@@ -251,8 +349,14 @@ impl ChatPanel {
             let is_last = ix + 1 == panel.messages.len();
             let is_streaming = panel.streaming;
             let role = msg.read(cx).role;
-            let can_retry = panel.can_retry()
-                && matches!(role, ChatMessageRole::User | ChatMessageRole::Assistant);
+            let can_retry = matches!(role, ChatMessageRole::User | ChatMessageRole::Assistant)
+                && (panel.can_retry()
+                    || (panel.can_retry_mode(AssistantMode::Chat)
+                        && panel
+                            .response_range(ix, cx)
+                            .start
+                            .checked_sub(1)
+                            .is_some_and(|user| panel.messages[user].read(cx).chat.is_some())));
             let show_delete = !is_streaming
                 && match role {
                     ChatMessageRole::User | ChatMessageRole::Macro => is_last,
@@ -307,7 +411,8 @@ impl ChatPanel {
                 } else {
                     msg.clone().into_any_element()
                 })
-                .children(references);
+                .children(references)
+                .children(panel.context_used(ix, &list_entity, cx));
             if !msg.read(cx).inline_destinations().is_empty() {
                 msg.update(cx, |message, _| message.set_inline_links(inline));
             }

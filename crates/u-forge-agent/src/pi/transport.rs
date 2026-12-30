@@ -26,6 +26,7 @@ use u_forge_core::schema::EffectiveOntology;
 mod tests;
 
 pub(super) struct Snapshot {
+    pub evidence: Option<u_forge_core::search::ChatContext>,
     pub model: String,
     pub history: Vec<Value>,
     pub params: AgentParams,
@@ -67,7 +68,7 @@ impl Snapshot {
         citing: bool,
     ) -> Result<(Value, usize)> {
         let budget = self.budget();
-        self.fit_request(context, loaded, citing, &budget)
+        self.fit_request(context, loaded, citing, &budget, &mut None)
     }
 
     #[cfg(test)]
@@ -87,6 +88,7 @@ impl Snapshot {
         loaded: Option<usize>,
         citing: bool,
         budget: &ContextHook,
+        evidence: &mut Option<u_forge_core::search::ChatContext>,
     ) -> Result<(Value, usize)> {
         let mut messages = self.history.clone();
         messages.extend(
@@ -106,7 +108,18 @@ impl Snapshot {
         if let Some(tokens) = loaded {
             budget.set_loaded_context(tokens);
         }
-        let (system, input, reserve) = budget.fit_wire(&mut messages, definitions, citing)?;
+        let (system, input, reserve) = if self.params.assistant_mode == AssistantMode::Chat {
+            ensure!(
+                tools.is_empty() && context.messages.len() == 1,
+                "Chat requires one tool-free answer"
+            );
+            budget.fit_chat_wire(
+                &mut messages,
+                evidence.as_mut().context("missing Best Match context")?,
+            )?
+        } else {
+            budget.fit_wire(&mut messages, definitions, citing)?
+        };
         if !system.is_empty() {
             messages.insert(0, json!({"role":"system","content":system}));
         }
@@ -115,7 +128,9 @@ impl Snapshot {
         body["stream"] = json!(true);
         body["stream_options"] = json!({"include_usage":true});
         body["messages"] = Value::Array(messages);
-        body["tools"] = Value::Array(tools);
+        if self.params.assistant_mode != AssistantMode::Chat {
+            body["tools"] = Value::Array(tools);
+        }
         if self.params.assistant_mode == AssistantMode::Code && context.messages.len() == 1 {
             body["tool_choice"] = json!("required");
         }
@@ -179,6 +194,81 @@ pub(crate) const GRAPH_CODE: &str = concat!(
 );
 
 impl GraphAgent {
+    pub(crate) fn start_chat(
+        self: Arc<Self>,
+        request: crate::AgentRunRequest,
+        provider: Option<u_forge_core::lemonade::LemonadeChatProvider>,
+    ) -> u_forge_core::lemonade::ChatRunHandle {
+        let cancellation = request.context.cancellation.clone();
+        let connection = self.connection.clone();
+        let base = request
+            .params
+            .system_prompt
+            .as_deref()
+            .unwrap_or(&self.base_prompt);
+        let budget = ContextHook::new(
+            &request.params,
+            Default::default(),
+            crate::budget::compose_preamble(
+                base,
+                "Answer from the supplied universe excerpts. You cannot change records. Link names inline as [Name](cite:exact-handle) using only supplied handles.",
+                "",
+            ),
+            &request.prompt,
+            estimate_tool_definitions(&[]),
+        );
+        request.context.start_after(
+            async move {
+                let world = self
+                    .graph
+                    .world_id()
+                    .map_err(|e| ChatRunError::Agent(e.to_string()))?;
+                let evidence = self
+                    .search_config
+                    .best_match(None, None, None)
+                    .run(
+                        &self.graph,
+                        &self.queue,
+                        self.hq_queue.as_deref(),
+                        &request.prompt,
+                        cancellation,
+                        u_forge_core::search::SearchCaller::User,
+                    )
+                    .await
+                    .and_then(|response| response.into_chat_context(world))
+                    .map_err(|e| {
+                        ChatRunError::Agent(format!(
+                            "Best Match failed: {e:#}. Retry this message."
+                        ))
+                    })?;
+                Ok(Snapshot {
+                    model: request.model_id,
+                    params: request.params,
+                    reasoning: request.reasoning,
+                    #[cfg(test)]
+                    ontology: Default::default(),
+                    prompt: request.prompt,
+                    history: wire_history(&request.history),
+                    evidence: Some(evidence),
+                })
+            },
+            move |snapshot, mut sink| async move {
+                let connection = connection
+                    .ok_or_else(|| ChatRunError::Agent("No answer model configured".into()))?;
+                let chat = sink
+                    .agent_chat(connection, &snapshot.model)
+                    .await
+                    .map_err(|e| ChatRunError::Runtime(format!("{e:#}")))?;
+                let chat = match provider {
+                    Some(provider) => chat.with_provider(&provider),
+                    None => chat,
+                };
+                let result = drive_with(snapshot, chat, None, &sink, &budget, None, |_| {}).await;
+                finish(result, &budget, &sink).await
+            },
+        )
+    }
+
     pub(crate) fn start_pi(
         self: Arc<Self>,
         request: crate::AgentRunRequest,
@@ -202,6 +292,7 @@ impl GraphAgent {
         tools.progress = Some(budget.progress.clone());
         let report = tools.writes.handle(self.graph.clone());
         let snapshot = Snapshot {
+            evidence: None,
             model: request.model_id,
             params: request.params,
             reasoning: request.reasoning,
@@ -213,6 +304,7 @@ impl GraphAgent {
         let run = request.context.start_assistant(move |mut sink| async move {
             let mode = snapshot.params.assistant_mode;
             let plugin = match mode {
+                AssistantMode::Chat => unreachable!("Chat starts before binding"),
                 AssistantMode::Tool => None,
                 AssistantMode::Hybrid => code_plugin().ok(),
                 AssistantMode::Code => {
@@ -382,6 +474,8 @@ pub(super) async fn drive_with(
     plugin: Option<Arc<dyn AgentTool>>,
     configure: impl FnOnce(&mut Turn),
 ) -> Result<String> {
+    let mut snapshot = snapshot;
+    let mut evidence = snapshot.evidence.take();
     let model = Model::new(
         &snapshot.model,
         &snapshot.model,
@@ -470,6 +564,7 @@ pub(super) async fn drive_with(
                 sink.loaded_context(),
                 budget.has_script_sources(),
                 budget,
+                &mut evidence,
             )?;
             let mut reply =
                 AssistantMessage::empty(model.api.clone(), &model.provider, &model.id, 0);
@@ -485,6 +580,7 @@ pub(super) async fn drive_with(
                 sink,
                 publish,
                 &mut first_delta,
+                evidence.take(),
             )
             .await
             .map_err(|e| Failure::Provider(format!("{e:#}")))?;
@@ -557,11 +653,13 @@ async fn stream(
     sink: &ChatEventSink,
     publish: bool,
     first_delta: &mut Option<tokio::sync::oneshot::Sender<()>>,
+    mut evidence: Option<u_forge_core::search::ChatContext>,
 ) -> Result<DoneReason> {
     let blocks = blocks
         .map_ok(bytes::Bytes::from)
         .map_err(std::io::Error::other);
     let mut events = std::pin::pin!(sse_stream::SseByteStream::new(blocks));
+    let chat_only = evidence.is_some();
     let mut calls = BTreeMap::<u64, Call>::new();
     let mut finish = None;
     let mut usage = None;
@@ -571,6 +669,11 @@ async fn stream(
         let Some(data) = event?.data else {
             continue;
         };
+        if let Some(context) = evidence.take() {
+            sink.send(ChatEvent::ContextUsed(context))
+                .await
+                .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+        }
         if data == "[DONE]" {
             continue;
         }
@@ -640,6 +743,10 @@ async fn stream(
             finish = Some(reason.to_owned());
         }
     }
+    ensure!(
+        !chat_only || (calls.is_empty() && finish.as_deref() != Some("tool_calls")),
+        "Chat cannot run tool calls. No changes were made."
+    );
     for call in calls.into_values() {
         ensure!(
             !call.id.is_empty() && !call.name.is_empty(),

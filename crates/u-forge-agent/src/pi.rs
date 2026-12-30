@@ -130,7 +130,7 @@ async fn prompt(
     text: &str,
 ) -> Result<Vec<AgentMessage>> {
     match mode {
-        AssistantMode::Tool => (),
+        AssistantMode::Chat | AssistantMode::Tool => (),
         AssistantMode::Hybrid => tools.extend(load().ok()),
         AssistantMode::Code => tools.push(load()?),
     }

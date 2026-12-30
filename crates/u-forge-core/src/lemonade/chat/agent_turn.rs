@@ -174,7 +174,8 @@ impl AgentChat {
                 self.profile.is_none(),
                 "Remote chat cannot use a local lease"
             );
-            route.verify(&self.client, &self.model, true).await?;
+            let needs_tools = body.get("tools").is_some() || body.get("tool_choice").is_some();
+            route.verify(&self.client, &self.model, needs_tools).await?;
             // Lemonade forwards unknown extensions and may add max_tokens
             // alongside max_completion_tokens. Send one portable budget.
             let obj = body.as_object_mut().expect("checked request object");

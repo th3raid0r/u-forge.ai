@@ -969,6 +969,7 @@ impl Render for SettingsView {
                     .child("Assistant mode")
                     .children(
                         [
+                            ("settings-assistant-mode-chat", "Chat", AssistantMode::Chat),
                             ("settings-assistant-mode-tool", "Tool", AssistantMode::Tool),
                             (
                                 "settings-assistant-mode-hybrid",
@@ -991,6 +992,7 @@ impl Render for SettingsView {
             )
             .child(
                 Label::new(match self.draft.chat.assistant_mode {
+                    AssistantMode::Chat => "Search this universe with Best Match, then answer once without tools or edits.",
                     AssistantMode::Tool => "Offer only individual graph tools, without scripts.",
                     AssistantMode::Hybrid => {
                         "Offer graph tools and allow scripts when the helper is ready."
