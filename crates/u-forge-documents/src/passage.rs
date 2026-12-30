@@ -214,7 +214,18 @@ pub(super) fn extract(
             let marker = item["marker"].as_str().unwrap_or_default();
             let body = item["text"].as_str().unwrap_or_default();
             list_text = format!("{marker} {body}");
-            (list_text.trim(), lists.next().flatten())
+            let text = list_text.trim();
+            let location = lists.next().flatten().map(|range| {
+                // Docling may prepend indentation or a bullet ("- (74) ").
+                // Align within this item, keeping the original retrieval text
+                // and the splitter's byte offsets even for repeated entries.
+                if markdown.text[range.clone()].ends_with(text) {
+                    range.end - text.len()..range.end
+                } else {
+                    range
+                }
+            });
+            (text, location)
         } else {
             let text = blocks.next().ok_or(ImportError::MarkdownMismatch)?.trim();
             (text, markdown.text.substr_range(text).map(Range::from))

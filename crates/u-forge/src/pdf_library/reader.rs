@@ -113,7 +113,19 @@ impl Reader {
             state
                 .set_range_highlights([RangeHighlight::new(range.clone(), color)], cx)
                 .ok()?;
-            state.reveal_range(range, cx).ok()
+            // Kit reveals just the line at the start of the range. Anchor a
+            // split continuation at its end so the first marked line isn't
+            // the only one visible at the bottom of the viewport.
+            let reveal = if self
+                .citation
+                .as_ref()
+                .is_some_and(|p| p.item_ref.contains('@'))
+            {
+                range.end..range.end
+            } else {
+                range
+            };
+            state.reveal_range(reveal, cx).ok()
         });
         if marked.is_none() {
             self.status = "Could not locate this passage in the rendered text.".into();
