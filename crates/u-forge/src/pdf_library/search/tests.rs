@@ -26,6 +26,7 @@ fn publish(library: &mut Library, source: Source, text: &str, pages_done: usize)
     let passage = Passage {
         source: source.clone(),
         item_ref: "#/texts/0".into(),
+        location: None,
         regions: vec![Region {
             page_no: 2,
             bbox: Bounds {
@@ -45,6 +46,7 @@ fn publish(library: &mut Library, source: Source, text: &str, pages_done: usize)
         .publish(
             &Import {
                 conversion: None,
+                format: u_forge_documents::Format::PDF,
                 source,
                 pages_done,
                 pages_selected: 2,
@@ -220,19 +222,38 @@ fn document_search_scopes_words_meaning_and_fallback_after_group_changes(cx: &mu
     let profile = tempfile::tempdir().unwrap();
     let mut library = Library::open_in(profile.path()).unwrap();
     let fares = library.stage("Crossings", b"Rules").unwrap();
-    let signal = library.stage("Watch orders", b"Orders").unwrap();
+    let token = CancelToken::new();
+    let signal = library
+        .stage_with_cancellation(
+            None,
+            UNGROUPED,
+            "Watch orders",
+            u_forge_documents::Format::from_path(std::path::Path::new("orders.md")).unwrap(),
+            b"# Dock watch\n\nClose the ferry when the floodgate opens.",
+            &token,
+        )
+        .unwrap();
     publish(
         &mut library,
         fares.clone(),
         "The ferry costs three silver after sunset.",
         2,
     );
-    publish(
-        &mut library,
-        signal.clone(),
-        "Close the ferry when the floodgate opens.",
-        2,
-    );
+    let orders = library
+        .editions()
+        .unwrap()
+        .into_iter()
+        .find(|e| e.source == signal)
+        .unwrap();
+    let converted = orders
+        .convert(
+            library.original(&signal).unwrap().unwrap(),
+            &mut None,
+            &token,
+            None,
+        )
+        .unwrap();
+    assert!(library.publish(&converted, &token).unwrap().is_complete());
     let group = library.create_group("Watch").unwrap();
     library.move_document(signal.document_id, group).unwrap();
     let server = crate::startup_tests::FakeLemonade::fresh();
@@ -252,7 +273,7 @@ fn document_search_scopes_words_meaning_and_fallback_after_group_changes(cx: &mu
         if !app.read_with(cx, |app, cx| app.action_context(cx).document_search_open) {
             click_control(cx, "Document Search");
         }
-        click_control(cx, "Search PDF passages");
+        click_control(cx, "Search documents");
         cx.simulate_input("ferry");
         cx.simulate_keystrokes("enter");
         let check = |cx: &mut VisualTestContext, expected: &Source, fallback| {
@@ -278,7 +299,7 @@ fn document_search_scopes_words_meaning_and_fallback_after_group_changes(cx: &mu
             });
             click_control(cx, "Ungrouped");
             settle(&tab, cx);
-            click_control(cx, "Search PDF passages");
+            click_control(cx, "Search documents");
             cx.simulate_keystrokes("enter");
             check(cx, &signal, true);
             let rt = panel.read_with(cx, |v, _| v.runtime.clone());
@@ -339,7 +360,7 @@ fn document_search_keeps_the_cited_revision_and_query_across_tabs(cx: &mut TestA
     });
     cx.run_until_parked();
     click_control(cx, "Document Search");
-    click_control(cx, "Search PDF passages");
+    click_control(cx, "Search documents");
     cx.simulate_input("ferry");
     cx.simulate_keystrokes("enter");
     settle(&panel, cx);
@@ -665,7 +686,7 @@ fn tab_reveals_book_and_result_actions(cx: &mut TestAppContext) {
         cx.simulate_keystrokes("tab");
         focus(cx, "Show p. 2");
         cx.simulate_keystrokes("shift-tab shift-tab shift-tab shift-tab");
-        focus(cx, "Search PDF passages");
+        focus(cx, "Search documents");
         click_control(cx, "Back to books");
         let words = dialog.read_with(cx, |d, _| format!("Words in {}", label(&d.editions[0])));
         assert!(!control(cx, &words).visible());
@@ -694,15 +715,15 @@ fn narrow_search_keeps_query_and_running_actions_reachable(cx: &mut TestAppConte
                 control.visible() && bounds.left() >= px(0.) && bounds.right() <= px(360.),
                 "{name}: {bounds:?}"
             );
-            if name == "Search PDF passages" {
+            if name == "Search documents" {
                 assert!(bounds.size.width >= px(140.), "{bounds:?}");
             }
         };
         assert_eq!(cx.update(|window, _| window.rem_size()), px(28.));
-        check(cx, "Search PDF passages");
-        click_control(cx, "Search PDF passages");
+        check(cx, "Search documents");
+        click_control(cx, "Search documents");
         cx.simulate_input("harbor");
-        let field = control(cx, "Search PDF passages");
+        let field = control(cx, "Search documents");
         assert!(field.value().unwrap().contains("harbor"));
         // Hold the read briefly so Stop cannot race a fast local query.
         let reader = dialog.read_with(cx, |t, _| {
@@ -710,7 +731,7 @@ fn narrow_search_keeps_query_and_running_actions_reachable(cx: &mut TestAppConte
         });
         reader.execute_batch("BEGIN EXCLUSIVE").unwrap();
         click_control(cx, "Search");
-        for name in ["Search PDF passages", "Search", "Search Meaning", "Stop"] {
+        for name in ["Search documents", "Search", "Search Meaning", "Stop"] {
             check(cx, name);
         }
         click_control(cx, "Stop");

@@ -5,6 +5,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
+docling = { version = "2.127.1", default-features = false }
 docling-core = { version = "2.127.1", default-features = false }
 docling-pdf = "2.127.1"
 hex = "0.4.3"

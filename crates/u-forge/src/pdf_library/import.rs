@@ -2,8 +2,8 @@ use anyhow::{Context as _, Result, ensure};
 use std::{path::PathBuf, sync::Arc};
 use tokio::sync::watch;
 use u_forge_documents::{
-    CancelToken, Edition, ImportError, Issue, Library, LibraryError, PageProgress, PdfImporter,
-    Source,
+    CancelToken, Edition, Format, ImportError, Issue, Library, LibraryError, PageProgress,
+    PdfImporter, Source,
 };
 use uuid::Uuid;
 
@@ -25,18 +25,23 @@ pub(super) fn run(
     let (source, bytes) = match request {
         Request::Refresh => return Ok(String::new()),
         Request::File(path, replace, group) => {
+            let format = Format::from_path(&path)
+                .context("Choose a PDF, EPUB, MD, TXT, DOCX, ODT, RTF, HTML, CSV or XLSX file")?;
             let bytes =
                 std::fs::read(&path).with_context(|| format!("Reading {}", path.display()))?;
             ensure!(!cancel.is_cancelled(), ImportError::Cancelled);
             let title = path
                 .file_stem()
-                .context("Choose a PDF file")?
+                .context("Choose a document")?
                 .to_string_lossy();
-            let source = library.stage_with_cancellation(replace, group, &title, &bytes, cancel)?;
+            let source =
+                library.stage_with_cancellation(replace, group, &title, format, &bytes, cancel)?;
             (source, bytes)
         }
         Request::Retry(source) => {
-            let bytes = library.pdf(&source)?.context("Saved PDF unavailable")?;
+            let bytes = library
+                .original(&source)?
+                .context("Saved document unavailable")?;
             (source, bytes)
         }
     };
@@ -56,22 +61,13 @@ pub(super) fn run(
     }
     ensure!(!cancel.is_cancelled(), ImportError::Cancelled);
     progress.send_replace(format!("Converting {}…", edition.title));
-    if importer.is_none() {
-        *importer = Some(Box::new(PdfImporter::new()?));
-    }
     let report = Arc::new(move |page: PageProgress| {
         progress.send_replace(format!(
             "Converted {} of {} pages…",
             page.pages_done, page.pages_selected
         ));
     });
-    let import = importer.as_mut().unwrap().import(
-        source.document_id,
-        &bytes,
-        cancel,
-        None,
-        Some(report),
-    )?;
+    let import = edition.convert(bytes, importer, cancel, Some(report))?;
     ensure!(import.source == source, LibraryError::SourceMismatch);
     let retained = library.publish(&import, cancel)?;
     Ok(format!(
@@ -116,17 +112,27 @@ pub(crate) fn label(edition: &Edition) -> String {
 
 pub(super) fn coverage(edition: &Edition) -> String {
     let Some(c) = &edition.coverage else {
-        return "Saved PDF · not indexed".into();
+        return format!(
+            "Saved {} · not indexed",
+            edition.format.extension().to_ascii_uppercase()
+        );
     };
     let state = if c.is_complete() {
         "Complete"
     } else {
         "Partial"
     };
-    let mut text = format!(
-        "{state} · {}/{} pages · {} passages",
-        c.pages_done, c.pages_selected, c.passage_count
-    );
+    let extent = if c.unpaged {
+        edition.format.extension().to_ascii_uppercase()
+    } else {
+        format!("{}/{} pages", c.pages_done, c.pages_selected)
+    };
+    let unit = if c.passage_count == 1 {
+        "passage"
+    } else {
+        "passages"
+    };
+    let mut text = format!("{state} · {extent} · {} {unit}", c.passage_count);
     if let Some(issue) = c.issues.first() {
         let reason = match issue {
             Issue::TimedOut => "Timed out".to_owned(),

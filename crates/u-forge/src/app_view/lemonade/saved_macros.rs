@@ -326,6 +326,7 @@ fn saved_pdf_standard_without_chat(cx: &mut TestAppContext) {
         .publish(
             &Import {
                 conversion: None,
+                format: u_forge_documents::Format::PDF,
                 source: source.clone(),
                 pages_done: 1,
                 pages_selected: 1,
@@ -333,6 +334,7 @@ fn saved_pdf_standard_without_chat(cx: &mut TestAppContext) {
                 passages: vec![Passage {
                     source: source.clone(),
                     item_ref: "#/texts/0".into(),
+                    location: None,
                     regions: vec![],
                     headings: vec![],
                     text: "Open the floodgate".into(),

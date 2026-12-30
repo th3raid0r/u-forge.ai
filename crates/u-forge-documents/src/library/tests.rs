@@ -296,13 +296,14 @@ fn upgrade_separates_snapshots_without_changing_citations_or_words() -> anyhow::
     drop(db);
     let library = Library::open_in(profile.path())?;
     for (citation, bytes) in citations.iter().zip([b"Salt", b"Iron"]) {
-        assert_eq!(library.pdf(&citation.source)?.unwrap(), bytes);
+        assert_eq!(library.original(&citation.source)?.unwrap(), bytes);
         assert_eq!(library.resolve(citation)?.as_ref(), Some(citation));
     }
     let result = library.words("73", None, 5, &CancellationToken::new())?;
     assert_eq!(result.hits.len(), 1);
     assert_eq!(result.hits[0].passage, citations[1]);
     assert_eq!(result.editions[0].group_id, UNGROUPED);
+    assert_eq!(result.editions[0].format, Format::PDF);
     assert!(library.read_markdown(&result.editions[0], None)?.is_none());
     assert!(
         library
@@ -313,6 +314,29 @@ fn upgrade_separates_snapshots_without_changing_citations_or_words() -> anyhow::
         result.editions[0].coverage.as_ref().unwrap().passage_count,
         1
     );
+    Ok(())
+}
+
+#[test]
+fn identical_bytes_keep_the_first_format_after_reopening() -> anyhow::Result<()> {
+    let profile = tempfile::tempdir()?;
+    let token = CancelToken::new();
+    let bytes = b"# Turn the key before ringing the bell.";
+    let txt = Format::from_path(Path::new("Notice.TXT")).unwrap();
+    let original = Library::open_in(profile.path())?
+        .stage_with_cancellation(None, UNGROUPED, "Notice", txt, bytes, &token)?;
+    let mut library = Library::open_in(profile.path())?;
+    let renamed = library.stage_with_cancellation(
+        None,
+        UNGROUPED,
+        "Notes",
+        Format::from_path(Path::new("Notes.md")).unwrap(),
+        bytes,
+        &token,
+    )?;
+    assert_eq!(original, renamed);
+    assert_eq!(library.editions()?[0].format.extension(), "txt");
+    assert_eq!(library.original(&renamed)?.unwrap(), bytes);
     Ok(())
 }
 
@@ -414,13 +438,13 @@ fn reopen_recovers_exact_bytes_not_a_similarly_named_book() -> anyhow::Result<()
     assert_eq!(library.stage("Renamed", b"Salt")?, original);
     let other = library.stage("Harbor", b"Iron")?;
     assert_ne!(original.document_id, other.document_id);
-    assert_eq!(library.pdf(&original)?.unwrap(), b"Salt");
-    assert_eq!(library.pdf(&other)?.unwrap(), b"Iron");
+    assert_eq!(library.original(&original)?.unwrap(), b"Salt");
+    assert_eq!(library.original(&other)?.unwrap(), b"Iron");
     let wrong = Source {
         document_id: other.document_id,
         ..original
     };
-    assert_eq!(library.pdf(&wrong)?, None);
+    assert_eq!(library.original(&wrong)?, None);
     Ok(())
 }
 
@@ -511,6 +535,7 @@ fn check_cancelled_staging(begin: &str, bytes: &[u8]) -> anyhow::Result<()> {
         Some(salt.document_id),
         UNGROUPED,
         "Second choice",
+        Format::PDF,
         bytes,
         &stop,
     );
@@ -606,7 +631,8 @@ fn membership_follows_the_document_and_subscriptions_follow_the_world() -> anyho
     let (harbor, inland) = (Uuid::new_v4(), Uuid::new_v4());
     let coast = library.create_group("Harbor")?;
     let token = CancelToken::new();
-    let salt = library.stage_with_cancellation(None, coast, "Salt", b"Salt", &token)?;
+    let salt =
+        library.stage_with_cancellation(None, coast, "Salt", Format::PDF, b"Salt", &token)?;
     assert_eq!(library.stage("Duplicate", b"Salt")?, salt);
     let iron = library.stage_replacement(salt.document_id, "Iron", b"Iron")?;
     assert!(library.editions()?.iter().all(|e| e.group_id == coast));
@@ -688,7 +714,7 @@ fn replacement_is_atomic_and_preserves_historical_citations() -> anyhow::Result<
     assert!(entries[0].current && entries[0].source == iron);
     let citation = old.passages.last().unwrap();
     assert_eq!(library.resolve(citation)?.as_ref(), Some(citation));
-    assert_eq!(library.pdf(&salt)?.unwrap(), b"Salt");
+    assert_eq!(library.original(&salt)?.unwrap(), b"Salt");
     let mut wrong = citation.clone();
     wrong.source.document_id = Uuid::new_v4();
     assert_eq!(library.resolve(&wrong)?, None);

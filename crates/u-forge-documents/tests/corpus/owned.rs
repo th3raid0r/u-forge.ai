@@ -26,6 +26,10 @@ async fn document_evidence_via_provider_factory() -> Result<()> {
         ferry.request_items
     );
     assert!(ferry.calls.iter().all(|call| call.succeeded));
+    compare_unpaged(&queue).await?;
+    let unpaged = trace.take();
+    assert!(unpaged.calls.iter().all(|call| call.succeeded));
+    eprintln!("unpaged: {model_id} batches {:?}", unpaged.request_items);
     let cancel = CancellationToken::new();
     for citation in &citations {
         let indexed = writer.index(&citation.source, &queue, &cancel).await?;
@@ -169,6 +173,64 @@ async fn document_evidence_via_provider_factory() -> Result<()> {
         "owned documents: 7 semantic queries; 7 held-grant Words comparisons; zero fallback requests"
     );
     Ok(())
+}
+
+/// Use a separate subscribed group to leave the Salt/Iron comparison intact.
+/// Check the real semantic lane and citation resolution, not a particular rank.
+async fn compare_unpaged(queue: &u_forge_core::queue::InferenceQueue) -> Result<()> {
+    let profile = tempfile::tempdir()?;
+    let root = profile.path().to_owned();
+    let world = Uuid::new_v4();
+    let (reader, editions) = tokio::task::spawn_blocking(move || -> Result<_> {
+        let mut library = Library::open_in(&root)?;
+        let coast = library.create_group("Estuary")?;
+        library.set_subscription(world, coast, true)?;
+        let mut editions = Vec::new();
+        for name in ["Tides.epub", "Signal.md", "Patrols.xlsx"] {
+            let edition = formats::import(&mut library, name)?;
+            library.move_document(edition.source.document_id, coast)?;
+            editions.push(edition);
+        }
+        Ok((Retrieval::for_world(library, world), editions))
+    })
+    .await??;
+    let cancel = CancellationToken::new();
+    for edition in &editions {
+        let count = reader.index(&edition.source, queue, &cancel).await?;
+        assert_eq!(count, edition.coverage.as_ref().unwrap().passage_count);
+    }
+    let result = reader
+        .search(
+            "How do we signal the crew at dusk?",
+            None,
+            12,
+            Semantic(Some(queue)),
+            &cancel,
+        )
+        .await?;
+    assert_eq!(result.outcomes.standard_semantic.status, Status::Applied);
+    let root = profile.path().to_owned();
+    tokio::task::spawn_blocking(move || -> Result<()> {
+        let library = Library::open_in(&root)?;
+        for edition in editions {
+            let hit = result
+                .hits
+                .iter()
+                .find(|h| h.passage.source == edition.source)
+                .context("missing indexed edition")?;
+            assert!(hit.semantic_distance.is_some() && hit.passage.regions.is_empty());
+            let reading = library
+                .read_markdown(&edition, Some(&hit.passage))?
+                .context("missing conversion")?;
+            let range = reading.location.context("missing location")?;
+            eprintln!(
+                "Meaning {}: {:?}, {}",
+                edition.title, hit.passage.location, &reading.text[range]
+            );
+        }
+        Ok(())
+    })
+    .await?
 }
 
 /// Keep this book out of the combined Salt/Iron rankings. Log the actual

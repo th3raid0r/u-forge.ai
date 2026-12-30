@@ -1,4 +1,4 @@
-# Import and find PDF passages
+# Import and find document passages
 
 `Library::open(&UserPaths)` uses the user's `data_dir/documents/library.db`,
 not a universe directory. This SQLite file holds source bytes, editions, passage
@@ -17,7 +17,7 @@ selection. Clear all checkboxes to search no books. These choices are
 saved separately for each universe.
 
 Use **New group…** or **Rename…**, enter the name and choose **Save group**.
-Choose a group when importing a PDF, or use **Move…** on a book to change
+Choose a group when importing a document, or use **Move…** on a book to change
 its group for every universe. Moving keeps the current and pending editions
 together without converting or indexing them again. Duplicate imports,
 retries and replacements keep the existing group.
@@ -30,16 +30,27 @@ campaign to keep its clues out of your other campaigns’ searches.
 
 ## Check a source on the desktop
 
-Open **File → Document Library** and choose **Import PDF…**. Paste a path or
-browse for a file, then click **Import PDF**. Switch to **Connections** while
-the book converts. Returning to the tab or choosing **File → Document Library**
-again shows the current progress and preserves any open search.
+Open **File → Document Library** and choose **Import document…**. Paste a path
+or browse for a file, then click **Import document**. Choose PDF, EPUB, Markdown
+(`.md`), plain text (`.txt`), DOCX, ODT, RTF, HTML, CSV or XLSX. Switch to
+**Connections** while the book converts. Returning to the tab or choosing
+**File → Document Library** again shows progress and preserves any open search.
 
-Conversion uses the bundled [Docling layout model](#exercise-the-converter-and-library),
+Try **Document Search** in the left panel with these samples:
+
+- [Tides](../../benchmarks/documents/Tides.epub): search `Ebb beacon`. Both
+  chapters give the same signal. Opening the hit highlights the tunnel
+  instructions in Chapter Two, not the lifeboat in Chapter One.
+- [Patrols](../../benchmarks/documents/Patrols.xlsx): search `Estuary Dusk 2`.
+  The table starts at C5. Open C7:E7 and read E7 for dusk, not D7 for dawn.
+- [Signal](../../benchmarks/documents/Signal.md): search `violet` for the code
+  under **The lighthouse → Smugglers’ code**.
+
+Only PDF conversion uses the bundled [Docling layout model](#exercise-the-converter-and-library),
 not a Lemonade model. If the model is missing, reinstall or repair the app,
 then use **Retry** on the saved copy. Retry also works after a failed or
 cancelled conversion. Closing the library tab during import requests
-cancellation too. It may take a page to stop.
+cancellation too. A running page or conversion step may finish first.
 
 Use **Words** on a book or **Words · All books**. Type `Roll d100 73` and
 press Enter. Click a snippet or **Read passage** to open the indexed Markdown
@@ -47,13 +58,13 @@ with the match highlighted. **Show p. 2** still displays just the stored PDF pag
 Compare the evidence with the page: [Salt](../../benchmarks/documents/Salt.pdf)
 opens the floodgate, [Iron](../../benchmarks/documents/Iron.pdf) seals the
 vault. **Replace…** on Salt, choose [Broken](../../benchmarks/documents/Broken.pdf)
-and click **Replace PDF**. The old edition remains searchable until the new
+and click **Replace document**. The old edition remains searchable until the new
 one completes. Now search for just `73`: the continuation has no repeated
 header. Grid rows are zero-based, not roll numbers.
 
 To search by meaning, choose **Index for Meaning** on each current book.
 This uses the active Standard embedding model in Backend Settings. Importing
-a PDF alone doesn't request embeddings. **Cancel** stops indexing; a failed
+a document alone doesn't request embeddings. **Cancel** stops indexing; a failed
 or cancelled rebuild leaves the previous index in place. **Words** stays
 available during indexing.
 
@@ -77,24 +88,29 @@ DOCLING_RS_PDF_WORKERS=1 DOCLING_LAYOUT_ONNX="$PWD/target/debug/.models/layout_h
 
 ## Import, retry and replace
 
-1. `let source = library.stage(title, &bytes)?;` saves a snapshot before
-   conversion. Identical bytes recover their UUID even under a new title;
-   same-title books with different bytes stay distinct. `editions()` lists
+1. Resolve `Format::from_path(path)` and call
+   `library.stage_with_cancellation(None, group, title, format, &bytes, &cancel)`
+   before conversion. Identical bytes recover their UUID and original format
+   even under a new title. Same-title books with different bytes stay distinct.
+   `editions()` lists
    current and pending sources. `coverage: None` means not yet published.
-2. Call `importer.import(source.document_id, &bytes, &cancel, timeout, progress)`
-   on that snapshot. On restart, get the bytes from `library.pdf(&source)`.
+2. Find the matching edition and call `edition.convert(bytes, &mut pdf, &cancel, progress)`.
+   Start with `let mut pdf = None` and reuse the lazy PDF importer. Other formats use
+   Rust Docling with default features off and the stored format (no redetection).
+   On restart, get the bytes from `library.original(&source)`.
    A conversion error or cancellation leaves previously published data alone.
 3. `library.publish(&import, &cancel)` commits passages, coverage and Words
    together. A first partial import makes just the completed evidence
    searchable. A timeout with zero completed pages still records the issue.
    Retry with a fresh token; a complete edition is immutable on duplicate
    delivery. The return value describes the retained coverage.
-4. For a new revision use `stage_replacement(document_id, title, &bytes)`.
-   Its pending coverage is visible, but Words keeps using the current edition
+4. Stage a replacement with `Some(document_id)` instead of `None`. The format
+   can change. The short `stage` and `stage_replacement` methods assume PDF.
+   Pending coverage is visible, but Words keeps using the current edition
    until a complete replacement commits. A later replacement supersedes the
    pending one; late publication cannot displace it. Explicitly choosing the
    current bytes again also supersedes a pending replacement. An ordinary
-   duplicate `stage` does not. Bytes already stored as history or under a
+   duplicate import does not. Bytes already stored as history or under a
    different UUID return `AlreadyStored` with that source.
 
 ## How prose becomes a passage
@@ -116,8 +132,9 @@ immutable imports.
 
 Choose **Read** on a book to open its full Docling Markdown in a read-only
 workspace tab. The title and revision stay above the text. Opening a snippet
-also shows the cited PDF pages. Scroll past the highlight to compare nearby
-rules, then switch to **Document Library** to return to the same search.
+also shows the cited pages, heading, table location or text range. Scroll past
+the highlight to compare nearby rules, then switch to **Document Library** to
+return to the same search.
 Opening another hit in that edition reuses its tab. Closing the reader never
 edits the book.
 
@@ -142,7 +159,7 @@ and scroll handle; selecting a reader tab does not submit another search.
 
 `library.words("Roll d100 73", Some(document_id), 10, &cancel)` uses core's
 `queue::CancellationToken`; pass `None` for the whole library. Free-text
-terms must all match the passage text, headings or observed repeated labels.
+terms must all match the passage text, headings or column labels.
 The returned hits are in native FTS5 order (lower score first). `truncated`
 reports an additional match, not incomplete import coverage. Check `editions`
 from the same snapshot, even on an empty result. Invalid input, missing scope,
@@ -166,8 +183,8 @@ list. An out-of-scope book UUID is treated like an unknown document.
 Use `Retrieval::from(library)` for global operations. Both take a dedicated
 library handle on Tokio. Call
 `retrieval.index(&source, &queue, &cancel).await` explicitly on a current
-edition. The Standard queue embeds each published passage's headings, observed
-repeated labels and body. This includes completed pages of partial imports.
+edition. The Standard queue embeds each published passage's headings,
+column labels and body. This includes completed pages of partial imports.
 A retry or retirement invalidates the vectors in the same transaction as
 Words publication. Reindex to cover the new passages. A failed or cancelled
 reindex doesn't replace the last committed vectors. No library lock is held
@@ -205,7 +222,8 @@ error, not an empty result or a request to fall back.
 
 ## Exercise the converter and library
 
-`make test-documents` runs model-free tests and Clippy. For real digital PDFs,
+`make test-documents` runs model-free tests (including all nine non-PDF
+fixtures) and Clippy. For real digital PDFs,
 use the CPU [Docling layout model](https://github.com/docling-project/docling.rs/blob/v2.127.1/docs/MODELS.md).
 The desktop build stages the pinned model beside the executable; the AppImage
 ships it there too. The Rust build downloads ONNX Runtime via `ort-sys`;
@@ -249,6 +267,9 @@ The fare and its exception share a passage; the flood warning is separate.
 Check the evidence, not a required ranking or distance. The staged PDF test
 also looks up `silver lantern` with Words after reopening the library.
 
+It also indexes Tides, Signal and Patrols in one subscribed group and checks
+that live Meaning hits resolve to the corresponding Markdown snapshots.
+
 The comparison then indexes Salt and Iron in a temporary profile and reopens it.
 It looks up `Roll d100 73` per book and across both, plus `release water?` and
 `protect riches!` scoped to the relevant book and combined. Inspect the actual
@@ -264,11 +285,15 @@ failure and partial coverage. Check `Import::is_complete()` and `issues`;
 conversion doesn't establish search readiness. Pass a fresh `CancelToken` on
 retry. A running page may finish before cancellation takes effect.
 
-Use a stable document UUID across editions. The revision hashes the exact PDF
+Use a stable document UUID across editions. The revision hashes the exact file
 bytes. Within an extraction, `item_ref` and optional zero-based grid row identify
 a passage. For prose, `item_ref` anchors the first contributing Docling item.
 A continuation within an item appends `@` and its zero-based character offset
-in that rendered item. Use all `regions` for the contributing page locations.
+in that rendered item. An unpaged passage has `location` instead of PDF regions:
+`markdown_bytes` is a half-open UTF-8 range, `record` counts CSV records from 1,
+and `sheet` gives a name and one-based row and first column. Use the grid index
+to offset from that column. `header.columns` are converter labels, not proof
+that row zero contains no data. For PDF use all `regions` for the page locations.
 Check the quoted text against the cited revision when reopening;
 item numbering can change with extraction software. Page numbers are one-based.
 Each region retains the Docling box, origin and character span. Table rows cite

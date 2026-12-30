@@ -295,7 +295,7 @@ In **Application Settings → Assistant**, choose **Assistant mode** and save.
 The next send or retry uses the saved choice. Queued and running turns keep
 their original mode. For a model with tool calling:
 
-- **Tool** offers the six ordinary graph tools and, when bound, two PDF
+- **Tool** offers the six ordinary graph tools and, when bound, two document
   tools without loading the script plugin.
 - **Hybrid** (default) adds `codemode` when the native Pi plugin is ready.
 - **Code** offers only `codemode`, including on continuations. Each message
@@ -365,7 +365,7 @@ For the active universe's rules, inspect `help('graph.read')` and request the
 relevant definition separately, e.g.
 `return await graph.read({op:'edge_schema', name:'targets'});`.
 
-### PDF evidence in the Assistant
+### Document evidence in the Assistant
 
 The desktop binds the same [global profile library](crates/u-forge-documents/README.md)
 to connected agents and offline macro runs. Group membership belongs to
@@ -386,7 +386,9 @@ additional direct definitions. `await documents.list()` includes pending
 replacements. For each current edition pass `source.document_id`, query and
 optional limit to `documents.fts` or `documents.semantic`. These return
 [passage evidence](crates/u-forge-documents/src/search.rs), not graph hits.
-Cite the title, exact revision, item, page and table row with its quote.
+Cite the title, exact revision and item with its quote. Keep PDF page regions;
+for other formats use the heading, Markdown byte range, CSV record or worksheet
+coordinates. Keep table labels and cells together.
 Don't feed a document UUID to graph operations or `sourceIds`.
 
 Standalone **Run** uses the same library profile before answer admission.

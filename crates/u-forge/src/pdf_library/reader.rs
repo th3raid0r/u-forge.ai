@@ -184,9 +184,7 @@ impl Render for Reader {
         let style = TextViewStyle::from_theme(&gpui::base::Theme::global(cx)).with_table(table);
         let mut title = label(&self.edition);
         if let Some(p) = &self.citation {
-            for page in search::pages(p) {
-                title.push_str(&format!(" · p. {page}"));
-            }
+            title = search::located(title, p);
         }
         div()
             .id("document-reader")

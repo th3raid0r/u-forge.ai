@@ -22,7 +22,7 @@ controls the reply length, not the context window.
 
 Open **File → Settings…** with `Ctrl+,`. Under **Assistant**, choose a mode:
 
-- **Tool** lets the model call individual graph and PDF tools without scripts.
+- **Tool** lets the model call individual graph and document tools without scripts.
   It has the smallest startup prompt on the example universe.
 - **Hybrid** (default) also lets it write short JavaScript programs when
   the [native Pi plugin](../BUILD.md#native-pi-code-mode-linux-x86_64) is ready.
@@ -113,7 +113,7 @@ for the full join, pagination and how to return `sourceIds`.
 
 ## Ask about a PDF
 
-[Import a PDF](../crates/u-forge-documents/README.md#check-a-source-on-the-desktop)
+[Import a document](../crates/u-forge-documents/README.md#check-a-source-on-the-desktop)
 in **File → Document Library**. Check the book’s group for this universe.
 The Assistant and saved programs only search checked groups. For an exact
 lookup, try the Salt and Iron samples
@@ -127,6 +127,11 @@ page 2. Check the cited book and page in **Document Library**. A PDF reference
 isn't a link to a universe record. In **Code** or **Hybrid**, ask for
 `return help('example.pdf');` and run the example to compare books one at
 a time. Check `incomplete` before drawing conclusions.
+
+Other formats use the same tools. Try “In Patrols, what happens on an Estuary
+roll of 2 at dusk?” Check the Dusk column in [Patrols](../benchmarks/documents/Patrols.xlsx):
+E7 says to release the decoy. D7 gives the dawn action instead. For a book without
+fixed pages, ask for the heading or text range rather than a page number.
 
 For a question **by meaning**, use **Index for Meaning** on Salt first.
 Ask the Assistant to search Salt by meaning for “release water?” and
