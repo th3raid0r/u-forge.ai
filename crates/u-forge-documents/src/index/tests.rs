@@ -38,7 +38,7 @@ async fn same_space_republication_supersedes_an_older_rebuild() -> anyhow::Resul
         started.notified().await;
         // Allow B to release the shared bulk slot but hold its connection
         // before publication while another library handle commits A again.
-        let _hold = older.0.lock().await;
+        let _hold = older.library.lock().await;
         resume.notify_one();
         writer.index(&salt, &a, &token).await
     };

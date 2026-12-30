@@ -5,7 +5,10 @@ use u_forge_core::{
 };
 use uuid::Uuid;
 
-use crate::{Edition, Library, LibraryError, Passage, library::editions};
+use crate::{
+    Edition, Library, LibraryError, Passage,
+    library::{Scope, editions},
+};
 
 /// Native FTS5 evidence only. Position in `hits` is relevance order; scores
 /// are not probabilities or comparable to vector distances.
@@ -38,6 +41,7 @@ impl Library {
             return Err(LibraryError::Cancelled);
         }
         self.interruptible(cancel, |db| {
+            let scope = Scope::book(scope);
             let editions = scoped_editions(db, scope)?;
             let mut hits = word_hits(db, query, scope, limit)?;
             let window = SearchWindow::take(&mut hits, limit);
@@ -70,12 +74,9 @@ impl Library {
     }
 }
 
-pub(crate) fn scoped_editions(
-    db: &Connection,
-    scope: Option<Uuid>,
-) -> Result<Vec<Edition>, LibraryError> {
+pub(crate) fn scoped_editions(db: &Connection, scope: Scope) -> Result<Vec<Edition>, LibraryError> {
     let editions = editions(db, scope)?;
-    if let Some(id) = scope
+    if let Some(id) = scope.document
         && editions.is_empty()
     {
         return Err(LibraryError::UnknownDocument(id));
@@ -86,22 +87,25 @@ pub(crate) fn scoped_editions(
 pub(crate) fn word_hits(
     tx: &Connection,
     query: &str,
-    scope: Option<Uuid>,
+    scope: Scope,
     limit: usize,
 ) -> Result<Vec<WordHit>, LibraryError> {
     let terms = fts5_sanitize(query).ok_or(LibraryError::EmptyQuery)?;
     // Quote each term to keep uppercase AND/OR/NOT literal too.
     let expression = format!("\"{}\"", terms.replace(' ', "\" \""));
-    let mut statement = tx.prepare(
+    let mut statement = tx.prepare(concat!(
+        include_str!("scope.sql"),
         "SELECT p.evidence, words.rank FROM words
              JOIN passages p ON p.id = words.rowid
-             JOIN editions e USING (revision)
-             WHERE words MATCH ?1 AND (?2 IS NULL OR e.document_id = ?2)
-             ORDER BY words.rank, p.id LIMIT ?3",
-    )?;
+             JOIN scoped e USING (revision)
+             WHERE words MATCH ?3
+             ORDER BY words.rank, p.id LIMIT ?4",
+    ))?;
+    let [world, document] = scope.bindings();
     let mut rows = statement.query(params![
+        world,
+        document,
         expression,
-        scope.map(|id| id.to_string()),
         i64::try_from(limit.saturating_add(1)).unwrap_or(i64::MAX)
     ])?;
     let mut hits = Vec::new();

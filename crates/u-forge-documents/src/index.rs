@@ -18,15 +18,29 @@ type Result<T> = std::result::Result<T, LibraryError>;
 /// Async operations on a dedicated global library connection. Other handles
 /// can publish replacements, use Words or resolve citations during inference.
 #[derive(Clone)]
-pub struct Retrieval(Arc<Mutex<Library>>);
+pub struct Retrieval {
+    library: Arc<Mutex<Library>>,
+    pub(crate) world: Option<uuid::Uuid>,
+}
 
 impl From<Library> for Retrieval {
     fn from(library: Library) -> Self {
-        Self(Arc::new(Mutex::new(library)))
+        Self {
+            library: Arc::new(Mutex::new(library)),
+            world: None,
+        }
     }
 }
 
 impl Retrieval {
+    /// Bind identity, not a cached set of subscriptions or editions.
+    pub fn for_world(library: Library, world: uuid::Uuid) -> Self {
+        Self {
+            world: Some(world),
+            ..Self::from(library)
+        }
+    }
+
     pub(crate) async fn storage<T: Send + 'static>(
         &self,
         cancel: &CancellationToken,
@@ -35,7 +49,7 @@ impl Retrieval {
         cancel.check_cancelled()?;
         let mut library = tokio::select! {
             _ = cancel.cancelled() => return Err(cancel.error().into()),
-            library = self.0.clone().lock_owned() => library,
+            library = self.library.clone().lock_owned() => library,
         };
         let token = cancel.clone();
         let span = tracing::Span::current();

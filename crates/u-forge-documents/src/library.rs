@@ -262,7 +262,7 @@ impl Library {
     }
 
     pub fn editions(&self) -> Result<Vec<Edition>> {
-        editions(&self.0, None)
+        editions(&self.0, Scope::default())
     }
 
     /// Publish one extraction atomically. The returned coverage is what was
@@ -276,7 +276,7 @@ impl Library {
             .0
             .transaction_with_behavior(TransactionBehavior::Exclusive)?;
         check_cancelled(cancel)?;
-        let edition = editions(&tx, Some(source.document_id))?
+        let edition = editions(&tx, Scope::book(Some(source.document_id)))?
             .into_iter()
             .find(|e| e.source == *source)
             .ok_or(LibraryError::SourceMismatch)?;
@@ -351,14 +351,32 @@ fn grid_row(passage: &Passage) -> i64 {
     passage.table.as_ref().map_or(-1, |table| table.row as i64)
 }
 
-pub(crate) fn editions(db: &Connection, scope: Option<Uuid>) -> Result<Vec<Edition>> {
-    let mut statement = db.prepare(
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Scope {
+    pub world: Option<Uuid>,
+    pub document: Option<Uuid>,
+}
+
+impl Scope {
+    pub fn book(document: Option<Uuid>) -> Self {
+        Self {
+            world: None,
+            document,
+        }
+    }
+
+    pub fn bindings(self) -> [Option<String>; 2] {
+        [self.world, self.document].map(|id| id.map(|id| id.to_string()))
+    }
+}
+
+pub(crate) fn editions(db: &Connection, scope: Scope) -> Result<Vec<Edition>> {
+    let mut statement = db.prepare(concat!(
+        include_str!("scope.sql"),
         "SELECT document_id, revision, title, state = 'current', coverage, group_id
-         FROM editions JOIN documents USING (document_id)
-         WHERE state != 'historical' AND (?1 IS NULL OR document_id = ?1)
-         ORDER BY document_id, state",
-    )?;
-    let mut rows = statement.query(params![scope.map(|id| id.to_string())])?;
+         FROM scoped ORDER BY document_id, state",
+    ))?;
+    let mut rows = statement.query(scope.bindings())?;
     let mut entries = Vec::new();
     while let Some(row) = rows.next()? {
         entries.push(Edition {
