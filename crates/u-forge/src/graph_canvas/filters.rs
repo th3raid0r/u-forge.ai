@@ -135,11 +135,11 @@ impl GraphCanvas {
         self.dragging_node = if self.layout.draggable {
             reconcile_dragged_node(self.dragging_node, &self.displayed().read(), &mut view)
         } else {
-            // A press on a fixed node must not copy its old position over a new ring.
+            // A press on a fixed node must not copy its old position over a new layout.
             self.dragging_node
                 .filter(|id| view.id_to_idx.contains_key(id))
         };
-        // A camera fitted to a smaller ring can miss every restored node.
+        // A camera fitted to fewer nodes can miss every restored node.
         // Keep the user's camera when only edges or metadata change.
         let refit =
             !self.layout.draggable && self.displayed().read().nodes.len() != view.nodes.len();
