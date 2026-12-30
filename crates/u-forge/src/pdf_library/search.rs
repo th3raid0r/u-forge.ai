@@ -1,13 +1,30 @@
+//! The sidebar owns the query, result snapshot and scroll position.
 use super::*;
 #[cfg(test)]
 mod tests;
-use crate::editable::{TextChanged, TextFieldView, TextSubmit};
-use gpui::{Entity, Image, ImageFormat, SharedString, Subscription, img};
-use std::sync::Arc;
-use u_forge_core::search::{SearchCaller, SearchStageOutcome, SearchStageStatus, WindowEnd};
-use u_forge_documents::{Header, Location, Passage, PassageEvidence, PassageRequest, Retrieval};
+use crate::{
+    editable::{TextChanged, TextFieldView, TextSubmit},
+    ui::popup::Popup,
+};
+use gpui::{Entity, SharedString, Subscription, component::menu::PopupMenuItem};
+use u_forge_core::search::{
+    HybridSearchConfig, SearchCaller, SearchStageOutcome, SearchStageStatus, WindowEnd,
+};
+use u_forge_documents::{Header, Location, Passage, PassageEvidence, PassageMode, PassageRequest};
 
-pub(super) struct Search {
+pub(crate) struct Search {
+    pub(crate) owner: Option<gpui::WeakEntity<crate::AppView>>,
+    pub(crate) search_config: HybridSearchConfig,
+    focus: FocusHandle,
+    scroll: gpui::ScrollHandle,
+    runtime: Handle,
+    data_dir: PathBuf,
+    world: uuid::Uuid,
+    standard: Option<InferenceQueue>,
+    hq: Option<InferenceQueue>,
+    books: Vec<Edition>,
+    loading: Option<SearchJob>,
+    menu: Option<Popup>,
     scope: Option<Edition>,
     mode: PassageMode,
     query: Entity<TextFieldView>,
@@ -18,7 +35,6 @@ pub(super) struct Search {
     status: String,
     // Each publication gets a fresh identity, even for a retry at the same locator.
     results: Option<Entity<PassageEvidence>>,
-    preview: Option<Preview>,
 }
 
 struct SearchJob {
@@ -38,52 +54,38 @@ impl Drop for SearchJob {
     }
 }
 
-struct Preview {
-    hit: usize,
-    page_no: usize,
-    task: Option<Task<()>>,
-    image: Option<Arc<Image>>,
-    aspect: f32,
-    status: String,
-}
-
-impl LibraryView {
-    pub(super) fn open_search(
-        &mut self,
-        scope: Option<Edition>,
-        mode: PassageMode,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let search = Search::new(scope, mode, cx);
-        search.query.focus_handle(cx).focus(window, cx);
-        self.scroll = gpui::ScrollHandle::default();
-        self.search = Some(search);
-        cx.notify();
-    }
-}
-
 impl Search {
-    pub(super) fn new(
-        scope: Option<Edition>,
-        mode: PassageMode,
-        cx: &mut Context<LibraryView>,
+    pub(crate) fn new(
+        data_dir: PathBuf,
+        world: uuid::Uuid,
+        runtime: Handle,
+        cx: &mut Context<Self>,
     ) -> Self {
         let query = cx.new(|cx| TextFieldView::new(false, "Search documents", cx));
         let submit = cx.subscribe(&query, |this, _, _: &TextSubmit, cx| this.submit(cx));
         let edit = cx.subscribe(&query, |this, _, _: &TextChanged, cx| {
             // An edit is not a submission. Drop the task (and cancel its
             // worker) before any import refresh can pick up the draft.
-            if let Some(search) = &mut this.search {
-                search.job = None;
-                search.results = None;
-                search.status.clear();
-                cx.notify();
-            }
+            this.job = None;
+            this.results = None;
+            this.status.clear();
+            cx.notify();
         });
-        Self {
-            scope,
-            mode,
+        let mut panel = Self {
+            owner: None,
+            search_config: HybridSearchConfig::default(),
+            focus: cx.focus_handle(),
+            scroll: gpui::ScrollHandle::default(),
+            runtime,
+            data_dir,
+            world,
+            standard: None,
+            hq: None,
+            books: vec![],
+            loading: None,
+            menu: None,
+            scope: None,
+            mode: PassageMode::Words,
             query,
             submitted: SharedString::default(),
             _submit: submit,
@@ -91,58 +93,174 @@ impl Search {
             job: None,
             status: String::new(),
             results: None,
-            preview: None,
+        };
+        panel.reload_books(cx);
+        panel
+    }
+
+    pub(crate) fn cancel_work(&mut self) {
+        self.loading = None;
+        self.job = None;
+    }
+
+    pub(crate) fn set_queues(
+        &mut self,
+        standard: Option<InferenceQueue>,
+        hq: Option<InferenceQueue>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.mode != PassageMode::Words && self.job.take().is_some() {
+            self.status = "Search models changed. Search again or use Words.".into();
+        }
+        self.standard = standard;
+        self.hq = hq;
+        cx.notify();
+    }
+
+    pub(super) fn invalidate_scope(&mut self, cx: &mut Context<Self>) {
+        if self.job.is_some() || self.results.is_some() {
+            self.job = None;
+            self.results = None;
+            self.status = "Document groups updated. Search again.".into();
+        }
+        self.reload_books(cx);
+    }
+
+    pub(super) fn reload_books(&mut self, cx: &mut Context<Self>) {
+        self.menu = None;
+        let data_dir = self.data_dir.clone();
+        let world = self.world;
+        let cancel = CancellationToken::new();
+        let stop = cancel.clone();
+        let current = cancel.clone();
+        let worker = self.runtime.spawn(async move {
+            let library =
+                tokio::task::spawn_blocking(move || Library::open_in(&data_dir)).await??;
+            Retrieval::for_world(library, world).editions(&stop).await
+        });
+        let task = cx.spawn(async move |this, cx| {
+            let result = worker
+                .await
+                .map_err(u_forge_documents::LibraryError::from)
+                .and_then(|r| r);
+            if current.is_cancelled() {
+                return;
+            }
+            this.update(cx, |this, cx| {
+                this.loading = None;
+                match result {
+                    Ok(books) => this.set_books(&books),
+                    Err(error) => {
+                        this.books.clear();
+                        this.status = format!("Could not list subscribed books: {error}");
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        });
+        self.loading = Some(SearchJob {
+            id: uuid::Uuid::new_v4(),
+            cancel,
+            task: Some(task),
+        });
+        cx.notify();
+    }
+
+    fn set_books(&mut self, books: &[Edition]) {
+        self.books = books.iter().filter(|e| e.current).cloned().collect();
+        let Some(scope) = &self.scope else { return };
+        // Follow replacements by document ID, but never replay an opted-out
+        // query against a wider collection.
+        self.scope = self
+            .books
+            .iter()
+            .find(|e| e.source.document_id == scope.source.document_id)
+            .cloned();
+        if self.scope.is_none() {
+            self.job = None;
+            self.results = None;
+            self.status =
+                "Book no longer subscribed. Search all subscribed books or choose another.".into();
         }
     }
-}
 
-impl LibraryView {
-    pub(super) fn invalidate_scope(&mut self, cx: &mut Context<Self>) {
-        if let Some(search) = &mut self.search
-            && (search.job.is_some() || search.results.is_some())
-        {
-            search.job = None;
-            search.results = None;
-            search.status = "Document groups updated. Search again.".into();
-            cx.notify();
-        }
+    fn choose_book(
+        &mut self,
+        event: &gpui::ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let selected = self.scope.as_ref().map(|e| e.source.document_id);
+        let items = std::iter::once(None)
+            .chain(self.books.iter().map(Some))
+            .map(|book| {
+                let id = book.map(|e| e.source.document_id);
+                PopupMenuItem::new(
+                    book.map(label)
+                        .unwrap_or_else(|| "All subscribed books".into()),
+                )
+                .checked(id == selected)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if this.loading.is_some() {
+                        return;
+                    }
+                    this.scope = match id {
+                        Some(id) => {
+                            let Some(book) = this.books.iter().find(|e| e.source.document_id == id)
+                            else {
+                                return;
+                            };
+                            Some(book.clone())
+                        }
+                        None => None,
+                    };
+                    if !this.query.read(cx).value(cx).trim().is_empty() {
+                        this.submit(cx);
+                    }
+                    cx.notify();
+                }))
+            })
+            .collect::<Vec<_>>();
+        let focus = window.focused(cx).unwrap_or_else(|| self.focus.clone());
+        self.menu = Some(Popup::open(
+            event.position(),
+            focus,
+            window,
+            cx,
+            |panel| &mut panel.menu,
+            |menu| {
+                items.into_iter().fold(
+                    menu.accessibility_label("Subscribed books")
+                        .scrollable(true),
+                    |menu, item| menu.item(item),
+                )
+            },
+        ));
     }
 
     pub(super) fn refresh_search(&mut self, cx: &mut Context<Self>) {
-        let Some(search) = &mut self.search else {
-            return;
-        };
-        // Keep an explicitly opened page bound to its original hit. Never
-        // relabel it as the new edition or return to retired results.
-        if search.preview.is_none() && (search.results.is_some() || search.job.is_some()) {
+        if self.results.is_some() || self.job.is_some() {
             self.run_search(cx);
         }
     }
 
     fn submit(&mut self, cx: &mut Context<Self>) {
-        if let Some(search) = &mut self.search {
-            // IME preedit changes the live value without emitting TextChanged.
-            // Only Enter and Search may replace the query used by refresh/Back.
-            search.submitted = search.query.read(cx).value(cx);
-            self.scroll = gpui::ScrollHandle::default();
-            self.run_search(cx);
-        }
+        self.submitted = self.query.read(cx).value(cx);
+        self.scroll = gpui::ScrollHandle::default();
+        self.run_search(cx);
     }
 
     fn run_search(&mut self, cx: &mut Context<Self>) {
-        let Some(search) = &mut self.search else {
-            return;
-        };
-        let query = search.submitted.clone();
-        let mode = search.mode;
+        let query = self.submitted.clone();
+        let mode = self.mode;
         let standard = self.standard.clone();
         let hq = self.hq.clone();
         let config = self.search_config;
         let world = self.world;
-        let scope = search.scope.as_ref().map(|e| e.source.document_id);
-        search.results = None;
-        search.preview = None;
-        search.status = "Searching indexed passages…".into();
+        let scope = self.scope.as_ref().map(|e| e.source.document_id);
+        self.results = None;
+        self.status = "Searching indexed passages…".into();
         let data_dir = self.data_dir.clone();
         let cancel = CancellationToken::new();
         let stop = cancel.clone();
@@ -173,124 +291,41 @@ impl LibraryView {
                 return;
             }
             this.update(cx, |this, cx| {
-                let Some(search) = &mut this.search else {
-                    return;
-                };
-                search.job = None;
+                this.job = None;
                 match result {
                     Ok(evidence_set) => {
-                        search.status = summary(&evidence_set);
-                        if let Some(scope) = &search.scope
+                        this.status = summary(&evidence_set);
+                        // Collection evidence includes every subscribed edition, not
+                        // just matching books. Supersede any older catalog read.
+                        if scope.is_none() {
+                            this.loading = None;
+                            this.set_books(&evidence_set.editions);
+                        } else if this.books.is_empty() && this.loading.is_none() {
+                            // A scoped result cannot rebuild a failed collection list.
+                            this.reload_books(cx);
+                        }
+                        if let Some(scope) = &this.scope
                             && let Some(current) = evidence_set.editions.iter().find(|e| e.current)
                             && scope.source != current.source
                         {
-                            search.status =
-                                format!("Edition changed from {}. {}", label(scope), search.status);
-                            search.scope = Some(current.clone());
+                            this.status =
+                                format!("Edition changed from {}. {}", label(scope), this.status);
+                            this.scope = Some(current.clone());
                         }
-                        search.results = Some(cx.new(|_| evidence_set));
+                        this.results = Some(cx.new(|_| evidence_set));
                     }
-                    Err(error) => search.status = format!("{} search failed: {error}", name(mode)),
+                    Err(error) => this.status = format!("{} search failed: {error}", name(mode)),
                 }
                 cx.notify();
             })
             .ok();
         });
-        search.job = Some(SearchJob {
+        self.job = Some(SearchJob {
             id: uuid::Uuid::new_v4(),
             cancel,
             task: Some(task),
         });
         cx.notify();
-    }
-
-    fn show_page(
-        &mut self,
-        hit: usize,
-        page_no: usize,
-        displayed: gpui::EntityId,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(search) = &mut self.search else {
-            return;
-        };
-        // Mouse-up can reach the last painted frame after a new snapshot arrives.
-        let Some(results) = &search.results else {
-            return;
-        };
-        if results.entity_id() != displayed {
-            return;
-        }
-        let Some(found) = results.read(cx).hits.get(hit) else {
-            return;
-        };
-        let citation = found.passage.clone();
-        let data_dir = self.data_dir.clone();
-        let worker = self
-            .runtime
-            .spawn_blocking(move || Library::open_in(&data_dir)?.source_page(&citation, page_no));
-        let task = cx.spawn(async move |this, cx| {
-            let result = worker
-                .await
-                .map_err(anyhow::Error::from)
-                .and_then(|r| Ok(r?));
-            this.update(cx, |this, cx| {
-                let Some(preview) = this.search.as_mut().and_then(|s| s.preview.as_mut()) else {
-                    return;
-                };
-                preview.task = None;
-                preview.status = match result {
-                    Ok(Some(page)) => {
-                        preview.aspect = page.width as f32 / page.height as f32;
-                        preview.image =
-                            Some(Arc::new(Image::from_bytes(ImageFormat::Png, page.png)));
-                        if page.omissions.is_empty() {
-                            String::new()
-                        } else {
-                            format!(
-                                "Preview incomplete: {} omitted images",
-                                page.omissions.len()
-                            )
-                        }
-                    }
-                    Ok(None) => "This exact citation is no longer available.".into(),
-                    Err(error) => format!("Could not show source page: {error}"),
-                };
-                cx.notify();
-            })
-            .ok();
-        });
-        self.scroll = gpui::ScrollHandle::default();
-        search.preview = Some(Preview {
-            hit,
-            page_no,
-            task: Some(task),
-            image: None,
-            aspect: 1.,
-            status: "Rendering source page…".into(),
-        });
-        cx.notify();
-    }
-
-    pub(super) fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.scroll = gpui::ScrollHandle::default();
-        if let Some(search) = &mut self.search
-            && search.preview.take().is_some()
-        {
-            // Leaving the results ends composition. Restore the submitted
-            // text before refocusing so IME teardown cannot clear the query.
-            if search.query.read(cx).is_composing(cx) {
-                search
-                    .query
-                    .update(cx, |field, cx| field.set_content(&search.submitted, cx));
-            }
-            search.query.focus_handle(cx).focus(window, cx);
-            self.run_search(cx);
-        } else {
-            self.search = None;
-            self.focus.focus(window, cx);
-            cx.notify();
-        }
     }
 }
 
@@ -553,90 +588,37 @@ fn title(evidence_set: &PassageEvidence, p: &Passage) -> String {
         .unwrap_or_else(|| format!("{} · {}", p.source.document_id, p.source.revision))
 }
 
-impl Search {
-    pub(super) fn retire_semantic(&mut self) {
-        if self.mode != PassageMode::Words && self.job.take().is_some() {
-            self.status = "Search models changed. Search again or use Words.".into();
-        }
+impl Focusable for Search {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
     }
+}
 
-    pub(super) fn back_label(&self) -> &'static str {
-        if self.preview.is_some() {
-            "Back to results"
-        } else {
-            "Back to books"
-        }
-    }
-
-    pub(super) fn body(&self, cx: &mut Context<LibraryView>) -> gpui::AnyElement {
-        if let (Some(preview), Some(evidence_set)) = (&self.preview, &self.results) {
-            let evidence_set = evidence_set.read(cx);
-            let p = &evidence_set.hits[preview.hit].passage;
-            return div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .flex_none()
-                .child(format!(
-                    "{} · p. {}",
-                    title(evidence_set, p),
-                    preview.page_no
-                ))
-                .child(div().text_sm().child(evidence(p)))
-                .child(div().text_sm().child(format!(
-                    "Document {} · {}",
-                    p.source.document_id, p.item_ref
-                )))
-                .child(
-                    div()
-                        .text_sm()
-                        .child(format!("Revision {}", p.source.revision)),
-                )
-                .when(!preview.status.is_empty(), |d| {
-                    d.child(preview.status.clone())
-                })
-                .when_some(preview.image.as_ref(), |d, image| {
-                    d.child(
-                        div()
-                            .flex_none()
-                            .w_full()
-                            .aspect_ratio(preview.aspect)
-                            .child(img(image.clone()).size_full()),
-                    )
-                })
-                .into_any_element();
-        }
+impl Render for Search {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let scope = self
             .scope
             .as_ref()
             .map(label)
-            .unwrap_or_else(|| "All books".into());
+            .unwrap_or_else(|| "All subscribed books".into());
         div()
+            .id("document-search-panel")
+            .track_focus(&self.focus)
+            .size_full()
             .flex()
             .flex_col()
+            .overflow_hidden()
+            .p_2()
             .gap_2()
-            .flex_none()
-            .child(format!("{} · {scope}", name(self.mode)))
-            .child(self.controls(cx))
-            .child(self.results_view(false, cx))
-            .into_any_element()
-    }
-
-    pub(super) fn panel(
-        &self,
-        scroll: &gpui::ScrollHandle,
-        cx: &mut Context<LibraryView>,
-    ) -> impl IntoElement + use<> {
-        div()
-            .min_h_0()
-            .flex_1()
-            .flex()
-            .flex_col()
-            .gap_2()
+            .child(format!("Document Search · {}", name(self.mode)))
             .child(
-                div()
-                    .text_sm()
-                    .child(format!("{} · Subscribed groups", name(self.mode))),
+                Button::new("document-scope")
+                    .small()
+                    .label(format!("{scope} ▾"))
+                    .tooltip(scope)
+                    .accessibility_label("Choose book")
+                    .disabled(self.loading.is_some())
+                    .on_click(cx.listener(Self::choose_book)),
             )
             .child(self.controls(cx))
             .child(
@@ -646,13 +628,16 @@ impl Search {
                     .flex_1()
                     .relative()
                     .overflow_y_scroll()
-                    .track_scroll(scroll)
-                    .child(self.results_view(true, cx))
-                    .vertical_scrollbar(scroll),
+                    .track_scroll(&self.scroll)
+                    .child(self.results_view(cx))
+                    .vertical_scrollbar(&self.scroll),
             )
+            .when_some(self.menu.as_ref(), |d, menu| d.child(menu.layer(window)))
     }
+}
 
-    fn controls(&self, cx: &mut Context<LibraryView>) -> impl IntoElement + use<> {
+impl Search {
+    fn controls(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let mode = self.mode;
         div()
             .flex_none()
@@ -685,10 +670,8 @@ impl Search {
                     Button::new(("library-switch", other as usize))
                         .label(format!("Search {}", name(other)))
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(search) = &mut this.search {
-                                search.mode = other;
-                                this.submit(cx);
-                            }
+                            this.mode = other;
+                            this.submit(cx);
                         }))
                 })
                 .collect::<Vec<_>>(),
@@ -701,11 +684,9 @@ impl Search {
                     Button::new(format!("library-stop-{displayed}"))
                         .label("Stop")
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(search) = &mut this.search
-                                && search.job.as_ref().is_some_and(|job| job.id == displayed)
-                            {
-                                search.job = None;
-                                search.status = format!("{} search cancelled.", name(search.mode));
+                            if this.job.as_ref().is_some_and(|job| job.id == displayed) {
+                                this.job = None;
+                                this.status = format!("{} search cancelled.", name(this.mode));
                                 cx.notify();
                             }
                         })),
@@ -713,7 +694,7 @@ impl Search {
             })
     }
 
-    fn results_view(&self, in_panel: bool, cx: &mut Context<LibraryView>) -> gpui::AnyElement {
+    fn results_view(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         div()
             .flex()
             .flex_col()
@@ -728,14 +709,9 @@ impl Search {
                 d.children(evidence_set.hits.iter().enumerate().map(|(i, hit)| {
                     let p = &hit.passage;
                     let location = located(title(evidence_set, p), p);
-                    let open = move |this: &mut LibraryView,
-                                     w: &mut Window,
-                                     cx: &mut Context<LibraryView>| {
-                        let Some(results) = this
-                            .search
-                            .as_ref()
-                            .and_then(|s| s.results.as_ref())
-                            .filter(|r| r.entity_id() == snapshot)
+                    let open = move |this: &mut Self, w: &mut Window, cx: &mut Context<Self>| {
+                        let Some(results) =
+                            this.results.as_ref().filter(|r| r.entity_id() == snapshot)
                         else {
                             return;
                         };
@@ -744,70 +720,41 @@ impl Search {
                         if let Some(edition) =
                             evidence.editions.iter().find(|e| e.source == hit.source)
                         {
-                            this.read(edition.clone(), Some(hit.clone()), w, cx);
+                            read(
+                                this.owner.clone(),
+                                this.data_dir.clone(),
+                                edition.clone(),
+                                Some(hit.clone()),
+                                w,
+                                cx,
+                            );
                         }
                     };
-                    if in_panel {
-                        let text = snippet(p, &self.submitted);
-                        return Button::new(format!("document-hit-{snapshot}-{i}"))
-                            .ghost()
-                            .w_full()
-                            .h_auto()
-                            .px_1()
-                            .py_2()
-                            .accessibility_label(format!("{location}: {text}"))
-                            .child(
-                                div()
-                                    .w_full()
-                                    .whitespace_normal()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_1()
-                                    .text_sm()
-                                    .child(
-                                        div()
-                                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                                            .child(location),
-                                    )
-                                    .child(text),
-                            )
-                            .on_click(cx.listener(move |this, _, w, cx| open(this, w, cx)))
-                            .into_any_element();
-                    }
-                    let buttons = div()
-                        .flex()
-                        .flex_wrap()
-                        .gap_2()
-                        .child(
-                            Button::new(format!("read-passage-{snapshot}-{i}"))
-                                .label("Read passage")
-                                .on_click(cx.listener(move |this, _, w, cx| open(this, w, cx))),
-                        )
-                        .children(pages(p).into_iter().map(|page| {
-                            Button::new(format!("library-page-{snapshot}-{i}-{page}"))
-                                .label(format!("Show p. {page}"))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.show_page(i, page, snapshot, cx)
-                                }))
-                        }));
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .pt_2()
-                        .border_t_1()
-                        .border_color(cx.theme().border)
-                        .child(location)
+
+                    let text = snippet(p, &self.submitted);
+                    Button::new(format!("document-hit-{snapshot}-{i}"))
+                        .ghost()
+                        .w_full()
+                        .h_auto()
+                        .px_1()
+                        .py_2()
+                        .accessibility_label(format!("{location}: {text}"))
                         .child(
                             div()
-                                .id(("library-snippet", i))
-                                .cursor_pointer()
+                                .w_full()
+                                .whitespace_normal()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
                                 .text_sm()
-                                .child(evidence(p))
-                                .on_click(cx.listener(move |this, _, w, cx| open(this, w, cx))),
+                                .child(
+                                    div()
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .child(location),
+                                )
+                                .child(text),
                         )
-                        .child(buttons)
-                        .into_any_element()
+                        .on_click(cx.listener(move |this, _, w, cx| open(this, w, cx)))
                 }))
             })
             .into_any_element()

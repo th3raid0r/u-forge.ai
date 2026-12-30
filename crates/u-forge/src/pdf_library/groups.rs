@@ -27,9 +27,6 @@ impl LibraryView {
         let world = self.world;
         let editing = matches!(change, Change::Name(..));
         let owner = self.owner.clone();
-        // Management replaces the search pane. Retire its task and preview
-        // even if a click from the previous frame is still being dispatched.
-        self.search = None;
         self.status.clear();
         let worker = self.runtime.spawn_blocking(move || {
             let db = Library::open_in(&data_dir)?;
@@ -66,7 +63,6 @@ impl LibraryView {
                         if editing {
                             this.editor = None;
                         }
-                        this.refresh_search(cx);
                     }
                     Err(error) => this.status = format!("Could not save group: {error}"),
                 }
@@ -195,7 +191,7 @@ impl LibraryView {
                 self.editor.as_ref().filter(|e| e.id == Some(id)),
                 |row, editor| row.child(self.group_editor(editor, cx)),
             )
-            .children(books.map(|(i, e)| self.book(i, e, group.subscribed, cx)))
+            .children(books.map(|(i, e)| self.book(i, e, cx)))
     }
 
     pub(super) fn destinations(
