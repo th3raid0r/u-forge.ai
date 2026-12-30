@@ -1,3 +1,6 @@
+mod groups;
+pub use groups::{Group, UNGROUPED};
+
 use std::path::Path;
 
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
@@ -25,6 +28,10 @@ pub enum LibraryError {
     Evidence(#[from] serde_json::Error),
     #[error("no such document: {0}")]
     UnknownDocument(Uuid),
+    #[error("no such group: {0}")]
+    UnknownGroup(i64),
+    #[error("choose a non-empty group name")]
+    EmptyGroupName,
     #[error("these bytes already belong to another or historical edition: {0:?}")]
     AlreadyStored(Source),
     #[error("import does not match a current or pending edition")]
@@ -53,6 +60,8 @@ type Result<T> = std::result::Result<T, LibraryError>;
 pub struct Edition {
     pub source: Source,
     pub title: String,
+    #[serde(skip)]
+    pub group_id: i64,
     pub current: bool,
     pub coverage: Option<Coverage>,
 }
@@ -116,6 +125,7 @@ impl Library {
             M::up(include_str!("semantic.sql")),
             // Existing indexes have no generation until their next publication.
             M::up("ALTER TABLE semantic_editions ADD COLUMN generation TEXT;"),
+            M::up(include_str!("groups.sql")),
         ])
         .to_latest(&mut db)?;
         Ok(Self(db))
@@ -124,20 +134,22 @@ impl Library {
     /// Keep a retryable byte snapshot before running the converter. Identical
     /// bytes recover their original UUID even when imported under a new name.
     pub fn stage(&mut self, title: &str, pdf: &[u8]) -> Result<Source> {
-        self.stage_with_cancellation(None, title, pdf, &CancelToken::new())
+        self.stage_with_cancellation(None, UNGROUPED, title, pdf, &CancelToken::new())
     }
 
     /// Only an explicit replacement can move an existing document to new bytes.
     /// Its previous edition remains current until a complete import commits.
     pub fn stage_replacement(&mut self, id: Uuid, title: &str, pdf: &[u8]) -> Result<Source> {
-        self.stage_with_cancellation(Some(id), title, pdf, &CancelToken::new())
+        self.stage_with_cancellation(Some(id), UNGROUPED, title, pdf, &CancelToken::new())
     }
 
     /// Stage an import or explicit replacement, rolling back any pending
     /// edition change if cancellation arrives while waiting for database locks.
+    /// Only new documents use the supplied group.
     pub fn stage_with_cancellation(
         &mut self,
         replace: Option<Uuid>,
+        group_id: i64,
         title: &str,
         pdf: &[u8],
         cancel: &CancelToken,
@@ -187,6 +199,10 @@ impl Library {
             }
             "pending"
         } else {
+            tx.execute(
+                "INSERT INTO documents (document_id, group_id) VALUES (?1, ?2)",
+                params![source.document_id.to_string(), group_id],
+            )?;
             "current"
         };
         tx.execute(
@@ -337,7 +353,8 @@ fn grid_row(passage: &Passage) -> i64 {
 
 pub(crate) fn editions(db: &Connection, scope: Option<Uuid>) -> Result<Vec<Edition>> {
     let mut statement = db.prepare(
-        "SELECT document_id, revision, title, state = 'current', coverage FROM editions
+        "SELECT document_id, revision, title, state = 'current', coverage, group_id
+         FROM editions JOIN documents USING (document_id)
          WHERE state != 'historical' AND (?1 IS NULL OR document_id = ?1)
          ORDER BY document_id, state",
     )?;
@@ -350,6 +367,7 @@ pub(crate) fn editions(db: &Connection, scope: Option<Uuid>) -> Result<Vec<Editi
                 revision: row.get(1)?,
             },
             title: row.get(2)?,
+            group_id: row.get(5)?,
             current: row.get(3)?,
             coverage: row
                 .get::<_, Option<String>>(4)?

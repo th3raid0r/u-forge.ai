@@ -32,7 +32,13 @@ pub(super) fn run(
                 .file_stem()
                 .context("Choose a PDF file")?
                 .to_string_lossy();
-            let source = library.stage_with_cancellation(replace, &title, &bytes, cancel)?;
+            let source = library.stage_with_cancellation(
+                replace,
+                u_forge_documents::UNGROUPED,
+                &title,
+                &bytes,
+                cancel,
+            )?;
             (source, bytes)
         }
         Request::Retry(source) => {
