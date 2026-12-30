@@ -15,6 +15,6 @@ pub use layout::{
     LayoutIterationMetrics, LayoutMetrics, force_directed_layout, force_directed_layout_with_fixed,
 };
 pub use snapshot::{
-    EdgeView, GraphSnapshot, NodeEntry, NodeIcon, NodeView, build_snapshot,
+    EdgeView, ForceMotion, GraphSnapshot, NodeEntry, NodeIcon, NodeView, build_snapshot,
     build_snapshot_incremental,
 };
