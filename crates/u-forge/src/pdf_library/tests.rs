@@ -6,7 +6,7 @@ use u_forge_documents::{Import, Issue};
 
 pub(super) fn settle(dialog: &Entity<LibraryView>, cx: &mut VisualTestContext) {
     wait_until(dialog, cx, |d| {
-        d.job.is_none() && d.search.as_ref().is_none_or(|s| !s.busy())
+        !d.busy() && d.search.as_ref().is_none_or(|s| !s.busy())
     });
 }
 
@@ -40,6 +40,7 @@ fn browse_and_replace_are_explicit_and_reopening_lists_saved_pdfs(cx: &mut TestA
     library
         .publish(
             &Import {
+                conversion: None,
                 source: source.clone(),
                 pages_done: 0,
                 pages_selected: 2,
@@ -54,7 +55,7 @@ fn browse_and_replace_are_explicit_and_reopening_lists_saved_pdfs(cx: &mut TestA
     let app = server.desktop(&profile.path().join("app.toml"), cx);
     let tab = app.update(cx, |app, cx| {
         app.world_setup = None;
-        app.open_library_in(profile.path().into(), cx)
+        app.open_library_in(profile.path().into(), cx).unwrap()
     });
     let (_, cx) = cx.add_window_view(|w, cx| gpui::component::Root::new(app.clone(), w, cx));
     cx.simulate_resize(gpui::size(gpui::px(1600.), gpui::px(900.)));
@@ -102,7 +103,9 @@ fn browse_and_replace_are_explicit_and_reopening_lists_saved_pdfs(cx: &mut TestA
         "{}Chart.pdf",
         "Missing customs records/".repeat(24)
     ));
-    tab.update(cx, |t, cx| t.import_file(missing.clone(), None, cx));
+    tab.update(cx, |t, cx| {
+        t.import_file(missing.clone(), None, UNGROUPED, cx)
+    });
     settle(&tab, cx);
     assert!(tab.read_with(cx, |t, _| t.status.contains(missing.to_str().unwrap())));
     click_control(cx, "Connections");
@@ -127,7 +130,7 @@ fn ordinary_import_of_a_pending_pdf_requires_explicit_retry() -> anyhow::Result<
     let result = import::run(
         &mut library,
         &mut importer,
-        Request::File(path, None),
+        Request::File(path, None, UNGROUPED),
         &CancelToken::new(),
         watch::channel(String::new()).0,
     )?;

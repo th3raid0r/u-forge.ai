@@ -10,13 +10,18 @@ use u_forge_documents::{Library, LibraryError, PassageEvidence, PassageSearch, R
 // Only an explicit document call opens storage. Failed opens can be retried.
 pub(crate) struct LibraryHandle {
     data_dir: std::path::PathBuf,
+    graph: std::sync::Arc<u_forge_core::KnowledgeGraph>,
     retrieval: tokio::sync::OnceCell<Retrieval>,
 }
 
 impl LibraryHandle {
-    pub(crate) fn new(data_dir: std::path::PathBuf) -> Self {
+    pub(crate) fn new(
+        data_dir: std::path::PathBuf,
+        graph: std::sync::Arc<u_forge_core::KnowledgeGraph>,
+    ) -> Self {
         Self {
             data_dir,
+            graph,
             retrieval: Default::default(),
         }
     }
@@ -25,12 +30,18 @@ impl LibraryHandle {
         self.retrieval
             .get_or_try_init(|| async {
                 let root = self.data_dir.clone();
-                let library = tokio::task::spawn_blocking(move || Library::open_in(&root))
-                    .await
-                    .map_err(LibraryError::Worker)
-                    .and_then(|result| result)
-                    .map_err(failure)?;
-                Ok(Retrieval::from(library))
+                let graph = self.graph.clone();
+                tokio::task::spawn_blocking(move || {
+                    let world = graph.world_id().map_err(|_| {
+                        ToolError::Input("Could not identify the active universe.".into())
+                    })?;
+                    Ok(Retrieval::for_world(
+                        Library::open_in(&root).map_err(failure)?,
+                        world,
+                    ))
+                })
+                .await
+                .map_err(|error| failure(LibraryError::Worker(error)))?
             })
             .await
     }

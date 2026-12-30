@@ -15,6 +15,7 @@ use u_forge_documents::{
 
 fn partial(source: &Source, text: &str) -> Import {
     Import {
+        conversion: None,
         source: source.clone(),
         pages_done: 1,
         pages_selected: 2,
@@ -32,6 +33,82 @@ fn partial(source: &Source, text: &str) -> Import {
             })
             .collect(),
     }
+}
+
+#[tokio::test]
+async fn subscriptions_filter_each_lane_before_limiting_and_follow_moves() -> anyhow::Result<()> {
+    use u_forge_documents::{PassageSearch::UserSemantic, UNGROUPED};
+    use uuid::Uuid;
+
+    let root = tempfile::tempdir()?;
+    let mut library = Library::open_in(root.path())?;
+    let ledger = library.stage("Ledger", b"Smugglers")?;
+    let rules = library.stage("Travel", b"Travel")?;
+    library.publish(&partial(&ledger, "Open the floodgate"), &CancelToken::new())?;
+    library.publish(
+        &partial(&rules, "One watch to cross the harbor."),
+        &CancelToken::new(),
+    )?;
+    let coast = library.create_group("Salt Coast")?;
+    library.move_document(ledger.document_id, coast)?;
+    let (harbor, inland) = (Uuid::new_v4(), Uuid::new_v4());
+    library.set_subscription(harbor, coast, true)?;
+    let read = |world| Library::open_in(root.path()).map(|db| Retrieval::for_world(db, world));
+    let both = read(harbor)?;
+    let shared = read(inland)?;
+    let token = CancellationToken::new();
+    let model = Arc::new(Model::default());
+    let queue = model.queue();
+    for source in [&ledger, &rules] {
+        both.index(source, &queue, &token).await?;
+    }
+    assert_eq!(both.editions(&token).await?.len(), 2);
+    assert_eq!(shared.editions(&token).await?[0].source, rules);
+    for route in [
+        Words,
+        Semantic(None),
+        SemanticDuringGeneration,
+        UserSemantic(Some(&queue)),
+    ] {
+        let hit = shared.search("Harbor", None, 1, route, &token).await?;
+        assert_eq!(hit.hits[0].passage.source, rules);
+        assert_eq!(hit.editions.len(), 1);
+    }
+    let nearest = shared
+        .search("release water?", None, 1, Semantic(Some(&queue)), &token)
+        .await?;
+    assert_eq!(nearest.hits[0].passage.source, rules);
+    assert_eq!(nearest.semantic_coverage.len(), 1);
+    let id = Some(ledger.document_id);
+    assert_eq!(
+        both.search("floodgate", id, 1, Words, &token)
+            .await?
+            .hits
+            .len(),
+        1
+    );
+    library.set_subscription(inland, UNGROUPED, false)?;
+    let before = model.inputs.lock().unwrap().len();
+    for route in [Words, Semantic(None), Semantic(Some(&queue))] {
+        let empty = shared.search("Harbor", None, 5, route, &token).await?;
+        assert!(empty.hits.is_empty() && empty.editions.is_empty());
+    }
+    for route in [Words, Semantic(None), Semantic(Some(&queue))] {
+        assert!(matches!(
+            shared.search("floodgate", id, 5, route, &token).await,
+            Err(LibraryError::UnknownDocument(_))
+        ));
+    }
+    assert_eq!(model.inputs.lock().unwrap().len(), before);
+    assert_eq!(both.editions(&token).await?.len(), 2);
+    library.set_subscription(inland, UNGROUPED, true)?;
+    library.move_document(ledger.document_id, UNGROUPED)?;
+    let found = shared
+        .search("release water?", id, 1, Semantic(Some(&queue)), &token)
+        .await?;
+    assert_eq!(found.hits[0].passage.source, ledger);
+    assert_eq!(found.semantic_coverage[0].indexed, 2);
+    Ok(())
 }
 
 #[tokio::test]
@@ -145,6 +222,42 @@ async fn stage_outcomes_distinguish_discovery_empty_failure_and_fallback() -> an
     let failed = reader.search("vault", None, 5, Words, &token).await?;
     assert_eq!(failed.outcomes.fts.status, Status::Failed);
     assert!(failed.fts.is_none() && failed.hits.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn changes_during_embedding_apply_to_final_semantic_and_fallback_reads() -> anyhow::Result<()>
+{
+    let root = tempfile::tempdir()?;
+    let mut library = Library::open_in(root.path())?;
+    let salt = library.stage("Salt", b"Salt")?;
+    library.publish(&partial(&salt, "Open the floodgate"), &CancelToken::new())?;
+    let world = uuid::Uuid::new_v4();
+    let reader = Retrieval::for_world(Library::open_in(root.path())?, world);
+    let token = CancellationToken::new();
+    reader
+        .index(&salt, &Arc::new(Model::default()).queue(), &token)
+        .await?;
+    let model = Arc::new(Model {
+        pause: Some(Default::default()),
+        ..Default::default()
+    });
+    let queue = model.queue();
+    let change = async {
+        let (started, resume) = model.pause.as_ref().unwrap();
+        started.notified().await;
+        library
+            .set_subscription(world, u_forge_documents::UNGROUPED, false)
+            .unwrap();
+        resume.notify_one();
+    };
+    let (result, ()) = tokio::join!(
+        reader.search("floodgate", None, 5, Semantic(Some(&queue)), &token),
+        change
+    );
+    let result = result?;
+    assert_eq!(result.outcomes.fts.status, Status::Applied);
+    assert!(result.hits.is_empty() && result.editions.is_empty());
     Ok(())
 }
 

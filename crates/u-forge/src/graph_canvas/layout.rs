@@ -21,9 +21,34 @@ pub(super) const CIRCLE: Layout = Layout {
     arrange: Some(GraphSnapshot::arrange_circle),
     draggable: false,
 };
-const LAYOUTS: &[Layout] = &[CUSTOM, CIRCLE];
+const GRID: Layout = Layout {
+    name: "Grid",
+    arrange: Some(GraphSnapshot::arrange_grid),
+    draggable: false,
+};
+const CONCENTRIC: Layout = Layout {
+    name: "Concentric",
+    arrange: Some(GraphSnapshot::arrange_concentric),
+    draggable: false,
+};
+pub(super) const HIERARCHY: Layout = Layout {
+    name: "Hierarchy",
+    arrange: Some(GraphSnapshot::arrange_hierarchy),
+    draggable: false,
+};
+const LAYOUTS: &[Layout] = &[CUSTOM, CIRCLE, GRID, CONCENTRIC, HIERARCHY];
 
 impl Layout {
+    pub(super) fn fit_padding(self, size: Vec2) -> f32 {
+        if self.name == GRID.name || self.name == HIERARCHY.name {
+            // Rows can fill the corners under Viewpoint and the legend. Leave
+            // room for them, but keep half the span usable in smaller panes.
+            (size.min_element() * 0.25).clamp(48., 144.)
+        } else {
+            48.
+        }
+    }
+
     pub(super) fn is_custom(self) -> bool {
         self.arrange.is_none()
     }

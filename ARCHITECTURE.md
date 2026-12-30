@@ -368,9 +368,15 @@ relevant definition separately, e.g.
 ### PDF evidence in the Assistant
 
 The desktop binds the same [global profile library](crates/u-forge-documents/README.md)
-to connected agents and offline macro runs. Open storage lazily on a blocking
-worker, never at graph startup. Neither the catalog nor the passages are part
-of the system prompt. Tool and plugin-unavailable Hybrid offer `list_documents`
+to connected agents and offline macro runs. Group membership belongs to
+the document UUID across editions. Subscription overrides in the library
+are keyed by the graph's persistent `world_id` and group ID. Only the
+default group starts enabled. Management stays global; discovery, Words,
+Meaning and fallback read the active subscriptions before limiting hits.
+Open storage lazily on a blocking worker, never at graph startup.
+
+Neither the catalog nor the passages are part of the system prompt.
+Tool and plugin-unavailable Hybrid offer `list_documents`
 and `search_documents({query,document_id?,mode?,limit?})`. Omit the UUID for
 an all-books search. Default mode is `fts`, limit 3. `semantic` uses the configured Standard
 queue while Pi awaits the result between model requests.

@@ -23,7 +23,9 @@ use u_forge_graph_view::{GraphSnapshot, Viewport, ViewportError};
 
 use crate::selection_model::SelectionModel;
 use crate::ui::{graph_icon::paint_world_icon, theme::UiColors};
-use scene::{IconSizes, prepare_scene};
+use scene::IconSizes;
+#[cfg(test)]
+use scene::prepare_scene;
 
 // ── Graph canvas ─────────────────────────────────────────────────────────────
 
@@ -275,7 +277,8 @@ impl GraphCanvas {
             .iter()
             .map(|node| node.position)
             .collect::<Vec<_>>();
-        match Viewport::fit_points(&positions, canvas_size, 48.0) {
+        let padding = self.layout.fit_padding(canvas_size);
+        match Viewport::fit_points(&positions, canvas_size, padding) {
             Ok(viewport) => {
                 self.camera = viewport.center();
                 // A large ring can fit below the usual wheel limit. Leave room
@@ -406,6 +409,7 @@ impl Render for GraphCanvas {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let zoom = self.zoom;
         let by_connections = self.by_connections;
+        let layout = self.layout;
         let show_edge_labels = self.show_edge_labels;
         let camera = self.camera;
         let snapshot = self.displayed().clone();
@@ -573,14 +577,17 @@ impl Render for GraphCanvas {
                         let snap = snapshot.read();
                         let selected_idx =
                             selected_node_id.and_then(|id| snap.id_to_idx.get(&id).copied());
-                        let commands = prepare_scene(
-                            &snap,
-                            &viewport,
+                        let commands = scene::prepare_layout_scene(
+                            IconSizes {
+                                snapshot: &snap,
+                                viewport: &viewport,
+                                lens: lens.as_deref(),
+                                by_connections,
+                            },
+                            layout,
                             selected_idx,
                             font_scale,
-                            lens.as_deref(),
                             &avatars.read(cx).images,
-                            by_connections,
                         );
                         let mut placed = commands.label_obstacles();
                         // Shape once: badges, captions and paint share the exact legend box.

@@ -488,7 +488,7 @@ impl ChatMessageView {
 }
 
 // Authoritative for both intrinsic measurement and paint, including data URIs.
-fn placeholder(_uri: &gpui::SharedUri) -> ImageSource {
+pub(crate) fn placeholder(_uri: &gpui::SharedUri) -> ImageSource {
     #[cfg(test)]
     tests::IMAGES.with_borrow_mut(|log| log.push(_uri.to_string()));
     static ICON: LazyLock<Arc<Image>> = LazyLock::new(|| {

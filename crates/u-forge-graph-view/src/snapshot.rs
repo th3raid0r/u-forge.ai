@@ -9,6 +9,8 @@ use u_forge_core::{KnowledgeGraph, ObjectId};
 
 use crate::layout::force_directed_layout_with_fixed;
 
+mod hierarchy;
+
 const NEIGHBOUR_OFFSET: f32 = 60.0;
 
 /// Index by stable object ID rather than node order across snapshot rebuilds.
@@ -316,23 +318,58 @@ impl GraphSnapshot {
             .collect()
     }
 
-    /// Arrange a display snapshot clockwise from the top. Sort references, not
-    /// rows: edge endpoints and per-node counts use the original indices.
+    /// Arrange a display snapshot clockwise from the top.
     pub fn arrange_circle(&mut self) {
-        let mut ring: Vec<_> = self.nodes.iter_mut().collect();
-        ring.sort_unstable_by_key(|node| node.id.0);
-        match ring.len() {
-            0 => return,
-            1 => ring[0].position = Vec2::ZERO,
-            count => {
-                // Grow the circumference with the cast, leaving space for labels.
-                let step = std::f32::consts::TAU / count as f32;
-                let radius = (160. / step).max(120.);
-                for (index, node) in ring.into_iter().enumerate() {
-                    let (sin, cos) = (index as f32 * step).sin_cos();
-                    node.position = Vec2::new(sin, -cos) * radius;
-                }
+        self.arrange_rings(false);
+    }
+
+    /// Group by visible incident arrows, including item links. Hidden
+    /// connections count toward badges, not toward a node's rank.
+    pub fn arrange_concentric(&mut self) {
+        self.arrange_rings(true);
+    }
+
+    fn arrange_rings(&mut self, by_degree: bool) {
+        // Sort indices, not rows: edge endpoints and per-node counts stay valid.
+        let degree = |i: usize| if by_degree { self.connections[i] } else { 0 };
+        let mut order: Vec<_> = (0..self.nodes.len()).collect();
+        order.sort_unstable_by_key(|&i| (std::cmp::Reverse(degree(i)), self.nodes[i].id.0));
+        let mut radius = 0.;
+        for (level, ring) in order.chunk_by(|&a, &b| degree(a) == degree(b)).enumerate() {
+            if level == 0 && ring.len() == 1 {
+                self.nodes[ring[0]].position = Vec2::ZERO;
+                continue;
             }
+            // Allow more room along the rim for names than between rings:
+            // widely spaced tiers can push a fitted cast below label zoom.
+            let step = std::f32::consts::TAU / ring.len() as f32;
+            let minimum = if level == 0 { 120. } else { radius + 112. };
+            radius = (160. / step).max(minimum);
+            // Stagger the first spoke, particularly for single-node rings.
+            let start = level as f32 * std::f32::consts::FRAC_PI_4;
+            for (index, &i) in ring.iter().enumerate() {
+                let (sin, cos) = (start + index as f32 * step).sin_cos();
+                self.nodes[i].position = Vec2::new(sin, -cos) * radius;
+            }
+        }
+        self.spatial_index = build_spatial_index(&self.nodes);
+    }
+
+    /// Fill a centered grid in stable ID order without reordering the rows
+    /// referenced by edges and hidden-connection counts.
+    pub fn arrange_grid(&mut self) {
+        let count = self.nodes.len();
+        if count == 0 {
+            return;
+        }
+        let columns = (count - 1).isqrt() + 1;
+        let rows = count.div_ceil(columns);
+        let center = Vec2::new((columns - 1) as f32, (rows - 1) as f32) * 0.5;
+        let mut cells: Vec<_> = self.nodes.iter_mut().collect();
+        cells.sort_unstable_by_key(|node| node.id.0);
+        for (index, node) in cells.into_iter().enumerate() {
+            let cell = Vec2::new((index % columns) as f32, (index / columns) as f32);
+            node.position = (cell - center) * 160.;
         }
         self.spatial_index = build_spatial_index(&self.nodes);
     }
@@ -676,20 +713,28 @@ fn build_legend(nodes: &[NodeView]) -> (Vec<String>, HashMap<String, usize>) {
     (sorted_types(type_counts.keys().cloned()), type_counts)
 }
 
-fn link_summary(
-    indices: &HashMap<ObjectId, usize>,
-    edges: &[EdgeView],
-    items: &[u_forge_core::EdgeKey],
-) -> (Vec<usize>, Vec<String>) {
-    let mut counts = vec![0; indices.len()];
+fn arrows<'a>(
+    indices: &'a HashMap<ObjectId, usize>,
+    edges: &'a [EdgeView],
+    items: &'a [u_forge_core::EdgeKey],
+) -> impl Iterator<Item = (usize, usize, &'a str)> {
     let ordinary = edges
         .iter()
         .map(|e| (e.source_idx, e.target_idx, e.edge_type.as_str()));
     let anchored = items
         .iter()
         .map(|k| (indices[&k.from], indices[&k.to], k.edge_type.as_str()));
+    ordinary.chain(anchored)
+}
+
+fn link_summary(
+    indices: &HashMap<ObjectId, usize>,
+    edges: &[EdgeView],
+    items: &[u_forge_core::EdgeKey],
+) -> (Vec<usize>, Vec<String>) {
+    let mut counts = vec![0; indices.len()];
     let mut types = HashSet::new();
-    for (from, to, kind) in ordinary.chain(anchored) {
+    for (from, to, kind) in arrows(indices, edges, items) {
         types.insert(kind);
         counts[from] += 1;
         if from != to {
@@ -761,6 +806,37 @@ mod tests {
         let a_pos = snap.nodes[edge.source_idx].position;
         let b_pos = snap.nodes[edge.target_idx].position;
         assert_ne!(a_pos, b_pos, "connected nodes should not overlap");
+    }
+
+    #[test]
+    fn hierarchy_separates_chains_and_keeps_merging_sources_together() -> Result<()> {
+        let (_dir, graph) = test_graph();
+        let add = |name: &str| ObjectBuilder::character(name.into()).add_to_graph(&graph);
+        let baron = add("Baron Kel")?;
+        let spy = add("Ivo the Whisper")?;
+        let courier = add("Linn")?;
+        let crier = add("Old Finn")?;
+        let baker = add("Mara")?;
+        let miller = add("Rilla")?;
+        for (from, to, kind) in [
+            (baron, courier, "hires"),
+            (spy, courier, "bribes"),
+            (courier, crier, "informs"),
+            (baker, miller, "owes"),
+        ] {
+            graph.connect_objects_str(from, to, kind)?;
+        }
+        let mut view = build_snapshot(&graph)?;
+        view.arrange_hierarchy();
+        let pos = |id| view.nodes[view.id_to_idx[&id]].position;
+        assert_eq!(pos(baron).y, pos(spy).y);
+        assert_ne!(pos(baron).x, pos(spy).x);
+        assert!(pos(baron).y < pos(courier).y && pos(courier).y < pos(crier).y);
+        assert!(pos(baker).y < pos(miller).y);
+        for id in [baron, spy, courier, crier] {
+            assert!(pos(id).x < pos(baker).x.min(pos(miller).x));
+        }
+        Ok(())
     }
 
     #[test]

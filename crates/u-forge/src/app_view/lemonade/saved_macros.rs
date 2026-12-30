@@ -325,6 +325,7 @@ fn saved_pdf_standard_without_chat(cx: &mut TestAppContext) {
     library
         .publish(
             &Import {
+                conversion: None,
                 source: source.clone(),
                 pages_done: 1,
                 pages_selected: 1,

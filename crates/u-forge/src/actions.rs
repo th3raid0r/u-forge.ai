@@ -331,7 +331,7 @@ pub const ACTION_DESCRIPTORS: &[ActionDescriptor] = &[
         OpenLibrary,
         "pdf-library-item",
         "Document Library",
-        "Import and search PDFs across all universes",
+        "Manage shared PDFs and search this universe’s groups",
         None,
         menu(ActionMenu::File, 1),
         None,

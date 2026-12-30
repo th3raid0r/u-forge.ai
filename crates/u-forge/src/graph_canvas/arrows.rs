@@ -1,5 +1,5 @@
 //! Route in canvas pixels, after resolving the active set of directed links.
-use super::{AVATAR_CORNER, BADGE_OFFSET, BADGE_PADDING, scene::IconSizes};
+use super::{AVATAR_CORNER, BADGE_OFFSET, BADGE_PADDING, layout, scene::IconSizes};
 use glam::Vec2;
 use std::collections::HashMap;
 use std::f32::consts::{FRAC_PI_2, SQRT_2, TAU};
@@ -123,6 +123,7 @@ impl Link<'_> {
         lane: usize,
         siblings: usize,
         multiple: bool,
+        layout: layout::Layout,
         has_avatar: &impl Fn(usize) -> bool,
     ) -> Arrow {
         let center = |i: usize| {
@@ -150,6 +151,23 @@ impl Link<'_> {
         let delta = target - source;
         let axis = delta.normalize_or_zero();
         if !multiple {
+            if layout.name == layout::HIERARCHY.name
+                && sizes
+                    .snapshot
+                    .spans_hierarchy_siblings(self.source, self.target)
+            {
+                // Bow into the space between levels, scaling with the row.
+                // Aim the tip away from an adjacent sibling's straight arrow.
+                let bend = axis.perp() * (60. * sizes.viewport.zoom());
+                let along = axis * (32. * sizes.viewport.zoom());
+                if self.item {
+                    arrow.from += (along + bend).normalize() * start;
+                }
+                arrow.to += (bend - along).normalize() * end;
+                arrow.controls = Some([arrow.from + along + bend, arrow.to - along + bend]);
+                return arrow;
+            }
+
             // Clip against the facing sides of the two portraits, not
             // their inscribed circles. The badge is not centered.
             let source_avatar = has_avatar(self.source);
@@ -218,6 +236,7 @@ fn loop_turn(angles: &mut [f32]) -> Vec2 {
 
 pub(super) fn route(
     sizes: &IconSizes,
+    layout: layout::Layout,
     visible: &[bool],
     has_avatar: impl Fn(usize) -> bool,
 ) -> Vec<Arrow> {
@@ -296,7 +315,14 @@ pub(super) fn route(
     for pair in lanes.chunk_by(|a, b| a.pair() == b.pair()) {
         for direction in pair.chunk_by(|a, b| a.source == b.source) {
             for (lane, link) in direction.iter().enumerate() {
-                let arrow = link.route(sizes, lane, direction.len(), pair.len() > 1, &has_avatar);
+                let arrow = link.route(
+                    sizes,
+                    lane,
+                    direction.len(),
+                    pair.len() > 1,
+                    layout,
+                    &has_avatar,
+                );
                 if !occupied.is_empty() {
                     if let Some(angles) = occupied.get_mut(&link.source) {
                         angles.push(arrow.sample(0.).1.to_angle());
@@ -353,7 +379,7 @@ mod tests {
                         lens,
                         by_connections,
                     };
-                    let arrows = route(&sizes, &[true; 4], |_| false);
+                    let arrows = route(&sizes, layout::CUSTOM, &[true; 4], |_| false);
                     assert_eq!(arrows.len(), 5);
                     let forward: Vec<_> = arrows.iter().filter(|e| e.item).collect();
                     assert_eq!(forward.len(), 2);
@@ -410,7 +436,7 @@ mod tests {
                 lens: None,
                 by_connections: true,
             };
-            let arrows = route(&sizes, &[true; 4], |_| false);
+            let arrows = route(&sizes, layout::CUSTOM, &[true; 4], |_| false);
             let looped = arrows
                 .iter()
                 .find(|e| e.from == source && e.controls.is_some())
@@ -424,6 +450,64 @@ mod tests {
         assert!(
             distances.iter().all(|&d| d > 16.),
             "tip distances: {distances:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn hierarchy_cross_link_clears_the_middle_crew_and_has_its_own_tip() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let graph = KnowledgeGraph::new(temp.path())?;
+        let add = |kind: &str, name: &str| {
+            u_forge_core::ObjectBuilder::custom(kind.into(), name.into()).add_to_graph(&graph)
+        };
+        let captain = add("actor", "Captain Mara")?;
+        let mut crews = [
+            add("crew", "Breakwater Watch")?,
+            add("crew", "Dusk Watch")?,
+            add("crew", "Dawn Watch")?,
+        ];
+        // Hierarchy orders the captain's branches by stable ID.
+        crews.sort_by_key(|id| id.0);
+        let [a, b, c] = crews;
+        for crew in crews {
+            graph.connect_objects_str(captain, crew, "directs")?;
+        }
+        graph.connect_objects_str(a, c, "supplies")?;
+        graph.connect_objects_str(b, c, "relieves")?;
+        let mut snap = build_snapshot(&graph)?;
+        snap.arrange_hierarchy();
+        let points: Vec<_> = snap.nodes.iter().map(|n| n.position).collect();
+        let size = Vec2::new(880., 600.);
+        let viewport = Viewport::fit_points(&points, size, layout::HIERARCHY.fit_padding(size))?;
+        let sizes = IconSizes {
+            snapshot: &snap,
+            viewport: &viewport,
+            lens: None,
+            by_connections: true,
+        };
+        let [left, middle, right] =
+            crews.map(|id| viewport.world_to_screen(points[snap.id_to_idx[&id]]));
+        assert_eq!(left.y, middle.y);
+        assert_eq!(middle.y, right.y);
+        let custom = route(&sizes, layout::CUSTOM, &[true; 4], |_| false);
+        assert!(custom.iter().all(|e| e.controls.is_none()));
+        let arrows = route(&sizes, layout::HIERARCHY, &[true; 4], |_| false);
+        let supplies = arrows.iter().find(|e| e.edge_type == "supplies").unwrap();
+        let relieves = arrows.iter().find(|e| e.edge_type == "relieves").unwrap();
+        assert_eq!(supplies.from, left);
+        assert_eq!(relieves.from, middle);
+        let target_ring = sizes.radius(snap.id_to_idx[&c]) * super::super::RING_SCALE;
+        for edge in [supplies, relieves] {
+            assert!((edge.to.distance(right) - target_ring).abs() < 3.);
+        }
+        let clearance = (0..=100)
+            .map(|step| supplies.sample(step as f32 / 100.).0.distance(middle))
+            .fold(f32::INFINITY, f32::min);
+        let tips = supplies.to.distance(relieves.to);
+        assert!(
+            clearance > sizes.radius(snap.id_to_idx[&b]) && tips > 8.,
+            "shaft to middle: {clearance}px; tip separation: {tips}px"
         );
         Ok(())
     }
@@ -444,7 +528,7 @@ mod tests {
                 lens: None,
                 by_connections: false,
             };
-            let arrows = route(&sizes, &[true; 5], |_| false);
+            let arrows = route(&sizes, layout::CUSTOM, &[true; 5], |_| false);
             let arrow = arrows.iter().find(|edge| edge.item).unwrap();
             assert!(arrow.controls.is_none());
             let clearance = arrow.to.x - arrow.from.x - arrow.marker_radius();
@@ -489,7 +573,7 @@ mod tests {
         };
         let mut visible = vec![false; snap.nodes.len()];
         visible[snap.id_to_idx[&a]] = true;
-        let arrows = route(&sizes, &visible, |_| false);
+        let arrows = route(&sizes, layout::CUSTOM, &visible, |_| false);
         assert_eq!(arrows.len(), 3);
         let source = viewport.world_to_screen(Vec2::ZERO);
         let target = viewport.world_to_screen(snap.nodes[snap.id_to_idx[&b]].position);

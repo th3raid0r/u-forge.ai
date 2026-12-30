@@ -43,8 +43,17 @@ async fn saved_program_uses_standard_before_admission_and_identifies_interrupted
         }
         return results;"#;
     let offline = Arc::new(GraphAgent::graph_only(graph.clone())?.with_documents(profile.path()));
+    let manager = Library::open_in(profile.path())?;
+    let coast = manager.create_group("Salt Coast")?;
+    manager.move_document(salt.document_id, coast)?;
+    let list = saved(&offline, "return await documents.list();").await?;
+    assert_eq!(list.as_array().unwrap().len(), 1);
+    assert_eq!(list[0]["source"], json!(iron));
+    manager.set_subscription(graph.world_id()?, coast, true)?;
     let before = calls.load(SeqCst);
-    for row in saved(&offline, code).await?.as_array().unwrap() {
+    let subscribed = saved(&offline, code).await?;
+    assert_eq!(subscribed.as_array().unwrap().len(), 2);
+    for row in subscribed.as_array().unwrap() {
         assert_eq!(
             row["meaning"]["outcomes"]["standard_semantic"]["status"],
             "unavailable"

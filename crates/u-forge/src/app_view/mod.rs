@@ -250,6 +250,7 @@ pub struct AppView {
     pub(crate) settings_view: Option<Entity<SettingsView>>,
     _settings_subs: Vec<Subscription>,
     pdf_library: Option<(Entity<crate::pdf_library::LibraryView>, Subscription)>,
+    pub(crate) readers: Vec<Entity<crate::pdf_library::Reader>>,
     pub(crate) ui_font_size: f32,
     pub(crate) ui_interface_size: f32,
     pub(crate) show_advanced_controls: bool,
@@ -469,6 +470,12 @@ impl AppView {
                     .expect("open preferences tab")
                     .read(cx)
                     .focus_handle(cx),
+                WorldCanvasViewId::DocumentReader(id) => self
+                    .readers
+                    .iter()
+                    .find(|r| r.entity_id() == id)
+                    .expect("open document tab")
+                    .focus_handle(cx),
                 WorldCanvasViewId::DocumentLibrary => self
                     .pdf_library
                     .as_ref()
@@ -650,6 +657,16 @@ impl AppView {
             WorldCanvasViewId::Connections => 0,
             WorldCanvasViewId::Settings => 1,
             WorldCanvasViewId::BackendSettings => 1 + usize::from(self.application_tab),
+            WorldCanvasViewId::DocumentReader(id) => {
+                1 + usize::from(self.application_tab)
+                    + usize::from(self.backend_tab)
+                    + usize::from(self.pdf_library.is_some())
+                    + self
+                        .readers
+                        .iter()
+                        .position(|r| r.entity_id() == id)
+                        .expect("open document tab")
+            }
             WorldCanvasViewId::DocumentLibrary => {
                 1 + usize::from(self.application_tab) + usize::from(self.backend_tab)
             }
@@ -1603,6 +1620,7 @@ impl AppView {
             import_generation: 0,
             previous_schemas: None,
             pdf_library: None,
+            readers: Vec::new(),
             path_picker: None,
             _path_picker_subs: vec![],
             confirmation: None,
@@ -2085,7 +2103,12 @@ impl AppView {
                     return;
                 }
             };
-            self.open_library_in(paths.data_dir, cx);
+            if let Err(error) = self.open_library_in(paths.data_dir, cx) {
+                self.state.data_status =
+                    Some(format!("Could not identify the active universe: {error}"));
+                cx.notify();
+                return;
+            }
         }
         self.restore_docks(cx);
         self.active_world_canvas_view = WorldCanvasViewId::DocumentLibrary;
@@ -2093,6 +2116,71 @@ impl AppView {
             .scroll_to_item(self.canvas_tab_index());
         let focus = self.region_focus_handle(FocusRegion::WorldCanvas, cx);
         window.defer(cx, move |window, cx| focus.focus(window, cx));
+        cx.notify();
+    }
+
+    /// Pass the edition and hit from the same search snapshot. The search
+    /// owner keeps the results and scroll handle; no re-query on return.
+    pub(crate) fn open_document(
+        &mut self,
+        data_dir: std::path::PathBuf,
+        edition: u_forge_documents::Edition,
+        citation: Option<u_forge_documents::Passage>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let existing = self
+            .readers
+            .iter()
+            .find(|reader| {
+                let open = &reader.read(cx).edition;
+                open.source == edition.source && open.publication == edition.publication
+            })
+            .cloned();
+        let reader = match existing {
+            Some(reader) => {
+                if citation.is_none() {
+                    self.focus_reader(reader.entity_id(), window, cx);
+                    return;
+                }
+                reader
+            }
+            None => {
+                let reader = cx.new(|cx| crate::pdf_library::Reader::new(data_dir, edition, cx));
+                self.readers.push(reader.clone());
+                reader
+            }
+        };
+        reader.update(cx, |r, cx| {
+            r.open(citation, self.state.tokio_rt.handle(), cx)
+        });
+        self.focus_reader(reader.entity_id(), window, cx);
+    }
+
+    fn focus_reader(&mut self, id: gpui::EntityId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(reader) = self.readers.iter().find(|r| r.entity_id() == id) else {
+            return;
+        };
+        reader.update(cx, |r, cx| r.revalidate(self.state.tokio_rt.handle(), cx));
+        self.remember_current_region_focus(window, cx);
+        self.restore_docks(cx);
+        self.active_world_canvas_view = WorldCanvasViewId::DocumentReader(id);
+        self.canvas_tab_scroll
+            .scroll_to_item(self.canvas_tab_index());
+        let focus = self.region_focus_handle(FocusRegion::WorldCanvas, cx);
+        window.defer(cx, move |window, cx| focus.focus(window, cx));
+        cx.notify();
+    }
+
+    fn close_reader(&mut self, id: gpui::EntityId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.active_world_canvas_view == WorldCanvasViewId::DocumentReader(id) {
+            if self.pdf_library.is_some() {
+                self.open_library(window, cx);
+            } else {
+                self.show_connections(window, cx);
+            }
+        }
+        self.readers.retain(|r| r.entity_id() != id);
         cx.notify();
     }
 
@@ -2110,10 +2198,13 @@ impl AppView {
         &mut self,
         data_dir: std::path::PathBuf,
         cx: &mut Context<Self>,
-    ) -> Entity<crate::pdf_library::LibraryView> {
+    ) -> anyhow::Result<Entity<crate::pdf_library::LibraryView>> {
+        let world = self.state.graph.world_id()?;
         let runtime = self.state.tokio_rt.handle().clone();
+        let owner = cx.weak_entity();
         let library = cx.new(|cx| {
-            let mut library = crate::pdf_library::LibraryView::new(data_dir, runtime, cx);
+            let mut library = crate::pdf_library::LibraryView::new(data_dir, world, runtime, cx);
+            library.owner = Some(owner);
             // Only the installed ordinary profile, not an early bootstrap or
             // retiring queue. Activation can finish while the tab is open.
             if self.active_routes.is_some() && !self.profile_pending {
@@ -2139,7 +2230,7 @@ impl AppView {
         self.pdf_library = Some((library.clone(), pick));
         self.active_world_canvas_view = WorldCanvasViewId::DocumentLibrary;
         cx.notify();
-        library
+        Ok(library)
     }
 
     fn open_world_setup(&mut self, cx: &mut Context<Self>) {
@@ -2433,6 +2524,14 @@ impl AppView {
         return_focus: FocusHandle,
         cx: &mut Context<Self>,
     ) {
+        let pdf_groups = if matches!(kind, PathPickerKind::Pdf { replace: None }) {
+            self.pdf_library
+                .as_ref()
+                .map(|(view, _)| view.read(cx).groups.clone())
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         let modal = cx.new(|cx| {
             let label = match kind {
                 PathPickerKind::SchemaDir => "Preview",
@@ -2442,10 +2541,11 @@ impl AppView {
             let mut picker =
                 PathPickerModal::new(mode, title, label, initial_path, return_focus.clone(), cx);
             picker.offer_previous = matches!(kind, PathPickerKind::SchemaDir) && self.previous_schemas.is_some();
+            picker.pdf_groups = pdf_groups;
             picker.description = match kind {
                 PathPickerKind::WorldExportDir => Some("Choose a folder. Export Universe saves the committed rules and facts, including secrets, in a new subfolder."),
                 PathPickerKind::Pdf { replace: Some(_) } => Some("Choose a PDF or paste its path. Words keeps using the current edition until the replacement is complete."),
-                PathPickerKind::Pdf { replace: None } => Some("Choose a PDF or paste its path. The book will be available in all universes."),
+                PathPickerKind::Pdf { replace: None } => Some("Choose a PDF or paste its path. Only subscribed universes can search the group."),
                 _ => None,
             };
             picker
@@ -2464,12 +2564,15 @@ impl AppView {
             },
         );
 
-        let confirm_sub = cx.subscribe(&modal, move |this, _modal, event: &PathConfirmed, cx| {
+        let confirm_sub = cx.subscribe(&modal, move |this, modal, event: &PathConfirmed, cx| {
             let path = event.0.clone();
             match this.path_picker.as_ref().map(|(k, _)| k) {
                 Some(PathPickerKind::Pdf { replace }) => {
                     if let Some((library, _)) = &this.pdf_library {
-                        library.update(cx, |library, cx| library.import_file(path, *replace, cx));
+                        let group = modal.read(cx).pdf_group;
+                        library.update(cx, |library, cx| {
+                            library.import_file(path, *replace, group, cx)
+                        });
                     }
                     this.path_picker = None;
                     this._path_picker_subs.clear();
