@@ -849,7 +849,12 @@ fn hierarchy_tracks_filtered_orders_and_keeps_custom_on_reopen(cx: &mut gpui::Te
     click_control(cx, "Move Dusk Watch to group");
     click_control(cx, "Night shift");
     click_control(cx, "Hide Night shift on graph");
-    assert!(!positions(cx, 4, &[orders[0], orders[3], orders[5]]).contains_key(&dusk));
+    let cycle = positions(cx, 4, &[orders[0], orders[3], orders[5]]);
+    assert!(!cycle.contains_key(&dusk));
+    // The return link must not run through the remaining crew or vice versa.
+    let a = cycle[&dawn] - cycle[&captain];
+    let b = cycle[&office] - cycle[&captain];
+    assert_ne!(a.perp_dot(b), 0.);
     click_control(cx, "Show Night shift on graph");
     assert_eq!(positions(cx, 5, &orders), full);
 
@@ -865,7 +870,9 @@ fn hierarchy_tracks_filtered_orders_and_keeps_custom_on_reopen(cx: &mut gpui::Te
     assert_eq!(positions(cx, 5, &orders[..5]), full);
 
     let mods = gpui::Modifiers::none();
-    let start = canvas.read_with(cx, |c, _| c.canvas_bounds.get().center());
+    let (start, camera, zoom) = canvas.read_with(cx, |c, _| {
+        (c.canvas_bounds.get().center(), c.camera, c.zoom)
+    });
     let end = start + point(px(25.), px(10.));
     cx.simulate_mouse_down(start, MouseButton::Left, mods);
     cx.simulate_mouse_move(end, Some(MouseButton::Left), mods);
@@ -885,6 +892,8 @@ fn hierarchy_tracks_filtered_orders_and_keeps_custom_on_reopen(cx: &mut gpui::Te
     cx.simulate_click(hit, mods);
     cx.run_until_parked();
     canvas.update(cx, |c, cx| {
+        assert_ne!(c.camera, camera);
+        assert!(c.zoom > zoom);
         assert_eq!(c.selection.read(cx).selected_node_id, Some(office));
         assert!(!c.show_edge_labels);
         c.fit_graph(cx);

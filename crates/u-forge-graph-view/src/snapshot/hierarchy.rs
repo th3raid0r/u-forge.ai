@@ -38,16 +38,22 @@ impl GraphSnapshot {
             )
         });
         let groups = components(&order, &outgoing, &incoming);
-        let mut placed = vec![false; count];
+        let mut depths = vec![None; count];
         let mut left = 0.;
         for group in groups {
-            let rows = levels(&group, &outgoing, &incoming, &mut placed);
+            let (rows, returns) = levels(&group, &outgoing, &incoming, &mut depths);
             let width = rows.iter().map(Vec::len).max().unwrap();
             for (depth, row) in rows.iter().enumerate() {
-                let offset = left + (width - row.len()) as f32 * 0.5;
+                let mut offset = left + (width - row.len()) as f32 * 0.5;
+                // Leave a gap through the middle for long return arrows.
+                // Filtering a cycle down to a single column would otherwise
+                // draw the return path straight through intervening icons.
+                if returns && depth > 0 && depth + 1 < rows.len() && row.len() % 2 == 1 {
+                    offset += 0.5;
+                }
                 for (column, &i) in row.iter().enumerate() {
                     self.nodes[i].position =
-                        Vec2::new((offset + column as f32) * 184., depth as f32 * 144.);
+                        Vec2::new((offset + column as f32) * 184., depth as f32 * 112.);
                 }
             }
             left += width as f32 + 0.5;
@@ -93,19 +99,20 @@ fn levels(
     group: &[usize],
     outgoing: &[Vec<usize>],
     incoming: &[Vec<usize>],
-    placed: &mut [bool],
-) -> Vec<Vec<usize>> {
+    depths: &mut [Option<usize>],
+) -> (Vec<Vec<usize>>, bool) {
     let mut rows: Vec<Vec<usize>> = Vec::new();
+    let mut returns = false;
     let mut queue = VecDeque::new();
     for &i in group {
         if incoming[i].is_empty() {
-            placed[i] = true;
+            depths[i] = Some(0);
             queue.push_back((i, 0));
         }
     }
     for &seed in group {
-        if !placed[seed] {
-            placed[seed] = true;
+        if depths[seed].is_none() {
+            depths[seed] = Some(0);
             queue.push_back((seed, 0));
         }
         while let Some((i, depth)) = queue.pop_front() {
@@ -114,12 +121,14 @@ fn levels(
             }
             rows[depth].push(i);
             for &j in &outgoing[i] {
-                if !placed[j] {
-                    placed[j] = true;
+                if let Some(to) = depths[j] {
+                    returns |= to + 1 < depth;
+                } else {
+                    depths[j] = Some(depth + 1);
                     queue.push_back((j, depth + 1));
                 }
             }
         }
     }
-    rows
+    (rows, returns)
 }
