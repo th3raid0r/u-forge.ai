@@ -119,7 +119,7 @@ async fn check_split(page_text: &str) -> anyhow::Result<()> {
     let boxes = Vec::<Region>::deserialize(&doc.export_to_json_value()["texts"][2]["prov"])?;
     assert_ne!(boxes[0].bbox, boxes[1].bbox);
     let root = tempfile::tempdir()?;
-    let (mut found, inputs) = index_and_reopen(doc.clone(), root.path()).await?;
+    let (mut found, inputs, conversion) = index_and_reopen(doc, root.path()).await?;
     assert_eq!(inputs.last().unwrap(), "The ridge\nCamp above the trail.");
     assert_eq!(found.pop().unwrap().headings, ["The ridge"]);
     assert!(found.len() > 1);
@@ -141,7 +141,6 @@ async fn check_split(page_text: &str) -> anyhow::Result<()> {
     assert_eq!(tail.regions.len(), 1);
     assert_eq!(tail.regions[0].page_no, 2);
     assert_eq!(tail.regions[0].charspan[1], 2 * page_len);
-    let (_, conversion) = extract(&doc, &found[0].source, &mut Vec::new(), &CancelToken::new())?;
     let mut offset = 0;
     for (p, input) in found.iter().zip(inputs.iter()) {
         assert_eq!(
@@ -199,7 +198,12 @@ async fn decorative_picture_keeps_the_rule_and_exception_together() -> anyhow::R
         doc.export_to_markdown()
     );
     let root = tempfile::tempdir()?;
-    let (found, inputs) = index_and_reopen(doc, root.path()).await?;
+    let (found, inputs, conversion) = index_and_reopen(doc, root.path()).await?;
+    let source = |i: usize| &conversion.text[conversion.ranges[&found[i].locator()].clone()];
+    assert!(source(0).starts_with("Pay three silver"));
+    assert!(source(0).ends_with("waives the fare."));
+    assert!(source(1).contains("The ferryman's seal"));
+    assert_eq!(source(2), found[2].text);
     let words = Library::open_in(root.path())?.words(
         "silver lantern",
         None,
@@ -223,7 +227,7 @@ async fn decorative_picture_keeps_the_rule_and_exception_together() -> anyhow::R
 async fn index_and_reopen(
     doc: DoclingDocument,
     root: &std::path::Path,
-) -> anyhow::Result<(Vec<Passage>, Vec<String>)> {
+) -> anyhow::Result<(Vec<Passage>, Vec<String>, Conversion)> {
     let mut library = Library::open_in(root)?;
     let source = library.stage("Ferry", b"Crossing the Blackwater")?;
     let import = crate::project(
@@ -248,5 +252,5 @@ async fn index_and_reopen(
     for p in &found {
         assert_eq!(library.resolve(p)?.as_ref(), Some(p));
     }
-    Ok((found, inputs))
+    Ok((found, inputs, import.conversion.unwrap()))
 }
