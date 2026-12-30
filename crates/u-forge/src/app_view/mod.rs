@@ -2224,6 +2224,9 @@ impl AppView {
         let reader = match existing {
             Some(reader) => {
                 if citation.is_none() {
+                    // Read in management always opens Markdown, even if this
+                    // tab was left on a PDF page. Keep its reading position.
+                    reader.update(cx, |r, cx| r.back_to_passage(cx));
                     self.focus_reader(reader.entity_id(), window, cx);
                     return;
                 }

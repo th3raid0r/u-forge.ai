@@ -130,6 +130,12 @@ impl Reader {
         }));
     }
 
+    pub(crate) fn back_to_passage(&mut self, cx: &mut Context<Self>) {
+        if self.preview.take().is_some() {
+            cx.notify();
+        }
+    }
+
     fn show_page(&mut self, citation: &Passage, page_no: usize, cx: &mut Context<Self>) {
         // A release from the previous frame must not retarget a newer hit.
         if self.citation.as_ref() != Some(citation) {
@@ -269,8 +275,7 @@ impl Render for Reader {
                             Button::new("back-to-passage")
                                 .label("Back to passage")
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.preview = None;
-                                    cx.notify();
+                                    this.back_to_passage(cx);
                                 })),
                         )
                         .child(

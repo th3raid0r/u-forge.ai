@@ -36,6 +36,7 @@ pub(crate) struct Search {
     // Each publication gets a fresh identity, even for a retry at the same locator.
     results: Option<Entity<PassageEvidence>>,
 }
+
 struct SearchJob {
     id: uuid::Uuid,
     cancel: CancellationToken,
@@ -138,29 +139,25 @@ impl Search {
             Retrieval::for_world(library, world).editions(&stop).await
         });
         let task = cx.spawn(async move |this, cx| {
-            let result = worker.await.map_err(u_forge_documents::LibraryError::from).and_then(|r| r);
-            if current.is_cancelled() { return; }
+            let result = worker
+                .await
+                .map_err(u_forge_documents::LibraryError::from)
+                .and_then(|r| r);
+            if current.is_cancelled() {
+                return;
+            }
             this.update(cx, |this, cx| {
                 this.loading = None;
                 match result {
-                    Ok(books) => {
-                        this.books = books.into_iter().filter(|e| e.current).collect();
-                        if let Some(scope) = &this.scope {
-                            this.scope = this.books.iter().find(|e| e.source.document_id == scope.source.document_id).cloned();
-                            if this.scope.is_none() {
-                                this.job = None;
-                                this.results = None;
-                                this.status = "Book no longer subscribed. Search all subscribed books or choose another.".into();
-                            }
-                        }
-                    }
+                    Ok(books) => this.set_books(books),
                     Err(error) => {
                         this.books.clear();
                         this.status = format!("Could not list subscribed books: {error}");
                     }
                 }
                 cx.notify();
-            }).ok();
+            })
+            .ok();
         });
         self.loading = Some(SearchJob {
             id: uuid::Uuid::new_v4(),
@@ -168,6 +165,24 @@ impl Search {
             task: Some(task),
         });
         cx.notify();
+    }
+
+    fn set_books(&mut self, books: Vec<Edition>) {
+        self.books = books.into_iter().filter(|e| e.current).collect();
+        let Some(scope) = &self.scope else { return };
+        // Follow replacements by document ID, but never replay an opted-out
+        // query against a wider collection.
+        self.scope = self
+            .books
+            .iter()
+            .find(|e| e.source.document_id == scope.source.document_id)
+            .cloned();
+        if self.scope.is_none() {
+            self.job = None;
+            self.results = None;
+            self.status =
+                "Book no longer subscribed. Search all subscribed books or choose another.".into();
+        }
     }
 
     fn choose_book(

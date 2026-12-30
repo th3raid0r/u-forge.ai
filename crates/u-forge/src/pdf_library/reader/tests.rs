@@ -85,14 +85,18 @@ fn desktop_pdf_document_search_compares_passages_and_rejects_a_retry(cx: &mut Te
     let edition = db.editions().unwrap().remove(0);
     let server = crate::startup_tests::FakeLemonade::fresh();
     let app = server.desktop(&profile.path().join("app.toml"), cx);
-    let panel = app.update(cx, |app, cx| {
+    let (tab, panel) = app.update(cx, |app, cx| {
         app.world_setup = None;
         app.mount_document_search(profile.path().into(), cx)
             .unwrap();
-        app.document_search.clone().unwrap()
+        (
+            app.open_library_in(profile.path().into(), cx).unwrap(),
+            app.document_search.clone().unwrap(),
+        )
     });
     let (_, cx) = cx.add_window_view(|w, cx| gpui::component::Root::new(app.clone(), w, cx));
     cx.simulate_resize(size(px(1400.), px(1000.)));
+    settle(&tab, cx);
     click_control(cx, "Document Search");
     click_control(cx, "Search documents");
     cx.simulate_input("ferry");
@@ -141,7 +145,13 @@ fn desktop_pdf_document_search_compares_passages_and_rejects_a_retry(cx: &mut Te
             assert!(preview.image.is_some(), "{}", preview.status);
             assert_eq!(preview.page_no, 1);
         });
-        click_control(cx, "Back to passage");
+        if phrase == "three silver" {
+            click_control(cx, "Back to passage");
+        } else {
+            click_control(cx, "Document Library");
+            click_control(cx, &format!("Read {}", label(&edition)));
+            assert_eq!(opened(&app, cx), reader);
+        }
         reader.read_with(cx, |r, _| {
             assert!(r.preview.is_none() && r.document.is_some())
         });

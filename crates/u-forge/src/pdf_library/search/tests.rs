@@ -324,8 +324,7 @@ fn document_search_scopes_words_meaning_and_fallback_after_group_changes(cx: &mu
         cx.simulate_keystrokes("enter");
         let check = |cx: &mut VisualTestContext, expected: &Source, fallback| {
             settle_search(&panel, cx);
-            panel.read_with(cx, |view, cx| {
-                let search = view;
+            panel.read_with(cx, |search, cx| {
                 assert_eq!(search.query.read(cx).value(cx), "ferry");
                 assert_eq!(search.status.contains("Words fallback"), fallback);
                 let evidence = search.snapshot(cx);
@@ -459,8 +458,7 @@ fn document_search_keeps_the_cited_revision_and_query_across_tabs(cx: &mut TestA
     click_control(cx, "Connections");
     click_control(cx, &hit);
     app.read_with(cx, |app, _| assert_eq!(app.readers, [reader]));
-    panel.read_with(cx, |v, cx| {
-        let search = v;
+    panel.read_with(cx, |search, cx| {
         assert_eq!(search.query.read(cx).value(cx), "ferry");
         assert_eq!(search.results.as_ref(), Some(&snapshot));
     });
@@ -814,11 +812,10 @@ fn displayed_stop_only_cancels_its_pending_query(cx: &mut TestAppContext) {
     submitted_words(cx, 1, |dialog, _, cx| {
         click_control(cx, "Search Meaning");
         settle_search(dialog, cx);
-        let (snapshot, status, reader) = dialog.read_with(cx, |d, _| {
-            let s = d;
+        let (snapshot, status, reader) = dialog.read_with(cx, |s, _| {
             assert!(s.status.contains("Words fallback") && s.status.contains("Partial"));
             let reader =
-                rusqlite::Connection::open(d.data_dir.join("documents/library.db")).unwrap();
+                rusqlite::Connection::open(s.data_dir.join("documents/library.db")).unwrap();
             reader.execute_batch("BEGIN EXCLUSIVE").unwrap();
             (s.results.clone().unwrap(), s.status.clone(), reader)
         });
@@ -838,10 +835,9 @@ fn displayed_stop_only_cancels_its_pending_query(cx: &mut TestAppContext) {
             cx.update(|window, cx| {
                 dialog.update(cx, |d, cx| {
                     if completed {
-                        let s = d;
-                        s.job = None;
-                        s.results = Some(snapshot.clone());
-                        s.status = status.clone();
+                        d.job = None;
+                        d.results = Some(snapshot.clone());
+                        d.status = status.clone();
                         cx.notify();
                     } else {
                         d.refresh_search(cx);
@@ -860,8 +856,7 @@ fn displayed_stop_only_cancels_its_pending_query(cx: &mut TestAppContext) {
             });
             cx.run_until_parked();
             if completed {
-                dialog.read_with(cx, |d, cx| {
-                    let s = d;
+                dialog.read_with(cx, |s, cx| {
                     assert_eq!(s.status, status);
                     assert_eq!(s.snapshot(cx).hits[0].passage.text, "73");
                 });
@@ -874,8 +869,7 @@ fn displayed_stop_only_cancels_its_pending_query(cx: &mut TestAppContext) {
         }
         reader.execute_batch("ROLLBACK").unwrap();
         settle_search(dialog, cx);
-        dialog.read_with(cx, |d, _| {
-            let s = d;
+        dialog.read_with(cx, |s, _| {
             assert!(s.results.is_none() && s.job.is_none());
             assert_eq!(s.status, "Meaning search cancelled.");
         });
@@ -1040,8 +1034,7 @@ fn book_best_match_enriches_the_standard_index_and_shows_lane_coverage(cx: &mut 
         choose(panel, cx, &title);
         click_control(cx, "Search Best Match");
         settle_search(panel, cx);
-        panel.read_with(cx, |d, cx| {
-            let search = d;
+        panel.read_with(cx, |search, cx| {
             assert!(search.status.contains("HQ applied"), "{}", search.status);
             let result = search.snapshot(cx);
             assert_eq!(result.selected.limit, 1);
@@ -1056,8 +1049,7 @@ fn meaning_reports_fallback_and_dispatch_failure_with_independent_words(cx: &mut
     manage_and_search(cx, |dialog, panel, cx| {
         click_control(cx, "Search Meaning");
         settle_search(panel, cx);
-        panel.read_with(cx, |d, cx| {
-            let s = d;
+        panel.read_with(cx, |s, cx| {
             assert!(
                 s.status
                     .contains("Meaning unavailable: no verified Standard queue")
@@ -1086,8 +1078,7 @@ fn meaning_reports_fallback_and_dispatch_failure_with_independent_words(cx: &mut
         cx.simulate_input("fail");
         cx.simulate_keystrokes("enter");
         settle_search(panel, cx);
-        panel.read_with(cx, |d, cx| {
-            let s = d;
+        panel.read_with(cx, |s, cx| {
             assert!(s.status.contains("Meaning failed"), "{}", s.status);
             assert!(
                 s.status.contains("Words fallback · No matching"),
@@ -1187,8 +1178,7 @@ fn words_query_failure_is_not_an_empty_result(cx: &mut TestAppContext) {
     click_control(cx, "Search documents");
     click_control(cx, "Search");
     settle_search(&dialog, cx);
-    dialog.read_with(cx, |d, _| {
-        let search = d;
+    dialog.read_with(cx, |search, _| {
         assert!(search.results.is_none());
         assert!(search.status.contains("no searchable words"));
     });
@@ -1196,8 +1186,7 @@ fn words_query_failure_is_not_an_empty_result(cx: &mut TestAppContext) {
     cx.simulate_input("73");
     cx.simulate_keystrokes("enter");
     settle_search(&dialog, cx);
-    dialog.read_with(cx, |d, cx| {
-        let search = d;
+    dialog.read_with(cx, |search, cx| {
         assert!(search.snapshot(cx).hits.is_empty());
         assert_eq!(search.status, "No matching indexed passages");
     });
@@ -1232,9 +1221,8 @@ fn editing_words_cancels_inflight_search_and_prevents_import_refresh(cx: &mut Te
 
     cx.simulate_keystrokes("ctrl-a");
     cx.simulate_input("74");
-    dialog.update(cx, |d, cx| {
-        d.refresh_search(cx); // the import completion path
-        let search = d;
+    dialog.update(cx, |search, cx| {
+        search.refresh_search(cx); // the import completion path
         assert!(search.results.is_none() && search.job.is_none() && search.status.is_empty());
     });
 
@@ -1249,8 +1237,7 @@ fn editing_words_cancels_inflight_search_and_prevents_import_refresh(cx: &mut Te
     assert!(token.is_cancelled());
     dialog.update(cx, |d, cx| d.refresh_search(cx));
     settle_search(&dialog, cx);
-    dialog.read_with(cx, |d, cx| {
-        let search = d;
+    dialog.read_with(cx, |search, cx| {
         assert_eq!(search.query.read(cx).value(cx), "745");
         assert!(search.results.is_none() && search.job.is_none() && search.status.is_empty());
     });
@@ -1357,8 +1344,7 @@ fn desktop_pdf_corpus(cx: &mut TestAppContext) {
                 click_control(cx, "Search Meaning");
                 settle_search(&panel, cx);
             }
-            panel.read_with(cx, |d, cx| {
-                let search = d;
+            panel.read_with(cx, |search, cx| {
                 let result = search.snapshot(cx);
                 assert_eq!(
                     result.outcomes.standard_semantic.status,
