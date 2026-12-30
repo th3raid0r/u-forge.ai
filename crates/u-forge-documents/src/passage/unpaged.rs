@@ -38,18 +38,22 @@ pub(crate) fn extract(
                 section.flush(source, &mut out, cancel)?;
                 section.heading(body);
             }
+            Node::ListItem { .. } | Node::CheckboxItem { .. } => {
+                section.flush(source, &mut out, cancel)?;
+                for (n, item) in markdown::list_items(body, block.count)
+                    .into_iter()
+                    .enumerate()
+                {
+                    section.unpaged(format!("{item_ref}/{n}"), &text, item);
+                    section.flush(source, &mut out, cancel)?;
+                }
+            }
             Node::Table(table) => {
                 section.flush(source, &mut out, cancel)?;
                 let caption = table.caption.as_ref().is_some_and(|s| !s.is_empty());
                 let figure = markdown::figure(&text, body, caption, Some(table));
                 if let Some(range) = figure.caption {
-                    section.push(
-                        format!("{item_ref}/caption"),
-                        vec![],
-                        Some(range.clone()),
-                        &text[range],
-                        "",
-                    );
+                    section.unpaged(format!("{item_ref}/caption"), &text, &text[range]);
                     section.flush(source, &mut out, cancel)?;
                 }
                 let header = columns(table);
@@ -92,13 +96,7 @@ pub(crate) fn extract(
                     );
                 }
                 for (n, range) in figure.notes.into_iter().enumerate() {
-                    section.push(
-                        format!("{item_ref}/note/{n}"),
-                        vec![],
-                        Some(range.clone()),
-                        &text[range],
-                        "",
-                    );
+                    section.unpaged(format!("{item_ref}/note/{n}"), &text, &text[range]);
                     section.flush(source, &mut out, cancel)?;
                 }
             }
@@ -106,14 +104,11 @@ pub(crate) fn extract(
                 if caption.as_ref().is_some_and(|c| !c.is_empty()) {
                     let figure = markdown::figure(&text, body, true, None);
                     if let Some(range) = figure.caption {
-                        section.push(item_ref, vec![], Some(range.clone()), &text[range], "");
+                        section.unpaged(item_ref, &text, &text[range]);
                     }
                 }
             }
-            _ => {
-                let range = text.substr_range(body).map(Into::into);
-                section.push(item_ref, vec![], range, body, "");
-            }
+            _ => section.unpaged(item_ref, &text, body),
         }
     }
     section.flush(source, &mut out, cancel)?;
@@ -124,6 +119,13 @@ pub(crate) fn extract(
             ranges: out.ranges,
         },
     ))
+}
+
+impl Section {
+    fn unpaged(&mut self, item_ref: String, text: &str, body: &str) {
+        let range = text.substr_range(body).map(Into::into);
+        self.push(item_ref, vec![], range, body, "");
+    }
 }
 
 // Use the converter's flagged header rows, not GFM's mandatory first line.

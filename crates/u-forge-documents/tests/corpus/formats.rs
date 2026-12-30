@@ -4,10 +4,11 @@ use anyhow::{Context, Result};
 use u_forge_core::queue::CancellationToken;
 use u_forge_documents::{CancelToken, Edition, Format, Header, Library, Location, UNGROUPED};
 
-fn import(library: &mut Library, name: &str, bytes: &[u8]) -> Result<Edition> {
+pub(super) fn import(library: &mut Library, name: &str) -> Result<Edition> {
+    let bytes = fixture(name);
     let token = CancelToken::new();
     let format = Format::from_path(Path::new(name)).unwrap();
-    let source = library.stage_with_cancellation(None, UNGROUPED, name, format, bytes, &token)?;
+    let source = library.stage_with_cancellation(None, UNGROUPED, name, format, &bytes, &token)?;
     let edition = || {
         library
             .editions()?
@@ -16,7 +17,7 @@ fn import(library: &mut Library, name: &str, bytes: &[u8]) -> Result<Edition> {
             .context("edition")
     };
     let mut pdf = None;
-    let result = edition()?.convert(bytes.to_vec(), &mut pdf, &token, None)?;
+    let result = edition()?.convert(bytes, &mut pdf, &token, None)?;
     assert!(pdf.is_none());
     assert!(result.is_complete(), "{name}: {result:?}");
     assert!(library.publish(&result, &token)?.is_complete());
@@ -47,14 +48,13 @@ fn prose_search_reopens_the_exact_markdown_for_every_format() -> Result<()> {
         ("Curse.rtf", "brine", "surrender a memory"),
         ("Ferry.html", "pearls", "in lieu of silver"),
     ] {
-        let bytes = fixture(name);
-        let edition = import(&mut Library::open_in(profile.path())?, name, &bytes)?;
+        let edition = import(&mut Library::open_in(profile.path())?, name)?;
         let library = Library::open_in(profile.path())?;
         let result = library.words(query, None, 5, &CancellationToken::new())?;
         assert_eq!(result.hits.len(), 1, "{name}");
         let hit = &result.hits[0].passage;
         assert_eq!(hit.source, edition.source);
-        assert_eq!(library.original(&edition.source)?.unwrap(), bytes);
+        assert_eq!(library.original(&edition.source)?.unwrap(), fixture(name));
         assert!(
             hit.regions.is_empty() && hit.text.contains(phrase),
             "{name}: {hit:?}"
@@ -63,6 +63,9 @@ fn prose_search_reopens_the_exact_markdown_for_every_format() -> Result<()> {
             assert!(hit.headings.is_empty() && hit.text.contains("# Three knocks"));
         } else if name == "Signal.md" {
             assert_eq!(hit.headings, ["The lighthouse", "Smugglers’ code"]);
+            let choices = library.words("bridge", None, 5, &CancellationToken::new())?;
+            let choice = &choices.hits[0].passage;
+            assert!(choice.text.contains("Two flashes") && !choice.text.contains("One flash"));
         }
         let reading = library.read_markdown(&edition, Some(hit))?.unwrap();
         let range = reading.location.unwrap();
@@ -80,7 +83,7 @@ fn prose_search_reopens_the_exact_markdown_for_every_format() -> Result<()> {
 fn epub_spine_and_chapter_disambiguate_the_same_signal() -> Result<()> {
     let profile = tempfile::tempdir()?;
     let mut library = Library::open_in(profile.path())?;
-    let edition = import(&mut library, "Tides.epub", &fixture("Tides.epub"))?;
+    let edition = import(&mut library, "Tides.epub")?;
     let mut last = 0;
     for (chapter, action) in [("Flood", "lifeboat"), ("Ebb", "tunnel")] {
         let words = library.words(
@@ -127,7 +130,7 @@ fn labels_retrieve_the_right_record_and_absolute_sheet_coordinates() -> Result<(
             ["2", "Raise the boom", "Release the decoy"],
         ),
     ] {
-        let edition = import(&mut library, file, &fixture(file))?;
+        let edition = import(&mut library, file)?;
         let words = library.words(query, None, 5, &CancellationToken::new())?;
         assert_eq!(words.hits.len(), 1, "{words:?}");
         let hit = &words.hits[0].passage;

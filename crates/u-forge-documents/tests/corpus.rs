@@ -5,6 +5,8 @@ use std::{
 };
 
 mod common;
+#[path = "corpus/formats.rs"]
+mod formats;
 #[cfg(target_os = "linux")]
 #[path = "corpus/owned.rs"]
 mod owned;

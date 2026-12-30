@@ -50,6 +50,18 @@ pub(super) fn figure(
     figure
 }
 
+// Docling streams list runs as one block. Keep ordinary one-line choices
+// discrete, without splitting a multiline choice at an arbitrary line break.
+pub(super) fn list_items(block: &str, count: usize) -> Vec<&str> {
+    if count > 1 {
+        let lines = block.lines().filter(|s| !s.is_empty()).collect::<Vec<_>>();
+        if lines.len() == count {
+            return lines;
+        }
+    }
+    vec![block]
+}
+
 pub(super) fn export(doc: &DoclingDocument, cancel: &CancelToken) -> Result<Markdown, ImportError> {
     let (text, blocks) = render(doc, cancel)?;
     let mut markdown = Markdown {
@@ -63,20 +75,15 @@ pub(super) fn export(doc: &DoclingDocument, cancel: &CancelToken) -> Result<Mark
         let block = markdown.text[range.clone()].trim();
         match node {
             Node::ListItem { .. } => {
-                // PDF list items occupy one line each. Never let an unusual
-                // multiline run shift the locations of later lists.
-                let lines = block.lines().filter(|s| !s.is_empty()).collect::<Vec<_>>();
-                if count == 1 {
-                    markdown
-                        .lists
-                        .push(markdown.text.substr_range(block).map(Range::from));
-                } else if lines.len() == count {
+                let items = list_items(block, count);
+                if items.len() == count {
                     markdown.lists.extend(
-                        lines
+                        items
                             .into_iter()
                             .map(|s| markdown.text.substr_range(s).map(Range::from)),
                     );
                 } else {
+                    // Never let an unusual multiline run shift later PDF locations.
                     markdown.lists.extend(std::iter::repeat_n(None, count));
                 }
             }
@@ -116,7 +123,7 @@ pub(super) fn export(doc: &DoclingDocument, cancel: &CancelToken) -> Result<Mark
 pub(super) struct Block<'a> {
     pub node: &'a Node,
     pub range: Range<usize>,
-    count: usize,
+    pub count: usize,
     pub sheet: Option<&'a str>,
     pub top_left: Option<(usize, usize)>,
 }
