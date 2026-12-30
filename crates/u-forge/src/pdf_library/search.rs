@@ -55,6 +55,20 @@ impl LibraryView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let search = Search::new(scope, mode, cx);
+        search.query.focus_handle(cx).focus(window, cx);
+        self.scroll = gpui::ScrollHandle::default();
+        self.search = Some(search);
+        cx.notify();
+    }
+}
+
+impl Search {
+    pub(super) fn new(
+        scope: Option<Edition>,
+        mode: PassageMode,
+        cx: &mut Context<LibraryView>,
+    ) -> Self {
         let query = cx.new(|cx| TextFieldView::new(false, "Search PDF passages", cx));
         let submit = cx.subscribe(&query, |this, _, _: &TextSubmit, cx| this.submit(cx));
         let edit = cx.subscribe(&query, |this, _, _: &TextChanged, cx| {
@@ -67,9 +81,7 @@ impl LibraryView {
                 cx.notify();
             }
         });
-        query.focus_handle(cx).focus(window, cx);
-        self.scroll = gpui::ScrollHandle::default();
-        self.search = Some(Search {
+        Self {
             scope,
             mode,
             query,
@@ -80,8 +92,20 @@ impl LibraryView {
             status: String::new(),
             results: None,
             preview: None,
-        });
-        cx.notify();
+        }
+    }
+}
+
+impl LibraryView {
+    pub(super) fn invalidate_scope(&mut self, cx: &mut Context<Self>) {
+        if let Some(search) = &mut self.search
+            && (search.job.is_some() || search.results.is_some())
+        {
+            search.job = None;
+            search.results = None;
+            search.status = "Document groups updated. Search again.".into();
+            cx.notify();
+        }
     }
 
     pub(super) fn refresh_search(&mut self, cx: &mut Context<Self>) {
@@ -100,6 +124,7 @@ impl LibraryView {
             // IME preedit changes the live value without emitting TextChanged.
             // Only Enter and Search may replace the query used by refresh/Back.
             search.submitted = search.query.read(cx).value(cx);
+            self.scroll = gpui::ScrollHandle::default();
             self.run_search(cx);
         }
     }
@@ -364,6 +389,57 @@ pub(super) fn evidence(p: &Passage) -> String {
     lines.join("\n")
 }
 
+fn snippet(p: &Passage, query: &str) -> String {
+    let mut lines = p.headings.clone();
+    let body = if let Some(row) = &p.table {
+        if let Header::RepeatedFirstRow(labels) = &row.header {
+            lines.push(labels.join(" | "));
+        }
+        row.cells.join(" | ")
+    } else {
+        p.text.clone()
+    };
+    // Keep nearby sentences together even across extracted line breaks.
+    // Only the display is shortened; navigation uses the untouched passage.
+    lines.push(passage_excerpt(&body.replace('\n', " "), query));
+    lines.join("\n")
+}
+
+fn passage_excerpt(body: &str, query: &str) -> String {
+    const LIMIT: usize = 240;
+    if body.chars().count() <= LIMIT {
+        return body.to_owned();
+    }
+
+    // Use Words' query terms, not substrings like “aid” in “paid”. Keep
+    // offsets in the original text: lowercasing can change byte lengths.
+    let terms = u_forge_core::search::fts5_sanitize(query)
+        .unwrap_or_default()
+        .to_lowercase();
+    let terms: std::collections::HashSet<_> = terms.split_whitespace().collect();
+    let hit = body
+        .split(|c: char| !c.is_alphanumeric())
+        .find(|word| terms.contains(word.to_lowercase().as_str()))
+        .and_then(|word| body.substr_range(word))
+        .map_or(0, |range| range.start);
+
+    // Keep one continuous passage around the rule. Meaning-only and
+    // heading-only matches start at the beginning of the body.
+    let mut excerpt = String::new();
+    let mut window = body;
+    if let Some((start, _)) = body[..hit].char_indices().rev().nth(96) {
+        let skip = body[start..hit].find(char::is_whitespace).unwrap_or(0);
+        window = body[start + skip..].trim_start();
+        excerpt.push('…');
+    }
+    let mut chars = window.chars();
+    excerpt.extend(chars.by_ref().take(LIMIT - excerpt.chars().count() - 1));
+    if chars.next().is_some() {
+        excerpt.push('…');
+    }
+    excerpt
+}
+
 pub(super) fn pages(p: &Passage) -> Vec<usize> {
     let mut pages = p.regions.iter().map(|r| r.page_no).collect::<Vec<_>>();
     pages.sort_unstable();
@@ -438,11 +514,54 @@ impl Search {
             .as_ref()
             .map(label)
             .unwrap_or_else(|| "All books".into());
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .flex_none()
+            .child(format!("{} · {scope}", name(self.mode)))
+            .child(self.controls(cx))
+            .child(self.results_view(false, cx))
+            .into_any_element()
+    }
+
+    pub(super) fn panel(
+        &self,
+        scroll: &gpui::ScrollHandle,
+        cx: &mut Context<LibraryView>,
+    ) -> impl IntoElement + use<> {
+        div()
+            .min_h_0()
+            .flex_1()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .text_sm()
+                    .child(format!("{} · Subscribed groups", name(self.mode))),
+            )
+            .child(self.controls(cx))
+            .child(
+                div()
+                    .id("document-results")
+                    .min_h_0()
+                    .flex_1()
+                    .relative()
+                    .overflow_y_scroll()
+                    .track_scroll(scroll)
+                    .child(self.results_view(true, cx))
+                    .vertical_scrollbar(scroll),
+            )
+    }
+
+    fn controls(&self, cx: &mut Context<LibraryView>) -> impl IntoElement + use<> {
         let other = match self.mode {
             PassageMode::Words => PassageMode::Semantic,
             PassageMode::Semantic => PassageMode::Words,
         };
-        let query = div()
+        div()
+            .flex_none()
             .flex()
             .flex_wrap()
             .items_center()
@@ -487,14 +606,15 @@ impl Search {
                             }
                         })),
                 )
-            });
+            })
+    }
+
+    fn results_view(&self, in_panel: bool, cx: &mut Context<LibraryView>) -> gpui::AnyElement {
         div()
             .flex()
             .flex_col()
             .gap_2()
             .flex_none()
-            .child(format!("{} · {scope}", name(self.mode)))
-            .child(query)
             .when(!self.status.is_empty(), |d| {
                 d.child(div().text_sm().child(self.status.clone()))
             })
@@ -523,6 +643,37 @@ impl Search {
                             this.read(edition.clone(), Some(hit.clone()), w, cx);
                         }
                     };
+                    if in_panel {
+                        let mut location = title(evidence_set, p);
+                        for page in pages {
+                            location.push_str(&format!(" · p. {page}"));
+                        }
+                        let text = snippet(p, &self.submitted);
+                        return Button::new(format!("document-hit-{snapshot}-{i}"))
+                            .ghost()
+                            .w_full()
+                            .h_auto()
+                            .px_1()
+                            .py_2()
+                            .accessibility_label(format!("{location}: {text}"))
+                            .child(
+                                div()
+                                    .w_full()
+                                    .whitespace_normal()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .text_sm()
+                                    .child(
+                                        div()
+                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                            .child(location),
+                                    )
+                                    .child(text),
+                            )
+                            .on_click(cx.listener(move |this, _, w, cx| open(this, w, cx)))
+                            .into_any_element();
+                    }
                     let buttons = div()
                         .flex()
                         .flex_wrap()
@@ -556,6 +707,7 @@ impl Search {
                                 .on_click(cx.listener(move |this, _, w, cx| open(this, w, cx))),
                         )
                         .child(buttons)
+                        .into_any_element()
                 }))
             })
             .into_any_element()

@@ -63,6 +63,7 @@ pub(crate) struct LibraryView {
     runtime: Handle,
     data_dir: PathBuf,
     search: Option<search::Search>,
+    in_panel: bool,
     world: uuid::Uuid,
     pub(crate) groups: Vec<Group>,
     editor: Option<groups::Editor>,
@@ -82,8 +83,33 @@ impl LibraryView {
         runtime: Handle,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut this = Self {
+        let mut this = Self::empty(data_dir, world, runtime, cx);
+        this.start(Request::Refresh, cx);
+        this
+    }
+
+    /// Independent search state, without starting catalog management or an import.
+    pub(crate) fn panel(
+        data_dir: PathBuf,
+        world: uuid::Uuid,
+        runtime: Handle,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut this = Self::empty(data_dir, world, runtime, cx);
+        this.in_panel = true;
+        this.search = Some(search::Search::new(None, PassageMode::Words, cx));
+        this
+    }
+
+    fn empty(
+        data_dir: PathBuf,
+        world: uuid::Uuid,
+        runtime: Handle,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self {
             owner: None,
+            in_panel: false,
             scroll: gpui::ScrollHandle::default(),
             focus: cx.focus_handle(),
             runtime,
@@ -99,9 +125,7 @@ impl LibraryView {
             job: None,
             standard: None,
             status: String::new(),
-        };
-        this.start(Request::Refresh, cx);
-        this
+        }
     }
 
     fn start(&mut self, request: Request, cx: &mut Context<Self>) {
@@ -438,6 +462,22 @@ impl Focusable for LibraryView {
 
 impl Render for LibraryView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.in_panel {
+            return div()
+                .id("document-search-panel")
+                .track_focus(&self.focus)
+                .size_full()
+                .flex()
+                .flex_col()
+                .overflow_hidden()
+                .p_2()
+                .gap_2()
+                .child("Document Search")
+                .when_some(self.search.as_ref(), |panel, search| {
+                    panel.child(search.panel(&self.scroll, cx))
+                })
+                .into_any_element();
+        }
         let searching_during_job = self.search.is_some() && self.job.is_some();
         let toolbar = div()
             .flex()
@@ -525,5 +565,6 @@ impl Render for LibraryView {
                     })
                     .vertical_scrollbar(&self.scroll),
             )
+            .into_any_element()
     }
 }

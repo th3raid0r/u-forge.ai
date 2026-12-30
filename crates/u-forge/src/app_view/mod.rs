@@ -199,6 +199,7 @@ pub struct AppView {
     pub(crate) graph_canvas: Entity<GraphCanvas>,
     pub(crate) node_panel: Entity<NodePanel>,
     pub(crate) search_panel: Entity<SearchPanel>,
+    pub(crate) document_search: Option<Entity<crate::pdf_library::LibraryView>>,
     pub(crate) node_editor: Entity<NodeEditorPanel>,
     pub(crate) chat_panel: Entity<ChatPanel>,
     pub(crate) setup_panel: Entity<SetupPanel>,
@@ -361,6 +362,10 @@ impl AppView {
             self.chat_panel
                 .update(cx, |chat, _cx| chat.last_render_us = 0);
         }
+        if panel == PanelId::DocumentSearch && !self.ensure_document_search(cx) {
+            cx.notify();
+            return;
+        }
         let focus = self.dock_state.toggle_panel(panel);
         self.sync_dock_presentational_state(cx);
         self.apply_dock_focus_intent(focus, window, cx);
@@ -435,6 +440,10 @@ impl AppView {
                 .read(cx)
                 .focus_handle(cx)
                 .contains_focused(window, cx),
+            FocusRegion::Panel(PanelId::DocumentSearch) => self
+                .document_search
+                .as_ref()
+                .is_some_and(|panel| panel.focus_handle(cx).contains_focused(window, cx)),
             FocusRegion::Panel(PanelId::Search) => self
                 .search_panel
                 .read(cx)
@@ -460,6 +469,11 @@ impl AppView {
         match region {
             FocusRegion::Panel(PanelId::World) => self.node_panel.read(cx).focus_handle(cx),
             FocusRegion::Panel(PanelId::Search) => self.search_panel.read(cx).focus_handle(cx),
+            FocusRegion::Panel(PanelId::DocumentSearch) => self
+                .document_search
+                .as_ref()
+                .expect("mounted document search")
+                .focus_handle(cx),
             FocusRegion::Panel(PanelId::Assistant) => self.chat_panel.read(cx).focus_handle(cx),
             FocusRegion::Panel(PanelId::Details) => self.node_editor.read(cx).focus_handle(cx),
             FocusRegion::WorldCanvas => match self.active_world_canvas_view {
@@ -494,14 +508,12 @@ impl AppView {
         for region in [
             FocusRegion::Panel(PanelId::World),
             FocusRegion::Panel(PanelId::Search),
+            FocusRegion::Panel(PanelId::DocumentSearch),
             FocusRegion::WorldCanvas,
             FocusRegion::Panel(PanelId::Details),
             FocusRegion::Panel(PanelId::Assistant),
         ] {
-            if self
-                .region_focus_handle(region, cx)
-                .contains(&focused, window)
-            {
+            if self.region_contains_focus(region, window, cx) {
                 self.last_region_focus.insert(region, focused);
                 if let FocusRegion::Panel(panel) = region {
                     self.last_selected_panel = Some(panel);
@@ -542,6 +554,12 @@ impl AppView {
             .contains_focused(window, cx)
         {
             Some(PanelId::Search)
+        } else if self.region_contains_focus(
+            FocusRegion::Panel(PanelId::DocumentSearch),
+            window,
+            cx,
+        ) {
+            Some(PanelId::DocumentSearch)
         } else if self
             .chat_panel
             .read(cx)
@@ -1081,6 +1099,7 @@ impl AppView {
             details_tab_count,
             world_open: left_open && active_left == PanelId::World,
             search_open: left_open && active_left == PanelId::Search,
+            document_search_open: left_open && active_left == PanelId::DocumentSearch,
             assistant_open: self
                 .dock_state
                 .is_open(crate::panel_contracts::DockPosition::Right),
@@ -1147,6 +1166,9 @@ impl AppView {
         // The window can retain the library beyond the root's release.
         if let Some((library, _)) = &self.pdf_library {
             library.update(cx, |library, _| library.cancel_work());
+        }
+        if let Some(panel) = &self.document_search {
+            panel.update(cx, |view, _| view.cancel_work());
         }
         self.join_chat_for_exit(cx);
     }
@@ -1559,6 +1581,7 @@ impl AppView {
             graph_canvas,
             node_panel,
             search_panel,
+            document_search: None,
             node_editor,
             chat_panel,
             setup_panel,
@@ -1764,6 +1787,14 @@ impl AppView {
             }
         }));
 
+        if view
+            .dock_state
+            .active_panel(crate::panel_contracts::DockPosition::Left)
+            == PanelId::DocumentSearch
+            && !view.ensure_document_search(cx)
+        {
+            view.dock_state.activate_panel(PanelId::World);
+        }
         view.refresh_native_menus(cx);
         if let Launch::Create(modal) = launch {
             let owner = cx.weak_entity();
@@ -2086,9 +2117,46 @@ impl AppView {
             panel.library_standard = queue.clone().map(Arc::new);
             panel.macro_hq = hq.map(Arc::new);
         });
+        if let Some(panel) = &self.document_search {
+            panel.update(cx, |view, cx| view.set_standard(queue.clone(), cx));
+        }
         if let Some((library, _)) = &self.pdf_library {
             library.update(cx, |library, cx| library.set_standard(queue, cx));
         }
+    }
+
+    fn ensure_document_search(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.document_search.is_some() {
+            return true;
+        }
+        match u_forge_core::UserPaths::discover()
+            .and_then(|paths| self.mount_document_search(paths.data_dir, cx))
+        {
+            Ok(()) => true,
+            Err(error) => {
+                self.state.data_status = Some(format!("Could not open Document Search: {error}"));
+                false
+            }
+        }
+    }
+
+    pub(crate) fn mount_document_search(
+        &mut self,
+        data_dir: std::path::PathBuf,
+        cx: &mut Context<Self>,
+    ) -> anyhow::Result<()> {
+        let world = self.state.graph.world_id()?;
+        let runtime = self.state.tokio_rt.handle().clone();
+        let owner = cx.weak_entity();
+        self.document_search = Some(cx.new(|cx| {
+            let mut panel = crate::pdf_library::LibraryView::panel(data_dir, world, runtime, cx);
+            panel.owner = Some(owner);
+            if self.active_routes.is_some() && !self.profile_pending {
+                panel.set_standard(self.state.inference_queue.clone(), cx);
+            }
+            panel
+        }));
+        Ok(())
     }
 
     fn open_library(&mut self, window: &mut Window, cx: &mut Context<Self>) {

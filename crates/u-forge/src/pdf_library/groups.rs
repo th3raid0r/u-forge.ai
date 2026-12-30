@@ -26,6 +26,7 @@ impl LibraryView {
         let data_dir = self.data_dir.clone();
         let world = self.world;
         let editing = matches!(change, Change::Name(..));
+        let owner = self.owner.clone();
         // Management replaces the search pane. Retire its task and preview
         // even if a click from the previous frame is still being dispatched.
         self.search = None;
@@ -44,6 +45,17 @@ impl LibraryView {
         });
         self.saving = Some(cx.spawn(async move |this, cx| {
             let result = worker.await.map_err(LibraryError::Worker).and_then(|r| r);
+            // A close detaches this save. Invalidate even if the management
+            // tab is gone, including searches started while the write ran.
+            if !editing && let Some(owner) = owner {
+                owner
+                    .update(cx, |app, cx| {
+                        if let Some(panel) = &app.document_search {
+                            panel.update(cx, |view, cx| view.invalidate_scope(cx));
+                        }
+                    })
+                    .ok();
+            }
             this.update(cx, |this, cx| {
                 this.saving = None;
                 match result {
