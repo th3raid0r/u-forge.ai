@@ -2,9 +2,9 @@
 use super::{ToolError, validation};
 use schemars::JsonSchema;
 use serde::Deserialize;
-use serde_json::{Value, json};
-use u_forge_core::queue::CancellationToken;
-use u_forge_documents::{Library, LibraryError, PassageEvidence, PassageSearch, Retrieval};
+use serde_json::Value;
+use u_forge_core::{queue::CancellationToken, search::SearchCaller};
+use u_forge_documents::{Library, LibraryError, PassageRequest, Retrieval};
 
 // The desktop can configure a profile on the UI thread even without books.
 // Only an explicit document call opens storage. Failed opens can be retried.
@@ -53,6 +53,7 @@ enum Mode {
     #[default]
     Fts,
     Semantic,
+    Hybrid,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -64,8 +65,12 @@ pub(super) struct Search {
     document_id: Option<String>,
     #[serde(default)]
     mode: Mode,
-    /// Default 3.
+    /// Saved count unless overridden.
     limit: Option<usize>,
+    /// Hybrid only: Words (0) to Meaning (1).
+    alpha: Option<f32>,
+    /// Hybrid only.
+    rerank: Option<bool>,
 }
 
 fn failure(error: LibraryError) -> ToolError {
@@ -86,7 +91,7 @@ pub(crate) async fn dispatch(
     name: &str,
     args: Value,
     caller: Caller,
-    standard: Option<&u_forge_core::queue::InferenceQueue>,
+    agent: &crate::GraphAgent,
     token: &CancellationToken,
 ) -> Result<String, ToolError> {
     if name == validation::LIST_DOCUMENTS {
@@ -110,48 +115,45 @@ pub(crate) async fn dispatch(
             "Pass a document_id from documents.list().".into(),
         ));
     }
-    let route = match search.mode {
-        Mode::Fts => PassageSearch::Words,
-        Mode::Semantic => PassageSearch::Semantic(standard),
+    if !matches!(search.mode, Mode::Hybrid) && (search.alpha.is_some() || search.rerank.is_some()) {
+        return Err(ToolError::Input(
+            "alpha and rerank require hybrid mode.".into(),
+        ));
+    }
+    let config = agent.search_config;
+    let request = PassageRequest {
+        search: match search.mode {
+            Mode::Fts => config.words(search.limit),
+            Mode::Semantic => config.meaning(search.limit),
+            Mode::Hybrid => config.best_match(search.limit, search.alpha, search.rerank),
+        },
+        standard: agent.document_standard.as_deref(),
+        hq: agent.document_hq.as_deref(),
+        caller: SearchCaller::Unbound,
     };
     let evidence = library
         .open()
         .await?
-        .search(
-            &search.query,
-            document,
-            search.limit.unwrap_or(3),
-            route,
-            token,
-        )
+        .search_with(&search.query, document, request, token)
         .await
         .map_err(failure)?;
-    if matches!(caller, Caller::Direct) {
-        Ok(ordinary(&evidence).to_string())
-    } else {
-        serde_json::to_string(&evidence).map_err(|e| ToolError::Diagnostic(e.to_string()))
+    if !matches!(caller, Caller::Direct) {
+        return serde_json::to_string(&evidence).map_err(|e| ToolError::Diagnostic(e.to_string()));
     }
-}
-
-// Pi pairs the Tool result with its query. Don't introduce a fresh query UUID
-// into unchanged results; the program API needs those IDs for joins instead.
-fn ordinary(result: &PassageEvidence) -> Value {
-    json!({
-        "scope": "documents",
-        "document_id": result.document_id,
-        "requested": result.requested,
-        "generation_slot_fallback": result.generation_slot_fallback,
-        "outcomes": {
-            "fts": result.outcomes.fts,
-            "standard_semantic": result.outcomes.standard_semantic,
-        },
-        "fts": result.fts,
-        "standard_semantic": result.standard_semantic,
-        "semantic_coverage": result.semantic_coverage,
-        "editions": result.editions,
-        "hits": result.hits.iter().map(|hit| json!({
-            "rank": hit.rank, "fts_score": hit.fts_score, "semantic_distance": hit.semantic_distance,
-            "passage": hit.passage,
-        })).collect::<Vec<_>>()
-    })
+    // Pi pairs the direct result with its query. Keep unchanged results stable
+    // for repeat detection; only scripts need fresh query IDs for joins.
+    let mut result =
+        serde_json::to_value(evidence).map_err(|e| ToolError::Diagnostic(e.to_string()))?;
+    if let Some(obj) = result.as_object_mut() {
+        obj.remove("query_id");
+        obj.remove("query");
+        if let Some(hits) = obj.get_mut("hits").and_then(Value::as_array_mut) {
+            for hit in hits {
+                if let Some(fields) = hit.as_object_mut() {
+                    fields.remove("query_id");
+                }
+            }
+        }
+    }
+    Ok(result.to_string())
 }

@@ -303,18 +303,23 @@ fn document_search_scopes_words_meaning_and_fallback_after_group_changes(cx: &mu
             cx.simulate_keystrokes("enter");
             check(cx, &signal, true);
             let rt = panel.read_with(cx, |v, _| v.runtime.clone());
-            let queue = rt.block_on(async {
+            let (queue, hq) = rt.block_on(async {
                 let queue = Arc::new(common::Model::default()).queue();
+                let hq = Arc::new(common::Model {
+                    version: 1,
+                    ..Default::default()
+                })
+                .queue();
                 let retrieval = Retrieval::from(Library::open_in(profile.path()).unwrap());
                 for source in [&signal, &fares] {
                     retrieval
-                        .index(source, &queue, &CancellationToken::new())
+                        .index_for_meaning(source, &queue, Some(&hq), &CancellationToken::new())
                         .await
                         .unwrap();
                 }
-                queue
+                (queue, hq)
             });
-            panel.update(cx, |v, cx| v.set_standard(Some(queue), cx));
+            panel.update(cx, |v, cx| v.set_queues(Some(queue), Some(hq), cx));
             cx.simulate_keystrokes("enter");
             check(cx, &signal, false);
             panel.read_with(cx, |v, cx| {
@@ -326,6 +331,15 @@ fn document_search_scopes_words_meaning_and_fallback_after_group_changes(cx: &mu
                         .standard_semantic
                         .is_some()
                 )
+            });
+            click_control(cx, "Search Best Match");
+            check(cx, &signal, false);
+            panel.read_with(cx, |v, cx| {
+                let result = v.search.as_ref().unwrap().snapshot(cx);
+                assert_eq!(result.requested, PassageMode::Hybrid);
+                assert_eq!(result.selected.limit, 3);
+                assert_eq!(result.hits[0].hq_semantic_rank, Some(0));
+                assert_eq!(result.hits[0].fts_rank, Some(0));
             });
         }
     }
@@ -421,7 +435,7 @@ fn library_tab_retains_book_query_results_and_background_index(cx: &mut TestAppC
     let runtime = tab.read_with(cx, |t, _| t.runtime.clone());
     let queue = runtime.block_on(async { model.queue() });
     let title = tab.update(cx, |t, cx| {
-        t.set_standard(Some(queue), cx);
+        t.set_queues(Some(queue), None, cx);
         label(&t.editions[0])
     });
     click_control(cx, &format!("Index {title} for Meaning"));
@@ -590,7 +604,7 @@ fn check_exit(cx: &mut TestAppContext, quit: bool) {
     let probe = rusqlite::Connection::open(&db).unwrap();
     probe.busy_timeout(std::time::Duration::ZERO).unwrap();
     dialog.update(cx, |d, cx| {
-        d.set_standard(Some(replacement), cx);
+        d.set_queues(Some(replacement), None, cx);
         d.index(&d.editions[0].clone(), cx);
     });
     // A pending EXCLUSIVE writer rejects fresh readers. The original
@@ -646,7 +660,7 @@ fn check_exit(cx: &mut TestAppContext, quit: bool) {
             "73",
             None,
             1,
-            PassageSearch::UserSemantic(Some(&retained)),
+            u_forge_documents::PassageSearch::UserSemantic(Some(&retained)),
             &CancellationToken::new(),
         ))
         .unwrap();
@@ -682,15 +696,17 @@ fn tab_reveals_book_and_result_actions(cx: &mut TestAppContext) {
         };
         assert!(!control(cx, "Show p. 2").visible());
         cx.simulate_keystrokes("tab tab tab");
+        focus(cx, "Search Best Match");
+        cx.simulate_keystrokes("tab");
         focus(cx, "Read passage");
         cx.simulate_keystrokes("tab");
         focus(cx, "Show p. 2");
-        cx.simulate_keystrokes("shift-tab shift-tab shift-tab shift-tab");
+        cx.simulate_keystrokes("shift-tab shift-tab shift-tab shift-tab shift-tab");
         focus(cx, "Search documents");
         click_control(cx, "Back to books");
         let words = dialog.read_with(cx, |d, _| format!("Words in {}", label(&d.editions[0])));
         assert!(!control(cx, &words).visible());
-        cx.simulate_keystrokes("tab tab tab tab tab tab tab");
+        cx.simulate_keystrokes("tab tab tab tab tab tab tab tab");
         focus(cx, &words.replace("Words in ", "Read "));
         cx.simulate_keystrokes("tab");
         focus(cx, &words);
@@ -731,7 +747,13 @@ fn narrow_search_keeps_query_and_running_actions_reachable(cx: &mut TestAppConte
         });
         reader.execute_batch("BEGIN EXCLUSIVE").unwrap();
         click_control(cx, "Search");
-        for name in ["Search documents", "Search", "Search Meaning", "Stop"] {
+        for name in [
+            "Search documents",
+            "Search",
+            "Search Meaning",
+            "Search Best Match",
+            "Stop",
+        ] {
             check(cx, name);
         }
         click_control(cx, "Stop");
@@ -863,7 +885,7 @@ fn check_obsolete_show(
                     "73",
                     None,
                     25,
-                    PassageSearch::Words,
+                    u_forge_documents::PassageSearch::Words,
                     &CancellationToken::new(),
                 ))
                 .unwrap()
@@ -948,13 +970,57 @@ fn check_marked_text(cx: &mut TestAppContext, back: bool) {
 }
 
 #[gpui::test]
+fn book_best_match_enriches_the_standard_index_and_shows_lane_coverage(cx: &mut TestAppContext) {
+    submitted_words(cx, 2, |dialog, _, cx| {
+        click_control(cx, "Back to books");
+        let standard = Arc::new(common::Model::default());
+        let high = Arc::new(common::Model {
+            version: 1,
+            ..Default::default()
+        });
+        let title = dialog.update(cx, |d, cx| {
+            let q = d.runtime.block_on(async { standard.queue() });
+            d.set_queues(Some(q), None, cx);
+            label(&d.editions[0])
+        });
+        let index = format!("Index {title} for Meaning");
+        click_control(cx, &index);
+        settle(dialog, cx);
+        dialog.update(cx, |d, cx| {
+            let hq = d.runtime.block_on(async { high.queue() });
+            d.set_queues(d.standard.clone(), Some(hq), cx);
+            d.search_config.limit = 1;
+        });
+        click_control(cx, &index);
+        settle(dialog, cx);
+        assert_eq!(standard.inputs.lock().unwrap().len(), 1);
+        assert_eq!(high.inputs.lock().unwrap().len(), 1);
+        click_control(cx, &format!("Best Match in {title}"));
+        cx.simulate_input("73");
+        cx.simulate_keystrokes("enter");
+        settle(dialog, cx);
+        dialog.read_with(cx, |d, cx| {
+            let search = d.search.as_ref().unwrap();
+            assert!(search.status.contains("HQ applied"), "{}", search.status);
+            let result = search.snapshot(cx);
+            assert_eq!(result.selected.limit, 1);
+            assert_eq!(result.semantic_coverage[0].high_quality, 1);
+            assert_eq!(result.hits[0].passage.text, "73");
+        });
+    });
+}
+
+#[gpui::test]
 fn meaning_reports_fallback_and_dispatch_failure_with_independent_words(cx: &mut TestAppContext) {
     submitted_words(cx, 2, |dialog, _, cx| {
         click_control(cx, "Search Meaning");
         settle(dialog, cx);
         dialog.read_with(cx, |d, cx| {
             let s = d.search.as_ref().unwrap();
-            assert!(s.status.contains("Meaning unavailable: no embedding queue"));
+            assert!(
+                s.status
+                    .contains("Meaning unavailable: no verified Standard queue")
+            );
             assert!(s.status.contains("Words fallback"));
             assert_eq!(s.snapshot(cx).hits[0].passage.text, "73");
         });
@@ -969,7 +1035,7 @@ fn meaning_reports_fallback_and_dispatch_failure_with_independent_words(cx: &mut
             let _rt = d.runtime.enter();
             let queue = model.queue();
             drop(_rt);
-            d.set_standard(Some(queue), cx);
+            d.set_queues(Some(queue), None, cx);
         });
         click_control(cx, &index);
         settle(dialog, cx);
@@ -1005,7 +1071,7 @@ fn words_remains_usable_during_reindex_and_after_superseding_meaning(cx: &mut Te
         let runtime = dialog.read_with(cx, |d, _| d.runtime.clone());
         let install = |model: &Arc<common::Model>, cx: &mut VisualTestContext| {
             let queue = runtime.block_on(async { model.queue() });
-            dialog.update(cx, |d, cx| d.set_standard(Some(queue), cx));
+            dialog.update(cx, |d, cx| d.set_queues(Some(queue), None, cx));
         };
         let paused = |version| {
             Arc::new(common::Model {
@@ -1259,7 +1325,7 @@ fn desktop_pdf_corpus(cx: &mut TestAppContext) {
     click_control(cx, "Back to books");
     let model = Arc::new(common::Model::default());
     let queue = runtime.block_on(async { model.queue() });
-    dialog.update(cx, |d, cx| d.set_standard(Some(queue), cx));
+    dialog.update(cx, |d, cx| d.set_queues(Some(queue), None, cx));
     let iron = dialog.read_with(cx, |d, _| {
         d.editions
             .iter()

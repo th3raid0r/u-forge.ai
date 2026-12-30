@@ -152,6 +152,71 @@ async fn known_editions_and_query_variations_do_not_renew_progress() -> Result<(
 }
 
 #[tokio::test]
+async fn ordinary_best_match_uses_saved_pools_and_only_accepts_hybrid_overrides() -> Result<()> {
+    let (profile, library, salt, iron) = corpus()?;
+    let (standard, _) = crate::tests::counting_embedding_queue();
+    let (hq, _) = crate::tests::counting_embedding_queue();
+    for book in [&salt, &iron] {
+        library
+            .index_for_meaning(
+                book,
+                &standard,
+                Some(&hq),
+                &u_forge_core::queue::CancellationToken::new(),
+            )
+            .await?;
+    }
+    let calls = [
+        call(0, "search_documents", json!({"query":"73","mode":"hybrid"})),
+        call(
+            1,
+            "search_documents",
+            json!({"query":"73","mode":"hybrid","alpha":1,"rerank":false,"limit":2}),
+        ),
+        call(
+            2,
+            "search_documents",
+            json!({"query":"73","mode":"semantic","alpha":1}),
+        ),
+        call(3, "search_documents", json!({"query":"73","rerank":true})),
+    ];
+    let responses = [
+        delta(json!({"tool_calls":calls}), json!("tool_calls")),
+        delta(json!({"content":"Done."}), json!("stop")),
+    ];
+    let exchange = configured_exchange(AssistantMode::Tool, &responses, |agent| {
+        let mut agent = agent.with_documents(profile.path());
+        agent.set_document_queues(Some(standard), Some(hq));
+        agent.set_search_config(u_forge_core::search::HybridSearchConfig {
+            limit: 1,
+            fts_limit: 4,
+            semantic_limit: 5,
+            alpha: 0.5,
+            rerank: true,
+            ..Default::default()
+        });
+        agent
+    })
+    .await?;
+    let mut replies = results(&exchange.requests[1]);
+    for (count, status) in [(1, "unavailable"), (2, "intentionally_skipped")] {
+        let result: Value = serde_json::from_str(replies.next().unwrap())?;
+        assert_eq!(result["requested"], "hybrid");
+        assert_eq!(result["hits"].as_array().unwrap().len(), count);
+        assert_eq!(result["standard_semantic"]["limit"], 5);
+        assert_eq!(result["high_quality_semantic"]["count"], 2);
+        assert_eq!(result["outcomes"]["reranking"]["status"], status);
+        assert_eq!(result["fts"].is_null(), count == 2);
+        assert!(result["hits"][0]["hq_semantic_distance"].is_number());
+        assert!(result["hits"][0].get("query_id").is_none() && result.get("query_id").is_none());
+    }
+    for _ in 0..2 {
+        assert!(replies.next().unwrap().contains("require hybrid mode"));
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn search_one_or_all_preserves_evidence_and_actual_outcomes() -> Result<()> {
     let (profile, _, salt, iron) = corpus()?;
     let search = |i, args| call(i, "search_documents", args);

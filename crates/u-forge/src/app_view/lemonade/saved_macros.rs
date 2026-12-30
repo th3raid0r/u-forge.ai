@@ -347,13 +347,20 @@ fn saved_pdf_standard_without_chat(cx: &mut TestAppContext) {
     let first = Arc::new(common::Model::default());
     let next = Arc::new(common::Model::default());
     let queue = rt.block_on(async { first.queue() });
-    rt.block_on(Retrieval::from(library).index(
+    let high = Arc::new(common::Model {
+        version: 1,
+        ..Default::default()
+    });
+    let hq = rt.block_on(async { high.queue() });
+    rt.block_on(Retrieval::from(library).index_for_meaning(
         &source,
         &queue,
+        Some(&hq),
         &u_forge_core::queue::CancellationToken::new(),
     ))
     .unwrap();
     first.inputs.lock().unwrap().clear();
+    high.inputs.lock().unwrap().clear();
     let activate = |queue, cx: &mut gpui::VisualTestContext| {
         view.update(cx, |v, cx| {
             let catalog = LemonadeServerCatalog::default();
@@ -365,7 +372,7 @@ fn saved_pdf_standard_without_chat(cx: &mut TestAppContext) {
                 LemonadeActivation {
                     routes: Routes::new(&chat, &plan),
                     queue,
-                    hq_queue: None,
+                    hq_queue: Some(hq.clone()),
                     chat,
                     retrieval_status: None,
                 },
@@ -380,10 +387,10 @@ fn saved_pdf_standard_without_chat(cx: &mut TestAppContext) {
             false,
             r#"
                 const [book] = await documents.list();
-                const r = await documents.semantic({
+                const r = await documents.hybrid({
                     document_id: book.source.document_id, query: "floodgate"
                 });
-                return [r.outcomes.standard_semantic.status, r.outcomes.fts.status,
+                return [r.outcomes.standard_semantic.status, r.outcomes.high_quality_semantic.status, r.outcomes.fts.status,
                         r.hits[0].passage.text];
             "#,
         );
@@ -394,15 +401,21 @@ fn saved_pdf_standard_without_chat(cx: &mut TestAppContext) {
     let applied = run(cx);
     assert_eq!(
         applied,
-        serde_json::json!(["applied", "intentionally_skipped", "Open the floodgate"])
+        serde_json::json!(["applied", "applied", "applied", "Open the floodgate"])
     );
     view.update(cx, |v, cx| v.fail_demand("retired", cx));
     assert_eq!(
         run(cx),
-        serde_json::json!(["unavailable", "applied", "Open the floodgate"])
+        serde_json::json!([
+            "unavailable",
+            "unavailable",
+            "applied",
+            "Open the floodgate"
+        ])
     );
     activate(rt.block_on(async { next.queue() }), cx);
     assert_eq!(run(cx), applied);
+    assert_eq!(*high.inputs.lock().unwrap(), ["floodgate", "floodgate"]);
     for model in [first, next] {
         assert_eq!(*model.inputs.lock().unwrap(), ["floodgate"]);
     }

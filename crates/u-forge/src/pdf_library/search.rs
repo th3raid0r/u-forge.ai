@@ -4,8 +4,8 @@ mod tests;
 use crate::editable::{TextChanged, TextFieldView, TextSubmit};
 use gpui::{Entity, Image, ImageFormat, SharedString, Subscription, img};
 use std::sync::Arc;
-use u_forge_core::search::{SearchStageOutcome, SearchStageStatus, WindowEnd};
-use u_forge_documents::{Header, Location, Passage, PassageEvidence, PassageSearch, Retrieval};
+use u_forge_core::search::{SearchCaller, SearchStageOutcome, SearchStageStatus, WindowEnd};
+use u_forge_documents::{Header, Location, Passage, PassageEvidence, PassageRequest, Retrieval};
 
 pub(super) struct Search {
     scope: Option<Edition>,
@@ -136,6 +136,8 @@ impl LibraryView {
         let query = search.submitted.clone();
         let mode = search.mode;
         let standard = self.standard.clone();
+        let hq = self.hq.clone();
+        let config = self.search_config;
         let world = self.world;
         let scope = search.scope.as_ref().map(|e| e.source.document_id);
         search.results = None;
@@ -148,12 +150,18 @@ impl LibraryView {
         let worker = self.runtime.spawn(async move {
             let library =
                 tokio::task::spawn_blocking(move || Library::open_in(&data_dir)).await??;
-            let route = match mode {
-                PassageMode::Words => PassageSearch::Words,
-                PassageMode::Semantic => PassageSearch::UserSemantic(standard.as_ref()),
+            let request = PassageRequest {
+                search: match mode {
+                    PassageMode::Words => config.words(None),
+                    PassageMode::Semantic => config.meaning(None),
+                    PassageMode::Hybrid => config.best_match(None, None, None),
+                },
+                standard: standard.as_ref(),
+                hq: hq.as_ref(),
+                caller: SearchCaller::User,
             };
             Retrieval::for_world(library, world)
-                .search(&query, scope, 25, route, &stop)
+                .search_with(&query, scope, request, &stop)
                 .await
         });
         let task = cx.spawn(async move |this, cx| {
@@ -290,16 +298,21 @@ fn name(mode: PassageMode) -> &'static str {
     match mode {
         PassageMode::Words => "Words",
         PassageMode::Semantic => "Meaning",
+        PassageMode::Hybrid => "Best Match",
     }
 }
 
-fn reason(outcome: &SearchStageOutcome) -> String {
-    let status = match outcome.status {
+fn stage(outcome: &SearchStageOutcome) -> &'static str {
+    match outcome.status {
         SearchStageStatus::Failed => "failed",
         SearchStageStatus::Unavailable => "unavailable",
         SearchStageStatus::IntentionallySkipped => "skipped",
         SearchStageStatus::Applied => "applied",
-    };
+    }
+}
+
+fn reason(outcome: &SearchStageOutcome) -> String {
+    let status = stage(outcome);
     match &outcome.diagnostic {
         Some(detail) => format!("{status}: {detail}"),
         None => status.into(),
@@ -309,38 +322,63 @@ fn reason(outcome: &SearchStageOutcome) -> String {
 fn summary(result: &PassageEvidence) -> String {
     let count = result.hits.len();
     let mut lines = Vec::new();
-    if let Some(window) = result.standard_semantic {
-        let limit = if window.end == WindowEnd::Truncated {
-            " · more available"
-        } else {
-            ""
-        };
+    let more = result.selected.end == WindowEnd::Truncated
+        || [
+            result.fts,
+            result.standard_semantic,
+            result.high_quality_semantic,
+        ]
+        .into_iter()
+        .flatten()
+        .any(|w| w.end == WindowEnd::Truncated);
+    if result.requested == PassageMode::Hybrid {
         lines.push(format!(
-            "Meaning · nearest passages: {count}{limit}. Use Words for exact matches."
+            "Best Match · {}{}",
+            if count == 1 {
+                "1 passage".into()
+            } else {
+                format!("{count} passages")
+            },
+            if more { " · more available" } else { "" }
         ));
+        lines.push(format!(
+            "Words {} · Standard {} · HQ {} · Reranking {}",
+            stage(&result.outcomes.fts),
+            stage(&result.outcomes.standard_semantic),
+            stage(&result.outcomes.high_quality_semantic),
+            stage(&result.outcomes.reranking)
+        ));
+        if result.words_fallback {
+            lines.push("Words fallback".into());
+        }
     } else {
         if result.requested == PassageMode::Semantic {
-            let mut message = format!("Meaning {}", reason(&result.outcomes.standard_semantic));
-            if let Some(error) = &result.embedding_error {
-                message.push_str(&format!(" ({error})"));
-            }
-            lines.push(message);
+            lines.push(format!(
+                "Meaning {} · HQ {}",
+                reason(&result.outcomes.standard_semantic),
+                reason(&result.outcomes.high_quality_semantic)
+            ));
         }
-        let words = match result.fts {
-            None => format!("Words {}", reason(&result.outcomes.fts)),
-            Some(w) if w.end == WindowEnd::Truncated => {
-                format!("First {count} matches · narrow your search for more")
-            }
-            Some(_) if count == 0 => "No matching indexed passages".into(),
-            Some(_) => format!("Matching passages: {count}"),
-        };
-        lines.push(
-            if result.requested == PassageMode::Semantic && result.fts.is_some() {
-                format!("Words fallback · {words}")
-            } else {
-                words
-            },
-        );
+        if result.standard_semantic.is_some() || result.high_quality_semantic.is_some() {
+            lines.push(format!(
+                "Nearest passages: {count}{}. Use Words for exact matches.",
+                if more { " · more available" } else { "" }
+            ));
+        } else {
+            let words = match result.fts {
+                None => format!("Words {}", reason(&result.outcomes.fts)),
+                Some(_) if more => format!("First {count} matches · narrow your search for more"),
+                Some(_) if count == 0 => "No matching indexed passages".into(),
+                Some(_) => format!("Matching passages: {count}"),
+            };
+            lines.push(
+                if result.requested == PassageMode::Semantic && result.fts.is_some() {
+                    format!("Words fallback · {words}")
+                } else {
+                    words
+                },
+            );
+        }
     }
     for edition in &result.editions {
         let mut notes = Vec::new();
@@ -354,8 +392,8 @@ fn summary(result: &PassageEvidence) -> String {
             {
                 let total = edition.coverage.as_ref().map_or(0, |c| c.passage_count);
                 notes.push(format!(
-                    "{}/{total} passages indexed for Meaning",
-                    index.indexed
+                    "{}/{total} passages indexed for Meaning · HQ {}/{total}",
+                    index.indexed, index.high_quality
                 ));
             }
             if !complete(edition) {
@@ -517,8 +555,8 @@ fn title(evidence_set: &PassageEvidence, p: &Passage) -> String {
 
 impl Search {
     pub(super) fn retire_semantic(&mut self) {
-        if self.mode == PassageMode::Semantic && self.job.take().is_some() {
-            self.status = "Standard model changed. Search again or use Words.".into();
+        if self.mode != PassageMode::Words && self.job.take().is_some() {
+            self.status = "Search models changed. Search again or use Words.".into();
         }
     }
 
@@ -615,10 +653,7 @@ impl Search {
     }
 
     fn controls(&self, cx: &mut Context<LibraryView>) -> impl IntoElement + use<> {
-        let other = match self.mode {
-            PassageMode::Words => PassageMode::Semantic,
-            PassageMode::Semantic => PassageMode::Words,
-        };
+        let mode = self.mode;
         div()
             .flex_none()
             .flex()
@@ -638,15 +673,25 @@ impl Search {
                     .primary()
                     .on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
             )
-            .child(
-                Button::new("library-switch")
-                    .label(format!("Search {}", name(other)))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(search) = &mut this.search {
-                            search.mode = other;
-                            this.submit(cx);
-                        }
-                    })),
+            .children(
+                [
+                    PassageMode::Words,
+                    PassageMode::Semantic,
+                    PassageMode::Hybrid,
+                ]
+                .into_iter()
+                .filter(move |other| *other != mode)
+                .map(|other| {
+                    Button::new(("library-switch", other as usize))
+                        .label(format!("Search {}", name(other)))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(search) = &mut this.search {
+                                search.mode = other;
+                                this.submit(cx);
+                            }
+                        }))
+                })
+                .collect::<Vec<_>>(),
             )
             .when_some(self.job.as_ref(), |d, job| {
                 // A release can target the last painted Stop after completion

@@ -1033,6 +1033,7 @@ impl AppView {
         self.search_panel.update(cx, |panel, _| {
             panel.set_app_config(self.state.app_config.clone())
         });
+        self.sync_document_search_config(cx);
         self.refresh_native_menus(cx);
         let mut message = String::from("Settings saved.");
         if restart_required {
@@ -2107,6 +2108,19 @@ impl AppView {
         self.import_task = Some(task);
     }
 
+    fn sync_document_search_config(&self, cx: &mut Context<Self>) {
+        let config = (&self.state.app_config.chat).into();
+        for view in [
+            self.document_search.as_ref(),
+            self.pdf_library.as_ref().map(|(view, _)| view),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            view.update(cx, |view, _| view.search_config = config);
+        }
+    }
+
     fn set_library_queues(
         &self,
         queue: Option<u_forge_core::queue::InferenceQueue>,
@@ -2115,13 +2129,15 @@ impl AppView {
     ) {
         self.chat_panel.update(cx, |panel, _| {
             panel.library_standard = queue.clone().map(Arc::new);
-            panel.macro_hq = hq.map(Arc::new);
+            panel.macro_hq = hq.clone().map(Arc::new);
         });
         if let Some(panel) = &self.document_search {
-            panel.update(cx, |view, cx| view.set_standard(queue.clone(), cx));
+            panel.update(cx, |view, cx| {
+                view.set_queues(queue.clone(), hq.clone(), cx)
+            });
         }
         if let Some((library, _)) = &self.pdf_library {
-            library.update(cx, |library, cx| library.set_standard(queue, cx));
+            library.update(cx, |library, cx| library.set_queues(queue, hq, cx));
         }
     }
 
@@ -2151,8 +2167,13 @@ impl AppView {
         self.document_search = Some(cx.new(|cx| {
             let mut panel = crate::pdf_library::LibraryView::panel(data_dir, world, runtime, cx);
             panel.owner = Some(owner);
+            panel.search_config = (&self.state.app_config.chat).into();
             if self.active_routes.is_some() && !self.profile_pending {
-                panel.set_standard(self.state.inference_queue.clone(), cx);
+                panel.set_queues(
+                    self.state.inference_queue.clone(),
+                    self.state.hq_queue.clone(),
+                    cx,
+                );
             }
             panel
         }));
@@ -2275,8 +2296,13 @@ impl AppView {
             library.owner = Some(owner);
             // Only the installed ordinary profile, not an early bootstrap or
             // retiring queue. Activation can finish while the tab is open.
+            library.search_config = (&self.state.app_config.chat).into();
             if self.active_routes.is_some() && !self.profile_pending {
-                library.set_standard(self.state.inference_queue.clone(), cx);
+                library.set_queues(
+                    self.state.inference_queue.clone(),
+                    self.state.hq_queue.clone(),
+                    cx,
+                );
             }
             library
         });

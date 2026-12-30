@@ -128,7 +128,7 @@ schema_accessors!(passage_schema, passage_validator, super::documents::Search);
 pub(crate) static DOCUMENT_TOOLS: &[ToolSpec] = &[
     ToolSpec {
         name: SEARCH_DOCUMENTS,
-        description: "Search passages. Omit document_id for all. Default fts; semantic may fall back to Words. Cite title, revision and page or location, not graph IDs. Check coverage.",
+        description: "Search passages. Omit document_id for all. Default fts; semantic can fall back to Words. Hybrid uses saved settings; alpha:1 excludes Words. Cite title, revision and page or location, not graph IDs. Check coverage.",
         mutates_graph: false,
         schema: passage_schema,
         validator: passage_validator,

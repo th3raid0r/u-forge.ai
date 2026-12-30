@@ -1,4 +1,6 @@
 mod common;
+#[path = "retrieval/hybrid.rs"]
+mod hybrid;
 
 use u_forge_core::search::{SearchStageStatus as Status, WindowEnd};
 use u_forge_documents::{
@@ -382,6 +384,85 @@ async fn index_commit_rechecks_the_current_edition_text_and_cancellation() -> an
         assert!(!db.prepare("SELECT 1 FROM passage_vectors")?.exists([])?);
         assert!(!db.prepare("SELECT 1 FROM semantic_editions")?.exists([])?);
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn upgrade_enriches_only_missing_hq_and_keeps_standard_after_interruption()
+-> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut library = Library::open_in(root.path())?;
+    let book = library.stage("Harbor watch", b"Storm orders")?;
+    let import = partial(&book, "Open the floodgate only when the watch rings twice.");
+    library.publish(&import, &CancelToken::new())?;
+    let standard = Arc::new(Model::default());
+    let queue = standard.queue();
+    let token = CancellationToken::new();
+    Retrieval::from(library)
+        .index(&book, &queue, &token)
+        .await?;
+    let db = rusqlite::Connection::open(root.path().join("documents/library.db"))?;
+    db.execute_batch(
+        "ALTER TABLE semantic_editions DROP COLUMN hq_space;
+        ALTER TABLE semantic_editions DROP COLUMN hq_generation;
+        ALTER TABLE passage_vectors DROP COLUMN hq_embedding;
+        UPDATE semantic_editions SET generation=NULL;
+        PRAGMA user_version = 9;",
+    )?;
+    let reader = Retrieval::from(Library::open_in(root.path())?);
+    let slow = Arc::new(Model {
+        version: 1,
+        pause: Some(Default::default()),
+        ..Default::default()
+    });
+    let stop = CancellationToken::new();
+    let slow_queue = slow.queue();
+    let interrupt = async {
+        let (started, resume) = slow.pause.as_ref().unwrap();
+        started.notified().await;
+        stop.cancel();
+        resume.notify_one();
+    };
+    let (result, ()) = tokio::join!(
+        reader.index_for_meaning(&book, &queue, Some(&slow_queue), &stop),
+        interrupt
+    );
+    assert!(matches!(
+        result,
+        Err(LibraryError::Inference(InferenceError::Cancelled))
+    ));
+    let result = reader
+        .search("release water?", None, 1, Semantic(Some(&queue)), &token)
+        .await?;
+    assert_eq!(result.hits[0].passage, import.passages[1]);
+    let calls = standard.inputs.lock().unwrap().len();
+    let hq = Arc::new(Model {
+        version: 1,
+        ..Default::default()
+    });
+    let high = hq.queue();
+    for expected in [2, 2, 3] {
+        if expected == 3 {
+            db.execute("UPDATE passage_vectors SET hq_embedding=NULL WHERE passage_id=(SELECT max(passage_id) FROM passage_vectors)", [])?;
+        }
+        let coverage = reader
+            .index_for_meaning(&book, &queue, Some(&high), &token)
+            .await?;
+        assert_eq!((coverage.standard, coverage.hq), (2, Some(2)));
+        assert_eq!(hq.inputs.lock().unwrap().len(), expected);
+        assert_eq!(standard.inputs.lock().unwrap().len(), calls);
+    }
+    assert!(
+        db.prepare(
+            "SELECT 1 FROM semantic_editions WHERE generation IS NULL AND hq_generation IS NOT NULL"
+        )?
+        .exists([])?
+    );
+    reader.index(&book, &queue, &token).await?;
+    assert!(
+        !db.prepare("SELECT 1 FROM passage_vectors WHERE hq_embedding IS NOT NULL")?
+            .exists([])?
+    );
     Ok(())
 }
 

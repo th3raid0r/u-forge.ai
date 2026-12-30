@@ -15,7 +15,7 @@ mod evidence;
 mod pipeline;
 mod request;
 pub use evidence::{GraphHit, GraphSearchEvidence, GraphSearchMode};
-pub use pipeline::{admission_denied, rank_contribution};
+pub use pipeline::{Reranking, RetrievalLane, admission_denied, rank_contribution, rerank};
 pub use request::GraphSearchRequest;
 mod sanitize;
 

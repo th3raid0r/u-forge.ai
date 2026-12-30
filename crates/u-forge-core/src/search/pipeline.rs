@@ -41,7 +41,7 @@ pub(super) struct SearchRequest<'a> {
     queue: &'a InferenceQueue,
     hq_queue: Option<&'a InferenceQueue>,
     query: &'a str,
-    config: NormalizedSearchConfig,
+    config: HybridSearchConfig,
     cancellation: CancellationToken,
     caller: SearchCaller,
 }
@@ -61,7 +61,10 @@ impl<'a> SearchRequest<'a> {
             queue,
             hq_queue,
             query,
-            config: NormalizedSearchConfig::from(config),
+            config: HybridSearchConfig {
+                alpha: config.alpha.clamp(0.0, 1.0),
+                ..*config
+            },
             cancellation,
             caller,
         }
@@ -73,31 +76,8 @@ impl<'a> SearchRequest<'a> {
     }
 }
 
-#[derive(Clone, Copy)]
-struct NormalizedSearchConfig {
-    alpha: f32,
-    fts_limit: usize,
-    semantic_limit: usize,
-    rerank: bool,
-    limit: usize,
-    hq_semantic_boost: f32,
-}
-
-impl From<&HybridSearchConfig> for NormalizedSearchConfig {
-    fn from(config: &HybridSearchConfig) -> Self {
-        Self {
-            alpha: config.alpha.clamp(0.0, 1.0),
-            fts_limit: config.fts_limit,
-            semantic_limit: config.semantic_limit,
-            rerank: config.rerank,
-            limit: config.limit,
-            hq_semantic_boost: config.hq_semantic_boost,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum RetrievalLane {
+pub enum RetrievalLane {
     Fts,
     StandardSemantic,
     HighQualitySemantic,
@@ -112,7 +92,8 @@ impl RetrievalLane {
         }
     }
 
-    fn contribution_weight(self, config: NormalizedSearchConfig) -> f32 {
+    /// Shared by graph chunks and document passages before either is grouped.
+    pub fn contribution_weight(self, config: HybridSearchConfig) -> f32 {
         match self {
             Self::Fts => 1.0 - config.alpha,
             Self::StandardSemantic => config.alpha,
@@ -383,7 +364,7 @@ pub(super) fn words(
     rank(
         graph,
         query,
-        config.into(),
+        *config,
         cancellation,
         [
             fts,
@@ -628,7 +609,7 @@ impl ChunkMerge {
 /// Merge every ranked lane through one RRF insertion implementation.
 fn fuse_ranked_evidence(
     stages: [&RetrievalStageResult; 3],
-    config: NormalizedSearchConfig,
+    config: HybridSearchConfig,
 ) -> Vec<ChunkMerge> {
     // Reads can straddle an edit that preserves the chunk UUID. Fuse only
     // the same owner and exact text; equal-score revisions keep lane order.
@@ -795,102 +776,75 @@ fn hydrate_nodes(
     Ok(results)
 }
 
-struct RerankStageResult {
-    results: Vec<NodeSearchResult>,
-    outcome: SearchStageOutcome,
+/// Only a complete, validated response can supersede the fused order.
+pub enum Reranking {
+    /// One score per input, in input order.
+    Applied(Vec<f32>),
+    Retained(SearchStageOutcome),
 }
 
-async fn rerank_nodes(
-    request: &SearchRequest<'_>,
-    mut results: Vec<NodeSearchResult>,
+pub async fn rerank(
+    queue: Option<&InferenceQueue>,
+    query: &str,
+    documents: Vec<String>,
+    cancellation: &CancellationToken,
+    caller: SearchCaller,
     service_unavailable: bool,
-) -> Result<RerankStageResult> {
-    if results.is_empty() {
-        return Ok(RerankStageResult {
-            results,
-            outcome: SearchStageOutcome::skipped(
-                "reranking skipped because retrieval returned no nodes",
-            ),
-        });
+) -> Result<Reranking, InferenceError> {
+    use Reranking::{Applied, Retained};
+    cancellation.check_cancelled()?;
+    let count = documents.len();
+    if count == 0 {
+        return Ok(Retained(SearchStageOutcome::skipped(
+            "reranking skipped because retrieval returned no candidates",
+        )));
     }
-    if !request.queue.has_reranking() {
-        info!(
-            "Reranking was requested but no reranking worker is registered; retaining RRF scores"
-        );
-        return Ok(RerankStageResult {
-            results,
-            outcome: SearchStageOutcome::unavailable(
-                "reranking unavailable; reciprocal-rank scores were retained",
-            ),
-        });
-    }
-
+    let Some(queue) = queue.filter(|q| q.has_reranking()) else {
+        return Ok(Retained(SearchStageOutcome::unavailable(
+            "reranking unavailable; reciprocal-rank scores were retained",
+        )));
+    };
+    let deferred = || {
+        Retained(SearchStageOutcome::unavailable(
+            "reranking is busy or unavailable; reciprocal-rank scores were retained",
+        ))
+    };
     if service_unavailable {
-        return Ok(rerank_deferred(results));
+        return Ok(deferred());
     }
-    request.check_cancelled()?;
-    let documents = build_rerank_documents(&results);
-    debug!(documents = documents.len(), "Submitting rerank candidates");
-    let ranked = match request
-        .queue
-        .submit_search_rerank(
-            request.query,
-            documents,
-            Some(results.len()),
-            request.cancellation.clone(),
-            request.caller,
-        )
-        .await
-    {
+    debug!(documents = count, "Submitting rerank candidates");
+    let response = queue
+        .submit_search_rerank(query, documents, Some(count), cancellation.clone(), caller)
+        .await;
+    cancellation.check_cancelled()?;
+    let ranked = match response {
         Ok(ranked) => ranked,
-        Err(_error) if request.cancellation.is_cancelled() => {
-            return Err(request.cancellation.error().into());
-        }
         Err(error)
             if admission_denied(&error)
                 || matches!(error, InferenceError::CapabilityUnavailable { .. }) =>
         {
             debug!(%error, "Reranking service unavailable");
-            return Ok(rerank_deferred(results));
+            return Ok(deferred());
         }
         Err(error) => {
             warn!(%error, "Reranking failed; retaining RRF scores");
-            return Ok(RerankStageResult {
-                results,
-                outcome: SearchStageOutcome::failed(
-                    "reranking failed; reciprocal-rank scores were retained",
-                ),
-            });
+            return Ok(Retained(SearchStageOutcome::failed(
+                "reranking failed; reciprocal-rank scores were retained",
+            )));
         }
     };
-
-    if let Err(reason) = apply_rerank_scores(&mut results, &ranked) {
-        warn!(
-            reason,
-            "Reranking response was invalid; retaining RRF scores"
-        );
-        return Ok(RerankStageResult {
-            results,
-            outcome: SearchStageOutcome::failed(
+    Ok(match validated_scores(count, &ranked) {
+        Ok(scores) => Applied(scores),
+        Err(reason) => {
+            warn!(
+                reason,
+                "Reranking response was invalid; retaining RRF scores"
+            );
+            Retained(SearchStageOutcome::failed(
                 "reranking returned an invalid response; reciprocal-rank scores were retained",
-            ),
-        });
-    }
-
-    debug!(results = results.len(), "Reranking complete");
-    Ok(RerankStageResult {
-        results,
-        outcome: SearchStageOutcome::applied(),
+            ))
+        }
     })
-}
-
-fn rerank_deferred(results: Vec<NodeSearchResult>) -> RerankStageResult {
-    RerankStageResult {
-        results,
-        outcome: SearchStageOutcome::unavailable(
-            "reranking is busy or unavailable; reciprocal-rank scores were retained",
-        ),
-    }
 }
 
 fn build_rerank_documents(results: &[NodeSearchResult]) -> Vec<String> {
@@ -928,17 +882,17 @@ fn build_rerank_documents(results: &[NodeSearchResult]) -> Vec<String> {
         .collect()
 }
 
-fn apply_rerank_scores(
-    results: &mut [NodeSearchResult],
+fn validated_scores(
+    count: usize,
     ranked: &[RerankDocument],
-) -> std::result::Result<(), &'static str> {
-    if ranked.len() != results.len() {
+) -> std::result::Result<Vec<f32>, &'static str> {
+    if ranked.len() != count {
         return Err("reranker returned an incomplete result set");
     }
 
-    let mut scores = vec![None; results.len()];
+    let mut scores = vec![None; count];
     for document in ranked {
-        if document.index >= results.len() {
+        if document.index >= count {
             return Err("reranker returned an out-of-bounds index");
         }
         if !document.score.is_finite() {
@@ -949,15 +903,20 @@ fn apply_rerank_scores(
         }
     }
 
+    Ok(scores
+        .into_iter()
+        .map(|score| score.expect("validated reranking response covers every result"))
+        .collect())
+}
+
+fn apply_rerank_scores(results: &mut [NodeSearchResult], scores: Vec<f32>) {
     for (result, score) in results.iter_mut().zip(scores) {
-        let score = score.expect("validated reranking response covers every result");
         result.sources.rerank_score = Some(score);
         result.score = score;
     }
     results.sort_by(|left, right| {
         descending_score(left.score, right.score).then_with(|| left.node.id.0.cmp(&right.node.id.0))
     });
-    Ok(())
 }
 
 fn descending_score(left: f32, right: f32) -> Ordering {
@@ -1045,10 +1004,23 @@ async fn assemble(
         [fts, standard, high_quality],
     )?;
     if request.config.rerank {
-        let reranked = rerank_nodes(&request, response.results, blocked).await?;
+        response.outcomes.reranking = match rerank(
+            Some(request.queue),
+            request.query,
+            build_rerank_documents(&response.results),
+            &request.cancellation,
+            request.caller,
+            blocked,
+        )
+        .await?
+        {
+            Reranking::Applied(scores) => {
+                apply_rerank_scores(&mut response.results, scores);
+                SearchStageOutcome::applied()
+            }
+            Reranking::Retained(outcome) => outcome,
+        };
         request.check_cancelled()?;
-        response.results = reranked.results;
-        response.outcomes.reranking = reranked.outcome;
     }
     Ok(response)
 }
@@ -1056,7 +1028,7 @@ async fn assemble(
 fn rank(
     graph: &KnowledgeGraph,
     query: &str,
-    config: NormalizedSearchConfig,
+    config: HybridSearchConfig,
     cancellation: &CancellationToken,
     [fts, standard, high_quality]: [RetrievalStageResult; 3],
 ) -> Result<SearchResponse> {
@@ -1212,7 +1184,7 @@ mod tests {
             )],
             20,
         );
-        let config = NormalizedSearchConfig {
+        let config = HybridSearchConfig {
             alpha: 0.5,
             fts_limit: 20,
             semantic_limit: 20,
@@ -1272,7 +1244,7 @@ mod tests {
         );
         let high_quality =
             RetrievalStageResult::applied(RetrievalLane::HighQualitySemantic, Vec::new(), 20);
-        let config = NormalizedSearchConfig {
+        let config = HybridSearchConfig {
             alpha: 0.5,
             fts_limit: 20,
             semantic_limit: 20,
@@ -1340,7 +1312,8 @@ mod tests {
             },
         ];
 
-        apply_rerank_scores(&mut results, &scores).unwrap();
+        let scores = validated_scores(results.len(), &scores).unwrap();
+        apply_rerank_scores(&mut results, scores);
         let mut expected = vec![first, second];
         expected.sort_by_key(|row| row.0);
         assert_eq!(
@@ -1371,7 +1344,7 @@ mod tests {
         let result = rank(
             &graph,
             "Harbor",
-            (&request.config).into(),
+            request.config,
             &CancellationToken::new(),
             [
                 fts,

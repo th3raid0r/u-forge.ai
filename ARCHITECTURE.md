@@ -372,19 +372,30 @@ to connected agents and offline macro runs. Group membership belongs to
 the document UUID across editions. Subscription overrides in the library
 are keyed by the graph's persistent `world_id` and group ID. Only the
 default group starts enabled. Management stays global; discovery, Words,
-Meaning and fallback read the active subscriptions before limiting hits.
+Meaning, Best Match and fallback read the active subscriptions before limiting hits.
 Open storage lazily on a blocking worker, never at graph startup.
 
 Neither the catalog nor the passages are part of the system prompt.
 Tool and plugin-unavailable Hybrid offer `list_documents`
-and `search_documents({query,document_id?,mode?,limit?})`. Omit the UUID for
-an all-books search. Default mode is `fts`, limit 3. `semantic` uses the configured Standard
-queue while Pi awaits the result between model requests.
+and `search_documents({query,document_id?,mode?,limit?,alpha?,rerank?})`. Omit
+the UUID for all subscribed books. Default mode is `fts`. The saved search
+limit (3 by default) applies across both desktop views, tools and programs.
+An explicit limit doesn't resize the candidate pools. Only `hybrid` accepts
+`alpha` and `rerank`. Omitted values use the same settings as graph Best Match.
+
+**Index for Meaning** reuses compatible Standard vectors and adds missing HQ
+coverage from stored passages. HQ vectors live on the Standard rows; replacing
+Standard clears them. Each pass checks the publication, bindings, generations
+and inputs before its own commit. Neither import nor search starts a backfill.
+Meaning uses compatible Standard and HQ lanes and falls back to Words if
+neither can run. Best Match applies the same weighting and fallback as graph
+search, fusing by passage rather than aggregating nodes. The ordinary queue
+reranks the shortlist. Pi binds both queues to its settled tool pause.
 
 Code and plugin-ready Hybrid use `help('pdf')` instead of paying for two
 additional direct definitions. `await documents.list()` includes pending
 replacements. For each current edition pass `source.document_id`, query and
-optional limit to `documents.fts` or `documents.semantic`. These return
+optional limit to `documents.fts`, `documents.semantic` or `documents.hybrid`. These return
 [passage evidence](crates/u-forge-documents/src/search.rs), not graph hits.
 Cite the title, exact revision and item with its quote. Keep PDF page regions;
 for other formats use the heading, Markdown byte range, CSV record or worksheet

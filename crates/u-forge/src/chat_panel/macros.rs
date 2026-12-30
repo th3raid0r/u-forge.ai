@@ -128,7 +128,7 @@ impl ChatPanel {
             };
             let runner = Arc::make_mut(&mut agent);
             runner.set_graph_queues(self.library_standard.clone(), self.macro_hq.clone());
-            runner.set_document_standard(self.library_standard.clone());
+            runner.set_document_queues(self.library_standard.clone(), self.macro_hq.clone());
             if let Some(config) = &self.request_config {
                 runner.set_search_config((&config.chat).into());
             }

@@ -166,7 +166,7 @@ impl InferenceQueue {
         self.submit_search_embedding(query, cancellation, crate::search::SearchCaller::Unbound)
     }
 
-    pub(crate) fn submit_search_embedding(
+    pub fn submit_search_embedding(
         &self,
         query: &str,
         cancellation: CancellationToken,

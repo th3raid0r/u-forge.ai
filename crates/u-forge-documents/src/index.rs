@@ -1,4 +1,4 @@
-//! Explicit Standard indexing. Keep SQLite work off the executor and never
+//! Explicit Standard and optional HQ indexing. Keep SQLite work off the executor and never
 //! retain a connection lock while waiting for inference.
 use std::sync::Arc;
 
@@ -70,34 +70,89 @@ impl Retrieval {
         queue: &InferenceQueue,
         cancel: &CancellationToken,
     ) -> Result<usize> {
+        let snapshot = self.inputs(source, cancel).await?;
+        self.embed(snapshot, queue, None, cancel).await
+    }
+
+    /// The per-book action. Reuse matching Standard rows, including indexes
+    /// created before HQ existed. Commit Standard before attempting HQ.
+    pub async fn index_for_meaning(
+        &self,
+        source: &Source,
+        standard: &InferenceQueue,
+        hq: Option<&InferenceQueue>,
+        cancel: &CancellationToken,
+    ) -> Result<IndexCoverage> {
+        let space = standard
+            .embedding_space()
+            .ok_or(LibraryError::NoEmbeddingSpace)?;
+        let expected = serde_json::to_string(space)?;
+        let mut snapshot = self.inputs(source, cancel).await?;
+        if !snapshot.compatible(&expected, space.dimensions) && !snapshot.passages.is_empty() {
+            self.embed(snapshot, standard, None, cancel).await?;
+            snapshot = self.inputs(source, cancel).await?;
+            if !snapshot.compatible(&expected, space.dimensions) {
+                return Err(LibraryError::IndexChanged);
+            }
+        }
+        let count = snapshot.passages.len();
+        let mut coverage = IndexCoverage {
+            standard: count,
+            hq: None,
+        };
+        if let Some(hq) = hq {
+            let hq_space = hq.embedding_space().ok_or_else(|| {
+                LibraryError::HighQuality(Box::new(LibraryError::NoEmbeddingSpace))
+            })?;
+            self.embed(snapshot, hq, Some(serde_json::to_string(hq_space)?), cancel)
+                .await
+                .map_err(|error| match error {
+                    LibraryError::Inference(_) if cancel.is_cancelled() => error,
+                    LibraryError::Inference(_) | LibraryError::InvalidEmbedding => {
+                        LibraryError::HighQuality(Box::new(error))
+                    }
+                    other => other,
+                })?;
+            coverage.hq = Some(count);
+        }
+        Ok(coverage)
+    }
+
+    async fn inputs(&self, source: &Source, cancel: &CancellationToken) -> Result<Inputs> {
+        let source = source.clone();
+        self.storage(cancel, move |library, token| {
+            let tx = library.0.transaction()?;
+            Inputs::read(&tx, source, token)
+        })
+        .await
+    }
+
+    async fn embed(
+        &self,
+        snapshot: Inputs,
+        queue: &InferenceQueue,
+        hq: Option<String>,
+        cancel: &CancellationToken,
+    ) -> Result<usize> {
         cancel.check_cancelled()?;
         let space = queue
             .embedding_space()
             .ok_or(LibraryError::NoEmbeddingSpace)?
             .clone();
-        let source = source.clone();
-        let snapshot = self
-            .storage(cancel, move |library, token| {
-                let tx = library.0.transaction()?;
-                Inputs::read(&tx, source, token)
-            })
-            .await?;
-        cancel.check_cancelled()?;
-        if snapshot.passages.is_empty() {
+        let texts: Vec<_> = snapshot
+            .pending(hq.as_deref(), space.dimensions)
+            .map(|p| p.text.clone())
+            .collect();
+        if texts.is_empty() {
             return Ok(0);
         }
         let publication = queue.begin_bulk_publication()?;
-        let texts = snapshot
-            .passages
-            .iter()
-            .map(|(_, text)| text.clone())
-            .collect();
         let vectors = queue
             .embed_many_with_cancellation(texts, cancel.clone())
             .await?;
         self.storage(cancel, move |library, token| {
             let _publication = publication;
-            snapshot.publish(&mut library.0, &space, vectors, token)
+            snapshot.publish(&mut library.0, &space, hq.as_deref(), vectors, token)
         })
         .await
     }
@@ -106,42 +161,85 @@ impl Retrieval {
 #[cfg(test)]
 mod tests;
 
+#[derive(Debug)]
+pub struct IndexCoverage {
+    pub standard: usize,
+    pub hq: Option<usize>,
+}
+
+#[derive(PartialEq)]
+struct Input {
+    id: i64,
+    text: String,
+    standard_bytes: Option<i64>,
+    hq_bytes: Option<i64>,
+}
+
 #[derive(PartialEq)]
 struct Inputs {
     source: Source,
     binding: Option<String>,
     generation: Option<String>,
-    passages: Vec<(i64, String)>,
+    publication: Option<String>,
+    hq_binding: Option<String>,
+    hq_generation: Option<String>,
+    passages: Vec<Input>,
 }
 
 impl Inputs {
+    fn compatible(&self, binding: &str, dimensions: usize) -> bool {
+        self.binding.as_deref() == Some(binding)
+            && self
+                .passages
+                .iter()
+                .all(|p| p.standard_bytes == Some(4 * dimensions as i64))
+    }
+
+    fn pending(&self, hq: Option<&str>, dimensions: usize) -> impl Iterator<Item = &Input> {
+        let replace = hq.is_none() || hq != self.hq_binding.as_deref();
+        self.passages
+            .iter()
+            .filter(move |p| replace || p.hq_bytes != Some(4 * dimensions as i64))
+    }
+
     fn read(db: &Connection, source: Source, cancel: &CancellationToken) -> Result<Self> {
-        let (binding, generation) = db
+        let (binding, generation, publication, hq_binding, hq_generation) = db
             .query_row(
-                "SELECT s.space, s.generation FROM editions e
+                "SELECT s.space, s.generation, c.publication, s.hq_space, s.hq_generation FROM editions e
+                 LEFT JOIN conversions c USING (revision)
                  LEFT JOIN semantic_editions s USING (revision)
                  WHERE e.document_id = ?1 AND e.revision = ?2 AND e.state = 'current'",
                 params![source.document_id.to_string(), source.revision],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
             )
             .optional()?
             .ok_or(LibraryError::SourceMismatch)?;
         // Use precisely the surfaces indexed by Words, not serialized metadata.
         let mut stmt = db.prepare(
-            "SELECT p.id, concat_ws(char(10), headings, labels, body)
+            "SELECT p.id, concat_ws(char(10), headings, labels, body),
+                    length(v.embedding), length(v.hq_embedding)
              FROM passages p JOIN searchable s USING (id)
+             LEFT JOIN passage_vectors v ON v.passage_id = p.id
              WHERE p.revision = ?1 ORDER BY p.id",
         )?;
         let mut rows = stmt.query(params![source.revision])?;
         let mut passages = Vec::new();
         while let Some(row) = rows.next()? {
             cancel.check_cancelled()?;
-            passages.push((row.get(0)?, row.get(1)?));
+            passages.push(Input {
+                id: row.get(0)?,
+                text: row.get(1)?,
+                standard_bytes: row.get(2)?,
+                hq_bytes: row.get(3)?,
+            });
         }
         Ok(Self {
             source,
             binding,
             generation,
+            publication,
+            hq_binding,
+            hq_generation,
             passages,
         })
     }
@@ -150,6 +248,7 @@ impl Inputs {
         self,
         db: &mut Connection,
         space: &EmbeddingSpace,
+        hq: Option<&str>,
         vectors: Vec<Vec<f32>>,
         cancel: &CancellationToken,
     ) -> Result<usize> {
@@ -162,28 +261,38 @@ impl Inputs {
         if Self::read(&tx, self.source.clone(), cancel)? != self {
             return Err(LibraryError::IndexChanged);
         }
-        let count = self.passages.len();
-        if vectors.len() != count {
+        let count = vectors.len();
+        if self.pending(hq, space.dimensions).count() != count {
             return Err(LibraryError::InvalidEmbedding);
         }
-        tx.execute(
-            "INSERT INTO semantic_editions (revision, space, generation) VALUES (?1, ?2, ?3)
-             ON CONFLICT(revision) DO UPDATE SET space = excluded.space,
-                                                 generation = excluded.generation",
-            params![
-                self.source.revision,
-                serde_json::to_string(space)?,
-                uuid::Uuid::new_v4().to_string()
-            ],
-        )?;
-        {
-            let mut write = tx.prepare(
-                "INSERT INTO passage_vectors (passage_id, embedding) VALUES (?1, ?2)
-                 ON CONFLICT(passage_id) DO UPDATE SET embedding = excluded.embedding",
+        let generation = uuid::Uuid::new_v4().to_string();
+        let sql = if let Some(binding) = hq {
+            tx.execute(
+                "UPDATE semantic_editions SET hq_space = ?2, hq_generation = ?3 WHERE revision = ?1",
+                params![self.source.revision, binding, generation],
             )?;
-            for ((id, _), vector) in self.passages.into_iter().zip(vectors) {
+            "UPDATE passage_vectors SET hq_embedding = ?2 WHERE passage_id = ?1"
+        } else {
+            tx.execute(
+                "INSERT INTO semantic_editions (revision, space, generation) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(revision) DO UPDATE SET space = excluded.space,
+                     generation = excluded.generation, hq_space = NULL, hq_generation = NULL",
+                params![
+                    self.source.revision,
+                    serde_json::to_string(space)?,
+                    generation
+                ],
+            )?;
+            "INSERT INTO passage_vectors (passage_id, embedding) VALUES (?1, ?2)
+             ON CONFLICT(passage_id) DO UPDATE SET embedding = excluded.embedding, hq_embedding = NULL"
+        };
+        {
+            let mut write = tx.prepare(sql)?;
+            for (passage, vector) in self.pending(hq, space.dimensions).zip(vectors) {
                 cancel.check_cancelled()?;
-                write.execute(params![id, encode(space, &vector)?])?;
+                if write.execute(params![passage.id, encode(space, &vector)?])? != 1 {
+                    return Err(LibraryError::IndexChanged);
+                }
             }
         }
         let _permit = cancel.bulk_publication_permit()?;

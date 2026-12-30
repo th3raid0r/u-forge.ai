@@ -1,4 +1,4 @@
-//! A profile-level library. Use the active Standard queue, never world storage.
+//! A profile-level library. Use the active retrieval queues, never world storage.
 mod groups;
 mod import;
 mod reader;
@@ -20,7 +20,10 @@ use gpui::{
     prelude::*,
 };
 use tokio::{runtime::Handle, sync::watch};
-use u_forge_core::queue::{CancellationToken, InferenceQueue};
+use u_forge_core::{
+    queue::{CancellationToken, InferenceQueue},
+    search::HybridSearchConfig,
+};
 use u_forge_documents::{
     CancelToken, Edition, Group, Library, PassageMode, PdfImporter, Retrieval, UNGROUPED,
 };
@@ -73,6 +76,8 @@ pub(crate) struct LibraryView {
     importer: Option<Box<PdfImporter>>,
     job: Option<Job>,
     standard: Option<InferenceQueue>,
+    hq: Option<InferenceQueue>,
+    pub(crate) search_config: HybridSearchConfig,
     status: String,
 }
 
@@ -124,6 +129,8 @@ impl LibraryView {
             importer: None,
             job: None,
             standard: None,
+            hq: None,
+            search_config: HybridSearchConfig::default(),
             status: String::new(),
         }
     }
@@ -209,14 +216,20 @@ impl LibraryView {
         }
     }
 
-    pub(crate) fn set_standard(&mut self, queue: Option<InferenceQueue>, cx: &mut Context<Self>) {
+    pub(crate) fn set_queues(
+        &mut self,
+        queue: Option<InferenceQueue>,
+        hq: Option<InferenceQueue>,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(Job::Index(token, _)) = &self.job {
             token.supersede();
         }
         if let Some(search) = &mut self.search {
             search.retire_semantic();
         }
-        self.standard = queue.filter(|q| q.has_embedding());
+        self.standard = queue;
+        self.hq = hq;
         cx.notify();
     }
 
@@ -224,7 +237,7 @@ impl LibraryView {
         if self.busy() || !self.editions.contains(edition) {
             return;
         }
-        let Some(queue) = self.standard.clone() else {
+        let Some(queue) = self.standard.clone().filter(|q| q.has_embedding()) else {
             self.status = "Meaning index unavailable: no Standard embedding model. Check Backend Settings or use Words.".into();
             cx.notify();
             return;
@@ -232,13 +245,16 @@ impl LibraryView {
         let data_dir = self.data_dir.clone();
         let source = edition.source.clone();
         let name = label(edition);
+        let hq = self.hq.clone();
         self.status = format!("Indexing {name} for Meaning…");
         let cancel = CancellationToken::new();
         let stop = cancel.clone();
         let worker = self.runtime.spawn(async move {
             let library =
                 tokio::task::spawn_blocking(move || Library::open_in(&data_dir)).await??;
-            Retrieval::from(library).index(&source, &queue, &stop).await
+            Retrieval::from(library)
+                .index_for_meaning(&source, &queue, hq.as_ref(), &stop)
+                .await
         });
         let task = cx.spawn(async move |this, cx| {
             let result = worker
@@ -248,7 +264,16 @@ impl LibraryView {
             this.update(cx, |this, cx| {
                 let Some(job) = this.job.take() else { return };
                 this.status = match result {
-                    Ok(count) => format!("{name}: indexed {count} passages for Meaning."),
+                    Ok(coverage) => {
+                        let hq = coverage.hq.map_or_else(
+                            || "off or unavailable".to_owned(),
+                            |n| format!("{n} passages"),
+                        );
+                        format!(
+                            "{name}: indexed {} passages for Meaning (Standard). HQ: {hq}.",
+                            coverage.standard
+                        )
+                    }
                     Err(_) if job.cancelled() => format!("{name}: indexing cancelled."),
                     Err(e) => format!("{name}: indexing failed: {e}"),
                 };
@@ -333,6 +358,7 @@ impl LibraryView {
             .when(edition.current, |row| {
                 let scope = edition.clone();
                 let meaning = edition.clone();
+                let best = edition.clone();
                 let target = edition.clone();
                 row.child(
                     Button::new(("library-words", i))
@@ -350,6 +376,15 @@ impl LibraryView {
                         .accessibility_label(format!("Meaning in {}", label(edition)))
                         .on_click(cx.listener(move |this, _, w, cx| {
                             this.open_search(Some(meaning.clone()), PassageMode::Semantic, w, cx)
+                        })),
+                )
+                .child(
+                    Button::new(("library-best", i))
+                        .label("Best Match")
+                        .disabled(!subscribed || self.saving.is_some())
+                        .accessibility_label(format!("Best Match in {}", label(edition)))
+                        .on_click(cx.listener(move |this, _, w, cx| {
+                            this.open_search(Some(best.clone()), PassageMode::Hybrid, w, cx)
                         })),
                 )
                 .child(
@@ -438,6 +473,9 @@ impl LibraryView {
                 .child(Button::new("library-meaning-all").label("Meaning · All books")
                     .disabled(self.saving.is_some())
                     .on_click(cx.listener(|this, _, w, cx| this.open_search(None, PassageMode::Semantic, w, cx))))
+                .child(Button::new("library-best-all").label("Best Match · All books")
+                    .disabled(self.saving.is_some())
+                    .on_click(cx.listener(|this, _, w, cx| this.open_search(None, PassageMode::Hybrid, w, cx))))
                 .child(Button::new("library-group-add").label("New group…")
                     .disabled(self.busy())
                     .on_click(cx.listener(|this, _, w, cx| this.edit_group(None, w, cx)))))

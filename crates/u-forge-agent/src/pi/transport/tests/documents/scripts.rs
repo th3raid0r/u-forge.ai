@@ -192,15 +192,17 @@ async fn native_document_continuations_discover_editions_then_passages() -> Resu
 async fn assistant_program_requires_scope_and_uses_the_library_queue() -> Result<()> {
     let (profile, library, salt, _) = corpus()?;
     let (queue, calls) = crate::tests::counting_embedding_queue();
+    let (hq, high_calls) = crate::tests::counting_embedding_queue();
     library
-        .index(&salt, &queue, &CancellationToken::new())
+        .index_for_meaning(&salt, &queue, Some(&hq), &CancellationToken::new())
         .await?;
     let before = calls.load(SeqCst);
+    let high_before = high_calls.load(SeqCst);
     let code = format!(
         r#"
         let error;
         try {{ await documents.fts({{query:'73'}}); }} catch (e) {{ error = String(e); }}
-        const result = await documents.semantic({{document_id:'{}',query:'release water?'}});
+        const result = await documents.hybrid({{document_id:'{}',query:'release water?',alpha:1,rerank:false}});
         return {{error, result}};"#,
         salt.document_id
     );
@@ -217,7 +219,7 @@ async fn assistant_program_requires_scope_and_uses_the_library_queue() -> Result
     {
         let exchange = configured_exchange(mode, &responses, |agent| {
             let mut agent = agent.with_documents(profile.path());
-            agent.set_document_standard(Some(queue.clone()));
+            agent.set_document_queues(Some(queue.clone()), Some(hq.clone()));
             agent
         })
         .await?;
@@ -232,23 +234,21 @@ async fn assistant_program_requires_scope_and_uses_the_library_queue() -> Result
         assert!(result["hits"][0]["semantic_distance"].is_number());
         assert_eq!(result["hits"][0]["passage"]["source"], json!(salt));
         assert_eq!(calls.load(SeqCst), before + index + 1);
+        assert_eq!(high_calls.load(SeqCst), high_before + index + 1);
+        assert_eq!(
+            result["outcomes"]["high_quality_semantic"]["status"],
+            "applied"
+        );
+        assert_eq!(
+            result["outcomes"]["reranking"]["status"],
+            "intentionally_skipped"
+        );
     }
     Ok(())
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "make test-pi-code-mode builds the native plugin"]
-async fn pdf_example_retains_zero_page_hit_but_reports_incomplete_coverage() -> Result<()> {
-    let profile = tempfile::tempdir()?;
-    let mut library = Library::open_in(profile.path())?;
-    let source = book(&mut library, "Salt", "Open the floodgate", 0)?;
-    let editions = library.editions()?;
-    let coverage = editions[0].coverage.as_ref().unwrap();
-    assert!(!coverage.is_complete());
-    assert_eq!(coverage.passage_count, 1);
-    assert!(coverage.issues.is_empty());
+fn customs_book(library: &mut Library, csv: &[u8]) -> Result<Source> {
     let token = CancelToken::new();
-    let csv = b"Roll d100,Customs delay\n73,Inspect the bilge\n74,Wave through\n";
     let format = u_forge_documents::Format::from_path(std::path::Path::new("Customs.csv")).unwrap();
     let customs = library.stage_with_cancellation(
         None,
@@ -265,6 +265,64 @@ async fn pdf_example_retains_zero_page_hit_but_reports_incomplete_coverage() -> 
         .unwrap();
     let import = edition.convert(csv.to_vec(), &mut None, &token, None)?;
     assert!(library.publish(&import, &token)?.is_complete());
+    Ok(customs)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
+async fn pdf_example_reports_truncated_selection_even_when_words_are_exhausted() -> Result<()> {
+    let profile = tempfile::tempdir()?;
+    let mut library = Library::open_in(profile.path())?;
+    let customs = customs_book(
+        &mut library,
+        b"Roll d100,Tide,Customs delay\n73,Ebb,Inspect the bilge\n73,Flood,Wait for the pilot\n",
+    )?;
+    let (_dir, graph) = crate::pi::world()?;
+    let mut agent = GraphAgent::graph_only(graph)?.with_documents(profile.path());
+    agent.set_search_config(u_forge_core::search::HybridSearchConfig {
+        limit: 1,
+        ..Default::default()
+    });
+    let agent = Arc::new(agent);
+    let words = saved(
+        &agent,
+        &format!(
+            "return await documents.fts({{document_id:'{}',query:'Roll d100 73'}});",
+            customs.document_id
+        ),
+    )
+    .await?;
+    assert_eq!(words["fts"]["count"], 2);
+    assert_eq!(words["fts"]["end"], "exhausted");
+    assert_eq!(words["selected"]["end"], "truncated");
+
+    let docs = saved(&agent, "return help('example.pdf');").await?;
+    let report = saved(&agent, docs["example"].as_str().unwrap()).await?;
+    assert_eq!(report["hits"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        report["hits"][0]["text"],
+        words["hits"][0]["passage"]["text"]
+    );
+    assert_eq!(
+        report["incomplete"],
+        json!([{"title":"Customs","source":customs}])
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "make test-pi-code-mode builds the native plugin"]
+async fn pdf_example_retains_zero_page_hit_but_reports_incomplete_coverage() -> Result<()> {
+    let profile = tempfile::tempdir()?;
+    let mut library = Library::open_in(profile.path())?;
+    let source = book(&mut library, "Salt", "Open the floodgate", 0)?;
+    let editions = library.editions()?;
+    let coverage = editions[0].coverage.as_ref().unwrap();
+    assert!(!coverage.is_complete());
+    assert_eq!(coverage.passage_count, 1);
+    assert!(coverage.issues.is_empty());
+    let csv = b"Roll d100,Customs delay\n73,Inspect the bilge\n74,Wave through\n";
+    let customs = customs_book(&mut library, csv)?;
     let (_dir, graph) = crate::pi::world()?;
     let agent = Arc::new(GraphAgent::graph_only(graph)?.with_documents(profile.path()));
     let docs = saved(&agent, "return help('example.pdf');").await?;

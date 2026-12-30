@@ -157,7 +157,8 @@
         globalThis.documents = {
             list: structured(tools.list_documents),
             fts: args => search({...args, mode:"fts"}),
-            semantic: args => search({...args, mode:"semantic"})
+            semantic: args => search({...args, mode:"semantic"}),
+            hybrid: args => search({...args, mode:"hybrid"})
         };
     }
     if (trackGraph) {

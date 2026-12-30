@@ -149,10 +149,16 @@ return {title: edition.title, outcomes: r.outcomes, indexed: r.semantic_coverage
         passages: r.hits.map(hit => hit.passage)};
 ```
 
-Expand **run_js**. Only `standard_semantic.status: "applied"` confirms a
-meaning search. Missing or failed embeddings fall back to Words, which
-also works offline. If the right row isn't
-among the nearest passages, try `documents.fts` with `"Roll d100 73"`.
+Expand **run_js**. Check for `"applied"` under `standard_semantic` and
+`high_quality_semantic`. If neither can run, Meaning tries Words, which also
+works offline. For exact rolls try `documents.fts` with `"Roll d100 73"`.
+
+For **Best Match**, replace `documents.semantic` with `documents.hybrid`.
+This combines word and meaning matches and can rerank them. Check
+`outcomes.reranking` to see whether it did. Run **Index for Meaning** again
+after enabling HQ to add coverage without reimporting the book. Omit `limit`
+to use the saved count. Only hybrid searches accept `alpha` and `rerank`
+overrides; an explicit `alpha: 1` excludes Words even if embeddings fail.
 
 Macro results aren't automatically sent with the next question. Type the
 book, revision, page and exact quote into a new message. You can't select

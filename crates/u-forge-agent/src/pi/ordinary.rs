@@ -80,15 +80,7 @@ impl Ordinary {
                     Invocation::Assistant { .. } | Invocation::Saved => Caller::Script,
                 };
                 let stop = Stop(token.child_token());
-                dispatch(
-                    library,
-                    &self.schema.name,
-                    args,
-                    caller,
-                    agent.document_standard.as_deref(),
-                    &stop.0,
-                )
-                .await
+                dispatch(library, &self.schema.name, args, caller, agent, &stop.0).await
             }
             validation::FTS_NAME => {
                 let search = agent.fts_search();

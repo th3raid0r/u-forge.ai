@@ -63,10 +63,10 @@ one completes. Now search for just `73`: the continuation has no repeated
 header. Grid rows are zero-based, not roll numbers.
 
 To search by meaning, choose **Index for Meaning** on each current book.
-This uses the active Standard embedding model in Backend Settings. Importing
-a document alone doesn't request embeddings. **Cancel** stops indexing; a failed
-or cancelled rebuild leaves the previous index in place. **Words** stays
-available during indexing.
+This uses the active Standard and optional HQ models in Backend Settings.
+Run it again after enabling HQ to fill missing coverage without reimporting.
+Standard commits first, so cancelling HQ leaves Standard usable. Importing
+alone doesn't request embeddings. **Words** stays available during indexing.
 
 Choose **Meaning** on a book or **Meaning · All books**, type a question
 and press Enter. Try `release water?` for Salt or `protect riches!` for Iron.
@@ -76,6 +76,10 @@ book out of the results. If Meaning can't run, the tab explains why and
 tries Words. **Search Words** runs the same text independently. Prefer
 Words for exact rolls; semantic ranking can miss the relevant row. After
 replacing or re-extracting a book, index its new passages again.
+
+Choose **Best Match** to combine Words and Meaning. Check the stage summary
+to see which lanes ran and whether the shortlist was reranked. The Library,
+left panel, Assistant and scripts use the saved result count (initially 3).
 
 To exercise these controls with temporary data and the staged build asset
 from the repository root (deterministic embeddings, not a live model), run
@@ -124,7 +128,7 @@ inputs. A heading on its own isn't a passage. List items and checkbox choices
 stay separate. Table rows come from the original grid, not inferred Markdown
 column names.
 
-Words and Meaning share these published passages. **Index for Meaning**
+All three modes share these published passages. **Index for Meaning**
 embeds the stored passages, not a new conversion. It doesn't regroup older
 immutable imports.
 
@@ -182,41 +186,36 @@ Each query reads current subscriptions and membership, not a cached book
 list. An out-of-scope book UUID is treated like an unknown document.
 Use `Retrieval::from(library)` for global operations. Both take a dedicated
 library handle on Tokio. Call
-`retrieval.index(&source, &queue, &cancel).await` explicitly on a current
-edition. The Standard queue embeds each published passage's headings,
-column labels and body. This includes completed pages of partial imports.
-A retry or retirement invalidates the vectors in the same transaction as
-Words publication. Reindex to cover the new passages. A failed or cancelled
-reindex doesn't replace the last committed vectors. No library lock is held
-during inference.
+`retrieval.index_for_meaning(&source, &standard, hq, &cancel).await` on a
+current edition. Both queues embed the stored Words surfaces, including
+published passages of partial imports. A retry or retirement invalidates
+both lanes in the same transaction as Words publication. No library lock
+is held during inference.
 
-Call `retrieval.search(query, scope, limit, route, &cancel).await` with a
-document UUID or `None` for the library:
+Call `retrieval.search_with(query, scope, request, &cancel).await` with a
+document UUID or `None`. Build `PassageRequest` with the active queues,
+`SearchCaller::User` for the desktop or `Unbound` for tools, and a request
+from the run's `HybridSearchConfig`:
 
-- `PassageSearch::Words` uses the same FTS query as `Library::words`.
-- `PassageSearch::UserSemantic(Some(&queue))` uses the desktop's saved
-  search admission preference for a user query. As with the Assistant
-  route below, missing or failed embeddings fall back to Words.
-- `PassageSearch::Semantic(Some(&queue))` runs in standalone programs and
-  between Pi requests using the run's bound library queue. The original
-  query goes to the queue. Exact sqlite-vec
-  cosine ranks current passages in the same embedding space, not every
-  edition with the same vector width. Only the winning passages are read
-  back as citations. An unavailable or failed semantic stage tries Words.
-  Pass `Semantic(None)` when there is no queue. The isolated CPU pilot
-  returns `FabricBusy` for this unbound search even before answer admission.
-  That is an unavailable semantic stage with Words fallback, not semantic
-  success. Use the ordinary Standard queue for pre-answer retrieval.
-- `PassageSearch::SemanticDuringGeneration` is a Words-only fallback for
-  callers without a settled pause, not the route for awaited Pi tools.
+- `words` uses the same offline FTS query as `Library::words`.
+- `meaning` sends the original query to compatible queues. Exact sqlite-vec
+  cosine ranks passages in the same space, not merely the same vector width.
+  HQ requires compatible Standard rows. If neither semantic lane can run,
+  try Words. The low-level `PassageSearch::SemanticDuringGeneration` is
+  for callers without a settled pause, not awaited Pi tools.
+- `best_match` fuses passage ranks across lanes. The saved all-Meaning
+  slider permits a Words retry on empty retrieval; explicit `alpha: 1`
+  doesn't. Failed or incomplete reranking keeps the fused order.
 
 Inspect `outcomes` before interpreting `hits`. Only an applied stage has a
-window. Successful semantic evidence includes compatible vector counts for
+window. `selected` describes the shortlist before reranking, distinct from
+the individual candidate windows. Successful semantic evidence includes compatible vector counts for
 each current edition in scope, including zero. Check these against `editions`
 for missing books, partial conversions and pending replacements. A match in
 another book isn't evidence for an unindexed one. Semantic ranks are nearest
 neighbors, not a guarantee of relevance; use Words for exact roll numbers.
-Retain each hit's query UUID, one-based rank, score and full `passage`. Cancel
+Retain each hit’s query UUID, one-based rank, original lane ranks, scores and
+full `passage`. Cancel
 through the parent queue token and await the operation; cancellation is an
 error, not an empty result or a request to fall back.
 
@@ -277,6 +276,19 @@ request batches, top-three distances and citations. A missing row 73 in the
 top three is a ranking observation, not a failed request. Each query repeats
 under an exclusive generation grant without generating text; its fallback
 must match independent Words and submit no embeddings.
+
+For an opt-in Best Match comparison, the owned runtime also needs two
+embedding slots, a GPU backend with cached Qwen3 Embedding 4B, and a
+cached BGE reranker. With those available, run:
+
+```bash
+make test TEST_FILTER=owned::passage_best_match_via_provider_factory \
+  WORKSPACE_TESTS='$(DOCUMENT_TEST) --nocapture' V=1
+```
+
+The test enriches an existing Standard index of harbor rules, checks all
+four stages and opens the selected CSV record without assuming which
+exception wins.
 
 The example prints one JSON passage per line, progress and coverage on stderr.
 A partial import can still have passages; the example exits nonzero for it.
