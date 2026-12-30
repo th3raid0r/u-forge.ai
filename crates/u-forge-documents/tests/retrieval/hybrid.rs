@@ -7,7 +7,27 @@ use u_forge_core::{
 use u_forge_documents::PassageRequest;
 
 #[derive(Default)]
-struct Judge(std::sync::Mutex<Vec<Vec<String>>>);
+struct Judge {
+    calls: std::sync::Mutex<Vec<Vec<String>>>,
+    pause: Option<(tokio::sync::Notify, tokio::sync::Notify)>,
+}
+
+fn judging_queue(standard: &Arc<Model>, judge: &Arc<Judge>) -> u_forge_core::queue::InferenceQueue {
+    InferenceQueueBuilder::new()
+        .with_provider(BuiltProvider {
+            name: "watch".into(),
+            capability: Capability::Embedding,
+            provider: ProviderSlot::Embedding(standard.clone()),
+            weight: 100,
+        })
+        .with_provider(BuiltProvider {
+            name: "judge".into(),
+            capability: Capability::Reranking,
+            provider: ProviderSlot::Rerank(judge.clone()),
+            weight: 100,
+        })
+        .build()
+}
 
 #[async_trait::async_trait]
 impl RerankProvider for Judge {
@@ -18,7 +38,12 @@ impl RerankProvider for Judge {
         top_n: Option<usize>,
     ) -> anyhow::Result<Vec<RerankDocument>> {
         assert_eq!(top_n, Some(documents.len()));
-        self.0.lock().unwrap().push(documents.clone());
+        self.calls.lock().unwrap().push(documents.clone());
+        if let Some((started, resume)) = &self.pause {
+            started.notify_one();
+            resume.notified().await;
+            anyhow::ensure!(query != "floodgate", "reranker failed");
+        }
         Ok(documents
             .iter()
             .enumerate()
@@ -59,20 +84,7 @@ async fn fused_passages_retain_their_original_exception_and_scoped_lane_ranks() 
     let reader = Retrieval::for_world(library, world);
     let standard = Arc::new(Model::default());
     let judge = Arc::new(Judge::default());
-    let queue = InferenceQueueBuilder::new()
-        .with_provider(BuiltProvider {
-            name: "watch".into(),
-            capability: Capability::Embedding,
-            provider: ProviderSlot::Embedding(standard.clone()),
-            weight: 100,
-        })
-        .with_provider(BuiltProvider {
-            name: "judge".into(),
-            capability: Capability::Reranking,
-            provider: ProviderSlot::Rerank(judge.clone()),
-            weight: 100,
-        })
-        .build();
+    let queue = judging_queue(&standard, &judge);
     let high = Arc::new(Model {
         version: 3,
         ..Default::default()
@@ -107,7 +119,7 @@ async fn fused_passages_retain_their_original_exception_and_scoped_lane_ranks() 
     assert_eq!(fused.hits[0].hq_semantic_rank, Some(0));
     assert_eq!(fused.hits[0].semantic_rank, Some(1));
     assert_eq!(fused.hits[1].semantic_rank, Some(0));
-    assert!(judge.0.lock().unwrap().is_empty());
+    assert!(judge.calls.lock().unwrap().is_empty());
     request.search = config.best_match(None, None, None);
     let reranked = reader.search_with("alarm", None, request, &token).await?;
     let winner = &reranked.hits[0];
@@ -116,7 +128,7 @@ async fn fused_passages_retain_their_original_exception_and_scoped_lane_ranks() 
     assert_eq!(winner.rrf_score, fused.hits[1].rrf_score);
     assert_eq!(winner.rerank_score, Some(1.));
     assert_eq!(reranked.outcomes.reranking.status, Status::Applied);
-    assert_eq!(judge.0.lock().unwrap()[0].len(), 2);
+    assert_eq!(judge.calls.lock().unwrap()[0].len(), 2);
     let invalid = reader
         .search_with("incomplete", None, request, &token)
         .await?;
@@ -160,6 +172,86 @@ async fn fused_passages_retain_their_original_exception_and_scoped_lane_ranks() 
         Status::Unavailable
     );
     assert_eq!(standard_only.hits[0].passage, rules.passages[0]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn reranking_rechecks_subscriptions_on_success() -> anyhow::Result<()> {
+    check_scope_after_reranking("alarm", Status::IntentionallySkipped).await
+}
+
+#[tokio::test]
+async fn reranking_rechecks_subscriptions_on_failure() -> anyhow::Result<()> {
+    check_scope_after_reranking("floodgate", Status::Failed).await
+}
+
+async fn check_scope_after_reranking(query: &str, expected: Status) -> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut library = Library::open_in(root.path())?;
+    let world = uuid::Uuid::new_v4();
+    let group = library.create_group("Canal watch")?;
+    let canal = library.stage("Canal", b"Canal orders")?;
+    let harbor = library.stage("Harbor", b"Harbor orders")?;
+    let token = CancellationToken::new();
+    let reader = Retrieval::for_world(Library::open_in(root.path())?, world);
+    let judge = Arc::new(Judge {
+        pause: Some(Default::default()),
+        ..Default::default()
+    });
+    let queue = judging_queue(&Arc::new(Model::default()), &judge);
+    for (book, rule) in [
+        (&canal, "On alarm, close the floodgate."),
+        (
+            &harbor,
+            "On alarm, leave the floodgate open until the ferry clears the chain.",
+        ),
+    ] {
+        library.publish(&partial(book, rule), &CancelToken::new())?;
+        reader.index(book, &queue, &token).await?;
+    }
+    library.move_document(canal.document_id, group)?;
+    let config = HybridSearchConfig {
+        limit: 1,
+        fts_limit: 1,
+        semantic_limit: 1,
+        alpha: 0.5,
+        rerank: true,
+        ..Default::default()
+    };
+    let request = PassageRequest {
+        search: config.best_match(None, None, None),
+        standard: Some(&queue),
+        hq: None,
+        caller: SearchCaller::Unbound,
+    };
+    library.set_subscription(world, group, true)?;
+    let change = async {
+        let (started, resume) = judge.pause.as_ref().unwrap();
+        started.notified().await;
+        assert!(judge.calls.lock().unwrap().last().unwrap()[0].contains("close the floodgate"));
+        library.set_subscription(world, group, false).unwrap();
+        resume.notify_one();
+    };
+    let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        tokio::join!(reader.search_with(query, None, request, &token), change)
+    })
+    .await?;
+    let result = result?;
+    assert_eq!(result.hits.len(), 1);
+    let hit = &result.hits[0];
+    assert_eq!(hit.passage.source, harbor);
+    assert_eq!(
+        (hit.rank, hit.fts_rank, hit.semantic_rank),
+        (1, Some(0), Some(0))
+    );
+    assert!(hit.rerank_score.is_none());
+    assert_eq!(result.editions.len(), 1);
+    assert_eq!(result.editions[0].source, harbor);
+    assert_eq!(result.semantic_coverage.len(), 1);
+    assert_eq!(result.semantic_coverage[0].source, harbor);
+    assert_eq!(result.fts.unwrap().end, WindowEnd::Exhausted);
+    assert_eq!(result.selected.end, WindowEnd::Exhausted);
+    assert_eq!(result.outcomes.reranking.status, expected);
     Ok(())
 }
 

@@ -239,17 +239,22 @@ impl Retrieval {
             )
         };
         let blocked = standard.blocked() || hq.blocked();
+        let attempts = [standard, hq];
+        let recheck = policy.config.rerank.then(|| attempts.clone());
         let text = query.to_owned();
         let result = self
             .storage(cancel, move |library, token| {
                 library.interruptible(token, |db| {
-                    PassageEvidence::read(db, scope, text, policy, held, [standard, hq])
+                    let editions = scoped_editions(db, scope)?;
+                    PassageEvidence::read(db, scope, editions, text, policy, held, attempts)
                 })
             })
             .await;
         cancel.check_cancelled()?;
         let mut result = result?;
-        if policy.config.rerank && !(policy.allows_words_on_empty() && result.fts.is_some()) {
+        if let Some(attempts) = recheck
+            && !(policy.allows_words_on_empty() && result.fts.is_some())
+        {
             let documents = result
                 .hits
                 .iter()
@@ -269,7 +274,7 @@ impl Retrieval {
                     lines.join("\n")
                 })
                 .collect();
-            result.outcomes.reranking = match rerank(
+            let ranking = rerank(
                 request.standard,
                 query,
                 documents,
@@ -277,8 +282,21 @@ impl Retrieval {
                 request.caller,
                 blocked,
             )
-            .await?
-            {
+            .await?;
+
+            let (current, same_shortlist) = self
+                .storage(cancel, move |library, token| {
+                    library.interruptible(token, |db| {
+                        result.recheck(db, scope, policy, held, attempts)
+                    })
+                })
+                .await?;
+            result = current;
+            result.outcomes.reranking = match ranking {
+                _ if result.words_fallback => result.outcomes.reranking,
+                Reranking::Applied(_) if !same_shortlist => {
+                    Stage::skipped("shortlist changed during reranking; retained fusion order")
+                }
                 Reranking::Applied(scores) => {
                     for (hit, score) in result.hits.iter_mut().zip(scores) {
                         hit.rerank_score = Some(score);
@@ -300,15 +318,39 @@ impl Retrieval {
 }
 
 impl PassageEvidence {
+    // Reranking runs outside the read transaction. A subscription change can
+    // uncover hits below either pool limit. Reuse the query vectors to rebuild
+    // every window, and only reuse scores for the exact same ordered passages.
+    fn recheck(
+        self,
+        db: &Connection,
+        scope: Scope,
+        policy: GraphSearchRequest,
+        held: bool,
+        attempts: [Attempt; 2],
+    ) -> Result<(Self, bool)> {
+        let editions = scoped_editions(db, scope)?;
+        if editions == self.editions {
+            return Ok((self, true));
+        }
+        let current = Self::read(db, scope, editions, self.query, policy, held, attempts)?;
+        let same = current
+            .hits
+            .iter()
+            .map(|h| &h.passage)
+            .eq(self.hits.iter().map(|h| &h.passage));
+        Ok((current, same))
+    }
+
     fn read(
         db: &Connection,
         scope: Scope,
+        editions: Vec<Edition>,
         query: String,
         policy: GraphSearchRequest,
         held: bool,
         [mut standard, mut hq]: [Attempt; 2],
     ) -> Result<Self> {
-        let editions = scoped_editions(db, scope)?;
         let requested = match policy.requested {
             GraphSearchMode::Fts => PassageMode::Words,
             GraphSearchMode::Semantic => PassageMode::Semantic,

@@ -43,6 +43,7 @@ macro_rules! eligible {
 
 type Neighbors = (SearchWindow, Vec<(Passage, f32)>);
 
+#[derive(Clone)]
 pub(super) struct Attempt {
     pub outcome: Stage,
     pub error: Option<InferenceError>,
