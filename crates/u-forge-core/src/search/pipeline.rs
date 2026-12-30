@@ -364,7 +364,7 @@ pub(super) fn words(
     rank(
         graph,
         query,
-        config.into(),
+        *config,
         cancellation,
         [
             fts,
@@ -776,102 +776,75 @@ fn hydrate_nodes(
     Ok(results)
 }
 
-struct RerankStageResult {
-    results: Vec<NodeSearchResult>,
-    outcome: SearchStageOutcome,
+/// Only a complete, validated response can supersede the fused order.
+pub enum Reranking {
+    /// One score per input, in input order.
+    Applied(Vec<f32>),
+    Retained(SearchStageOutcome),
 }
 
-async fn rerank_nodes(
-    request: &SearchRequest<'_>,
-    mut results: Vec<NodeSearchResult>,
+pub async fn rerank(
+    queue: Option<&InferenceQueue>,
+    query: &str,
+    documents: Vec<String>,
+    cancellation: &CancellationToken,
+    caller: SearchCaller,
     service_unavailable: bool,
-) -> Result<RerankStageResult> {
-    if results.is_empty() {
-        return Ok(RerankStageResult {
-            results,
-            outcome: SearchStageOutcome::skipped(
-                "reranking skipped because retrieval returned no nodes",
-            ),
-        });
+) -> Result<Reranking> {
+    use Reranking::{Applied, Retained};
+    cancellation.check_cancelled()?;
+    let count = documents.len();
+    if count == 0 {
+        return Ok(Retained(SearchStageOutcome::skipped(
+            "reranking skipped because retrieval returned no candidates",
+        )));
     }
-    if !request.queue.has_reranking() {
-        info!(
-            "Reranking was requested but no reranking worker is registered; retaining RRF scores"
-        );
-        return Ok(RerankStageResult {
-            results,
-            outcome: SearchStageOutcome::unavailable(
-                "reranking unavailable; reciprocal-rank scores were retained",
-            ),
-        });
-    }
-
+    let Some(queue) = queue.filter(|q| q.has_reranking()) else {
+        return Ok(Retained(SearchStageOutcome::unavailable(
+            "reranking unavailable; reciprocal-rank scores were retained",
+        )));
+    };
+    let deferred = || {
+        Retained(SearchStageOutcome::unavailable(
+            "reranking is busy or unavailable; reciprocal-rank scores were retained",
+        ))
+    };
     if service_unavailable {
-        return Ok(rerank_deferred(results));
+        return Ok(deferred());
     }
-    request.check_cancelled()?;
-    let documents = build_rerank_documents(&results);
-    debug!(documents = documents.len(), "Submitting rerank candidates");
-    let ranked = match request
-        .queue
-        .submit_search_rerank(
-            request.query,
-            documents,
-            Some(results.len()),
-            request.cancellation.clone(),
-            request.caller,
-        )
-        .await
-    {
+    debug!(documents = count, "Submitting rerank candidates");
+    let response = queue
+        .submit_search_rerank(query, documents, Some(count), cancellation.clone(), caller)
+        .await;
+    cancellation.check_cancelled()?;
+    let ranked = match response {
         Ok(ranked) => ranked,
-        Err(_error) if request.cancellation.is_cancelled() => {
-            return Err(request.cancellation.error().into());
-        }
         Err(error)
             if admission_denied(&error)
                 || matches!(error, InferenceError::CapabilityUnavailable { .. }) =>
         {
             debug!(%error, "Reranking service unavailable");
-            return Ok(rerank_deferred(results));
+            return Ok(deferred());
         }
         Err(error) => {
             warn!(%error, "Reranking failed; retaining RRF scores");
-            return Ok(RerankStageResult {
-                results,
-                outcome: SearchStageOutcome::failed(
-                    "reranking failed; reciprocal-rank scores were retained",
-                ),
-            });
+            return Ok(Retained(SearchStageOutcome::failed(
+                "reranking failed; reciprocal-rank scores were retained",
+            )));
         }
     };
-
-    if let Err(reason) = apply_rerank_scores(&mut results, &ranked) {
-        warn!(
-            reason,
-            "Reranking response was invalid; retaining RRF scores"
-        );
-        return Ok(RerankStageResult {
-            results,
-            outcome: SearchStageOutcome::failed(
+    Ok(match validated_scores(count, &ranked) {
+        Ok(scores) => Applied(scores),
+        Err(reason) => {
+            warn!(
+                reason,
+                "Reranking response was invalid; retaining RRF scores"
+            );
+            Retained(SearchStageOutcome::failed(
                 "reranking returned an invalid response; reciprocal-rank scores were retained",
-            ),
-        });
-    }
-
-    debug!(results = results.len(), "Reranking complete");
-    Ok(RerankStageResult {
-        results,
-        outcome: SearchStageOutcome::applied(),
+            ))
+        }
     })
-}
-
-fn rerank_deferred(results: Vec<NodeSearchResult>) -> RerankStageResult {
-    RerankStageResult {
-        results,
-        outcome: SearchStageOutcome::unavailable(
-            "reranking is busy or unavailable; reciprocal-rank scores were retained",
-        ),
-    }
 }
 
 fn build_rerank_documents(results: &[NodeSearchResult]) -> Vec<String> {
@@ -909,17 +882,17 @@ fn build_rerank_documents(results: &[NodeSearchResult]) -> Vec<String> {
         .collect()
 }
 
-fn apply_rerank_scores(
-    results: &mut [NodeSearchResult],
+fn validated_scores(
+    count: usize,
     ranked: &[RerankDocument],
-) -> std::result::Result<(), &'static str> {
-    if ranked.len() != results.len() {
+) -> std::result::Result<Vec<f32>, &'static str> {
+    if ranked.len() != count {
         return Err("reranker returned an incomplete result set");
     }
 
-    let mut scores = vec![None; results.len()];
+    let mut scores = vec![None; count];
     for document in ranked {
-        if document.index >= results.len() {
+        if document.index >= count {
             return Err("reranker returned an out-of-bounds index");
         }
         if !document.score.is_finite() {
@@ -930,15 +903,20 @@ fn apply_rerank_scores(
         }
     }
 
+    Ok(scores
+        .into_iter()
+        .map(|score| score.expect("validated reranking response covers every result"))
+        .collect())
+}
+
+fn apply_rerank_scores(results: &mut [NodeSearchResult], scores: Vec<f32>) {
     for (result, score) in results.iter_mut().zip(scores) {
-        let score = score.expect("validated reranking response covers every result");
         result.sources.rerank_score = Some(score);
         result.score = score;
     }
     results.sort_by(|left, right| {
         descending_score(left.score, right.score).then_with(|| left.node.id.0.cmp(&right.node.id.0))
     });
-    Ok(())
 }
 
 fn descending_score(left: f32, right: f32) -> Ordering {
@@ -1026,10 +1004,23 @@ async fn assemble(
         [fts, standard, high_quality],
     )?;
     if request.config.rerank {
-        let reranked = rerank_nodes(&request, response.results, blocked).await?;
+        response.outcomes.reranking = match rerank(
+            Some(request.queue),
+            request.query,
+            build_rerank_documents(&response.results),
+            &request.cancellation,
+            request.caller,
+            blocked,
+        )
+        .await?
+        {
+            Reranking::Applied(scores) => {
+                apply_rerank_scores(&mut response.results, scores);
+                SearchStageOutcome::applied()
+            }
+            Reranking::Retained(outcome) => outcome,
+        };
         request.check_cancelled()?;
-        response.results = reranked.results;
-        response.outcomes.reranking = reranked.outcome;
     }
     Ok(response)
 }
@@ -1321,7 +1312,8 @@ mod tests {
             },
         ];
 
-        apply_rerank_scores(&mut results, &scores).unwrap();
+        let scores = validated_scores(results.len(), &scores).unwrap();
+        apply_rerank_scores(&mut results, scores);
         let mut expected = vec![first, second];
         expected.sort_by_key(|row| row.0);
         assert_eq!(
@@ -1352,7 +1344,7 @@ mod tests {
         let result = rank(
             &graph,
             "Harbor",
-            (&request.config).into(),
+            request.config,
             &CancellationToken::new(),
             [
                 fts,
