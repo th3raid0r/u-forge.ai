@@ -114,7 +114,9 @@ for the full join, pagination and how to return `sourceIds`.
 ## Ask about a PDF
 
 [Import a PDF](../crates/u-forge-documents/README.md#check-a-source-on-the-desktop)
-in **File → Document Library**. For an exact lookup, try the Salt and Iron samples
+in **File → Document Library**. Check the book’s group for this universe.
+The Assistant and saved programs only search checked groups. For an exact
+lookup, try the Salt and Iron samples
 and ask in **Tool** mode:
 
 > Compare roll 73 in Salt and Iron. Search the PDFs for “Roll d100 73”.

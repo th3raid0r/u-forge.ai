@@ -58,6 +58,34 @@ fn step(id: &str, name: &str, args: Value) -> String {
 }
 
 #[tokio::test]
+async fn direct_document_tools_use_the_graphs_subscriptions() -> Result<()> {
+    let (profile, _, salt, iron) = corpus()?;
+    let library = Library::open_in(profile.path())?;
+    let coast = library.create_group("Salt Coast")?;
+    library.move_document(salt.document_id, coast)?;
+    let responses = [
+        step("list", "list_documents", json!({})),
+        step(
+            "all",
+            "search_documents",
+            json!({"query":"73","mode":"semantic"}),
+        ),
+        delta(json!({"content":"Done."}), json!("stop")),
+    ];
+    let exchange = configured_exchange(AssistantMode::Tool, &responses, |agent| {
+        agent.with_documents(profile.path())
+    })
+    .await?;
+    let list: Value = serde_json::from_str(results(&exchange.requests[1]).last().unwrap())?;
+    assert_eq!(list.as_array().unwrap().len(), 1);
+    assert_eq!(list[0]["source"], json!(iron));
+    let page: Value = serde_json::from_str(results(&exchange.requests[2]).last().unwrap())?;
+    assert_eq!(page["hits"].as_array().unwrap().len(), 1);
+    assert_eq!(page["hits"][0]["passage"]["source"], json!(iron));
+    Ok(())
+}
+
+#[tokio::test]
 async fn scoped_misses_discover_each_returned_edition_before_answering() -> Result<()> {
     let (profile, _, salt, iron) = corpus()?;
     let miss = |id, source: &Source| {

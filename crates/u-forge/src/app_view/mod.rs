@@ -2085,7 +2085,12 @@ impl AppView {
                     return;
                 }
             };
-            self.open_library_in(paths.data_dir, cx);
+            if let Err(error) = self.open_library_in(paths.data_dir, cx) {
+                self.state.data_status =
+                    Some(format!("Could not identify the active universe: {error}"));
+                cx.notify();
+                return;
+            }
         }
         self.restore_docks(cx);
         self.active_world_canvas_view = WorldCanvasViewId::DocumentLibrary;
@@ -2110,10 +2115,11 @@ impl AppView {
         &mut self,
         data_dir: std::path::PathBuf,
         cx: &mut Context<Self>,
-    ) -> Entity<crate::pdf_library::LibraryView> {
+    ) -> anyhow::Result<Entity<crate::pdf_library::LibraryView>> {
+        let world = self.state.graph.world_id()?;
         let runtime = self.state.tokio_rt.handle().clone();
         let library = cx.new(|cx| {
-            let mut library = crate::pdf_library::LibraryView::new(data_dir, runtime, cx);
+            let mut library = crate::pdf_library::LibraryView::new(data_dir, world, runtime, cx);
             // Only the installed ordinary profile, not an early bootstrap or
             // retiring queue. Activation can finish while the tab is open.
             if self.active_routes.is_some() && !self.profile_pending {
@@ -2139,7 +2145,7 @@ impl AppView {
         self.pdf_library = Some((library.clone(), pick));
         self.active_world_canvas_view = WorldCanvasViewId::DocumentLibrary;
         cx.notify();
-        library
+        Ok(library)
     }
 
     fn open_world_setup(&mut self, cx: &mut Context<Self>) {
@@ -2433,6 +2439,14 @@ impl AppView {
         return_focus: FocusHandle,
         cx: &mut Context<Self>,
     ) {
+        let pdf_groups = if matches!(kind, PathPickerKind::Pdf { replace: None }) {
+            self.pdf_library
+                .as_ref()
+                .map(|(view, _)| view.read(cx).groups.clone())
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         let modal = cx.new(|cx| {
             let label = match kind {
                 PathPickerKind::SchemaDir => "Preview",
@@ -2442,10 +2456,11 @@ impl AppView {
             let mut picker =
                 PathPickerModal::new(mode, title, label, initial_path, return_focus.clone(), cx);
             picker.offer_previous = matches!(kind, PathPickerKind::SchemaDir) && self.previous_schemas.is_some();
+            picker.pdf_groups = pdf_groups;
             picker.description = match kind {
                 PathPickerKind::WorldExportDir => Some("Choose a folder. Export Universe saves the committed rules and facts, including secrets, in a new subfolder."),
                 PathPickerKind::Pdf { replace: Some(_) } => Some("Choose a PDF or paste its path. Words keeps using the current edition until the replacement is complete."),
-                PathPickerKind::Pdf { replace: None } => Some("Choose a PDF or paste its path. The book will be available in all universes."),
+                PathPickerKind::Pdf { replace: None } => Some("Choose a PDF or paste its path. Only subscribed universes can search the group."),
                 _ => None,
             };
             picker
@@ -2464,12 +2479,15 @@ impl AppView {
             },
         );
 
-        let confirm_sub = cx.subscribe(&modal, move |this, _modal, event: &PathConfirmed, cx| {
+        let confirm_sub = cx.subscribe(&modal, move |this, modal, event: &PathConfirmed, cx| {
             let path = event.0.clone();
             match this.path_picker.as_ref().map(|(k, _)| k) {
                 Some(PathPickerKind::Pdf { replace }) => {
                     if let Some((library, _)) = &this.pdf_library {
-                        library.update(cx, |library, cx| library.import_file(path, *replace, cx));
+                        let group = modal.read(cx).pdf_group;
+                        library.update(cx, |library, cx| {
+                            library.import_file(path, *replace, group, cx)
+                        });
                     }
                     this.path_picker = None;
                     this._path_picker_subs.clear();
