@@ -682,6 +682,108 @@ fn grid_compacts_partial_rows_and_picks_every_visible_record(cx: &mut gpui::Test
 }
 
 #[gpui::test]
+fn concentric_ranks_only_visible_arrows_and_picks_the_new_hub(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let graph = Arc::new(KnowledgeGraph::new(dir.path()).unwrap());
+    let guild = add(&graph, "faction", "Ferrymen");
+    let watch = add(&graph, "faction", "Harbor Watch");
+    let storm = add(&graph, "event", "The Long Gale");
+    let mara = add(&graph, "actor", "Mara");
+    let ivo = add(&graph, "actor", "Ivo");
+    let alba = add(&graph, "actor", "Alba");
+    for member in [mara, ivo, alba] {
+        graph
+            .connect_objects_str(member, guild, "member_of")
+            .unwrap();
+    }
+    for name in ["Salt Pier", "Crow Rock"] {
+        let port = add(&graph, "place", name);
+        graph.connect_objects_str(watch, port, "patrols").unwrap();
+    }
+    graph.save_layout(&[(guild, 810., -90.)]).unwrap();
+    let saved = graph.load_layout().unwrap();
+    let (_, canvas, cx) = open_group_workspace(graph, dir.path(), cx);
+    let positions = |cx: &mut gpui::VisualTestContext, count| {
+        canvas.read_with(cx, |c, _| {
+            let view = c.displayed().read();
+            let (size, _) = c.canvas_metrics();
+            let (min, max) = c.viewport(size).unwrap().world_rect();
+            assert_eq!(view.nodes.len(), count);
+            assert_eq!(view.nodes_in_viewport(min, max).len(), count);
+            for (i, node) in view.nodes.iter().enumerate() {
+                assert_eq!(view.node_at_position(node.position, 1.), Some(i));
+            }
+            view.nodes
+                .iter()
+                .map(|n| (n.id, n.position))
+                .collect::<std::collections::HashMap<_, _>>()
+        })
+    };
+    click_control(cx, "Layout: Custom");
+    click_control(cx, "Concentric");
+    let full = positions(cx, 8);
+    assert_eq!(full[&guild], Vec2::ZERO);
+    assert!(full[&watch].length() < full[&mara].length());
+    assert!(full[&mara].length() < full[&storm].length());
+    assert!((full[&mara].length() - full[&ivo].length()).abs() < 0.001);
+
+    click_control(cx, "Groups");
+    click_control(cx, "New group name");
+    cx.simulate_input("Night shift");
+    click_control(cx, "Create group");
+    for name in ["Mara", "Ivo"] {
+        click_control(cx, &format!("Move {name} to group"));
+        click_control(cx, "Night shift");
+    }
+    click_control(cx, "Hide Night shift on graph");
+    assert_eq!(positions(cx, 6)[&watch], Vec2::ZERO);
+    click_control(cx, "Show Night shift on graph");
+    assert_eq!(positions(cx, 8), full);
+
+    click_control(cx, "Edge labels");
+    click_control(cx, "Graph type filters");
+    click_control(cx, "Links: member_of");
+    click_control(cx, "Graph type filters");
+    let hidden = positions(cx, 8);
+    assert_eq!(hidden[&watch], Vec2::ZERO);
+    assert!((hidden[&guild].length() - hidden[&storm].length()).abs() < 0.001);
+    let hit = canvas.read_with(cx, |c, _| {
+        let (size, origin) = c.canvas_metrics();
+        origin + c.viewport(size).unwrap().world_to_screen(Vec2::ZERO)
+    });
+    cx.simulate_click(point(px(hit.x), px(hit.y)), gpui::Modifiers::none());
+    cx.run_until_parked();
+    canvas.read_with(cx, |c, cx| {
+        assert!(!c.show_edge_labels);
+        assert_eq!(c.selection.read(cx).selected_node_id, Some(watch));
+        c.save_layout();
+    });
+    assert_eq!(positions(cx, 8), hidden);
+    click_control(cx, "Graph type filters");
+    click_control(cx, "Links: None");
+    let tied = positions(cx, 8);
+    click_control(cx, "Links: All");
+    assert_eq!(positions(cx, 8), full);
+    click_control(cx, "Nodes: actor");
+    assert_eq!(positions(cx, 5)[&watch], Vec2::ZERO);
+    click_control(cx, "Nodes: place");
+    click_control(cx, "Nodes: faction");
+    assert_eq!(positions(cx, 1)[&storm], Vec2::ZERO);
+    click_control(cx, "Nodes: All");
+    click_control(cx, "Graph type filters");
+    click_control(cx, "Layout: Concentric");
+    click_control(cx, "Circle");
+    assert_eq!(positions(cx, 8), tied);
+    assert_eq!(
+        KnowledgeGraph::open_existing(dir.path())
+            .unwrap()
+            .load_layout()
+            .unwrap(),
+        saved
+    );
+}
+
+#[gpui::test]
 fn large_circle_fits_after_restore_and_zooms_around_a_pick(cx: &mut gpui::TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let graph = Arc::new(KnowledgeGraph::new(dir.path()).unwrap());

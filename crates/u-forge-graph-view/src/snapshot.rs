@@ -316,22 +316,38 @@ impl GraphSnapshot {
             .collect()
     }
 
-    /// Arrange a display snapshot clockwise from the top. Sort references, not
-    /// rows: edge endpoints and per-node counts use the original indices.
+    /// Arrange a display snapshot clockwise from the top.
     pub fn arrange_circle(&mut self) {
-        let mut ring: Vec<_> = self.nodes.iter_mut().collect();
-        ring.sort_unstable_by_key(|node| node.id.0);
-        match ring.len() {
-            0 => return,
-            1 => ring[0].position = Vec2::ZERO,
-            count => {
-                // Grow the circumference with the cast, leaving space for labels.
-                let step = std::f32::consts::TAU / count as f32;
-                let radius = (160. / step).max(120.);
-                for (index, node) in ring.into_iter().enumerate() {
-                    let (sin, cos) = (index as f32 * step).sin_cos();
-                    node.position = Vec2::new(sin, -cos) * radius;
-                }
+        self.arrange_rings(false);
+    }
+
+    /// Group by visible incident arrows, including item links. Hidden
+    /// connections count toward badges, not toward a node's rank.
+    pub fn arrange_concentric(&mut self) {
+        self.arrange_rings(true);
+    }
+
+    fn arrange_rings(&mut self, by_degree: bool) {
+        // Sort indices, not rows: edge endpoints and per-node counts stay valid.
+        let degree = |i: usize| if by_degree { self.connections[i] } else { 0 };
+        let mut order: Vec<_> = (0..self.nodes.len()).collect();
+        order.sort_unstable_by_key(|&i| (std::cmp::Reverse(degree(i)), self.nodes[i].id.0));
+        let mut radius = 0.;
+        for (level, ring) in order.chunk_by(|&a, &b| degree(a) == degree(b)).enumerate() {
+            if level == 0 && ring.len() == 1 {
+                self.nodes[ring[0]].position = Vec2::ZERO;
+                continue;
+            }
+            // Allow more room along the rim for names than between rings:
+            // widely spaced tiers can push a fitted cast below label zoom.
+            let step = std::f32::consts::TAU / ring.len() as f32;
+            let minimum = if level == 0 { 120. } else { radius + 112. };
+            radius = (160. / step).max(minimum);
+            // Stagger the first spoke, particularly for single-node rings.
+            let start = level as f32 * std::f32::consts::FRAC_PI_4;
+            for (index, &i) in ring.iter().enumerate() {
+                let (sin, cos) = (start + index as f32 * step).sin_cos();
+                self.nodes[i].position = Vec2::new(sin, -cos) * radius;
             }
         }
         self.spatial_index = build_spatial_index(&self.nodes);
