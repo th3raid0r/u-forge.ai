@@ -8,13 +8,20 @@ pub(super) struct Layout {
     pub(super) name: &'static str,
     /// Automatic layouts arrange a private copy of the visible graph.
     pub(super) arrange: Option<fn(&mut GraphSnapshot)>,
+    pub(super) draggable: bool,
 }
 
 pub(super) const CUSTOM: Layout = Layout {
     name: "Custom",
     arrange: None,
+    draggable: true,
 };
-const LAYOUTS: &[Layout] = &[CUSTOM];
+pub(super) const CIRCLE: Layout = Layout {
+    name: "Circle",
+    arrange: Some(GraphSnapshot::arrange_circle),
+    draggable: false,
+};
+const LAYOUTS: &[Layout] = &[CUSTOM, CIRCLE];
 
 impl Layout {
     pub(super) fn is_custom(self) -> bool {

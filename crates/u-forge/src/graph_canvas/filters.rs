@@ -2,13 +2,47 @@
 #[cfg(test)]
 mod tests;
 use super::*;
+use gpui::base::TestSupportExt as _;
 use gpui::component::{
-    Selectable, Sizable,
+    Icon, Selectable, Sizable,
     button::{Button, ButtonVariants},
     checkbox::Checkbox,
     scroll::ScrollableElement,
+    tooltip::Tooltip,
 };
 use std::collections::HashSet;
+
+pub(super) fn connection_badge(
+    node: &scene::NodeCmd,
+    name: &str,
+    cx: &gpui::App,
+) -> gpui::AnyElement {
+    let count = node.hidden_connections;
+    let noun = if count == 1 {
+        "connection"
+    } else {
+        "connections"
+    };
+    let explanation = format!("{name}: {count} {noun} hidden by node filters");
+    let theme = crate::UiTheme::get(cx);
+    div()
+        .id(SharedString::from(format!("graph-hidden-{}", node.id)))
+        .role(gpui::Role::Image)
+        .aria_label(explanation.clone())
+        .tooltip(move |window, cx| Tooltip::new(explanation.clone()).build(window, cx))
+        .flex()
+        .items_center()
+        .gap_1()
+        .px_1()
+        .rounded_md()
+        .bg(theme.colors.elevated_surface)
+        .text_color(theme.colors.text)
+        .text_size(theme.typography.label)
+        .child(Icon::new(gpui::assets::IconName::EyeOff).small())
+        .child(count.to_string())
+        .test_support()
+        .into_any_element()
+}
 
 #[derive(Default)]
 pub(super) struct Filters {
@@ -98,10 +132,21 @@ impl GraphCanvas {
         if let Some(arrange) = self.layout.arrange {
             arrange(&mut view);
         }
-        let dragging =
-            reconcile_dragged_node(self.dragging_node, &self.displayed().read(), &mut view);
-        self.dragging_node = dragging;
+        self.dragging_node = if self.layout.draggable {
+            reconcile_dragged_node(self.dragging_node, &self.displayed().read(), &mut view)
+        } else {
+            // A press on a fixed node must not copy its old position over a new ring.
+            self.dragging_node
+                .filter(|id| view.id_to_idx.contains_key(id))
+        };
+        // A camera fitted to a smaller ring can miss every restored node.
+        // Keep the user's camera when only edges or metadata change.
+        let refit =
+            !self.layout.draggable && self.displayed().read().nodes.len() != view.nodes.len();
         self.view = Some(Arc::new(RwLock::new(view)));
+        if refit {
+            self.fit_camera();
+        }
     }
 
     pub(super) fn filter_controls(&self, cx: &mut Context<Self>) -> gpui::Div {
@@ -123,6 +168,7 @@ impl GraphCanvas {
                 cx.notify();
             }));
         let panel = div()
+            .debug_selector(|| "graph-filter-panel".into())
             .absolute()
             .top_1()
             .right_1()

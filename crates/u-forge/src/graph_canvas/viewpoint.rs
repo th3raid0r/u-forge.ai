@@ -180,7 +180,7 @@ impl GraphCanvas {
                 .on_children_prepainted(move |bounds, _, _| {
                     panel_bounds.set(bounds.first().copied());
                 })
-                .child(overlay)
+                .child(overlay.debug_selector(|| "graph-viewpoint-panel".into()))
         })
         .absolute()
         .top_0()

@@ -7,8 +7,16 @@ use gpui::{AssetSource, Result, SharedString};
 pub struct Assets;
 
 gpui::assets::icon_assets!(
-    SettingsIcons,
-    [Zap, Leaf, SlidersHorizontal, ArrowUp, ArrowDown, Info]
+    ExtraIcons,
+    [
+        Zap,
+        Leaf,
+        SlidersHorizontal,
+        ArrowUp,
+        ArrowDown,
+        Info,
+        FolderInput
+    ]
 );
 
 const ASSETS: &[(&str, &[u8])] = &[
@@ -169,7 +177,7 @@ impl AssetSource for Assets {
         if let Some((_, bytes)) = ASSETS.iter().find(|(name, _)| *name == path) {
             return Ok(Some(Cow::Borrowed(*bytes)));
         }
-        if let Some(icon) = SettingsIcons.load(path)? {
+        if let Some(icon) = ExtraIcons.load(path)? {
             return Ok(Some(icon));
         }
         gpui::assets::Assets.load(path)
@@ -177,7 +185,7 @@ impl AssetSource for Assets {
 
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
         let mut names = gpui::assets::Assets.list(path)?;
-        names.extend(SettingsIcons.list(path)?);
+        names.extend(ExtraIcons.list(path)?);
         names.extend(
             ASSETS
                 .iter()

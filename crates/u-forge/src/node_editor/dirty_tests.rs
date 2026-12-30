@@ -557,7 +557,7 @@ fn enum_selection_belongs_to_the_visible_draft(cx: &mut TestAppContext) {
     let draft_id = draft.id;
     panel.update(cx, |p, cx| {
         p.tabs[0].pinned = true;
-        p.open_new_draft(draft, cx);
+        p.open_new_draft(draft, None, cx);
         cx.notify();
     });
     cx.run_until_parked();
@@ -678,7 +678,7 @@ fn new_draft_accepts_required_empty_values_and_primitive_lists(cx: &mut TestAppC
     let draft = ObjectMetadata::new("Service".into(), "Second".into());
     let id = draft.id;
     panel.update(cx, |p, cx| {
-        p.open_new_draft(draft, cx);
+        p.open_new_draft(draft, None, cx);
         cx.notify();
     });
     cx.simulate_resize(gpui::size(gpui::px(550.), gpui::px(1400.)));
@@ -1392,7 +1392,7 @@ fn replacement_is_atomic_through_incomplete_invalid_and_storage_failures(cx: &mu
         // A complete, invalid row must also roll back a new node.
         let draft = ObjectMetadata::new("Service".into(), "New".into());
         let draft_id = draft.id;
-        panel.open_new_draft(draft, cx);
+        panel.open_new_draft(draft, None, cx);
         panel.add_edge_row(cx);
         let row = &mut panel.tabs[0].edited_edges[0];
         row.to = Some(other);

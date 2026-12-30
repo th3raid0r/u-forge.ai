@@ -962,7 +962,10 @@ impl AppView {
         next_config.ui.font_size = self.ui_font_size;
         next_config.ui.interface_size = self.ui_interface_size;
         UiTheme::set_sizes(cx, self.ui_interface_size, self.ui_font_size);
-        self.node_panel.update(cx, |_panel, cx| cx.notify());
+        self.node_panel.update(cx, |panel, cx| {
+            panel.set_nesting(next_config.ui.nest_universe_rows);
+            cx.notify();
+        });
         self.search_panel.update(cx, |_panel, cx| cx.notify());
         self.node_editor.update(cx, |_panel, cx| cx.notify());
         self.setup_panel.update(cx, |_panel, cx| cx.notify());
@@ -1310,13 +1313,15 @@ impl AppView {
         let node_panel = {
             let _phase = startup.phase("node_panel_construct");
             cx.new(|cx| {
-                NodePanel::new(
+                let mut panel = NodePanel::new(
                     snapshot_arc.clone(),
                     selection.clone(),
                     graph.clone(),
                     &db_path,
                     cx,
-                )
+                );
+                panel.set_nesting(app_config.ui.nest_universe_rows);
+                panel
             })
         };
         cx.subscribe(
@@ -1332,7 +1337,7 @@ impl AppView {
         let node_sub_create = cx.subscribe(
             &node_panel,
             |this: &mut Self, _panel, event: &CreateNodeRequest, cx| {
-                this.create_node(&event.0, cx);
+                this.create_node(event, cx);
             },
         );
         let node_sub_delete = cx.subscribe(
@@ -1379,7 +1384,7 @@ impl AppView {
                 && !result.failures_still_current(editor.read(cx))
             {
                 if this.state.data_status == result.user_diagnostic() {
-                    this.state.data_status = None;
+                    this.state.data_status = result.group_save_error.map(str::to_owned);
                     cx.notify();
                 }
                 this.failed_editor_save = None;
@@ -2533,7 +2538,14 @@ impl AppView {
         self.finish_editor_save(result, cx);
     }
 
-    fn finish_editor_save(&mut self, result: EditorSaveResult, cx: &mut Context<Self>) {
+    fn finish_editor_save(&mut self, mut result: EditorSaveResult, cx: &mut Context<Self>) {
+        if !result.group_assignments.is_empty()
+            && !self.node_panel.update(cx, |panel, cx| {
+                panel.assign_saved_groups(&result.group_assignments, cx)
+            })
+        {
+            result.group_save_error = Some("Could not save group membership");
+        }
         if let Some(diagnostic) = result.user_diagnostic() {
             self.state.data_status = Some(diagnostic);
         }
@@ -2601,10 +2613,11 @@ impl AppView {
     // ── Node create / delete (driven by node panel events) ────────────────
 
     /// Create an in-memory Details draft. Storage is not touched until Save.
-    fn create_node(&mut self, object_type: &str, cx: &mut Context<Self>) {
-        let meta = ObjectMetadata::new(object_type.to_string(), String::new());
-        self.node_editor
-            .update(cx, |editor, cx| editor.open_new_draft(meta, cx));
+    fn create_node(&mut self, request: &CreateNodeRequest, cx: &mut Context<Self>) {
+        let meta = ObjectMetadata::new(request.object_type.clone(), String::new());
+        self.node_editor.update(cx, |editor, cx| {
+            editor.open_new_draft(meta, request.group.clone(), cx)
+        });
         self.dock_state.activate_panel(PanelId::World);
         self.dock_state.activate_panel(PanelId::Details);
         self.schedule_workspace_persist(cx);

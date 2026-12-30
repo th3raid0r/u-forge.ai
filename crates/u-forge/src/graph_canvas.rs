@@ -12,7 +12,7 @@ use std::{cell::Cell, rc::Rc, sync::Arc};
 
 use glam::Vec2;
 use gpui::{
-    Bounds, Context, Entity, FocusHandle, Focusable, Font, Hsla, MouseButton, MouseDownEvent,
+    Bounds, Context, Entity, FocusHandle, Focusable, Hsla, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels, Point, ScrollDelta, ScrollEvent,
     SharedString, Subscription, TextAlign, TextRun, Window, canvas, div, fill, font, point,
     prelude::*, px, rgb, rgba, size,
@@ -32,6 +32,8 @@ const EDGE_BATCH_SIZE: usize = 500;
 const RING_SCALE: f32 = 1.45;
 const ANCHOR_RADIUS: f32 = 4.;
 const TICK_RADIUS: f32 = 5.;
+const LEGEND_PAD: f32 = 8.;
+const DEFAULT_MIN_ZOOM: f32 = 0.05;
 // Portrait geometry, in multiples of the displayed icon radius.
 const AVATAR_CORNER: f32 = 0.4;
 const BADGE_OFFSET: f32 = 0.55;
@@ -53,6 +55,7 @@ pub(crate) struct GraphCanvas {
     /// Camera center in world space.
     camera: Vec2,
     zoom: f32,
+    min_zoom: f32,
     by_connections: bool,
     show_edge_labels: bool,
     /// True when the user is panning the canvas (drag on empty space).
@@ -109,6 +112,7 @@ impl GraphCanvas {
             selection,
             camera: Vec2::ZERO,
             zoom: 1.0,
+            min_zoom: DEFAULT_MIN_ZOOM,
             by_connections: true,
             show_edge_labels: true,
             panning: false,
@@ -258,6 +262,11 @@ impl GraphCanvas {
 
     /// Fit the displayed graph into the current canvas.
     pub(crate) fn fit_graph(&mut self, cx: &mut Context<Self>) {
+        self.fit_camera();
+        cx.notify();
+    }
+
+    fn fit_camera(&mut self) {
         let (canvas_size, _) = self.canvas_metrics();
         let positions = self
             .displayed()
@@ -269,8 +278,14 @@ impl GraphCanvas {
         match Viewport::fit_points(&positions, canvas_size, 48.0) {
             Ok(viewport) => {
                 self.camera = viewport.center();
-                self.zoom = viewport.zoom();
-                cx.notify();
+                // A large ring can fit below the usual wheel limit. Leave room
+                // to zoom out from Fit and back in without a jump.
+                self.min_zoom = if self.layout.is_custom() {
+                    DEFAULT_MIN_ZOOM
+                } else {
+                    DEFAULT_MIN_ZOOM.min(viewport.zoom() * 0.5)
+                };
+                self.zoom = viewport.zoom().max(self.min_zoom);
             }
             Err(error) => tracing::warn!(%error, "Unable to fit invalid graph viewport"),
         }
@@ -368,6 +383,25 @@ fn paint_anchors(
     }
 }
 
+fn shape_label(
+    window: &Window,
+    text: String,
+    font_size: Pixels,
+    color: gpui::Rgba,
+) -> gpui::ShapedLine {
+    let run = TextRun {
+        len: text.len(),
+        font: font(".SystemUIFont"),
+        color: Hsla::from(color),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    window
+        .text_system()
+        .shape_line(SharedString::from(text), font_size, &[run], None)
+}
+
 impl Render for GraphCanvas {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let zoom = self.zoom;
@@ -381,7 +415,6 @@ impl Render for GraphCanvas {
         let canvas_bounds_arc = self.canvas_bounds.clone();
         let focused = self.focus.contains_focused(window, cx);
 
-        // The controls prepaint after the canvas but before either is painted.
         let panel_bounds = Rc::new(Cell::new(None));
         let controls = self.viewpoint_controls(panel_bounds.clone(), cx);
         let filter_bounds = Rc::new(Cell::new(None));
@@ -393,6 +426,10 @@ impl Render for GraphCanvas {
             .child(self.filter_controls(cx));
         let lens = self.lens.view.clone();
         let graph = div()
+            .relative()
+            // Record both overlays before placing badges, but paint them on top.
+            // Keep the graph hitbox first so the panels still occlude gestures.
+            .with_dynamic_prepaint_order(|_, _| [1, 2, 0].into_iter().collect())
             .id("graph-root")
             .key_context("WorldCanvas")
             .track_focus(&self.focus)
@@ -456,6 +493,11 @@ impl Render for GraphCanvas {
                 }
 
                 if let Some(drag_id) = this.dragging_node {
+                    if !this.layout.draggable {
+                        // Keep click and double-click handling, but never displace a fixed node.
+                        this.first_click = None;
+                        return;
+                    }
                     let world_delta = Vec2::new(
                         f32::from(delta.x) / this.zoom,
                         f32::from(delta.y) / this.zoom,
@@ -504,7 +546,7 @@ impl Render for GraphCanvas {
                 };
                 let world_under_mouse = vp.screen_to_world(mouse_screen);
 
-                let next_zoom = (this.zoom * factor).clamp(0.05, 20.0);
+                let next_zoom = (this.zoom * factor).clamp(this.min_zoom, 20.0);
                 let Ok(new_vp) = Viewport::new(this.camera, canvas_size, next_zoom) else {
                     return;
                 };
@@ -540,26 +582,85 @@ impl Render for GraphCanvas {
                             &avatars.read(cx).images,
                             by_connections,
                         );
-                        let legend = snap
-                            .legend_types
-                            .iter()
-                            .filter(|_| show_legend)
-                            .map(|kind| {
-                                (
-                                    kind.clone(),
-                                    snap.type_marker(kind),
-                                    snap.legend_icons.get(kind).cloned(),
-                                )
-                            })
-                            .collect::<Vec<_>>();
+                        let mut placed = commands.label_obstacles();
+                        // Shape once: badges, captions and paint share the exact legend box.
+                        let legend = (show_legend
+                            && !snap.legend_types.is_empty()
+                            && panels_fit(bounds.size, window))
+                        .then(|| {
+                            let theme = crate::UiTheme::get(cx);
+                            let label_size = theme.typography.label.to_pixels(window.rem_size());
+                            let mut entry_h = 20_f32;
+                            let lines = snap
+                                .legend_types
+                                .iter()
+                                .map(|name| {
+                                    let line = shape_label(
+                                        window,
+                                        name.clone(),
+                                        label_size,
+                                        theme.colors.text,
+                                    );
+                                    entry_h = entry_h.max(f32::from(line.ascent + line.descent));
+                                    (
+                                        line,
+                                        snap.type_marker(name),
+                                        snap.legend_icons.get(name).cloned(),
+                                    )
+                                })
+                                .collect::<Vec<_>>();
+                            let half =
+                                Vec2::new(80., lines.len() as f32 * entry_h * 0.5 + LEGEND_PAD);
+                            let rect = scene::LabelBox {
+                                center: canvas_size - half - Vec2::splat(LEGEND_PAD),
+                                half,
+                            };
+                            (lines, entry_h, rect)
+                        });
+                        let panel_rect = |panel: Bounds<Pixels>| {
+                            let center = panel.center() - bounds.origin;
+                            let half =
+                                Vec2::new(panel.size.width.into(), panel.size.height.into()) * 0.5;
+                            scene::LabelBox {
+                                center: Vec2::new(center.x.into(), center.y.into()),
+                                half,
+                            }
+                        };
+                        let overlays = [
+                            panel_bounds.get().map(panel_rect),
+                            filter_bounds.get().map(panel_rect),
+                            legend.as_ref().map(|(_, _, rect)| *rect),
+                        ];
                         let edge_labels = show_edge_labels
                             && viewport.lod_level() == u_forge_graph_view::LodLevel::Full;
-                        Some((commands, legend, edge_labels))
+                        let mut badges = Vec::new();
+                        for node in commands.nodes.iter().filter(|n| n.hidden_connections > 0) {
+                            let name = &snap.nodes[snap.id_to_idx[&node.id]].name;
+                            let mut badge = filters::connection_badge(node, name, cx);
+                            let extent =
+                                badge.layout_as_root(gpui::AvailableSpace::min_size(), window, cx);
+                            let size = Vec2::new(extent.width.into(), extent.height.into());
+                            let rect =
+                                commands.place_badge(node, size, canvas_size, &placed, &overlays);
+                            placed.insert(rect);
+                            let offset = rect.center - rect.half;
+                            badge.prepaint_at(
+                                bounds.origin + point(px(offset.x), px(offset.y)),
+                                window,
+                                cx,
+                            );
+                            badges.push(badge);
+                        }
+                        for rect in overlays.into_iter().flatten() {
+                            placed.insert(rect);
+                        }
+                        Some((commands, legend, edge_labels, badges, placed))
                     },
                     move |bounds, scene, window, cx| {
                         let colors = crate::UiTheme::get(cx).colors;
                         window.paint_quad(fill(bounds, colors.app_surface));
-                        let Some((commands, legend_types, edge_labels)) = scene else {
+                        let Some((commands, legend, edge_labels, badges, mut placed)) = scene
+                        else {
                             return;
                         };
                         let ox = f32::from(bounds.origin.x);
@@ -578,6 +679,9 @@ impl Render for GraphCanvas {
                         }
                         paint_edges(window, bounds.origin, &commands.edges, &colors);
 
+                        for mut badge in badges {
+                            badge.paint(window, cx);
+                        }
                         for node in &commands.nodes {
                             let r = px(node.radius);
                             let c = point(px(node.center.x + ox), px(node.center.y + oy));
@@ -630,74 +734,8 @@ impl Render for GraphCanvas {
                         paint_anchors(window, bounds.origin, &commands.edges, &colors);
 
                         // ── Graph labels ─────────────────────────────────────────────
-                        let text_system = window.text_system().clone();
-                        let sys_font: Font = font(".SystemUIFont");
-                        let shape = |text: String, font_size, color| {
-                            let run = TextRun {
-                                len: text.len(),
-                                font: sys_font.clone(),
-                                color: Hsla::from(color),
-                                background_color: None,
-                                underline: None,
-                                strikethrough: None,
-                            };
-                            text_system.shape_line(
-                                SharedString::from(text),
-                                font_size,
-                                &[run],
-                                None,
-                            )
-                        };
-                        // Reserve exactly the legend painted on top of the graph.
                         let canvas_size =
                             Vec2::new(bounds.size.width.into(), bounds.size.height.into());
-                        let pane = if focused {
-                            bounds.dilate(px(1.))
-                        } else {
-                            bounds
-                        };
-                        let label_size = crate::UiTheme::get(cx)
-                            .typography
-                            .label
-                            .to_pixels(window.rem_size());
-                        let mut entry_h = 20_f32;
-                        let pad = 8.0_f32;
-                        let legend = (!legend_types.is_empty() && panels_fit(pane.size, window))
-                            .then(|| {
-                                let lines = legend_types
-                                    .into_iter()
-                                    .map(|(name, marker, icon)| {
-                                        let line = shape(name, label_size, colors.text);
-                                        entry_h =
-                                            entry_h.max(f32::from(line.ascent + line.descent));
-                                        (line, marker, icon)
-                                    })
-                                    .collect::<Vec<_>>();
-                                let half = Vec2::new(80., lines.len() as f32 * entry_h * 0.5 + pad);
-                                (
-                                    lines,
-                                    scene::LabelBox {
-                                        center: canvas_size - half - Vec2::splat(pad),
-                                        half,
-                                    },
-                                )
-                            });
-                        let mut placed = commands.label_obstacles();
-                        if let Some((_, rect)) = &legend {
-                            placed.insert(*rect);
-                        }
-                        for panel in [panel_bounds.get(), filter_bounds.get()]
-                            .into_iter()
-                            .flatten()
-                        {
-                            let origin = panel.origin - bounds.origin;
-                            let half =
-                                Vec2::new(panel.size.width.into(), panel.size.height.into()) * 0.5;
-                            placed.insert(scene::LabelBox {
-                                center: Vec2::new(origin.x.into(), origin.y.into()) + half,
-                                half,
-                            });
-                        }
                         // Place node names first so switching captions never displaces them.
                         let caption_size = crate::UiTheme::get(cx)
                             .typography
@@ -726,7 +764,7 @@ impl Render for GraphCanvas {
                             if text.is_empty() {
                                 continue;
                             }
-                            let shaped = shape(text.clone(), size_px, color);
+                            let shaped = shape_label(window, text.clone(), size_px, color);
                             let line_height = shaped.ascent + shaped.descent;
                             let text_size = Vec2::new(shaped.width.into(), line_height.into());
                             let rect = match edge {
@@ -763,7 +801,8 @@ impl Render for GraphCanvas {
                         }
 
                         // ── Color legend (bottom-right of canvas pane) ───────────────
-                        if let Some((lines, rect)) = legend {
+                        if let Some((lines, entry_h, rect)) = legend {
+                            let pad = LEGEND_PAD;
                             let swatch = 18.;
                             let origin = rect.center - rect.half + Vec2::new(ox, oy);
                             let (lx, ly) = (origin.x, origin.y);
@@ -806,13 +845,13 @@ impl Render for GraphCanvas {
                     },
                 )
                 .size_full(),
-            );
+            )
+            .child(controls)
+            .child(filters);
         div()
             .relative()
             .size_full()
             .child(graph)
-            .child(controls)
-            .child(filters)
             .children(self.layout_menu.as_ref().map(|menu| menu.layer(window)))
     }
 }

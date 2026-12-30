@@ -630,6 +630,18 @@ impl Render for SettingsView {
                 Box::new(|v| v.draft.ui.window_controls_left = !v.draft.ui.window_controls_left),
             ))
             .child(toggle(
+                "Universe panel",
+                "settings-universe-nesting",
+                if self.draft.ui.nest_universe_rows {
+                    "Nested"
+                } else {
+                    "Flat"
+                }
+                .to_owned(),
+                self.draft.ui.nest_universe_rows,
+                Box::new(|v| v.draft.ui.nest_universe_rows = !v.draft.ui.nest_universe_rows),
+            ))
+            .child(toggle(
                 "Diagnostics",
                 "settings-diagnostics",
                 if self.draft.ui.show_advanced_controls {

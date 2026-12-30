@@ -221,7 +221,7 @@ impl AppView {
                 // Normal Details validation and save: if an imported schema needs
                 // more fields, keep the named draft open with its diagnostic.
                 let result = self.node_editor.update(cx, |editor, cx| {
-                    editor.open_new_draft(node, cx);
+                    editor.open_new_draft(node, None, cx);
                     editor.save_active_tab(cx)
                 });
                 let saved = result.saved_ids.first().copied();

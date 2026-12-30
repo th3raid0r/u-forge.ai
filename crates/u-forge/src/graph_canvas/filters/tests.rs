@@ -36,6 +36,7 @@ fn add(graph: &KnowledgeGraph, kind: &str, name: &str) -> ObjectId {
 // Exercise the same layout switch and write paths without offering a mock in the menu.
 const TEMPORARY: layout::Layout = layout::Layout {
     name: "Temporary",
+    draggable: true,
     arrange: Some(|view| {
         for index in 0..view.nodes.len() {
             let position = view.nodes[index].position + Vec2::new(0., 80.);
@@ -99,6 +100,166 @@ fn open_group_workspace<'a>(
     (panel, canvas, cx)
 }
 
+fn filtered_isolate(
+    cx: &mut gpui::TestAppContext,
+) -> (
+    tempfile::TempDir,
+    Entity<GraphCanvas>,
+    &mut gpui::VisualTestContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let graph = Arc::new(KnowledgeGraph::new(dir.path()).unwrap());
+    let mara = add(&graph, "actor", "Mara");
+    let landing = add(&graph, "place", "Salt Landing");
+    graph.connect_objects_str(mara, landing, "guards").unwrap();
+    graph
+        .save_layout(&[(mara, 0., 0.), (landing, 100., 0.)])
+        .unwrap();
+    let (canvas, cx) = open_canvas(graph, cx);
+    click_control(cx, "Graph type filters");
+    click_control(cx, "Nodes: place");
+    (dir, canvas, cx)
+}
+
+fn pan_isolate(
+    canvas: &Entity<GraphCanvas>,
+    center: Point<Pixels>,
+    cx: &mut gpui::VisualTestContext,
+) {
+    canvas.update(cx, |c, cx| {
+        let pan = c.canvas_bounds.get().center() - center;
+        c.camera = Vec2::new(pan.x.into(), pan.y.into());
+        cx.notify();
+    });
+    cx.run_until_parked();
+}
+
+fn mara_badge(cx: &mut gpui::VisualTestContext) -> Bounds<Pixels> {
+    cx.update(|window, _| {
+        gpui::base::test_support::snapshots(window)
+            .into_iter()
+            .find(|el| el.label() == Some("Mara: 1 connection hidden by node filters"))
+            .unwrap()
+            .bounds()
+    })
+}
+
+#[gpui::test]
+fn badge_follows_the_open_and_closed_filter_panel(cx: &mut gpui::TestAppContext) {
+    let (_dir, canvas, cx) = filtered_isolate(cx);
+    let panel = cx.debug_bounds("graph-filter-panel").unwrap();
+    let center = point(panel.center().x, panel.bottom() + px(11.));
+    pan_isolate(&canvas, center, cx);
+    assert!(!mara_badge(cx).intersects(&panel));
+    click_control(cx, "Graph type filters");
+    assert!(mara_badge(cx).intersects(&panel), "space above Mara freed");
+    click_control(cx, "Graph type filters");
+    assert!(!mara_badge(cx).intersects(&panel));
+}
+
+#[gpui::test]
+fn badge_clears_both_viewpoint_panel_sizes(cx: &mut gpui::TestAppContext) {
+    let (_dir, canvas, cx) = filtered_isolate(cx);
+    click_control(cx, "Graph type filters");
+    for width in [960., 360.] {
+        cx.simulate_resize(size(px(width), px(720.)));
+        cx.run_until_parked();
+        let panel = cx.debug_bounds("graph-viewpoint-panel").unwrap();
+        let center = point(panel.center().x, panel.bottom() + px(10.));
+        pan_isolate(&canvas, center, cx);
+        assert!(!mara_badge(cx).intersects(&panel), "width {width}");
+    }
+}
+
+#[gpui::test]
+fn badge_clears_the_single_row_type_legend(cx: &mut gpui::TestAppContext) {
+    let (_dir, canvas, cx) = filtered_isolate(cx);
+    click_control(cx, "Graph type filters");
+    let pane = canvas.read_with(cx, |c, _| c.canvas_bounds.get());
+    // 160px wide, inset by 8px. Only the actor row remains.
+    let left = pane.right() - px(168.);
+    pan_isolate(&canvas, point(left - px(10.), pane.bottom() - px(19.)), cx);
+    assert!(mara_badge(cx).right() <= left);
+}
+
+#[gpui::test]
+fn hidden_connections_count_enabled_arrows_once_across_node_filters(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let graph = Arc::new(KnowledgeGraph::new(dir.path()).unwrap());
+    let ferry = add(&graph, "actor", "Ferrymaster");
+    let landing = add(&graph, "place", "Salt Landing");
+    let chief = add(&graph, "actor", "Harbor Chief");
+    for (from, kind, to) in [
+        (ferry, "works at", landing),
+        (ferry, "inspects", landing),
+        (ferry, "reports to", chief),
+        (chief, "pays", ferry),
+    ] {
+        graph.connect_objects_str(from, to, kind).unwrap();
+    }
+    graph
+        .save_layout(&[(ferry, 0., 0.), (landing, -170., 90.), (chief, 1200., 0.)])
+        .unwrap();
+    let (_, canvas, cx) = open_group_workspace(graph.clone(), dir.path(), cx);
+    let check = |cx: &mut gpui::VisualTestContext, count| {
+        cx.run_until_parked();
+        cx.update(|window, _| {
+            let badges: Vec<_> = gpui::base::test_support::snapshots(window)
+                .into_iter()
+                .filter(|el| {
+                    el.label()
+                        .is_some_and(|s| s.ends_with("hidden by node filters"))
+                })
+                .collect();
+            if count == 0 {
+                assert!(badges.is_empty(), "{badges:?}");
+            } else {
+                assert_eq!(badges.len(), 1);
+                let expected = format!("Ferrymaster: {count} connections hidden by node filters");
+                assert_eq!(badges[0].label(), Some(expected.as_str()));
+                assert!(badges[0].visible());
+            }
+        });
+    };
+    // The chief is offscreen, not filtered.
+    check(cx, 0);
+    click_control(cx, "Edge labels");
+    check(cx, 0);
+    click_control(cx, "Groups");
+    click_control(cx, "New group name");
+    cx.simulate_input("Ferry strike");
+    click_control(cx, "Create group");
+    for name in ["Salt Landing", "Harbor Chief"] {
+        click_control(cx, &format!("Move {name} to group"));
+        click_control(cx, "Ferry strike");
+    }
+    click_control(cx, "Hide Ferry strike on graph");
+    check(cx, 4);
+    click_control(cx, "Graph type filters");
+    click_control(cx, "Nodes: place");
+    check(cx, 4);
+    click_control(cx, "Show Ferry strike on graph");
+    check(cx, 2);
+    click_control(cx, "Nodes: place");
+    check(cx, 0);
+    click_control(cx, "Links: pays");
+    check(cx, 0);
+    click_control(cx, "Hide Ferry strike on graph");
+    check(cx, 3);
+    click_control(cx, "Links: pays");
+    click_control(cx, "Move Harbor Chief to group");
+    click_control(cx, "Default");
+    check(cx, 2);
+    graph.connect_objects_str(ferry, landing, "owns").unwrap();
+    canvas.update(cx, |c, cx| {
+        *c.snapshot.write() = build_snapshot(&graph).unwrap();
+        c.refresh_viewpoint(&graph, cx);
+        c.select_layout(layout::CIRCLE, cx);
+        c.zoom = 0.2;
+    });
+    check(cx, 3);
+}
+
 #[gpui::test]
 fn universe_groups_filter_geometry_not_custom_or_viewpoint(cx: &mut gpui::TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
@@ -146,13 +307,23 @@ fn universe_groups_filter_geometry_not_custom_or_viewpoint(cx: &mut gpui::TestAp
         assert!(Arc::ptr_eq(&lens, c.lens.view.as_ref().unwrap()));
         c.fit_graph(cx);
         assert_eq!(c.camera, Vec2::new(100., 0.));
-        c.select_layout(TEMPORARY, cx);
+        c.select_layout(layout::CIRCLE, cx);
+        assert!(Arc::ptr_eq(&lens, c.lens.view.as_ref().unwrap()));
         let view = c.displayed().read();
         assert_eq!(view.nodes.len(), 1);
         assert_eq!(view.nodes[0].id, shrine);
+        assert_eq!(view.nodes[0].position, Vec2::ZERO);
         assert!(view.edges.is_empty());
         assert_eq!(view.connections, [0]);
     });
+    // Restoring a group after fitting one node must not strand the ring offscreen.
+    click_control(cx, "Show Ferry strike on graph");
+    canvas.read_with(cx, |c, _| {
+        let (size, _) = c.canvas_metrics();
+        let (min, max) = c.viewport(size).unwrap().world_rect();
+        assert_eq!(c.displayed().read().nodes_in_viewport(min, max).len(), 3);
+    });
+    click_control(cx, "Hide Ferry strike on graph");
     click_control(cx, "Hide Default on graph");
     canvas.update(cx, |c, cx| {
         c.select_layout(layout::CUSTOM, cx);
@@ -309,7 +480,7 @@ fn edge_labels_follow_the_canvas_not_filters_or_layout(cx: &mut gpui::TestAppCon
     click_control(cx, "Graph type filters");
     click_control(cx, "Links: owes");
     click_control(cx, "Graph type filters");
-    canvas.update(cx, |c, cx| c.select_layout(TEMPORARY, cx));
+    canvas.update(cx, |c, cx| c.select_layout(layout::CIRCLE, cx));
     cx.run_until_parked();
     assert_eq!(checkbox(cx).checked(), Some(false));
     canvas.update(cx, |c, cx| c.select_layout(layout::CUSTOM, cx));
@@ -330,6 +501,148 @@ fn edge_labels_follow_the_canvas_not_filters_or_layout(cx: &mut gpui::TestAppCon
             Vec2::new(-120., 0.)
         );
     });
+}
+
+#[gpui::test]
+fn circle_redistributes_the_cast_and_keeps_picks_on_the_ring(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let graph = Arc::new(KnowledgeGraph::new(dir.path()).unwrap());
+    let chair = add(&graph, "actor", "Chair Mara");
+    let clerk = add(&graph, "actor", "Clerk Ivo");
+    let newcomer = add(&graph, "actor", "Newcomer Linn");
+    let east = add(&graph, "ward", "East Docks");
+    let west = add(&graph, "ward", "West Quay");
+    for (to, kind) in [(clerk, "appoints"), (east, "taxes"), (west, "taxes")] {
+        graph.connect_objects_str(chair, to, kind).unwrap();
+    }
+    graph.save_layout(&[(chair, 900., 200.)]).unwrap();
+    let saved = graph.load_layout().unwrap();
+    let (canvas, cx) = open_canvas(graph.clone(), cx);
+    let ring = |cx: &mut gpui::VisualTestContext, count| {
+        canvas.read_with(cx, |c, _| {
+            let view = c.displayed().read();
+            assert_eq!(view.nodes.len(), count);
+            let mut nodes: Vec<_> = view.nodes.iter().collect();
+            nodes.sort_by_key(|node| node.id.0);
+            let turn = Vec2::from_angle(std::f32::consts::TAU / count as f32);
+            assert!(nodes[0].position.length() > 0.);
+            for pair in nodes.windows(2) {
+                let expected = turn.rotate(pair[0].position);
+                assert!(expected.abs_diff_eq(pair[1].position, 0.001));
+            }
+            nodes.iter().map(|n| (n.id, n.position)).collect::<Vec<_>>()
+        })
+    };
+    click_control(cx, "Layout: Custom");
+    click_control(cx, "Circle");
+    let full = ring(cx, 5);
+    click_control(cx, "Graph type filters");
+    click_control(cx, "Nodes: ward");
+    let actors = ring(cx, 3);
+    canvas.read_with(cx, |c, _| {
+        let view = c.displayed().read();
+        assert_eq!(view.hidden_connections[view.id_to_idx[&chair]], 2);
+        assert_eq!(view.edges.len(), 1);
+        let edge = &view.edges[0];
+        assert_eq!(view.nodes[edge.source_idx].id, chair);
+        assert_eq!(view.nodes[edge.target_idx].id, clerk);
+    });
+    click_control(cx, "Links: None");
+    click_control(cx, "Graph type filters");
+    assert_eq!(ring(cx, 3), actors);
+    let start = canvas.update(cx, |c, cx| {
+        assert!(c.displayed().read().edges.is_empty());
+        c.fit_graph(cx);
+        let (size, origin) = c.canvas_metrics();
+        let position = c.displayed_position(newcomer).unwrap();
+        let hit = origin + c.viewport(size).unwrap().world_to_screen(position);
+        point(px(hit.x), px(hit.y))
+    });
+    cx.run_until_parked();
+    let end = start + point(px(20.), px(10.));
+    let mods = gpui::Modifiers::none();
+    cx.simulate_mouse_down(start, MouseButton::Left, mods);
+    cx.simulate_mouse_move(end, Some(MouseButton::Left), mods);
+    cx.simulate_mouse_up(end, MouseButton::Left, mods);
+    cx.run_until_parked();
+    canvas.read_with(cx, |c, cx| {
+        assert_eq!(c.selection.read(cx).selected_node_id, Some(newcomer));
+        c.save_layout();
+    });
+    assert_eq!(ring(cx, 3), actors);
+    assert_eq!(graph.load_layout().unwrap(), saved);
+    click_control(cx, "Graph type filters");
+    click_control(cx, "Links: All");
+    click_control(cx, "Nodes: All");
+    assert_eq!(ring(cx, 5), full);
+    click_control(cx, "Nodes: actor");
+    ring(cx, 2);
+    click_control(cx, "Layout: Circle");
+    click_control(cx, "Custom");
+    click_control(cx, "Nodes: All");
+    canvas.read_with(cx, |c, _| {
+        assert_eq!(c.displayed_position(chair), Some(Vec2::new(900., 200.)));
+    });
+}
+
+#[gpui::test]
+fn large_circle_fits_after_restore_and_zooms_around_a_pick(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let graph = Arc::new(KnowledgeGraph::new(dir.path()).unwrap());
+    add(&graph, "actor", "Harbormaster");
+    for i in 1..512 {
+        add(&graph, "place", &format!("Berth {i}"));
+    }
+    let (canvas, cx) = open_canvas(graph, cx);
+    let fitted = |cx: &mut gpui::VisualTestContext, count| {
+        canvas.read_with(cx, |c, _| {
+            let (size, _) = c.canvas_metrics();
+            let (min, max) = c.viewport(size).unwrap().world_rect();
+            let view = c.displayed().read();
+            assert_eq!(view.nodes.len(), count);
+            assert_eq!(view.nodes_in_viewport(min, max).len(), count);
+            c.zoom
+        })
+    };
+    click_control(cx, "Layout: Custom");
+    click_control(cx, "Circle");
+    let zoom = fitted(cx, 512);
+    click_control(cx, "Graph type filters");
+    click_control(cx, "Nodes: place");
+    assert!(fitted(cx, 1) > zoom);
+    click_control(cx, "Nodes: All");
+    click_control(cx, "Graph type filters");
+    let restored = fitted(cx, 512);
+
+    let (id, mouse) = canvas.read_with(cx, |c, _| {
+        let view = c.displayed().read();
+        let right = view
+            .nodes
+            .iter()
+            .max_by(|a, b| a.position.x.total_cmp(&b.position.x))
+            .unwrap();
+        let (size, origin) = c.canvas_metrics();
+        let hit = origin + c.viewport(size).unwrap().world_to_screen(right.position);
+        (right.id, point(px(hit.x), px(hit.y)))
+    });
+    // Back out from Fit, then zoom in far enough to crop the opposite rim.
+    for (lines, scale) in [(-1., 0.9), (5., 1.35)] {
+        cx.simulate_event(ScrollEvent {
+            position: mouse,
+            delta: ScrollDelta::Lines(point(0., lines)),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        let actual = canvas.read_with(cx, |c, _| c.zoom / restored);
+        assert!((actual - scale).abs() < 0.001, "zoom ratio {actual}");
+    }
+    cx.simulate_click(mouse, gpui::Modifiers::none());
+    cx.run_until_parked();
+    canvas.read_with(cx, |c, cx| {
+        assert_eq!(c.selection.read(cx).selected_node_id, Some(id));
+    });
+    canvas.update(cx, |c, cx| c.fit_graph(cx));
+    fitted(cx, 512);
 }
 
 #[gpui::test]
