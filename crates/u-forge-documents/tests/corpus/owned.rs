@@ -19,6 +19,13 @@ async fn document_evidence_via_provider_factory() -> Result<()> {
         .context(
             "requires cached Standard EmbeddingGemma GGUF and installed llama.cpp CPU backend",
         )?;
+    compare_ferry(&queue).await?;
+    let ferry = trace.take();
+    eprintln!(
+        "Ferry: {model_id} request batches {:?}",
+        ferry.request_items
+    );
+    assert!(ferry.calls.iter().all(|call| call.succeeded));
     let cancel = CancellationToken::new();
     for citation in &citations {
         let indexed = writer.index(&citation.source, &queue, &cancel).await?;
@@ -152,6 +159,52 @@ async fn document_evidence_via_provider_factory() -> Result<()> {
     eprintln!(
         "owned documents: 7 semantic queries; 7 held-grant Words comparisons; zero fallback requests"
     );
+    Ok(())
+}
+
+/// Keep this book out of the combined Salt/Iron rankings. Log the actual
+/// bulk inputs with a recording provider before replacing its index with
+/// Standard. Compare citations, not a model-dependent expected winner.
+async fn compare_ferry(queue: &u_forge_core::queue::InferenceQueue) -> Result<()> {
+    let profile = tempfile::tempdir()?;
+    let root = profile.path().to_owned();
+    let (library, source) = tokio::task::spawn_blocking(move || -> Result<_> {
+        let pdf = FERRY;
+        let mut library = Library::open_in(&root)?;
+        let source = library.stage("Ferry", pdf)?;
+        let token = CancelToken::new();
+        let import = PdfImporter::new()?.import(source.document_id, pdf, &token, None, None)?;
+        assert!(library.publish(&import, &token)?.is_complete());
+        eprintln!(
+            "Ferry passages: {}",
+            serde_json::to_string(&import.passages)?
+        );
+        Ok((Retrieval::from(library), source))
+    })
+    .await??;
+    let cancel = CancellationToken::new();
+    let recorder = Arc::new(Model::default());
+    let count = library.index(&source, &recorder.queue(), &cancel).await?;
+    eprintln!("Ferry inputs: {:?}", recorder.inputs.lock().unwrap());
+    assert!(count > 0);
+    assert_eq!(library.index(&source, queue, &cancel).await?, count);
+    for query in [
+        "How much does the ferry cost after dark?",
+        "Can I avoid the night fare with a shrine lantern?",
+        "What should we do if the red flag is flying?",
+    ] {
+        let result = library
+            .search(
+                query,
+                Some(source.document_id),
+                LIMIT,
+                Semantic(Some(queue)),
+                &cancel,
+            )
+            .await?;
+        assert_eq!(result.outcomes.standard_semantic.status, Status::Applied);
+        eprintln!("Ferry retrieval: {}", serde_json::to_string(&result)?);
+    }
     Ok(())
 }
 

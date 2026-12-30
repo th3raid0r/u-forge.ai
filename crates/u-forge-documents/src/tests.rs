@@ -2,6 +2,9 @@ use super::*;
 use docling_core::{DoclingDocument, Node, Table};
 use docling_pdf::Converted;
 
+#[path = "../tests/common/mod.rs"]
+pub(super) mod common;
+
 fn project_pages(doc: DoclingDocument, completion: Completion) -> Import {
     project(
         Source {
@@ -105,13 +108,13 @@ fn cites_the_full_paragraph_when_inline_spans_share_a_reference() {
     }
     let import = project_pages(doc, Completion::Complete);
     assert!(import.is_complete());
-    assert_eq!(import.passages.len(), 2);
+    assert_eq!(import.passages.len(), 1);
     let passage = &import.passages[0];
-    assert_eq!(passage.text, rule);
+    assert_eq!(passage.text, format!("{rule}\n\nReport to the captain."));
+    assert_eq!(passage.regions.len(), 2);
     assert_eq!(passage.item_ref, "#/texts/1");
     assert_eq!(passage.regions[0].page_no, 1);
     assert_eq!(passage.headings, ["Watch orders"]);
-    assert_eq!(import.passages[1].text, "Report to the captain.");
 }
 
 #[test]

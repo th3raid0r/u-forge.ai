@@ -1,0 +1,63 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Outlines 7 0 R /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> /Contents 6 0 R >>
+endobj
+4 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+6 0 obj
+<< /Length 602 >>
+stream
+BT /F2 17 Tf 64 715 Td (Crossings) Tj ET
+BT /F2 17 Tf 64 655 Td (Night fares) Tj ET
+BT /F1 12 Tf 64 619 Td (After sunset the ferry costs three silver per traveler.) Tj ET
+BT /F1 12 Tf 64 545 Td (Exception: carry a lit shrine lantern and you cross for free, even at midnight.) Tj ET
+BT /F2 17 Tf 64 472 Td (Flood warning) Tj ET
+BT /F1 12 Tf 64 436 Td (When the red flag flies, close the ferry. The party must take the ridge trail instead.) Tj ET
+BT /F2 17 Tf 64 374 Td (Lost cargo) Tj ET
+BT /F1 12 Tf 64 338 Td (To recover a dropped pack, roll a d6. On a 5 or 6, find it in the reeds downstream.) Tj ET
+endstream
+endobj
+7 0 obj
+<< /Type /Outlines /First 8 0 R /Last 11 0 R /Count 4 >>
+endobj
+8 0 obj
+<< /Title (Crossings) /Parent 7 0 R /First 9 0 R /Last 10 0 R /Count 2 /Next 11 0 R /Dest [3 0 R /XYZ 0 715 null] >>
+endobj
+9 0 obj
+<< /Title (Night fares) /Parent 8 0 R /Next 10 0 R /Dest [3 0 R /XYZ 0 655 null] >>
+endobj
+10 0 obj
+<< /Title (Flood warning) /Parent 8 0 R /Prev 9 0 R /Dest [3 0 R /XYZ 0 472 null] >>
+endobj
+11 0 obj
+<< /Title (Lost cargo) /Parent 7 0 R /Prev 8 0 R /Dest [3 0 R /XYZ 0 374 null] >>
+endobj
+xref
+0 12
+0000000000 65535 f 
+0000000009 00000 n 
+0000000074 00000 n 
+0000000131 00000 n 
+0000000267 00000 n 
+0000000337 00000 n 
+0000000412 00000 n 
+0000001064 00000 n 
+0000001136 00000 n 
+0000001268 00000 n 
+0000001367 00000 n 
+0000001468 00000 n 
+trailer
+<< /Size 12 /Root 1 0 R >>
+startxref
+1566
+%%EOF
