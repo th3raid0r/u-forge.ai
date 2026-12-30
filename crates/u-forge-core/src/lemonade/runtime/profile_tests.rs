@@ -1015,6 +1015,45 @@ fn picker_profile(runtime: &LemonadeRuntime, name: &str, public: &str) -> Lemona
 }
 
 #[tokio::test]
+async fn repeated_picker_alias_shares_only_its_verified_slot() {
+    timeout(WAIT, async {
+        let (listener, runtime) = fixture_with_admin(Some("admin")).await;
+        let alias = picker_profile(&runtime, "story", "A");
+        let mut warm: Value = serde_json::from_str(WARM).unwrap();
+        warm["all_models_loaded"][0]["parallel"] =
+            json!({"requests":3,"kv":"per_request","context_tokens":8192});
+        let warm = warm.to_string();
+        let serve = async || {
+            aliases(&listener, ALIASES).await;
+            builtin_a(&listener).await;
+            health(&listener, &warm).await;
+        };
+        let (first, ()) = tokio::join!(runtime.acquire(&alias), serve());
+        let held = first.unwrap();
+        let mut repeat = Box::pin(runtime.acquire(&alias));
+        assert!(futures::poll!(&mut repeat).is_pending());
+        assert_eq!(runtime.serving.owner().pending_count(), 0);
+        let (second, ()) = tokio::join!(repeat, serve());
+        assert!(!second.unwrap().reload_performed);
+
+        // A remapped alias can still have the same checkpoint. It must not
+        // move the slot to another resident while the first turn is open.
+        let (remapped, ()) = tokio::join!(runtime.activate(&alias), async {
+            writer_metadata(&listener, "story").await;
+            health(&listener, &warm.replace("\"A\"", "\"Writer\"")).await;
+        });
+        assert!(matches!(
+            remapped.unwrap_err().downcast_ref::<InferenceError>(),
+            Some(InferenceError::FabricBusy)
+        ));
+        assert_eq!(runtime.active_profile().unwrap().model_id, "builtin.A");
+        drop(held);
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 async fn cold_picker_alias_reuses_and_releases_only_the_canonical_slot() {
     timeout(WAIT, async {
         let (listener, runtime) = fixture_with_admin(Some("admin")).await;

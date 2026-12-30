@@ -275,6 +275,8 @@ pub(super) fn reported_context(options: &serde_json::Value) -> Option<usize> {
 struct ActiveProfile {
     key: LoadedProfileKey,
     health_id: String,
+    // A picker alias is an admission hint, never a release address.
+    alias: Option<String>,
     // An acknowledged load owns the release slot even during cancellation
     // drain. Only observed effective state may be published as active.
     verified: bool,
@@ -290,6 +292,7 @@ impl From<LoadedProfileKey> for ActiveProfile {
     fn from(key: LoadedProfileKey) -> Self {
         Self {
             health_id: key.model_id.clone(),
+            alias: None,
             verified: true,
             key,
         }
@@ -361,7 +364,9 @@ impl LemonadeRuntime {
             .expect("runtime state mutex poisoned")
             .as_ref()
             .is_some_and(|old| {
-                old.health_id != profile.model_id && old.key.model_id != profile.model_id
+                old.health_id != profile.model_id
+                    && old.key.model_id != profile.model_id
+                    && !(old.verified && old.alias.as_ref() == Some(&profile.model_id))
             });
         if self.connection.placement.is_some() && !switching {
             let client = LemonadeHttpClient::from_connection(self.connection.clone());
@@ -478,6 +483,21 @@ impl LemonadeRuntime {
             release = Some(model.release);
             key.model_id = model.public;
         }
+        // An alias can move even when its checkpoint stays the same. Check
+        // before retiring an evicted slot or publishing a different resident.
+        let remapped = self
+            .active
+            .lock()
+            .expect("runtime state mutex poisoned")
+            .as_ref()
+            .is_some_and(|old| {
+                old.alias.as_ref() == Some(&profile.model_id)
+                    && (old.health_id != key.model_id
+                        || release.as_ref() != Some(&old.key.model_id))
+            });
+        if remapped {
+            session.require_exclusive_chat().await?;
+        }
         let (resident, degraded_authority) = match live {
             Ok(health) => {
                 // Another client may already have evicted the slot.
@@ -519,6 +539,9 @@ impl LemonadeRuntime {
 
         let mut slot = ActiveProfile::from(key);
         if let Some(release) = release {
+            if slot.health_id != profile.model_id && release != profile.model_id {
+                slot.alias = Some(profile.model_id.clone());
+            }
             slot.key.model_id = release;
         }
 
