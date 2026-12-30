@@ -1252,7 +1252,9 @@ fn words_remains_usable_during_reindex_and_after_superseding_meaning(cx: &mut Te
         install(&replacement, cx);
         click_control(cx, &index);
         started(&replacement);
-        click_control(cx, "Search");
+        // The status bar also has a “Search” button; it opens graph search.
+        click_control(cx, "Search documents");
+        cx.simulate_keystrokes("enter");
         settle_search(panel, cx);
         dialog.read_with(cx, |d, _| assert!(matches!(d.job, Some(Job::Index(..)))));
         panel.read_with(cx, |s, cx| assert_eq!(s.snapshot(cx).hits.len(), 1));
