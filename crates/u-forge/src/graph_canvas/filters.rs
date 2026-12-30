@@ -139,10 +139,18 @@ impl GraphCanvas {
             self.dragging_node
                 .filter(|id| view.id_to_idx.contains_key(id))
         };
-        // A camera fitted to fewer nodes can miss every restored node.
-        // Keep the user's camera when only edges or metadata change.
-        let refit =
-            !self.layout.draggable && self.displayed().read().nodes.len() != view.nodes.len();
+        // Edge filters alone can change the rings. Keep the user's camera
+        // across refreshes that leave the displayed geometry unchanged.
+        let refit = !self.layout.draggable && {
+            let previous = self.displayed().read();
+            previous.nodes.len() != view.nodes.len()
+                || view.nodes.iter().any(|node| {
+                    previous
+                        .id_to_idx
+                        .get(&node.id)
+                        .is_none_or(|&i| previous.nodes[i].position != node.position)
+                })
+        };
         self.view = Some(Arc::new(RwLock::new(view)));
         if refit {
             self.fit_camera();
