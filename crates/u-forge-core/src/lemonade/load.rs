@@ -99,6 +99,11 @@ pub struct ModelLoadOptions {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ctx_size: Option<usize>,
 
+    /// Estimated total KV token budget for an owned chat load. Never a
+    /// per-request limit, saved option, or requirement for warm reuse.
+    #[serde(skip)]
+    pub chat_context_budget: Option<usize>,
+
     /// Batch size for prompt processing (`--batch-size`).
     ///
     /// Applies only to `llamacpp` recipes.  When `None` the server uses its
@@ -159,6 +164,8 @@ impl ModelLoadOptions {
 pub(super) struct LoadRequest<'a> {
     model_name: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) parallel_requests: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     ctx_size: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     llamacpp_backend: Option<&'a str>,
@@ -187,6 +194,7 @@ impl<'a> LoadRequest<'a> {
         Self {
             model_name,
             ctx_size: opts.ctx_size_for_recipe(recipe),
+            parallel_requests: None,
             llamacpp_device: opts.llamacpp_device.as_deref().filter(|_| llama),
             llamacpp_backend: if llama {
                 opts.llamacpp_backend.as_deref()

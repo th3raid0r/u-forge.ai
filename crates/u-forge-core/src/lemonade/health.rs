@@ -65,6 +65,9 @@ pub struct LoadedModelEntry {
     pub checkpoint: String,
     #[serde(default)]
     pub recipe_options: serde_json::Value,
+    /// Optional per-request limits. Older routers omit the entire report.
+    #[serde(default)]
+    pub parallel: serde_json::Value,
     #[serde(default)]
     pub max_context_window: Option<usize>,
     #[serde(default)]
@@ -87,6 +90,25 @@ impl LoadedModelEntry {
     /// The original spelling remains available for discovery diagnostics.
     pub fn device_classes(&self) -> Option<DeviceClasses> {
         DeviceClasses::parse(&self.device)
+    }
+
+    pub(super) fn chat_context(&self) -> Option<usize> {
+        let configured = super::runtime::reported_context(&self.recipe_options);
+        let per_request = super::load::positive_context(&self.parallel["context_tokens"]);
+        configured.into_iter().chain(per_request).min()
+    }
+
+    pub(super) fn chat_capacity(&self) -> usize {
+        let p = &self.parallel;
+        if !matches!(self.recipe.as_str(), "gufo" | "llamacpp" | "loom")
+            || !(p["kv"] == "per_request" || p["on_overflow"] == "queue")
+            || super::load::positive_context(&p["context_tokens"]).is_none()
+        {
+            return 1;
+        }
+        super::load::positive_context(&p["requests"])
+            .unwrap_or(1)
+            .min(super::runtime::MAX_CHAT_REQUESTS)
     }
 
     pub(super) fn is_serving(&self) -> bool {

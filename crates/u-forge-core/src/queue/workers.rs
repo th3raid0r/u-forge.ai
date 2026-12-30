@@ -191,7 +191,9 @@ pub(super) async fn run_llm_stream_worker(
                         item = stream.recv() => item,
                     };
                     match item {
-                        None => return Ok(()),
+                        // The provider can close its feed in response to the
+                        // very same cancellation before this select wakes.
+                        None => return cancellation.check_cancelled(),
                         Some(Ok(token)) => reporter.send_item(Ok(token)).await?,
                         Some(Err(error)) => {
                             let error =

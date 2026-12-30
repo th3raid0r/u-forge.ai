@@ -121,10 +121,17 @@ async fn fixture() -> (TcpListener, Arc<LemonadeRuntime>) {
 }
 
 async fn fixture_with_admin(admin: Option<&str>) -> (TcpListener, Arc<LemonadeRuntime>) {
+    fixture_with_ownership(admin, LemonadeOwnership::External).await
+}
+
+async fn fixture_with_ownership(
+    admin: Option<&str>,
+    ownership: LemonadeOwnership,
+) -> (TcpListener, Arc<LemonadeRuntime>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let connection = LemonadeConnection::with_credentials(
         &format!("http://{}/v1", listener.local_addr().unwrap()),
-        LemonadeOwnership::External,
+        ownership,
         Some("ordinary".into()),
         admin.map(str::to_owned),
         Default::default(),
@@ -245,6 +252,55 @@ fn start_assistant(
         cancellation: CancellationToken::new(),
     }
     .start_assistant(|sink| async move { Ok(sink.loaded_context().map(|n| n.to_string())) })
+}
+
+#[tokio::test]
+async fn owned_parallel_load_preserves_context_and_external_load_leaves_capacity_alone() {
+    timeout(WAIT, async {
+        for (ownership, budget, expected) in [
+            (LemonadeOwnership::Embedded, None, Some(3)),
+            (LemonadeOwnership::Embedded, Some(20_000), Some(2)),
+            (LemonadeOwnership::Embedded, Some(8_192), Some(1)),
+            (LemonadeOwnership::External, None, None),
+        ] {
+            let (listener, runtime) = fixture_with_ownership(None, ownership).await;
+            let profile = LemonadeRuntimeProfile::new(
+                "combined",
+                false,
+                ModelLoadOptions {
+                    ctx_size: Some(8192),
+                    chat_context_budget: budget,
+                    ..Default::default()
+                },
+            )
+            .with_backend_profile("gufo", None, None);
+            let (lease, body) = tokio::join!(runtime.acquire(&profile), async {
+                health(&listener, COLD).await;
+                let body = reply(
+                    &listener,
+                    "/v1/load",
+                    "200 OK",
+                    r#"{"status":"success","model_name":"combined"}"#,
+                    0,
+                )
+                .await;
+                health(
+                    &listener,
+                    &assistant_view("combined", "gufo", json!({"ctx_size":8192})),
+                )
+                .await;
+                body
+            });
+            assert!(lease.unwrap().reload_performed);
+            assert_eq!(body["ctx_size"], 8192);
+            assert_eq!(
+                body.get("parallel_requests"),
+                expected.map(|n| json!(n)).as_ref()
+            );
+        }
+    })
+    .await
+    .unwrap();
 }
 
 #[tokio::test]

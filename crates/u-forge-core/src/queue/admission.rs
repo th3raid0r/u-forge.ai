@@ -10,7 +10,10 @@ use std::{borrow::Borrow, collections::BTreeMap, future::Future, sync::Arc, time
 use parking_lot::Mutex;
 use tokio::{sync::Notify, time::Instant};
 
-use crate::{config::SearchAdmission, lemonade::topology::FabricClaim};
+use crate::{
+    config::SearchAdmission,
+    lemonade::{runtime::ChatAdmission, topology::FabricClaim},
+};
 
 use super::{CancellationToken, InferenceError, InferenceResult, TimeoutClass};
 
@@ -146,6 +149,7 @@ struct Burst {
 }
 
 struct Waiter {
+    chat: Option<Arc<ChatAdmission>>,
     shape: Option<SearchShape>,
     claims: Claims,
     work: Work,
@@ -166,6 +170,9 @@ enum Activity {
 }
 
 struct Entry {
+    // Published only after activation. Each participant keeps its own
+    // reservation, wire state, tool pause and cancellation drain.
+    chat: Option<(Arc<ChatAdmission>, usize)>,
     claims: Claims,
     active_on_grant: usize,
     activity: Activity,
@@ -211,6 +218,7 @@ impl State {
         self.active.insert(
             id,
             Entry {
+                chat: None,
                 claims,
                 active_on_grant: self.active.len() + 1,
                 activity: Activity::Reserved,
@@ -235,10 +243,18 @@ impl State {
     }
 
     fn is_runnable(&self, id: Ticket, waiter: &Waiter) -> bool {
-        !self
-            .active
-            .values()
-            .any(|entry| entry.claims.conflicts(&waiter.claims))
+        let can_share = waiter.chat.as_ref().is_some_and(|requested| {
+            self.active.values().all(|entry| {
+                entry.chat.as_ref().is_some_and(|(profile, capacity)| {
+                    self.active.len() < *capacity && profile.compatible(requested)
+                })
+            })
+        });
+        (can_share
+            || !self
+                .active
+                .values()
+                .any(|entry| entry.claims.conflicts(&waiter.claims)))
             && !self.waiting.range(..id).any(|(_, older)| {
                 older.claims.conflicts(&waiter.claims)
                     && !(waiter.work == Work::Generation
@@ -455,7 +471,7 @@ impl FabricAdmission {
         cancellation: &CancellationToken,
         gate: Option<&AdmissionGate>,
     ) -> InferenceResult<Lease> {
-        self.acquire_stage(claims, work, cancellation, gate, None)
+        self.acquire_stage(claims, work, cancellation, gate, None, None)
             .await
     }
 
@@ -466,6 +482,7 @@ impl FabricAdmission {
         cancellation: &CancellationToken,
         gate: Option<&AdmissionGate>,
         shape: Option<SearchShape>,
+        chat: Option<Arc<ChatAdmission>>,
     ) -> InferenceResult<Lease> {
         cancellation.check_cancelled()?;
         let id = {
@@ -475,6 +492,7 @@ impl FabricAdmission {
             state.waiting.insert(
                 id,
                 Waiter {
+                    chat,
                     shape,
                     claims,
                     work,
@@ -580,6 +598,24 @@ impl FabricAdmission {
             .map(ExclusiveAttempt)
     }
 
+    pub(crate) async fn admit_chat(
+        &self,
+        claim: FabricClaim,
+        chat: Arc<ChatAdmission>,
+        cancellation: &CancellationToken,
+    ) -> InferenceResult<ExclusiveAttempt> {
+        self.acquire_stage(
+            Claims::Lemonade(claim),
+            Work::Generation,
+            cancellation,
+            None,
+            None,
+            Some(chat),
+        )
+        .await
+        .map(ExclusiveAttempt)
+    }
+
     /// Generation has bounded bulk bypass and arms each service request separately.
     pub(crate) async fn admit_generation(
         &self,
@@ -663,6 +699,7 @@ impl FabricAdmission {
             cancellation,
             None,
             Some(shape),
+            None,
         )
         .await
         .map(ExclusiveAttempt)
@@ -805,6 +842,33 @@ impl<T> AttemptOutcome<T> {
 pub(crate) struct ExclusiveAttempt(Lease);
 
 impl ExclusiveAttempt {
+    /// Withdraw the overlap offer atomically before a load or unload. A
+    /// continuation must not replace a model under another active turn.
+    pub(crate) fn require_exclusive_chat(&self) -> InferenceResult<()> {
+        let mut state = self.0.owner.0.state.lock();
+        if state.active.len() != 1 {
+            return Err(InferenceError::FabricBusy);
+        }
+        state.active.get_mut(&self.0.id).unwrap().chat = None;
+        Ok(())
+    }
+
+    pub(crate) fn share_chat(
+        &self,
+        profile: Arc<ChatAdmission>,
+        capacity: usize,
+    ) -> InferenceResult<()> {
+        let owner = &self.0.owner.0;
+        let mut state = owner.state.lock();
+        if state.active.len() > capacity {
+            return Err(InferenceError::FabricBusy);
+        }
+        state.active.get_mut(&self.0.id).unwrap().chat = Some((profile, capacity));
+        drop(state);
+        owner.changed.notify_waiters();
+        Ok(())
+    }
+
     pub(crate) fn active_on_grant(&self) -> usize {
         self.0.owner.0.state.lock().active[&self.0.id].active_on_grant
     }

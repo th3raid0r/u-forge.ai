@@ -155,15 +155,29 @@ impl RegistrationState {
     ) {
         let mut provider = *provider;
         provider.profile.reasoning_control = config.chat.reasoning_control;
-        let stream_provider = provider.clone();
-        let stream_name = name.clone();
-        let queue = Arc::clone(&queues.generate);
-        let stream_queue = Arc::clone(&queues.generate_stream);
-        debug!(%name, model = %provider.provider.model, "Spawning LLM worker");
-        tokio::spawn(async move { run_llm_worker(queue, provider, name).await });
-        tokio::spawn(async move {
-            run_llm_stream_worker(stream_queue, stream_provider, stream_name).await;
-        });
+        // Receivers can wait independently. Both queues still compete for
+        // the same per-model grants; this doesn't reserve backend sessions.
+        let receivers = if matches!(
+            provider.profile.recipe.as_str(),
+            "gufo" | "llamacpp" | "loom"
+        ) {
+            crate::lemonade::runtime::MAX_CHAT_REQUESTS
+        } else {
+            1
+        };
+        debug!(%name, model = %provider.provider.model, receivers, "Spawning LLM worker");
+        for _ in 0..receivers {
+            tokio::spawn(run_llm_worker(
+                queues.generate.clone(),
+                provider.clone(),
+                name.clone(),
+            ));
+            tokio::spawn(run_llm_stream_worker(
+                queues.generate_stream.clone(),
+                provider.clone(),
+                name.clone(),
+            ));
+        }
         self.counts.llm += 1;
     }
 

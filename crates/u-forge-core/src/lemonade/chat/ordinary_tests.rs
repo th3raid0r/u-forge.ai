@@ -81,7 +81,11 @@ async fn json(listener: &TcpListener, path: &str, body: &str) {
 
 // Leave the HTTP message incomplete even when the SSE terminator has arrived.
 async fn streaming(listener: &TcpListener, first: &str, tail: &str) -> TcpStream {
-    json(listener, "/v1/health", WARM).await;
+    stream_on(listener, WARM, first, tail).await
+}
+
+async fn stream_on(listener: &TcpListener, health: &str, first: &str, tail: &str) -> TcpStream {
+    json(listener, "/v1/health", health).await;
     let mut socket = request(listener, "/v1/chat/completions").await;
     socket.write_all(format!(
         "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{first}",
@@ -253,6 +257,63 @@ fn queue(listener: &TcpListener) -> crate::queue::InferenceQueue {
             weight: 1,
         })
         .build()
+}
+
+#[tokio::test]
+async fn parallel_queued_streams_share_one_residency_and_drain_independently() {
+    let _serial = SHARED_OWNER_TEST.lock().await;
+    timeout(WAIT, async {
+        for (reported, admitted) in [(8, 3), (2, 2), (1, 1)] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let queue = queue(&listener);
+            let mut health: serde_json::Value = serde_json::from_str(WARM).unwrap();
+            health["all_models_loaded"][0]["parallel"] = serde_json::json!({
+                "requests":reported, "kv":"per_request", "context_tokens":8192
+            });
+            let health = health.to_string();
+            let mut open = Vec::new();
+            for name in ["Bell", "Ferry", "Pier"].into_iter().take(admitted) {
+                let mut job = queue.submit_generate_stream(prompt()).unwrap();
+                let socket =
+                    stream_on(&listener, &health, &DELTA.replace("first", name), FINAL).await;
+                assert_eq!(
+                    job.stream.recv().await.unwrap().unwrap(),
+                    StreamToken::Content(name.into())
+                );
+                open.push((job, socket));
+            }
+            let mut next = queue.submit_generate_stream(prompt()).unwrap();
+            let (cancelled, mut draining) = open.remove(0);
+            cancelled.cancel();
+            let result = cancelled.completion.await;
+            assert!(
+                matches!(result, Err(InferenceError::Cancelled)),
+                "{result:?} at {reported}"
+            );
+            let serving = provider(&listener).runtime.connection().serving_admission();
+            while serving.owner().pending_count() == 0 {
+                tokio::task::yield_now().await;
+            }
+            assert!(poll!(Box::pin(listener.accept())).is_pending());
+            draining.write_all(FINAL.as_bytes()).await.unwrap();
+            let _replacement = stream_on(&listener, &health, FINAL, "").await;
+            assert_eq!(
+                next.stream.recv().await.unwrap().unwrap(),
+                StreamToken::FinishReason("stop".into())
+            );
+            next.completion.await.unwrap();
+            for (mut job, mut socket) in open {
+                socket.write_all(FINAL.as_bytes()).await.unwrap();
+                assert_eq!(
+                    job.stream.recv().await.unwrap().unwrap(),
+                    StreamToken::FinishReason("stop".into())
+                );
+                job.completion.await.unwrap();
+            }
+        }
+    })
+    .await
+    .unwrap();
 }
 
 #[tokio::test]

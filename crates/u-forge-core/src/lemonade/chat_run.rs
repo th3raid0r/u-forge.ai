@@ -163,7 +163,7 @@ impl ChatRunContext {
                             .await
                             .map_err(|e| ChatRunError::Runtime(format!("{e:#}")))?;
                         (
-                            Some(lease.profile_guard),
+                            lease.profile_guard,
                             Some(lease.session),
                             lease.loaded_context,
                         )

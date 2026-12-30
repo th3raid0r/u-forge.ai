@@ -452,6 +452,7 @@ async fn embedding_load_uses_admin_and_drains_without_starting_probe() {
     let fixture = Fixture::new().await;
     let mut target = fixture.target("standard");
     target.options = ModelLoadOptions {
+        chat_context_budget: None,
         ctx_size: Some(4096),
         batch_size: Some(64),
         ubatch_size: Some(32),
