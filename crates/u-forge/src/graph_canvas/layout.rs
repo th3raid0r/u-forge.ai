@@ -21,7 +21,12 @@ pub(super) const CIRCLE: Layout = Layout {
     arrange: Some(GraphSnapshot::arrange_circle),
     draggable: false,
 };
-const LAYOUTS: &[Layout] = &[CUSTOM, CIRCLE];
+const GRID: Layout = Layout {
+    name: "Grid",
+    arrange: Some(GraphSnapshot::arrange_grid),
+    draggable: false,
+};
+const LAYOUTS: &[Layout] = &[CUSTOM, CIRCLE, GRID];
 
 impl Layout {
     pub(super) fn is_custom(self) -> bool {
