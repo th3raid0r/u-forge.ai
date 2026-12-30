@@ -45,7 +45,10 @@ const LAYOUTS: &[Layout] = &[CUSTOM, FORCE, CIRCLE, GRID, CONCENTRIC, HIERARCHY]
 
 impl Layout {
     pub(super) fn fit_padding(self, size: Vec2) -> f32 {
-        if self.name == GRID.name || self.name == HIERARCHY.name {
+        if self.is_force() {
+            // Leave room for the initial grid to expand as nodes repel.
+            (size.min_element() * 0.18).clamp(48., 110.)
+        } else if self.name == GRID.name || self.name == HIERARCHY.name {
             // Rows can fill the corners under Viewpoint and the legend. Leave
             // room for them, but keep half the span usable in smaller panes.
             (size.min_element() * 0.25).clamp(48., 144.)

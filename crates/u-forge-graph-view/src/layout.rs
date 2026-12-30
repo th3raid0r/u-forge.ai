@@ -189,7 +189,7 @@ fn relax(
                         for &i in cell_nodes {
                             for &j in anchor_nodes {
                                 if let Some(force) =
-                                    repulsion(nodes[i].position, nodes[j].position, work)
+                                    repulsion(nodes[i].position, nodes[j].position, pass, work)
                                 {
                                     displacements[i] += force;
                                 }
@@ -207,7 +207,7 @@ fn relax(
                             let start = if neighbor == cell { offset + 1 } else { 0 };
                             for &j in &neighbor_nodes[start..] {
                                 if let Some(force) =
-                                    repulsion(nodes[i].position, nodes[j].position, work)
+                                    repulsion(nodes[i].position, nodes[j].position, pass, work)
                                 {
                                     displacements[i] += force;
                                     displacements[j] -= force;
@@ -296,11 +296,16 @@ fn cell_for(position: Vec2) -> (i64, i64) {
     (position.x.floor() as i64, position.y.floor() as i64)
 }
 
-fn repulsion(a: Vec2, b: Vec2, work: &mut LayoutWork) -> Option<DVec2> {
+fn repulsion(a: Vec2, b: Vec2, pass: Pass, work: &mut LayoutWork) -> Option<DVec2> {
     work.repulsion_candidates += 1;
     let delta = a.as_dvec2() - b.as_dvec2();
     let dist_sq = delta.length_squared();
     let max_sq = f64::from(MAX_REPULSION_DIST).powi(2);
+    // A drag or a newly visible seed can land exactly on another node.
+    // Choose a separation axis when there is no direction to normalize.
+    if dist_sq < 0.01 && matches!(pass, Pass::Frame(_)) {
+        return Some(DVec2::X * f64::from(MAX_DISPLACEMENT));
+    }
     if dist_sq > max_sq || dist_sq < 0.01 {
         return None;
     }
@@ -397,6 +402,14 @@ mod tests {
                 node
             })
             .collect()
+    }
+
+    #[test]
+    fn live_pull_separates_a_free_node_from_a_coincident_pin() {
+        let mut nodes = nodes_at(&[(0., 0.), (0., 0.)]);
+        assert!(advance(&mut nodes, &[], &[true, false], 1.));
+        assert_eq!(nodes[0].position, Vec2::ZERO);
+        assert!(nodes[1].position.length() > 1.);
     }
 
     #[test]
