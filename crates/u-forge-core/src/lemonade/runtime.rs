@@ -212,11 +212,22 @@ pub(crate) struct ChatAdmission {
     assistant_auto: bool,
 }
 
-impl ChatAdmission {
-    pub(crate) fn compatible(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.gate, &other.gate)
-            && self.key == other.key
-            && self.assistant_auto == other.assistant_auto
+/// Admission is directional: Auto Assistant needs a sufficiently large
+/// window, but ordinary chat can use the same window without resizing it.
+pub(crate) struct ChatOffer {
+    profile: Arc<ChatAdmission>,
+    pub(crate) capacity: usize,
+    context: Option<usize>,
+}
+
+impl ChatOffer {
+    pub(crate) fn accepts(&self, requested: &ChatAdmission) -> bool {
+        Arc::ptr_eq(&self.profile.gate, &requested.gate)
+            && self.profile.key == requested.key
+            && (!requested.assistant_auto
+                || self
+                    .context
+                    .is_some_and(|size| size >= ASSISTANT_MIN_CONTEXT))
     }
 }
 
@@ -400,7 +411,13 @@ impl LemonadeRuntime {
         // Serialize setup, not streaming. The fabric ticket still protects
         // the profile through every POST, including after caller cancellation.
         let profile_guard = if let Some(chat) = chat {
-            session.share_chat(chat, activation.capacity).await?;
+            session
+                .share_chat(ChatOffer {
+                    profile: chat,
+                    capacity: activation.capacity,
+                    context: activation.loaded_context,
+                })
+                .await?;
             (activation.capacity == 1).then_some(guard)
         } else {
             Some(guard)
@@ -721,11 +738,7 @@ impl LemonadeRuntime {
             capacity: context.capacity,
             reloaded,
             degraded_authority,
-            loaded_context: if mode.is_assistant() {
-                context.effective
-            } else {
-                None
-            },
+            loaded_context: context.effective,
         })
     }
 

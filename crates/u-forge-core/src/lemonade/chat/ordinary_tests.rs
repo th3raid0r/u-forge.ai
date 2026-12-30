@@ -317,7 +317,41 @@ async fn parallel_queued_streams_share_one_residency_and_drain_independently() {
 }
 
 #[tokio::test]
-async fn parallel_agent_tool_deltas_and_continuations_stay_with_their_own_run() {
+async fn auto_assistant_waits_for_small_window_then_shares_the_raised_context() {
+    let _serial = SHARED_OWNER_TEST.lock().await;
+    timeout(WAIT, async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let chat = provider(&listener);
+        let small = r#"{"status":"ok","all_models_loaded":[{"model_name":"model","recipe":"gufo","recipe_options":{"ctx_size":8192},"parallel":{"requests":3,"kv":"per_request","context_tokens":8192}}]}"#;
+        let raised = small.replace("8192", "65536");
+        let (lease, ()) = tokio::join!(
+            chat.runtime.acquire(&chat.profile),
+            json(&listener, "/v1/health", small)
+        );
+        let lease = lease.unwrap();
+        let cancellation = CancellationToken::new();
+        let assistant = chat.runtime.acquire_assistant(&chat.profile, &cancellation);
+        tokio::pin!(assistant);
+        assert!(poll!(&mut assistant).is_pending());
+        assert_eq!(chat.runtime.connection().serving_admission().owner().pending_count(), 1);
+        drop(lease);
+        let (lease, ()) = tokio::join!(assistant, async {
+            json(&listener, "/v1/health", small).await;
+            json(&listener, "/v1/load", r#"{"status":"success","model_name":"model"}"#).await;
+            json(&listener, "/v1/health", &raised).await;
+        });
+        let assistant = lease.unwrap();
+        assert!(assistant.reload_performed);
+        let (direct, ()) = tokio::join!(
+            chat.runtime.acquire(&chat.profile),
+            json(&listener, "/v1/health", &raised)
+        );
+        assert!(!direct.unwrap().reload_performed);
+    }).await.unwrap();
+}
+
+#[tokio::test]
+async fn parallel_agent_tool_delta_isolation_and_transport_drain() {
     let _serial = SHARED_OWNER_TEST.lock().await;
     timeout(WAIT, async {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

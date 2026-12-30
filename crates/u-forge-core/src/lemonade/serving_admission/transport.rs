@@ -310,10 +310,9 @@ impl ServiceSession {
 
     pub(in crate::lemonade) async fn share_chat(
         &self,
-        profile: std::sync::Arc<crate::lemonade::runtime::ChatAdmission>,
-        capacity: usize,
+        offer: crate::lemonade::runtime::ChatOffer,
     ) -> InferenceResult<()> {
-        self.attempt.lock().await.share_chat(profile, capacity)
+        self.attempt.lock().await.share_chat(offer)
     }
 
     pub(in crate::lemonade) fn search_parent(&self) -> crate::queue::admission::SearchParent {

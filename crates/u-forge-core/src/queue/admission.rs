@@ -12,7 +12,10 @@ use tokio::{sync::Notify, time::Instant};
 
 use crate::{
     config::SearchAdmission,
-    lemonade::{runtime::ChatAdmission, topology::FabricClaim},
+    lemonade::{
+        runtime::{ChatAdmission, ChatOffer},
+        topology::FabricClaim,
+    },
 };
 
 use super::{CancellationToken, InferenceError, InferenceResult, TimeoutClass};
@@ -172,7 +175,7 @@ enum Activity {
 struct Entry {
     // Published only after activation. Each participant keeps its own
     // reservation, wire state, tool pause and cancellation drain.
-    chat: Option<(Arc<ChatAdmission>, usize)>,
+    chat: Option<ChatOffer>,
     claims: Claims,
     active_on_grant: usize,
     activity: Activity,
@@ -245,8 +248,8 @@ impl State {
     fn is_runnable(&self, id: Ticket, waiter: &Waiter) -> bool {
         let can_share = waiter.chat.as_ref().is_some_and(|requested| {
             self.active.values().all(|entry| {
-                entry.chat.as_ref().is_some_and(|(profile, capacity)| {
-                    self.active.len() < *capacity && profile.compatible(requested)
+                entry.chat.as_ref().is_some_and(|offer| {
+                    self.active.len() < offer.capacity && offer.accepts(requested)
                 })
             })
         });
@@ -853,17 +856,13 @@ impl ExclusiveAttempt {
         Ok(())
     }
 
-    pub(crate) fn share_chat(
-        &self,
-        profile: Arc<ChatAdmission>,
-        capacity: usize,
-    ) -> InferenceResult<()> {
+    pub(crate) fn share_chat(&self, offer: ChatOffer) -> InferenceResult<()> {
         let owner = &self.0.owner.0;
         let mut state = owner.state.lock();
-        if state.active.len() > capacity {
+        if state.active.len() > offer.capacity {
             return Err(InferenceError::FabricBusy);
         }
-        state.active.get_mut(&self.0.id).unwrap().chat = Some((profile, capacity));
+        state.active.get_mut(&self.0.id).unwrap().chat = Some(offer);
         drop(state);
         owner.changed.notify_waiters();
         Ok(())

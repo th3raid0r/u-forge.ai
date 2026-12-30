@@ -12,6 +12,7 @@ use u_forge_core::{
 
 mod awaited;
 mod documents;
+mod parallel;
 
 struct Exchange {
     requests: Vec<Value>,
