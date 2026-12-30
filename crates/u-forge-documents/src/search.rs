@@ -60,6 +60,7 @@ pub struct PassageEvidence {
     pub document_id: Option<Uuid>,
     pub requested: PassageMode,
     pub generation_slot_fallback: bool,
+    pub words_fallback: bool,
     pub outcomes: SearchStageOutcomes,
     /// Retain typed dispatch failures for the caller, not provider text in evidence.
     #[serde(skip)]
@@ -396,6 +397,7 @@ impl PassageEvidence {
             document_id: scope.document,
             requested,
             generation_slot_fallback: held,
+            words_fallback: fallback && fts.is_some(),
             outcomes: SearchStageOutcomes {
                 fts: words,
                 standard_semantic: standard.outcome,

@@ -192,15 +192,17 @@ async fn native_document_continuations_discover_editions_then_passages() -> Resu
 async fn assistant_program_requires_scope_and_uses_the_library_queue() -> Result<()> {
     let (profile, library, salt, _) = corpus()?;
     let (queue, calls) = crate::tests::counting_embedding_queue();
+    let (hq, high_calls) = crate::tests::counting_embedding_queue();
     library
-        .index(&salt, &queue, &CancellationToken::new())
+        .index_for_meaning(&salt, &queue, Some(&hq), &CancellationToken::new())
         .await?;
     let before = calls.load(SeqCst);
+    let high_before = high_calls.load(SeqCst);
     let code = format!(
         r#"
         let error;
         try {{ await documents.fts({{query:'73'}}); }} catch (e) {{ error = String(e); }}
-        const result = await documents.semantic({{document_id:'{}',query:'release water?'}});
+        const result = await documents.hybrid({{document_id:'{}',query:'release water?',alpha:1,rerank:false}});
         return {{error, result}};"#,
         salt.document_id
     );
@@ -217,7 +219,7 @@ async fn assistant_program_requires_scope_and_uses_the_library_queue() -> Result
     {
         let exchange = configured_exchange(mode, &responses, |agent| {
             let mut agent = agent.with_documents(profile.path());
-            agent.set_document_standard(Some(queue.clone()));
+            agent.set_document_queues(Some(queue.clone()), Some(hq.clone()));
             agent
         })
         .await?;
@@ -232,6 +234,15 @@ async fn assistant_program_requires_scope_and_uses_the_library_queue() -> Result
         assert!(result["hits"][0]["semantic_distance"].is_number());
         assert_eq!(result["hits"][0]["passage"]["source"], json!(salt));
         assert_eq!(calls.load(SeqCst), before + index + 1);
+        assert_eq!(high_calls.load(SeqCst), high_before + index + 1);
+        assert_eq!(
+            result["outcomes"]["high_quality_semantic"]["status"],
+            "applied"
+        );
+        assert_eq!(
+            result["outcomes"]["reranking"]["status"],
+            "intentionally_skipped"
+        );
     }
     Ok(())
 }

@@ -99,6 +99,7 @@ pub struct GraphAgent {
     pub(crate) macros: Arc<[crate::ScriptMacro]>,
     pub(crate) documents: Option<Arc<crate::tools::documents::LibraryHandle>>,
     pub(crate) document_standard: Option<Arc<InferenceQueue>>,
+    pub(crate) document_hq: Option<Arc<InferenceQueue>>,
     #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
     pub(crate) asterion_reads: Option<crate::tests::ordinary::asterion::Reads>,
     #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
@@ -151,7 +152,7 @@ impl GraphAgent {
     /// Bind the global library with this graph's subscriptions.
     /// No book metadata or passages are included in the prompt.
     pub fn with_documents(mut self, data_dir: impl Into<std::path::PathBuf>) -> Self {
-        self.document_standard = Some(self.queue.clone());
+        self.set_document_queues(Some(self.queue.clone()), self.hq_queue.clone());
         self.documents = Some(Arc::new(crate::tools::documents::LibraryHandle::new(
             data_dir.into(),
             self.graph.clone(),
@@ -161,8 +162,13 @@ impl GraphAgent {
 
     /// Document retrieval follows the active library profile, which
     /// can be replaced or retired independently of the graph/chat binding.
-    pub fn set_document_standard(&mut self, queue: Option<Arc<InferenceQueue>>) {
-        self.document_standard = queue;
+    pub fn set_document_queues(
+        &mut self,
+        standard: Option<Arc<InferenceQueue>>,
+        hq: Option<Arc<InferenceQueue>>,
+    ) {
+        self.document_standard = standard;
+        self.document_hq = hq;
     }
 
     /// A saved program snapshots active retrieval at Run, even if the chat
@@ -212,6 +218,7 @@ Public does not mean learned. Distinguish personal facts and connections from at
             macros: crate::ScriptMacro::examples().into(),
             documents: None,
             document_standard: None,
+            document_hq: None,
             #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
             asterion_reads: None,
             #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
@@ -321,6 +328,7 @@ Public does not mean learned. Distinguish personal facts and connections from at
             queue: bind(&self.queue),
             hq_queue: self.hq_queue.as_ref().map(bind),
             document_standard: self.document_standard.as_ref().map(bind),
+            document_hq: self.document_hq.as_ref().map(bind),
             ..self.clone()
         }
     }

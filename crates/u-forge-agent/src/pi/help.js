@@ -233,17 +233,17 @@ if (i >= 0) return await graph.edit({op:'patch',id:n.id,version:n.version,path:'
     }
     if (tools.list_documents) {
         const pdf = {
-            task: "Document library: list editions, search one book by Words or meaning, cite passages",
-            signature: "await documents.list(); await documents.fts({document_id,query,limit?}); await documents.semantic({document_id,query,limit?})",
+            task: "Document library: list editions, search one book by Words, Meaning or Best Match, cite passages",
+            signature: "await documents.list(); await documents.fts({document_id,query,limit?}); await documents.semantic({document_id,query,limit?}); await documents.hybrid({document_id,query,limit?,alpha?,rerank?})",
             returns: "List → [{source:{document_id,revision},title,format,current,coverage}]. Search current editions only. " +
-                "Each read → {scope:'documents',query_id,requested,outcomes,fts,standard_semantic,editions,semantic_coverage,hits}. " +
-                "Only applied stages have a window {count,limit,end}. Check outcomes and indexed counts. Semantic uses Standard and falls back to Words if unavailable or failed. " +
+                "Each read → {scope:'documents',query_id,requested,outcomes,fts,standard_semantic,high_quality_semantic,selected,editions,semantic_coverage,hits}. " +
+                "Only applied stages have a window {count,limit,end}. Check outcomes and indexed counts. Semantic uses Standard and eligible HQ, falling back to Words on failure or unavailability. Hybrid uses saved settings; explicit alpha:1 excludes Words. " +
                 "Cite title, revision and passage (source,item_ref,headings,text,table, PDF regions.page_no or location: markdown_bytes, record, or sheet with one-based row and first_column); never graph IDs. See help('example.pdf').",
             example: "return await documents.list();"
         };
         entries.set("pdf", pdf);
         entries.set("tools.list_documents", {task:"JSON text: see help('pdf')"});
-        entries.set("tools.search_documents", {task:"JSON text: see help('pdf'); mode:'fts'|'semantic'"});
+        entries.set("tools.search_documents", {task:"JSON text: see help('pdf'); mode:'fts'|'semantic'|'hybrid'"});
         entries.set("example.pdf", {
             task: "Document roll lookup: retain completed hits and report incomplete books",
             example: `const hits = [], incomplete = [];
