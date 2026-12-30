@@ -101,9 +101,18 @@ impl Retrieval {
             hq: None,
         };
         if let Some(hq) = hq {
-            let hq_space = hq.embedding_space().ok_or(LibraryError::NoEmbeddingSpace)?;
+            let hq_space = hq.embedding_space().ok_or_else(|| {
+                LibraryError::HighQuality(Box::new(LibraryError::NoEmbeddingSpace))
+            })?;
             self.embed(snapshot, hq, Some(serde_json::to_string(hq_space)?), cancel)
-                .await?;
+                .await
+                .map_err(|error| match error {
+                    LibraryError::Inference(_) if cancel.is_cancelled() => error,
+                    LibraryError::Inference(_) | LibraryError::InvalidEmbedding => {
+                        LibraryError::HighQuality(Box::new(error))
+                    }
+                    other => other,
+                })?;
             coverage.hq = Some(count);
         }
         Ok(coverage)

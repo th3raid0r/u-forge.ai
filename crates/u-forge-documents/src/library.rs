@@ -46,6 +46,8 @@ pub enum LibraryError {
     IndexChanged,
     #[error("invalid embedding batch, width or cosine vector")]
     InvalidEmbedding,
+    #[error("Standard index retained; HQ failed: {0}")]
+    HighQuality(#[source] Box<LibraryError>),
     #[error(transparent)]
     Inference(#[from] u_forge_core::queue::InferenceError),
     #[error("library worker: {0}")]

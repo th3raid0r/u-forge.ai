@@ -152,25 +152,47 @@ impl Attempt {
             spaces.hq,
             spaces.width
         ])?;
-        let mut any = false;
+        let mut indexed = HashMap::new();
         while let Some(row) = rows.next()? {
-            let revision: String = row.get(0)?;
-            if let Some(c) = coverage.iter_mut().find(|c| c.source.revision == revision) {
-                any = true;
-                if spaces.hq.is_some() {
-                    c.high_quality = row.get::<_, i64>(1)? as usize;
-                } else {
-                    c.indexed = row.get::<_, i64>(1)? as usize;
-                }
+            indexed.insert(row.get::<_, String>(0)?, row.get::<_, i64>(1)? as usize);
+        }
+        // Counts do not establish usable vectors. Don't publish them if
+        // cosine lookup or citation decoding fails for this lane.
+        let neighbors = if let Some(vector) = &self.vector {
+            if indexed.is_empty() {
+                self.outcome = Stage::unavailable("no compatible indexed passages remain in scope");
+                return Ok(None);
+            }
+            let matches = spaces.nearest(db, scope, limit, vector)?;
+            self.outcome = Stage::applied();
+            Some(matches)
+        } else {
+            None
+        };
+        for edition in coverage {
+            let count = indexed
+                .get(&edition.source.revision)
+                .copied()
+                .unwrap_or_default();
+            if spaces.hq.is_some() {
+                edition.high_quality = count;
+            } else {
+                edition.indexed = count;
             }
         }
-        let Some(vector) = &self.vector else {
-            return Ok(None);
-        };
-        if !any {
-            self.outcome = Stage::unavailable("no compatible indexed passages remain in scope");
-            return Ok(None);
-        }
+        Ok(neighbors)
+    }
+}
+
+impl Spaces {
+    fn nearest(
+        &self,
+        db: &Connection,
+        scope: Scope,
+        limit: usize,
+        vector: &[u8],
+    ) -> Result<Neighbors> {
+        let [world, document] = scope.bindings();
         let mut statement = db.prepare(eligible!(
             "
             , nearest AS MATERIALIZED (
@@ -182,9 +204,9 @@ impl Attempt {
         let mut rows = statement.query(params![
             world,
             document,
-            spaces.standard,
-            spaces.hq,
-            spaces.width,
+            self.standard,
+            self.hq,
+            self.width,
             vector,
             i64::try_from(limit.saturating_add(1)).unwrap_or(i64::MAX)
         ])?;
@@ -196,7 +218,6 @@ impl Attempt {
             }
             hits.push((serde_json::from_str(&row.get::<_, String>(0)?)?, distance));
         }
-        self.outcome = Stage::applied();
-        Ok(Some((SearchWindow::take(&mut hits, limit), hits)))
+        Ok((SearchWindow::take(&mut hits, limit), hits))
     }
 }

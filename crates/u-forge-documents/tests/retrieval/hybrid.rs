@@ -164,6 +164,82 @@ async fn fused_passages_retain_their_original_exception_and_scoped_lane_ranks() 
 }
 
 #[tokio::test]
+async fn a_retry_during_hq_rejects_late_vectors_and_a_broken_hq_read_keeps_standard()
+-> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut library = Library::open_in(root.path())?;
+    let book = library.stage("Harbor watch", b"Standing orders")?;
+    let rules = partial(&book, "Seal the floodgate unless a ship is crossing.");
+    library.publish(&rules, &CancelToken::new())?;
+    let reader = Retrieval::from(Library::open_in(root.path())?);
+    let queue = Arc::new(Model::default()).queue();
+    let token = CancellationToken::new();
+    let slow = Arc::new(Model {
+        version: 1,
+        pause: Some(Default::default()),
+        ..Default::default()
+    });
+    let slow_queue = slow.queue();
+    let retry = async {
+        let (started, resume) = slow.pause.as_ref().unwrap();
+        started.notified().await;
+        library.publish(&rules, &CancelToken::new())?;
+        resume.notify_one();
+        Ok::<_, LibraryError>(())
+    };
+    let (stale, changed) = tokio::join!(
+        reader.index_for_meaning(&book, &queue, Some(&slow_queue), &token),
+        retry
+    );
+    changed?;
+    assert!(matches!(stale, Err(LibraryError::IndexChanged)));
+    let broken = Arc::new(Model {
+        version: 2,
+        ..Default::default()
+    })
+    .queue();
+    let failed = reader
+        .index_for_meaning(&book, &queue, Some(&broken), &token)
+        .await;
+    assert!(matches!(failed, Err(LibraryError::HighQuality(_))));
+    let retained = reader
+        .search(
+            "release water?",
+            None,
+            1,
+            u_forge_documents::PassageSearch::Semantic(Some(&queue)),
+            &token,
+        )
+        .await?;
+    assert_eq!(retained.hits[0].passage, rules.passages[1]);
+    let high = Arc::new(Model {
+        version: 1,
+        ..Default::default()
+    })
+    .queue();
+    reader
+        .index_for_meaning(&book, &queue, Some(&high), &token)
+        .await?;
+    let db = rusqlite::Connection::open(root.path().join("documents/library.db"))?;
+    db.execute("UPDATE passage_vectors SET hq_embedding = zeroblob(8)", [])?;
+    let request = PassageRequest {
+        search: HybridSearchConfig::default().meaning(None),
+        standard: Some(&queue),
+        hq: Some(&high),
+        caller: SearchCaller::User,
+    };
+    let result = reader
+        .search_with("release water?", None, request, &token)
+        .await?;
+    assert_eq!(result.outcomes.high_quality_semantic.status, Status::Failed);
+    assert_eq!(result.outcomes.standard_semantic.status, Status::Applied);
+    assert_eq!(result.hits[0].passage, rules.passages[1]);
+    assert!(result.high_quality_semantic.is_none() && result.fts.is_none());
+    assert_eq!(result.semantic_coverage[0].high_quality, 0);
+    Ok(())
+}
+
+#[tokio::test]
 async fn saved_meaning_slider_and_explicit_alpha_have_distinct_offline_fallbacks()
 -> anyhow::Result<()> {
     let root = tempfile::tempdir()?;
