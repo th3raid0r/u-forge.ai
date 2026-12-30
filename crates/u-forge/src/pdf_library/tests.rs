@@ -108,13 +108,26 @@ fn browse_and_replace_are_explicit_and_reopening_lists_saved_pdfs(cx: &mut TestA
         ])
     });
     cx.run_until_parked();
-    click_control(cx, "Import document");
+    // The dialog and its confirm button have the same accessible name.
+    let confirm = cx.update(|window, _| {
+        gpui::base::test_support::snapshots(window)
+            .into_iter()
+            .find(|el| {
+                el.role() == Some(gpui::Role::Button) && el.label() == Some("Import document")
+            })
+            .unwrap()
+            .bounds()
+    });
+    cx.simulate_click(confirm.center(), gpui::Modifiers::none());
     settle(&tab, cx);
+    assert!(app.read_with(cx, |app, _| app.path_picker.is_none()));
     tab.read_with(cx, |d, _| {
         assert!(
             d.editions
                 .iter()
-                .any(|e| e.title == "Signal" && complete(e))
+                .any(|e| e.title == "Signal" && complete(e)),
+            "{}",
+            d.status
         );
     });
 

@@ -122,18 +122,17 @@ pub(super) fn coverage(edition: &Edition) -> String {
     } else {
         "Partial"
     };
-    let mut text = if c.unpaged {
-        format!(
-            "{state} · {} · {} passages",
-            edition.format.extension().to_ascii_uppercase(),
-            c.passage_count
-        )
+    let extent = if c.unpaged {
+        edition.format.extension().to_ascii_uppercase()
     } else {
-        format!(
-            "{state} · {}/{} pages · {} passages",
-            c.pages_done, c.pages_selected, c.passage_count
-        )
+        format!("{}/{} pages", c.pages_done, c.pages_selected)
     };
+    let unit = if c.passage_count == 1 {
+        "passage"
+    } else {
+        "passages"
+    };
+    let mut text = format!("{state} · {extent} · {} {unit}", c.passage_count);
     if let Some(issue) = c.issues.first() {
         let reason = match issue {
             Issue::TimedOut => "Timed out".to_owned(),
