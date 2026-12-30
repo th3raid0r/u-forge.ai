@@ -12,7 +12,7 @@ pub(crate) fn extract(
     format: Format,
     cancel: &CancelToken,
 ) -> Result<(Vec<Passage>, Conversion), ImportError> {
-    let (text, blocks) = markdown::render(doc, cancel)?;
+    let (text, blocks) = markdown::render(doc, format, cancel)?;
     let mut out = Extracted::default();
     let mut section = Section::default();
     let mut sheet = None;
@@ -40,10 +40,7 @@ pub(crate) fn extract(
             }
             Node::ListItem { .. } | Node::CheckboxItem { .. } => {
                 section.flush(source, &mut out, cancel)?;
-                for (n, item) in markdown::list_items(body, block.count)
-                    .into_iter()
-                    .enumerate()
-                {
+                for (n, item) in choices(body, block.count).into_iter().enumerate() {
                     section.unpaged(format!("{item_ref}/{n}"), &text, item);
                     section.flush(source, &mut out, cancel)?;
                 }
@@ -119,6 +116,32 @@ pub(crate) fn extract(
             ranges: out.ranges,
         },
     ))
+}
+
+// Docling emits a hard break inside an item as two spaces and a newline.
+// Keep the original slice (including that break) for the reader's byte range.
+fn choices(block: &str, count: usize) -> Vec<&str> {
+    if count == 1 || !block.contains("  \n") {
+        return markdown::list_items(block, count);
+    }
+    let mut items = Vec::with_capacity(count);
+    let mut start = 0;
+    for (end, _) in block.match_indices('\n') {
+        let item = &block[start..end];
+        if item.ends_with("  ") {
+            continue;
+        }
+        if !item.is_empty() {
+            items.push(item);
+        }
+        start = end + 1;
+    }
+    items.push(&block[start..]);
+    if items.len() == count {
+        items
+    } else {
+        vec![block]
+    }
 }
 
 impl Section {
