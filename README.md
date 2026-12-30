@@ -138,9 +138,10 @@ open Details. Links in Markdown are inactive; remote images aren’t fetched.
 
 ## Development
 
-Source builds include **File → Document Library** for [searching rulebooks,
-notes and spreadsheets](crates/u-forge-documents/README.md#check-a-source-on-the-desktop)
-across universes. Books stay outside campaign exports.
+Use **File → Document Library** to import books and choose groups for each
+universe. Use **Document Search** in the left sidebar to [look up passages in
+rulebooks, notes and spreadsheets](crates/u-forge-documents/README.md#check-a-source-on-the-desktop).
+Books stay outside campaign exports.
 
 The ambition is to ask *“When did we make that promise?”* and follow the
 answer to the night your players said it, the place on the map and the rule

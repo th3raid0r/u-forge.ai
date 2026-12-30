@@ -123,10 +123,11 @@ and ask in **Tool** mode:
 > Quote each row with its book, revision and page. Don't edit the universe.
 
 Expect “Open the floodgate” in Salt and “Seal the vault” in Iron, both on
-page 2. Check the cited book and page in **Document Library**. A PDF reference
-isn't a link to a universe record. In **Code** or **Hybrid**, ask for
-`return help('example.pdf');` and run the example to compare books one at
-a time. Check `incomplete` before drawing conclusions.
+page 2. In the **Document Search** sidebar, search for the roll and open a
+matching passage. Choose **Show p. 2** in the reader to check the cited PDF
+page. A PDF reference isn't a link to a universe record. In **Code** or
+**Hybrid**, ask for `return help('example.pdf');` and run the example to
+compare books one at a time. Check `incomplete` before drawing conclusions.
 
 Other formats use the same tools. Try “In Patrols, what happens on an Estuary
 roll of 2 at dusk?” Check the Dusk column in [Patrols](../benchmarks/documents/Patrols.xlsx):

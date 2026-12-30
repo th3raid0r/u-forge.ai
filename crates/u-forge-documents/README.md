@@ -11,7 +11,7 @@ blocking worker; conversion runs outside the database transaction.
 
 Open **File → Document Library**. The library shows all books, grouped
 by the headings with checkboxes. Check the groups to search in this
-universe. **All books** means all books in those groups, including for
+universe. **All subscribed books** means all books in those groups, including for
 Meaning's Words fallback. The Assistant and saved programs use the same
 selection. Clear all checkboxes to search no books. These choices are
 saved separately for each universe.
@@ -34,7 +34,7 @@ Open **File → Document Library** and choose **Import document…**. Paste a pa
 or browse for a file, then click **Import document**. Choose PDF, EPUB, Markdown
 (`.md`), plain text (`.txt`), DOCX, ODT, RTF, HTML, CSV or XLSX. Switch to
 **Connections** while the book converts. Returning to the tab or choosing
-**File → Document Library** again shows progress and preserves any open search.
+**File → Document Library** again shows progress. The sidebar stays independent.
 
 Try **Document Search** in the left panel with these samples:
 
@@ -52,12 +52,15 @@ then use **Retry** on the saved copy. Retry also works after a failed or
 cancelled conversion. Closing the library tab during import requests
 cancellation too. A running page or conversion step may finish first.
 
-Use **Words** on a book or **Words · All books**. Type `Roll d100 73` and
-press Enter. Click a snippet or **Read passage** to open the indexed Markdown
-with the match highlighted. **Show p. 2** still displays just the stored PDF page.
-Compare the evidence with the page: [Salt](../../benchmarks/documents/Salt.pdf)
-opens the floodgate, [Iron](../../benchmarks/documents/Iron.pdf) seals the
-vault. **Replace…** on Salt, choose [Broken](../../benchmarks/documents/Broken.pdf)
+Import [Salt](../../benchmarks/documents/Salt.pdf) and [Iron](../../benchmarks/documents/Iron.pdf).
+Open **Document Search** in the left sidebar, not the graph search. Start in
+**Words** with **All subscribed books**. Type `Roll d100 73` and press Enter.
+Salt opens the floodgate; Iron seals the vault. Open the book menu above the
+query and select Salt to narrow the results. Click its snippet to open the
+indexed Markdown with the match highlighted. Choose **Show p. 2** in the reader
+to see the stored PDF page, then **Back to passage** to resume reading.
+
+In **Document Library**, choose **Replace…** on Salt, pick [Broken](../../benchmarks/documents/Broken.pdf)
 and click **Replace document**. The old edition remains searchable until the new
 one completes. Now search for just `73`: the continuation has no repeated
 header. Grid rows are zero-based, not roll numbers.
@@ -68,18 +71,18 @@ Run it again after enabling HQ to fill missing coverage without reimporting.
 Standard commits first, so cancelling HQ leaves Standard usable. Importing
 alone doesn't request embeddings. **Words** stays available during indexing.
 
-Choose **Meaning** on a book or **Meaning · All books**, type a question
-and press Enter. Try `release water?` for Salt or `protect riches!` for Iron.
+In **Document Search**, type a question and choose **Search Meaning**.
+Try `release water?` for Salt or `protect riches!` for Iron.
 Check the nearest passages and each edition's compatible indexed count, not
 just its converted page count. Missing or incompatible indexes can leave a
-book out of the results. If Meaning can't run, the tab explains why and
+book out of the results. If Meaning can't run, the sidebar explains why and
 tries Words. **Search Words** runs the same text independently. Prefer
 Words for exact rolls; semantic ranking can miss the relevant row. After
 replacing or re-extracting a book, index its new passages again.
 
-Choose **Best Match** to combine Words and Meaning. Check the stage summary
-to see which lanes ran and whether the shortlist was reranked. The Library,
-left panel, Assistant and scripts use the saved result count (initially 3).
+Choose **Search Best Match** to combine Words and Meaning. Check the stage
+summary to see which lanes ran and whether the shortlist was reranked. The
+sidebar, Assistant and scripts use the saved result count (initially 3).
 
 To exercise these controls with temporary data and the staged build asset
 from the repository root (deterministic embeddings, not a live model), run
@@ -137,8 +140,8 @@ immutable imports.
 Choose **Read** on a book to open its full Docling Markdown in a read-only
 workspace tab. The title and revision stay above the text. Opening a snippet
 also shows the cited pages, heading, table location or text range. Scroll past
-the highlight to compare nearby rules, then switch to **Document Library** to
-return to the same search.
+the highlight to compare nearby rules. **Document Search** keeps the query,
+results and scroll position while you read or switch workspace tabs.
 Opening another hit in that edition reuses its tab. Closing the reader never
 edits the book.
 

@@ -400,7 +400,7 @@ Neither the catalog nor the passages are part of the system prompt.
 Tool and plugin-unavailable Hybrid offer `list_documents`
 and `search_documents({query,document_id?,mode?,limit?,alpha?,rerank?})`. Omit
 the UUID for all subscribed books. Default mode is `fts`. The saved search
-limit (3 by default) applies across both desktop views, tools and programs.
+limit (3 by default) applies to the Document Search sidebar, tools and programs.
 An explicit limit doesn't resize the candidate pools. Only `hybrid` accepts
 `alpha` and `rerank`. Omitted values use the same settings as graph Best Match.
 

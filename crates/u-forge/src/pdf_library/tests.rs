@@ -5,15 +5,17 @@ use std::time::{Duration, Instant};
 use u_forge_documents::{Import, Issue};
 
 pub(super) fn settle(dialog: &Entity<LibraryView>, cx: &mut VisualTestContext) {
-    wait_until(dialog, cx, |d| {
-        !d.busy() && d.search.as_ref().is_none_or(|s| !s.busy())
-    });
+    wait_until(dialog, cx, |d| !d.busy());
 }
 
-pub(super) fn wait_until(
-    dialog: &Entity<LibraryView>,
+pub(super) fn settle_search(panel: &Entity<Search>, cx: &mut VisualTestContext) {
+    wait_until(panel, cx, |d| !d.busy());
+}
+
+pub(super) fn wait_until<T: 'static>(
+    dialog: &Entity<T>,
     cx: &mut VisualTestContext,
-    ready: impl Fn(&LibraryView) -> bool,
+    ready: impl Fn(&T) -> bool,
 ) {
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
