@@ -23,6 +23,8 @@ use u_forge_documents::{
 use uuid::Uuid;
 
 const SALT: &[u8] = include_bytes!("../../../benchmarks/documents/Salt.pdf");
+const FERRY: &[u8] = include_bytes!("../../../benchmarks/documents/Ferry.pdf");
+const CROSSINGS: &[u8] = include_bytes!("../../../benchmarks/documents/Crossings.pdf");
 const IRON: &[u8] = include_bytes!("../../../benchmarks/documents/Iron.pdf");
 const BROKEN: &[u8] = include_bytes!("../../../benchmarks/documents/Broken.pdf");
 
@@ -222,6 +224,50 @@ fn packaged_import() {
             combined.hits.len(),
             row.row
         );
+    }
+
+    // Ferry uses font sizes. Crossings uses equal-size headings with a PDF
+    // outline that places Lost cargo outside the Crossings chapter.
+    for (name, bytes, parent) in [
+        ("Ferry", FERRY, "Crossing the Blackwater"),
+        ("Crossings", CROSSINGS, "Crossings"),
+    ] {
+        let ferry = library.stage(name, bytes).unwrap();
+        let scope = Some(ferry.document_id);
+        let import = importer
+            .import(ferry.document_id, bytes, &token, None, None)
+            .unwrap();
+        assert!(library.publish(&import, &token).unwrap().is_complete());
+        drop(library);
+        library = Library::open_in(profile.path()).unwrap();
+        let fares = library
+            .words(&format!("{parent} silver lantern"), scope, 3, &search)
+            .unwrap();
+        assert_eq!(fares.hits.len(), 1);
+        let rule = &fares.hits[0].passage;
+        assert_eq!(rule.source, ferry);
+        assert_eq!(rule.headings, [parent, "Night fares"]);
+        assert_eq!(rule.regions.len(), 2);
+        assert_eq!(library.resolve(rule).unwrap().as_ref(), Some(rule));
+        assert!(
+            library
+                .words("lantern flag", scope, 3, &search)
+                .unwrap()
+                .hits
+                .is_empty()
+        );
+        let model = Arc::new(Model::default());
+        let reader = Retrieval::from(Library::open_in(profile.path()).unwrap());
+        runtime
+            .block_on(async { reader.index(&ferry, &model.queue(), &search).await })
+            .unwrap();
+        let inputs = model.inputs.lock().unwrap();
+        assert_eq!(inputs.len(), 3);
+        assert_eq!(inputs[0], format!("{parent} Night fares\n{}", rule.text));
+        assert!(inputs[1].starts_with(&format!("{parent} Flood warning\n")));
+        if name == "Crossings" {
+            assert!(inputs[2].starts_with("Lost cargo\n"));
+        }
     }
 
     let retry_profile = tempfile::tempdir().unwrap();

@@ -9,7 +9,7 @@ mod words;
 use std::time::Duration;
 
 pub use docling_pdf::{CancelToken, PageProgress, PageProgressHook};
-use docling_pdf::{Completion, PdfError, Pipeline};
+use docling_pdf::{Completion, HeadingHierarchyOptions, PdfError, Pipeline};
 pub use index::Retrieval;
 pub use library::{Coverage, Edition, Group, Library, LibraryError, UNGROUPED};
 pub use passage::{Bounds, Header, Passage, Region, TableRow};
@@ -70,6 +70,8 @@ pub enum ImportError {
     MissingLayout(String),
     #[error("Docling conversion: {0}")]
     Conversion(#[source] PdfError),
+    #[error("Docling Markdown blocks do not match source locations")]
+    MarkdownMismatch,
     #[error("invalid Docling item: {0}")]
     Item(#[from] serde_json::Error),
 }
@@ -98,7 +100,12 @@ impl PdfImporter {
     /// Layout loads lazily. Keep the digital text layer, page layout and
     /// Docling's geometric grids; no OCR, text-only fallback or TableFormer.
     pub fn new() -> Result<Self, ImportError> {
-        Ok(Self(Pipeline::new()?.skip_ocr(true).geometric_tables(true)))
+        Ok(Self(
+            Pipeline::new()?
+                .skip_ocr(true)
+                .geometric_tables(true)
+                .heading_hierarchy(HeadingHierarchyOptions::enabled(true)),
+        ))
     }
 
     /// Progress can arrive on Docling workers, out of page order. Cancellation

@@ -75,6 +75,22 @@ DOCLING_RS_PDF_WORKERS=1 DOCLING_LAYOUT_ONNX="$PWD/target/debug/.models/layout_h
    duplicate `stage` does not. Bytes already stored as history or under a
    different UUID return `AlreadyStored` with that source.
 
+## How prose becomes a passage
+
+New imports use Docling's Markdown export in reading order. A heading starts
+a new section even when its title repeats. Text before the first heading or
+in a book without headings stays searchable. A page turn alone doesn't end
+a section. The importer splits prose within each section using core's ordinary
+1,024-token chunk budget, allowing for the heading path repeated in Meaning
+inputs. A heading on its own isn't a passage. List items and checkbox choices
+stay separate. Table rows come from the original grid, not inferred Markdown
+column names.
+
+Words and Meaning share these published passages. **Index for Meaning**
+embeds the stored passages, not a new conversion. It doesn't regroup older
+immutable imports. The database stores the PDF and passage evidence, not
+a complete copy of the intermediate Markdown.
+
 ## Read a citation
 
 `library.words("Roll d100 73", Some(document_id), 10, &cancel)` uses core's
@@ -175,7 +191,14 @@ GGUF Q8_0 and llama.cpp CPU backend:
   only that ignored test. It requires the assets and a completed comparison.
   Ordinary workspace and staged-only runs do not execute this live case.
 
-The comparison indexes Salt and Iron in a temporary profile and reopens it.
+The comparison first indexes [Ferry](../../benchmarks/documents/Ferry.pdf)
+in its own temporary profile. It prints the recorded embedding inputs and
+live top-three hits for the night fare, lantern exception and flood warning.
+The fare and its exception share a passage; the flood warning is separate.
+Check the evidence, not a required ranking or distance. The staged PDF test
+also looks up `silver lantern` with Words after reopening the library.
+
+The comparison then indexes Salt and Iron in a temporary profile and reopens it.
 It looks up `Roll d100 73` per book and across both, plus `release water?` and
 `protect riches!` scoped to the relevant book and combined. Inspect the actual
 request batches, top-three distances and citations. A missing row 73 in the
@@ -192,7 +215,10 @@ retry. A running page may finish before cancellation takes effect.
 
 Use a stable document UUID across editions. The revision hashes the exact PDF
 bytes. Within an extraction, `item_ref` and optional zero-based grid row identify
-a passage. Check the quoted text against the cited revision when reopening;
+a passage. For prose, `item_ref` anchors the first contributing Docling item.
+A continuation within an item appends `@` and its zero-based character offset
+in that rendered item. Use all `regions` for the contributing page locations.
+Check the quoted text against the cited revision when reopening;
 item numbering can change with extraction software. Page numbers are one-based.
 Each region retains the Docling box, origin and character span. Table rows cite
 the table box, not invented cell rectangles. Column is the zero-based index into
