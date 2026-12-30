@@ -818,7 +818,16 @@ impl Render for AppView {
                                     .when(self.pdf_library.is_some(), |bar| {
                                         bar.child(library_tab())
                                     }),
-                            ),
+                            )
+                            // Use TabBar's own scroll handle for keyboard reveal. A
+                            // scrollbar overlay here would intercept the close buttons.
+                            .map(|strip| {
+                                gpui::base::Scrollbar::bind_scroll_parent(
+                                    strip,
+                                    std::rc::Rc::new(self.canvas_tab_scroll.clone()),
+                                    gpui::base::ScrollbarAxis::Horizontal,
+                                )
+                            }),
                     )
                     .child({
                         let mut views = div().relative().min_h_0().overflow_hidden().child(

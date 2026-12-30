@@ -95,6 +95,20 @@ fn browse_and_replace_are_explicit_and_reopening_lists_saved_pdfs(cx: &mut TestA
     cx.simulate_keystrokes("escape");
     assert!(app.read_with(cx, |app, cx| app.path_picker.is_none()
         && tab.read(cx).job.is_none()));
+
+    // A failed path must leave enough of the smallest canvas for another import.
+    cx.simulate_resize(gpui::size(gpui::px(646.), gpui::px(360.)));
+    let missing = profile.path().join(format!(
+        "{}Chart.pdf",
+        "Missing customs records/".repeat(24)
+    ));
+    tab.update(cx, |t, cx| t.import_file(missing.clone(), None, cx));
+    settle(&tab, cx);
+    assert!(tab.read_with(cx, |t, _| t.status.contains(missing.to_str().unwrap())));
+    click_control(cx, "Connections");
+    click_control(cx, "Document Library");
+    click_control(cx, "Import PDF…");
+    assert!(app.read_with(cx, |app, _| app.path_picker.is_some()));
 }
 
 #[test]

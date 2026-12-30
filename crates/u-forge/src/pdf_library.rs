@@ -11,6 +11,7 @@ use gpui::{
     component::{
         ActiveTheme, Disableable,
         button::{Button, ButtonVariants},
+        scroll::ScrollableElement,
     },
     div,
     prelude::*,
@@ -357,12 +358,17 @@ impl Render for LibraryView {
                 )
             })
             .when(!self.status.is_empty(), |bar| {
+                // Keep the full error scrollable without displacing the book actions.
                 bar.child(
                     div()
                         .flex_1()
                         .min_w_0()
                         .text_sm()
-                        .child(self.status.clone()),
+                        .line_height(gpui::rems(1.25))
+                        .h_auto()
+                        .max_h(gpui::rems(2.5))
+                        .child(self.status.clone())
+                        .overflow_y_scrollbar(),
                 )
             });
         div()
@@ -379,17 +385,17 @@ impl Render for LibraryView {
             })
             .child(
                 div()
+                    .min_h_0()
+                    .flex_1()
+                    .child(match &self.search {
+                        Some(search) => search.body(cx),
+                        None => self.books(cx).into_any_element(),
+                    })
+                    .overflow_y_scrollbar()
                     .id(if self.search.is_some() {
                         "library-results"
                     } else {
                         "library-books"
-                    })
-                    .min_h_0()
-                    .flex_1()
-                    .overflow_y_scroll()
-                    .child(match &self.search {
-                        Some(search) => search.body(cx),
-                        None => self.books(cx).into_any_element(),
                     }),
             )
     }

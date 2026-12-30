@@ -164,8 +164,22 @@ fn library_tab_retains_book_query_results_and_background_index(cx: &mut TestAppC
     });
     // Both settings and the library are still open. At minimum canvas width
     // the strip needs to scroll to keep the active close button reachable.
+    cx.update(|window, cx| app.update(cx, |app, cx| app.open_backend_settings(window, cx)));
+    cx.run_until_parked();
+    cx.update(|window, cx| window.dispatch_action(Box::new(crate::OpenLibrary), cx));
+    cx.run_until_parked();
     cx.simulate_resize(gpui::size(gpui::px(646.), gpui::px(700.)));
     cx.run_until_parked();
+    cx.simulate_keystrokes("shift-tab shift-tab");
+    assert_eq!(control(cx, "Document Library").focused(), Some(true));
+    assert_eq!(control(cx, "Close Document Library").focused(), Some(false));
+    for (key, name) in [("home", "Connections"), ("end", "Document Library")] {
+        cx.simulate_keystrokes(key);
+        let focused = control(cx, name);
+        assert_eq!(focused.focused(), Some(true));
+        assert!(focused.visible(), "{name}: {:?}", focused.bounds());
+        assert_eq!(control(cx, "Document Library").selected(), Some(true));
+    }
     click_control(cx, "Close Document Library");
     assert_eq!(
         app.read_with(cx, |a, _| a.active_world_canvas_view),
@@ -306,6 +320,33 @@ fn control(cx: &mut VisualTestContext, name: &str) -> gpui::base::test_support::
             .find(|el| el.label() == Some(name))
             .unwrap_or_else(|| panic!("Missing {name}"))
     })
+}
+
+#[gpui::test]
+fn tab_reveals_book_and_result_actions(cx: &mut TestAppContext) {
+    submitted_words(cx, 2, |dialog, _, cx| {
+        cx.simulate_resize(gpui::size(gpui::px(360.), gpui::px(200.)));
+        cx.run_until_parked();
+        let focus = |cx: &mut VisualTestContext, name: &str| {
+            let action = control(cx, name);
+            assert_eq!(action.focused(), Some(true), "{name}");
+            assert!(
+                action.visible() && action.bounds().bottom() <= gpui::px(200.),
+                "{name}: {:?}",
+                action.bounds()
+            );
+        };
+        assert!(!control(cx, "Show p. 2").visible());
+        cx.simulate_keystrokes("tab tab tab");
+        focus(cx, "Show p. 2");
+        cx.simulate_keystrokes("shift-tab shift-tab shift-tab");
+        focus(cx, "Search PDF passages");
+        click_control(cx, "Back to books");
+        let words = dialog.read_with(cx, |d, _| format!("Words in {}", label(&d.editions[0])));
+        assert!(!control(cx, &words).visible());
+        cx.simulate_keystrokes("tab tab tab tab");
+        focus(cx, &words);
+    });
 }
 
 #[gpui::test]
