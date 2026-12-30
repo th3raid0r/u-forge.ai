@@ -176,6 +176,132 @@ async fn document_evidence_via_provider_factory() -> Result<()> {
 }
 
 /// Use a separate subscribed group to leave the Salt/Iron comparison intact.
+/// Explicit opt-in with three already cached registrations. Do not assert a
+/// particular winner: the test is about dispatch, coverage and source identity.
+#[tokio::test]
+#[ignore = "requires owned CPU + GPU, two embedding slots, EmbeddingGemma, Qwen3 Embedding 4B and BGE"]
+async fn passage_best_match_via_provider_factory() -> Result<()> {
+    use u_forge_core::{
+        AppConfig, LlamaCppDevice,
+        lemonade::{
+            Capability, LemonadeServerCatalog, ModelSelector, ProviderFactory, QualityTier,
+        },
+        queue::InferenceQueueBuilder,
+        search::{HybridSearchConfig, SearchCaller},
+    };
+    use u_forge_documents::{Format, PassageRequest, UNGROUPED};
+
+    let connection = model_fixture::owned_connection()
+        .await
+        .context("requires the owned Make fixture")?;
+    let catalog = LemonadeServerCatalog::discover_with_connection(connection.clone()).await?;
+    anyhow::ensure!(catalog.has_installed_backend("llamacpp", "cpu"));
+    let mut config = AppConfig::default();
+    config.embedding.high_quality_embedding = true;
+    config.embedding.high_quality.llamacpp_device = LlamaCppDevice::Gpu;
+    let selector = ModelSelector::new(&catalog, &config.models, &config.embedding);
+    let models = selector.select_embedding_models();
+    let standard = models
+        .iter()
+        .find(|m| {
+            m.quality_tier == QualityTier::Standard
+                && m.checkpoint == "ggml-org/embeddinggemma-300M-GGUF:Q8_0"
+                && m.backend.as_deref() == Some("cpu")
+        })
+        .context("cached Standard")?;
+    let judge = selector
+        .select_reranker(LlamaCppDevice::Cpu)
+        .context("cached reranker")?;
+    let queue = InferenceQueueBuilder::new()
+        .with_provider(
+            ProviderFactory::build_with_connection(
+                standard,
+                Capability::Embedding,
+                connection.clone(),
+                1,
+                &[],
+            )
+            .await?,
+        )
+        .with_provider(
+            ProviderFactory::build_with_connection(
+                &judge,
+                Capability::Reranking,
+                connection.clone(),
+                1,
+                &[],
+            )
+            .await?,
+        )
+        .build();
+    let hq =
+        u_forge_core::ingest::build_hq_embed_queue_with_connection(&catalog, &config, connection)
+            .await
+            .context("requires verified Qwen GPU HQ and two embedding slots")?;
+    eprintln!(
+        "Best Match: {}, {}, {}",
+        standard.model_id,
+        hq.embedding_space().context("HQ identity")?.model,
+        judge.model_id
+    );
+
+    let profile = tempfile::tempdir()?;
+    let root = profile.path().to_owned();
+    let (reader, book) = tokio::task::spawn_blocking(move || -> Result<_> {
+        let mut library = Library::open_in(&root)?;
+        let rules = b"Signal,Order,Exception\nRed lantern,Seal the floodgate,Let ships already crossing clear the gate\nTwo bells,Seal the floodgate,Leave it open for the rescue boat\nWhite lantern,Open the floodgate,Wait for the miller to lower the chain\n";
+        let format = Format::from_path(std::path::Path::new("Watch.csv")).unwrap();
+        let token = CancelToken::new();
+        let source = library.stage_with_cancellation(None, UNGROUPED, "Harbor watch", format, rules, &token)?;
+        let edition = library.editions()?.pop().unwrap();
+        let import = edition.convert(rules.to_vec(), &mut None, &token, None)?;
+        library.publish(&import, &token)?;
+        Ok((Retrieval::from(library), source))
+    }).await??;
+    let token = CancellationToken::new();
+    let count = reader.index(&book, &queue, &token).await?;
+    let coverage = reader
+        .index_for_meaning(&book, &queue, Some(&hq), &token)
+        .await?;
+    assert_eq!((coverage.standard, coverage.hq), (count, Some(count)));
+    let request = PassageRequest {
+        search: HybridSearchConfig::default().best_match(None, Some(0.5), Some(true)),
+        standard: Some(&queue),
+        hq: Some(&hq),
+        caller: SearchCaller::User,
+    };
+    let result = reader
+        .search_with("floodgate", Some(book.document_id), request, &token)
+        .await?;
+    eprintln!(
+        "Best Match: {:?}; {:?}; selected {:?}",
+        result.outcomes, result.semantic_coverage, result.selected
+    );
+    for stage in [
+        &result.outcomes.fts,
+        &result.outcomes.standard_semantic,
+        &result.outcomes.high_quality_semantic,
+        &result.outcomes.reranking,
+    ] {
+        assert_eq!(stage.status, Status::Applied, "{stage:?}");
+    }
+    assert_eq!(result.semantic_coverage[0].high_quality, count);
+    assert_eq!(result.hits.len(), 3);
+    let winner = &result.hits[0];
+    assert!(winner.rerank_score.is_some());
+    assert_eq!(winner.passage.source, book);
+    let library = Library::open_in(profile.path())?;
+    let reading = library
+        .read_markdown(&result.editions[0], Some(&winner.passage))?
+        .context("missing conversion")?;
+    let range = reading.location.context("missing winning passage")?;
+    eprintln!(
+        "Winning citation: {:?}, {}",
+        winner.passage.location, &reading.text[range]
+    );
+    Ok(())
+}
+
 /// Check the real semantic lane and citation resolution, not a particular rank.
 async fn compare_unpaged(queue: &u_forge_core::queue::InferenceQueue) -> Result<()> {
     let profile = tempfile::tempdir()?;
