@@ -259,7 +259,8 @@ for (const {source, title} of (await documents.list()).filter(e => e.current)) {
       hits.push({...book, item:p.item_ref, location:p.location, pages:p.regions.map(x=>x.page_no), headings:p.headings, text:p.text, table:p.table});
     }
     const c = edition.coverage;
-    if (r.fts?.end !== 'exhausted' || !c?.passage_count || c.issues.length || (!c.unpaged && (!c.pages_done || c.pages_done !== c.pages_selected)))
+    if (r.fts?.end !== 'exhausted' || r.selected.end !== 'exhausted' ||
+        !c?.passage_count || c.issues.length || (!c.unpaged && (!c.pages_done || c.pages_done !== c.pages_selected)))
       incomplete.push(book);
   } catch (error) { incomplete.push({...book, error:String(error)}); }
 }
