@@ -62,6 +62,9 @@ pub struct GraphSnapshot {
     /// Incident relationships by node index, including item links. Independent
     /// of layout springs, viewport culling and level of detail.
     pub connections: Vec<usize>,
+    /// Enabled arrows lost to a filtered-out endpoint, by displayed node index.
+    /// Separate from the visible degree used for icon sizing.
+    pub hidden_connections: Vec<usize>,
     /// Item relationships are display-only, not owner-to-owner layout springs.
     pub item_links: Vec<u_forge_core::EdgeKey>,
     pub spatial_index: RTree<NodeEntry>,
@@ -88,6 +91,26 @@ pub struct GraphSnapshot {
     pending_placement: HashSet<ObjectId>,
 }
 
+/// Project each enabled arrow once, after combining all node filters. Item
+/// selectors distinguish arrows but their owners determine visibility.
+struct VisibleEndpoints {
+    indices: HashMap<ObjectId, usize>,
+    hidden_connections: Vec<usize>,
+}
+
+impl VisibleEndpoints {
+    fn project(&mut self, from: ObjectId, to: ObjectId) -> Option<(usize, usize)> {
+        match (self.indices.get(&from), self.indices.get(&to)) {
+            (Some(&a), Some(&b)) => Some((a, b)),
+            (Some(&i), None) | (None, Some(&i)) => {
+                self.hidden_connections[i] += 1;
+                None
+            }
+            (None, None) => None,
+        }
+    }
+}
+
 impl GraphSnapshot {
     /// A draft or stale search hit may not yet have a row in this snapshot.
     pub fn type_marker(&self, kind: &str) -> crate::TypeMarker {
@@ -101,22 +124,27 @@ impl GraphSnapshot {
         &self,
         visible: impl Fn(&NodeView) -> bool,
         hidden_edges: &HashSet<String>,
-    ) -> (Vec<NodeView>, Vec<EdgeView>, HashMap<ObjectId, usize>) {
+    ) -> (Vec<NodeView>, Vec<EdgeView>, VisibleEndpoints) {
         let nodes: Vec<_> = self.nodes.iter().filter(|n| visible(n)).cloned().collect();
-        let id_to_idx: HashMap<_, _> = nodes.iter().enumerate().map(|(i, n)| (n.id, i)).collect();
+        let mut endpoints = VisibleEndpoints {
+            indices: nodes.iter().enumerate().map(|(i, n)| (n.id, i)).collect(),
+            hidden_connections: vec![0; nodes.len()],
+        };
         let edges: Vec<_> = self
             .edges
             .iter()
             .filter(|e| !hidden_edges.contains(&e.edge_type))
             .filter_map(|e| {
+                let (source_idx, target_idx) =
+                    endpoints.project(self.nodes[e.source_idx].id, self.nodes[e.target_idx].id)?;
                 Some(EdgeView {
-                    source_idx: *id_to_idx.get(&self.nodes[e.source_idx].id)?,
-                    target_idx: *id_to_idx.get(&self.nodes[e.target_idx].id)?,
+                    source_idx,
+                    target_idx,
                     ..e.clone()
                 })
             })
             .collect();
-        (nodes, edges, id_to_idx)
+        (nodes, edges, endpoints)
     }
 
     /// Derive a compact canvas without rearranging Custom positions. A filter
@@ -126,17 +154,17 @@ impl GraphSnapshot {
         visible: impl Fn(&NodeView) -> bool,
         hidden_edges: &HashSet<String>,
     ) -> Self {
-        let (nodes, edges, id_to_idx) = self.visible_layout(visible, hidden_edges);
+        let (nodes, edges, mut endpoints) = self.visible_layout(visible, hidden_edges);
         let item_links: Vec<_> = self
             .item_links
             .iter()
             .filter(|key| {
                 !hidden_edges.contains(key.edge_type.as_str())
-                    && id_to_idx.contains_key(&key.from)
-                    && id_to_idx.contains_key(&key.to)
+                    && endpoints.project(key.from, key.to).is_some()
             })
             .cloned()
             .collect();
+        let id_to_idx = endpoints.indices;
         let saved_positions = self
             .saved_positions
             .iter()
@@ -152,6 +180,7 @@ impl GraphSnapshot {
             item_links,
             spatial_index,
             connections,
+            hidden_connections: endpoints.hidden_connections,
             edge_types,
             legend_types,
             type_counts,
@@ -480,6 +509,7 @@ pub fn build_snapshot(graph: &KnowledgeGraph) -> Result<GraphSnapshot> {
     );
 
     Ok(GraphSnapshot {
+        hidden_connections: vec![0; nodes.len()],
         nodes,
         edges,
         item_links,
