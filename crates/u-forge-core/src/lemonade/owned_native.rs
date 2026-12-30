@@ -8,7 +8,7 @@ use std::{
 
 #[cfg(test)]
 pub(super) mod test_fixture;
-const CPU_MEMBERS: &str = include_str!("owned_native/cpu-b12973.sha256");
+const CPU_MEMBERS: &str = include_str!("owned_native/cpu-b13171.sha256");
 
 pub(super) struct OwnedNative {
     pub(super) launcher: Arc<EmbeddedLemonade>,

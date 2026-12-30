@@ -11,7 +11,7 @@ use std::{
 const DOCLING_RELEASE: &str =
     "https://github.com/docling-project/docling.rs/releases/download/models-v1-4bf6ab59c6bf";
 const DOCLING_CHECKSUMS: &str = "../../packaging/docling-layout.sha256";
-const LEMONADE_VERSION: &str = "2026.51.5";
+const LEMONADE_VERSION: &str = "2026.52.0";
 const INSTALL_REVISION: &str = "ubuntu-x64-minimal-v1";
 const PATCH_REVISION: &str = "curated-chat-gemma4-reasoning-stock-backends-v2";
 const CHECKSUM_FILE: &str = "../../packaging/lemonade-embeddable.sha256";

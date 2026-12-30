@@ -187,7 +187,7 @@ fn health(model: Option<&str>) -> Value {
         "model_name":model_name, "type":"llm", "recipe":"llamacpp", "device":"cpu",
         "checkpoint":"fixture/weights.gguf", "recipe_options":{"ctx_size":4096, "llamacpp_backend":"cpu", "llamacpp_args":"--ubatch-size 4096"}
     })).collect::<Vec<_>>();
-    json!({"status":"ok", "version":"2026.51.5", "all_models_loaded":loaded})
+    json!({"status":"ok", "version":"2026.52.0", "all_models_loaded":loaded})
 }
 
 fn load_ack(model: &str) -> Value {
@@ -447,7 +447,7 @@ async fn evicted_previous_profile_is_not_unloaded_on_picker_switch() {
     let incomplete = activation(&picker, CancellationToken::new());
     http.next("GET /v1/health HTTP/1.1")
         .await
-        .json(json!({"status":"ok", "version":"2026.51.5"}))
+        .json(json!({"status":"ok", "version":"2026.52.0"}))
         .await;
     assert!(matches!(
         incomplete.await.unwrap(),

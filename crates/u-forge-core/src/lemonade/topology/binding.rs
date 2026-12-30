@@ -158,7 +158,7 @@ impl ResidentBinding {
         let health = LemonadeHealth::fetch_with_client(client)
             .await
             .map_err(|_| Limit::UnverifiedResidency)?;
-        if health.version.as_deref() != Some("2026.51.5") {
+        if health.version.as_deref() != Some("2026.52.0") {
             return Err(Limit::UnverifiedServerContract);
         }
         let mut expected = key.clone();
