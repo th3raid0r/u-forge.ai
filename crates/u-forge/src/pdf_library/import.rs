@@ -2,8 +2,8 @@ use anyhow::{Context as _, Result, ensure};
 use std::{path::PathBuf, sync::Arc};
 use tokio::sync::watch;
 use u_forge_documents::{
-    CancelToken, Edition, ImportError, Issue, Library, LibraryError, PageProgress, PdfImporter,
-    Source,
+    CancelToken, Edition, Format, ImportError, Issue, Library, LibraryError, PageProgress,
+    PdfImporter, Source,
 };
 use uuid::Uuid;
 
@@ -32,11 +32,20 @@ pub(super) fn run(
                 .file_stem()
                 .context("Choose a PDF file")?
                 .to_string_lossy();
-            let source = library.stage_with_cancellation(replace, group, &title, &bytes, cancel)?;
+            let source = library.stage_with_cancellation(
+                replace,
+                group,
+                &title,
+                Format::PDF,
+                &bytes,
+                cancel,
+            )?;
             (source, bytes)
         }
         Request::Retry(source) => {
-            let bytes = library.pdf(&source)?.context("Saved PDF unavailable")?;
+            let bytes = library
+                .original(&source)?
+                .context("Saved PDF unavailable")?;
             (source, bytes)
         }
     };

@@ -82,7 +82,7 @@ DOCLING_RS_PDF_WORKERS=1 DOCLING_LAYOUT_ONNX="$PWD/target/debug/.models/layout_h
    same-title books with different bytes stay distinct. `editions()` lists
    current and pending sources. `coverage: None` means not yet published.
 2. Call `importer.import(source.document_id, &bytes, &cancel, timeout, progress)`
-   on that snapshot. On restart, get the bytes from `library.pdf(&source)`.
+   on that snapshot. On restart, get the bytes from `library.original(&source)`.
    A conversion error or cancellation leaves previously published data alone.
 3. `library.publish(&import, &cancel)` commits passages, coverage and Words
    together. A first partial import makes just the completed evidence

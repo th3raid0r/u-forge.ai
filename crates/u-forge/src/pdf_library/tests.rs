@@ -164,6 +164,6 @@ fn cancelled_retry_leaves_the_snapshot_and_current_edition_alone() -> anyhow::Re
     let editions = library.editions()?;
     assert!(editions[0].current && editions[0].source == source);
     assert!(!editions[1].current && editions[1].source == pending);
-    assert_eq!(library.pdf(&pending)?.unwrap(), b"new");
+    assert_eq!(library.original(&pending)?.unwrap(), b"new");
     Ok(())
 }

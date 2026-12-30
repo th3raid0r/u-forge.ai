@@ -1,5 +1,6 @@
-//! Blocking PDF conversion for the user's library. No world handle or model
+//! Blocking document conversion for the user's library. No world handle or model
 //! server is involved. Keep one importer on a worker for repeated conversions.
+mod format;
 mod index;
 mod library;
 mod passage;
@@ -10,6 +11,7 @@ use std::time::Duration;
 
 pub use docling_pdf::{CancelToken, PageProgress, PageProgressHook};
 use docling_pdf::{Completion, HeadingHierarchyOptions, PdfError, Pipeline};
+pub use format::Format;
 pub use index::Retrieval;
 pub use library::{Coverage, Edition, Group, Library, LibraryError, Reading, UNGROUPED};
 pub use passage::{Bounds, Header, Passage, Region, TableRow};
@@ -29,10 +31,10 @@ pub struct Source {
 }
 
 impl Source {
-    fn new(document_id: Uuid, pdf: &[u8]) -> Self {
+    fn new(document_id: Uuid, bytes: &[u8]) -> Self {
         Self {
             document_id,
-            revision: hex::encode(Sha256::digest(pdf)),
+            revision: hex::encode(Sha256::digest(bytes)),
         }
     }
 }
