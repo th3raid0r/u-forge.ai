@@ -67,7 +67,7 @@ fn book(name: &str) -> Vec<u8> {
 fn submitted_words(
     cx: &mut TestAppContext,
     pages_done: usize,
-    test: impl FnOnce(&Entity<LibraryDialog>, &mut Library, &mut VisualTestContext),
+    test: impl FnOnce(&Entity<LibraryView>, &mut Library, &mut VisualTestContext),
 ) {
     cx.background_executor.allow_parking();
     cx.update(UiTheme::init);
@@ -76,15 +76,8 @@ fn submitted_words(
     let salt = library.stage("Salt", &book("Salt")).unwrap();
     publish(&mut library, salt, "73", pages_done);
     let runtime = tokio::runtime::Runtime::new().unwrap();
-    let dialog = cx.new(|cx| {
-        LibraryDialog::new(
-            profile.path().into(),
-            runtime.handle().clone(),
-            cx.focus_handle(),
-            cx,
-        )
-    });
-    let (_, cx) = cx.add_window_view(|w, cx| gpui::base::Root::new(dialog.clone(), w, cx));
+    let dialog = cx.new(|cx| LibraryView::new(profile.path().into(), runtime.handle().clone(), cx));
+    let (_, cx) = cx.add_window_view(|w, cx| gpui::component::Root::new(dialog.clone(), w, cx));
     cx.update(|window, _| window.refresh());
     settle(&dialog, cx);
     click_control(cx, "Words · All books");
@@ -92,6 +85,147 @@ fn submitted_words(
     cx.simulate_keystrokes("enter");
     settle(&dialog, cx);
     test(&dialog, &mut library, cx);
+}
+
+#[gpui::test]
+fn library_tab_retains_book_query_results_and_background_index(cx: &mut TestAppContext) {
+    use crate::panel_contracts::WorldCanvasViewId;
+    use gpui::{px, size};
+    cx.background_executor.allow_parking();
+    cx.update(UiTheme::init);
+    let profile = tempfile::tempdir().unwrap();
+    let mut library = Library::open_in(profile.path()).unwrap();
+    let salt = library.stage("Salt", &book("Salt")).unwrap();
+    publish(&mut library, salt.clone(), "73", 2);
+    let server = crate::startup_tests::FakeLemonade::fresh();
+    let app = server.desktop(&profile.path().join("app.toml"), cx);
+    let tab = app.update(cx, |app, cx| {
+        app.world_setup = None;
+        app.open_library_in(profile.path().into(), cx)
+    });
+    let (_, cx) = cx.add_window_view(|w, cx| gpui::component::Root::new(app.clone(), w, cx));
+    cx.simulate_resize(size(px(1600.), px(900.)));
+    settle(&tab, cx);
+    let model = Arc::new(common::Model {
+        pause: Some(Default::default()),
+        ..Default::default()
+    });
+    let runtime = tab.read_with(cx, |t, _| t.runtime.clone());
+    let queue = runtime.block_on(async { model.queue() });
+    let title = tab.update(cx, |t, cx| {
+        t.set_standard(Some(queue), cx);
+        label(&t.editions[0])
+    });
+    click_control(cx, &format!("Index {title} for Meaning"));
+    let (started, resume) = model.pause.as_ref().unwrap();
+    runtime.block_on(async {
+        tokio::time::timeout(std::time::Duration::from_secs(5), started.notified())
+            .await
+            .expect("indexing did not start");
+    });
+    click_control(cx, &format!("Words in {title}"));
+    cx.simulate_input("73");
+    cx.simulate_keystrokes("enter");
+    crate::pdf_library::tests::wait_until(&tab, cx, |t| {
+        t.search.as_ref().is_some_and(|s| !s.busy())
+    });
+    let snapshot = tab.read_with(cx, |t, _| {
+        t.search
+            .as_ref()
+            .unwrap()
+            .results
+            .as_ref()
+            .unwrap()
+            .entity_id()
+    });
+    click_control(cx, "Connections");
+    assert_eq!(
+        app.read_with(cx, |a, _| a.active_world_canvas_view),
+        WorldCanvasViewId::Connections
+    );
+    // Return before the index finishes. Back and Cancel must not crowd out progress.
+    let (interface, font) = cx.update(|window, cx| {
+        let sizes = (UiTheme::get(cx).interface_size, window.rem_size());
+        UiTheme::set_sizes(cx, 28., 28.);
+        window.refresh();
+        sizes
+    });
+    cx.simulate_resize(size(px(646.), px(340.)));
+    cx.update(|window, cx| window.dispatch_action(Box::new(crate::OpenLibrary), cx));
+    cx.run_until_parked();
+    let view = cx.debug_bounds("library-view");
+    let status = cx.debug_bounds("library-status");
+    let retained = tab.read_with(cx, |t, cx| {
+        t.status.starts_with("Indexing")
+            && t.search.as_ref().is_some_and(|search| {
+                search.query.read(cx).value(cx) == "73"
+                    && search.results.as_ref().map(Entity::entity_id) == Some(snapshot)
+            })
+    });
+    cx.update(|window, cx| {
+        UiTheme::set_sizes(cx, interface, font.into());
+        window.refresh();
+    });
+    cx.simulate_resize(size(px(1600.), px(900.)));
+    cx.run_until_parked();
+    click_control(cx, "Connections");
+    resume.notify_one();
+    settle(&tab, cx);
+    let (view, status) = (view.unwrap(), status.unwrap());
+    assert!(retained);
+    assert_eq!(view.size.width, px(360.));
+    assert!(
+        view.intersect(&status) == status && status.size.width >= px(140.),
+        "progress: {status:?} in {view:?}"
+    );
+    cx.update(|window, cx| app.update(cx, |app, cx| app.open_settings(window, cx)));
+    cx.run_until_parked();
+    cx.update(|window, cx| window.dispatch_action(Box::new(crate::OpenLibrary), cx));
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        assert_eq!(
+            app.read(cx).active_world_canvas_view,
+            WorldCanvasViewId::DocumentLibrary
+        );
+        let t = tab.read(cx);
+        assert!(t.focus.contains_focused(window, cx));
+        assert!(t.status.contains("indexed 1 passages"), "{}", t.status);
+        let search = t.search.as_ref().unwrap();
+        assert_eq!(search.scope.as_ref().unwrap().source, salt);
+        assert_eq!(search.query.read(cx).value(cx), "73");
+        assert_eq!(search.results.as_ref().unwrap().entity_id(), snapshot);
+        assert_eq!(search.snapshot(cx).hits[0].passage.text, "73");
+    });
+    // Both settings and the library are still open. At minimum canvas width
+    // the strip needs to scroll to keep the active close button reachable.
+    cx.update(|window, cx| app.update(cx, |app, cx| app.open_backend_settings(window, cx)));
+    cx.run_until_parked();
+    cx.update(|window, cx| window.dispatch_action(Box::new(crate::OpenLibrary), cx));
+    cx.run_until_parked();
+    cx.simulate_resize(size(px(646.), px(700.)));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("shift-tab shift-tab");
+    assert_eq!(control(cx, "Document Library").focused(), Some(true));
+    assert_eq!(control(cx, "Close Document Library").focused(), Some(false));
+    for (key, name) in [("home", "Connections"), ("end", "Document Library")] {
+        cx.simulate_keystrokes(key);
+        let focused = control(cx, name);
+        assert_eq!(focused.focused(), Some(true));
+        assert!(focused.visible(), "{name}: {:?}", focused.bounds());
+        assert_eq!(control(cx, "Document Library").selected(), Some(true));
+    }
+    click_control(cx, "Close Document Library");
+    assert_eq!(
+        app.read_with(cx, |a, _| a.active_world_canvas_view),
+        WorldCanvasViewId::Connections
+    );
+    assert!(tab.read_with(cx, |t, _| t.search.is_none()));
+    let reopened = app.update(cx, |app, cx| app.open_library_in(profile.path().into(), cx));
+    settle(&reopened, cx);
+    assert_eq!(
+        reopened.read_with(cx, |t, _| t.editions[0].source.clone()),
+        salt
+    );
 }
 
 #[gpui::test]
@@ -211,6 +345,87 @@ fn check_exit(cx: &mut TestAppContext, quit: bool) {
         ((true, true), SearchStageStatus::Applied)
     );
     assert_eq!(found.hits[0].passage.source, salt);
+}
+
+fn control(cx: &mut VisualTestContext, name: &str) -> gpui::base::test_support::ElementSnapshot {
+    cx.update(|window, _| {
+        gpui::base::test_support::snapshots(window)
+            .into_iter()
+            .find(|el| el.label() == Some(name))
+            .unwrap_or_else(|| panic!("Missing {name}"))
+    })
+}
+
+#[gpui::test]
+fn tab_reveals_book_and_result_actions(cx: &mut TestAppContext) {
+    submitted_words(cx, 2, |dialog, _, cx| {
+        cx.simulate_resize(gpui::size(gpui::px(360.), gpui::px(200.)));
+        cx.run_until_parked();
+        let focus = |cx: &mut VisualTestContext, name: &str| {
+            let action = control(cx, name);
+            assert_eq!(action.focused(), Some(true), "{name}");
+            assert!(
+                action.visible() && action.bounds().bottom() <= gpui::px(200.),
+                "{name}: {:?}",
+                action.bounds()
+            );
+        };
+        assert!(!control(cx, "Show p. 2").visible());
+        cx.simulate_keystrokes("tab tab tab");
+        focus(cx, "Show p. 2");
+        cx.simulate_keystrokes("shift-tab shift-tab shift-tab");
+        focus(cx, "Search PDF passages");
+        click_control(cx, "Back to books");
+        let words = dialog.read_with(cx, |d, _| format!("Words in {}", label(&d.editions[0])));
+        assert!(!control(cx, &words).visible());
+        cx.simulate_keystrokes("tab tab tab tab");
+        focus(cx, &words);
+    });
+}
+
+#[gpui::test]
+fn narrow_search_keeps_query_and_running_actions_reachable(cx: &mut TestAppContext) {
+    use gpui::{px, size};
+
+    submitted_words(cx, 2, |dialog, _, cx| {
+        cx.update(|window, cx| {
+            UiTheme::set_sizes(cx, 28., 28.);
+            window.refresh();
+        });
+        cx.simulate_resize(size(px(360.), px(600.)));
+        cx.run_until_parked();
+        let check = |cx: &mut VisualTestContext, name: &str| {
+            let control = control(cx, name);
+            let bounds = control.bounds();
+            assert!(
+                control.visible() && bounds.left() >= px(0.) && bounds.right() <= px(360.),
+                "{name}: {bounds:?}"
+            );
+            if name == "Search PDF passages" {
+                assert!(bounds.size.width >= px(140.), "{bounds:?}");
+            }
+        };
+        assert_eq!(cx.update(|window, _| window.rem_size()), px(28.));
+        check(cx, "Search PDF passages");
+        click_control(cx, "Search PDF passages");
+        cx.simulate_input("harbor");
+        let field = control(cx, "Search PDF passages");
+        assert!(field.value().unwrap().contains("harbor"));
+        // Hold the read briefly so Stop cannot race a fast local query.
+        let reader = dialog.read_with(cx, |t, _| {
+            rusqlite::Connection::open(t.data_dir.join("documents/library.db")).unwrap()
+        });
+        reader.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        click_control(cx, "Search");
+        for name in ["Search PDF passages", "Search", "Search Meaning", "Stop"] {
+            check(cx, name);
+        }
+        click_control(cx, "Stop");
+        reader.execute_batch("ROLLBACK").unwrap();
+        assert!(dialog.read_with(cx, |t, _| {
+            t.search.as_ref().unwrap().status.contains("cancelled")
+        }));
+    });
 }
 
 #[gpui::test]
@@ -554,14 +769,7 @@ fn words_query_failure_is_not_an_empty_result(cx: &mut TestAppContext) {
     cx.update(UiTheme::init);
     let profile = tempfile::tempdir().unwrap();
     let runtime = tokio::runtime::Runtime::new().unwrap();
-    let dialog = cx.new(|cx| {
-        LibraryDialog::new(
-            profile.path().into(),
-            runtime.handle().clone(),
-            cx.focus_handle(),
-            cx,
-        )
-    });
+    let dialog = cx.new(|cx| LibraryView::new(profile.path().into(), runtime.handle().clone(), cx));
     let (_, cx) = cx.add_window_view(|w, cx| gpui::base::Root::new(dialog.clone(), w, cx));
     cx.update(|window, _| window.refresh());
     settle(&dialog, cx);
@@ -603,14 +811,7 @@ fn editing_words_cancels_inflight_search_and_prevents_import_refresh(cx: &mut Te
         .max_blocking_threads(1)
         .build()
         .unwrap();
-    let dialog = cx.new(|cx| {
-        LibraryDialog::new(
-            profile.path().into(),
-            runtime.handle().clone(),
-            cx.focus_handle(),
-            cx,
-        )
-    });
+    let dialog = cx.new(|cx| LibraryView::new(profile.path().into(), runtime.handle().clone(), cx));
     let (_, cx) = cx.add_window_view(|w, cx| gpui::base::Root::new(dialog.clone(), w, cx));
     cx.update(|window, _| window.refresh());
     settle(&dialog, cx);
@@ -662,14 +863,7 @@ fn desktop_pdf_corpus(cx: &mut TestAppContext) {
     cx.update(UiTheme::init);
     let profile = tempfile::tempdir().unwrap();
     let runtime = tokio::runtime::Runtime::new().unwrap();
-    let dialog = cx.new(|cx| {
-        LibraryDialog::new(
-            profile.path().into(),
-            runtime.handle().clone(),
-            cx.focus_handle(),
-            cx,
-        )
-    });
+    let dialog = cx.new(|cx| LibraryView::new(profile.path().into(), runtime.handle().clone(), cx));
     let (_, cx) = cx.add_window_view(|w, cx| gpui::base::Root::new(dialog.clone(), w, cx));
     cx.update(|window, _| window.refresh());
     settle(&dialog, cx);

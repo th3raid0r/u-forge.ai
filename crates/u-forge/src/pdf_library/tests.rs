@@ -1,19 +1,19 @@
 use super::*;
 use crate::ui::{click_control, theme::UiTheme};
-use gpui::{TestAppContext, VisualTestContext};
+use gpui::{Entity, TestAppContext, VisualTestContext};
 use std::time::{Duration, Instant};
 use u_forge_documents::{Import, Issue};
 
-pub(super) fn settle(dialog: &Entity<LibraryDialog>, cx: &mut VisualTestContext) {
+pub(super) fn settle(dialog: &Entity<LibraryView>, cx: &mut VisualTestContext) {
     wait_until(dialog, cx, |d| {
         d.job.is_none() && d.search.as_ref().is_none_or(|s| !s.busy())
     });
 }
 
 pub(super) fn wait_until(
-    dialog: &Entity<LibraryDialog>,
+    dialog: &Entity<LibraryView>,
     cx: &mut VisualTestContext,
-    ready: impl Fn(&LibraryDialog) -> bool,
+    ready: impl Fn(&LibraryView) -> bool,
 ) {
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
@@ -50,20 +50,16 @@ fn browse_and_replace_are_explicit_and_reopening_lists_saved_pdfs(cx: &mut TestA
         )
         .unwrap();
     drop(library);
-    let runtime = tokio::runtime::Runtime::new().unwrap();
-    let dialog = cx.new(|cx| {
-        LibraryDialog::new(
-            profile.path().into(),
-            runtime.handle().clone(),
-            cx.focus_handle(),
-            cx,
-        )
+    let server = crate::startup_tests::FakeLemonade::fresh();
+    let app = server.desktop(&profile.path().join("app.toml"), cx);
+    let tab = app.update(cx, |app, cx| {
+        app.world_setup = None;
+        app.open_library_in(profile.path().into(), cx)
     });
-    let mut closed = cx.events::<LibraryClosed, _>(&dialog);
-    let (_, cx) = cx.add_window_view(|w, cx| gpui::base::Root::new(dialog.clone(), w, cx));
-    cx.update(|window, _| window.refresh());
-    settle(&dialog, cx);
-    dialog.read_with(cx, |d, _| {
+    let (_, cx) = cx.add_window_view(|w, cx| gpui::component::Root::new(app.clone(), w, cx));
+    cx.simulate_resize(gpui::size(gpui::px(1600.), gpui::px(900.)));
+    settle(&tab, cx);
+    tab.read_with(cx, |d, _| {
         assert_eq!(d.editions[0].source, source);
         assert_eq!(
             coverage(&d.editions[0]),
@@ -77,16 +73,42 @@ fn browse_and_replace_are_explicit_and_reopening_lists_saved_pdfs(cx: &mut TestA
         Some(vec!["new.pdf".into()])
     });
     cx.run_until_parked();
-    dialog.read_with(cx, |d, cx| {
-        assert_eq!(d.replacing.as_ref().unwrap().source, source);
-        assert_eq!(d.path.read(cx).value(cx), "new.pdf");
-        assert!(d.job.is_none());
+    app.read_with(cx, |app, cx| {
+        let (kind, picker) = app.path_picker.as_ref().unwrap();
+        assert!(matches!(kind, crate::path_picker::PathPickerKind::Pdf { replace: Some(id) } if *id == source.document_id));
+        assert_eq!(picker.read(cx).path_field.read(cx).value(cx), "new.pdf");
+        assert!(tab.read(cx).job.is_none());
     });
-    click_control(cx, "Back");
-    assert!(dialog.read_with(cx, |d, cx| d.replacing.is_none()
-        && d.path.read(cx).value(cx).is_empty()));
+    click_control(cx, "Cancel");
+    cx.update(|window, cx| {
+        assert!(app.read(cx).path_picker.is_none());
+        assert!(tab.read(cx).focus.contains_focused(window, cx));
+    });
+    click_control(cx, "Import PDF…");
+    click_control(cx, "Browse for a path");
+    cx.simulate_path_prompt_response(|_| None);
+    cx.run_until_parked();
+    app.read_with(cx, |app, cx| {
+        let (_, picker) = app.path_picker.as_ref().unwrap();
+        assert!(picker.read(cx).path_field.read(cx).value(cx).is_empty());
+    });
     cx.simulate_keystrokes("escape");
-    assert!(closed.try_recv().is_ok());
+    assert!(app.read_with(cx, |app, cx| app.path_picker.is_none()
+        && tab.read(cx).job.is_none()));
+
+    // A failed path must leave enough of the smallest canvas for another import.
+    cx.simulate_resize(gpui::size(gpui::px(646.), gpui::px(360.)));
+    let missing = profile.path().join(format!(
+        "{}Chart.pdf",
+        "Missing customs records/".repeat(24)
+    ));
+    tab.update(cx, |t, cx| t.import_file(missing.clone(), None, cx));
+    settle(&tab, cx);
+    assert!(tab.read_with(cx, |t, _| t.status.contains(missing.to_str().unwrap())));
+    click_control(cx, "Connections");
+    click_control(cx, "Document Library");
+    click_control(cx, "Import PDF…");
+    assert!(app.read_with(cx, |app, _| app.path_picker.is_some()));
 }
 
 #[test]
