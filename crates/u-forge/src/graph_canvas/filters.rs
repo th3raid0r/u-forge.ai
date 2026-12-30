@@ -128,9 +128,31 @@ impl GraphCanvas {
             return;
         }
         let mut view = source.filtered(|n| self.filters.visible(n), &self.filters.edges);
+        if let Some(force) = &mut self.force {
+            force.pins.retain(|id, _| source.id_to_idx.contains_key(id));
+        }
         drop(source);
         if let Some(arrange) = self.layout.arrange {
             arrange(&mut view);
+        }
+        if self.layout.is_force() {
+            // Grid seeds only new arrivals. Keep the current geometry intact
+            // so the changed springs take effect as motion, not a jump.
+            if let (Some(force), Some(previous)) = (&self.force, &self.view) {
+                let previous = previous.read();
+                for i in 0..view.nodes.len() {
+                    let id = view.nodes[i].id;
+                    if let Some(&p) = force.pins.get(&id).or_else(|| {
+                        previous
+                            .id_to_idx
+                            .get(&id)
+                            .map(|&j| &previous.nodes[j].position)
+                    }) {
+                        view.move_node(i, p);
+                    }
+                }
+            }
+            self.force.get_or_insert_default().motion.wake();
         }
         self.dragging_node = if self.layout.draggable {
             reconcile_dragged_node(self.dragging_node, &self.displayed().read(), &mut view)
@@ -201,6 +223,9 @@ impl GraphCanvas {
                     .child(self.layout_control(cx))
                     .child(toggle),
             );
+        let panel = panel.when(self.layout.is_force(), |panel| {
+            panel.child("Drag to pin · Right-click to release")
+        });
         if !self.filters.open {
             return panel;
         }

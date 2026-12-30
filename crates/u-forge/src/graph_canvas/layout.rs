@@ -16,6 +16,11 @@ pub(super) const CUSTOM: Layout = Layout {
     arrange: None,
     draggable: true,
 };
+const FORCE: Layout = Layout {
+    name: "Force",
+    arrange: Some(GraphSnapshot::arrange_grid),
+    draggable: true,
+};
 pub(super) const CIRCLE: Layout = Layout {
     name: "Circle",
     arrange: Some(GraphSnapshot::arrange_circle),
@@ -36,7 +41,7 @@ pub(super) const HIERARCHY: Layout = Layout {
     arrange: Some(GraphSnapshot::arrange_hierarchy),
     draggable: false,
 };
-const LAYOUTS: &[Layout] = &[CUSTOM, CIRCLE, GRID, CONCENTRIC, HIERARCHY];
+const LAYOUTS: &[Layout] = &[CUSTOM, FORCE, CIRCLE, GRID, CONCENTRIC, HIERARCHY];
 
 impl Layout {
     pub(super) fn fit_padding(self, size: Vec2) -> f32 {
@@ -47,6 +52,10 @@ impl Layout {
         } else {
             48.
         }
+    }
+
+    pub(super) fn is_force(self) -> bool {
+        self.name == FORCE.name
     }
 
     pub(super) fn is_custom(self) -> bool {
@@ -61,6 +70,7 @@ impl GraphCanvas {
         }
         // Never carry a drag across layouts, even when the node stays visible.
         self.finish_gesture(None, cx);
+        self.force = None;
         self.layout = layout;
         self.refresh_filters();
         self.fit_graph(cx);

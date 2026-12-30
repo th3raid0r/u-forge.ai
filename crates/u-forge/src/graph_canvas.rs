@@ -41,12 +41,20 @@ const AVATAR_CORNER: f32 = 0.4;
 const BADGE_OFFSET: f32 = 0.55;
 const BADGE_PADDING: f32 = 0.1;
 
+#[derive(Default)]
+struct Force {
+    motion: u_forge_graph_view::ForceMotion,
+    pins: std::collections::HashMap<ObjectId, Vec2>,
+    grab_offset: Vec2,
+}
+
 pub(crate) struct GraphCanvas {
     focus: FocusHandle,
     viewpoint_trigger: FocusHandle,
     lens: viewpoint::Lens,
     filters: filters::Filters,
     layout: layout::Layout,
+    force: Option<Force>,
     layout_menu: Option<crate::ui::popup::Popup>,
     /// Filtered or temporarily arranged geometry, never shared with other panels.
     view: Option<Arc<RwLock<GraphSnapshot>>>,
@@ -106,6 +114,7 @@ impl GraphCanvas {
             lens: Default::default(),
             filters: Default::default(),
             layout: layout::CUSTOM,
+            force: None,
             layout_menu: None,
             view: None,
             avatars,
@@ -146,11 +155,17 @@ impl GraphCanvas {
         )
     }
 
+    fn pointer_world(&self, position: Point<Pixels>) -> Option<Vec2> {
+        let (size, origin) = self.canvas_metrics();
+        let local = Vec2::new(position.x.into(), position.y.into()) - origin;
+        Some(self.viewport(size).ok()?.screen_to_world(local))
+    }
+
     // Selection can open Details between presses. Resolve both hits against
     // the original canvas, without moving the camera or trusting selection.
     fn hit_node(&self, event: &MouseDownEvent) -> Option<usize> {
-        let bounds = match (event.click_count, self.first_click) {
-            (2, Some((_, bounds))) => bounds,
+        let bounds = match (event.button, event.click_count, self.first_click) {
+            (MouseButton::Left, 2, Some((_, bounds))) => bounds,
             _ => self.canvas_bounds.get(),
         };
         let size = Vec2::new(bounds.size.width.into(), bounds.size.height.into());
@@ -222,6 +237,9 @@ impl GraphCanvas {
             return;
         };
         if !self.moved_node {
+            if self.force.is_some() {
+                cx.notify();
+            }
             match release.map(|event| event.click_count) {
                 Some(1) => {}
                 Some(2) if self.first_click.take().is_some_and(|(id, _)| id == node_id) => {
@@ -407,6 +425,15 @@ fn shape_label(
 
 impl Render for GraphCanvas {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Hold still between press and drag so the pick cannot slip away.
+        if let (Some(force), Some(view)) = (&mut self.force, &self.view)
+            && (self.dragging_node.is_none() || self.moved_node)
+            && force
+                .motion
+                .advance(&mut view.write(), |id| force.pins.contains_key(&id))
+        {
+            window.request_animation_frame();
+        }
         let zoom = self.zoom;
         let by_connections = self.by_connections;
         let layout = self.layout;
@@ -444,6 +471,22 @@ impl Render for GraphCanvas {
                 canvas.border_1().border_color(rgba(0xb4befeff))
             })
             .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                    if this.force.is_some()
+                        && let Some(idx) = this.hit_node(event)
+                        && let Some(force) = &mut this.force
+                        && force
+                            .pins
+                            .remove(&this.snapshot.read().nodes[idx].id)
+                            .is_some()
+                    {
+                        force.motion.wake();
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, window, cx| {
                     this.focus.focus(window, cx);
@@ -451,6 +494,14 @@ impl Render for GraphCanvas {
 
                     if let Some(idx) = this.hit_node(event) {
                         let node_id = this.snapshot.read().nodes[idx].id;
+                        // Selection may resize the canvas by opening Details.
+                        // Keep the original grab point under the pointer.
+                        if let Some(pointer) = this.pointer_world(event.position)
+                            && let Some(position) = this.displayed_position(node_id)
+                            && let Some(force) = &mut this.force
+                        {
+                            force.grab_offset = position - pointer;
+                        }
                         // Selection originated from the canvas — don't pan.
                         this.suppress_pan = true;
                         this.selection.update(cx, |sel, cx| {
@@ -512,9 +563,20 @@ impl Render for GraphCanvas {
                     let displayed = this.displayed().clone();
                     let mut snap = displayed.write();
                     if let Some(&index) = snap.id_to_idx.get(&drag_id) {
-                        let position = snap.nodes[index].position + world_delta;
+                        let position = if let Some(force) = &this.force {
+                            let Some(pointer) = this.pointer_world(event.position) else {
+                                return;
+                            };
+                            pointer + force.grab_offset
+                        } else {
+                            snap.nodes[index].position + world_delta
+                        };
                         this.moved_node = true;
                         snap.move_node(index, position);
+                        if let Some(force) = &mut this.force {
+                            force.pins.insert(drag_id, snap.nodes[index].position);
+                            force.motion.wake();
+                        }
                     } else {
                         // Node was removed from snapshot mid-drag; end drag silently.
                         drop(snap);
