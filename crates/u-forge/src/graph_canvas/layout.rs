@@ -31,7 +31,7 @@ const CONCENTRIC: Layout = Layout {
     arrange: Some(GraphSnapshot::arrange_concentric),
     draggable: false,
 };
-const HIERARCHY: Layout = Layout {
+pub(super) const HIERARCHY: Layout = Layout {
     name: "Hierarchy",
     arrange: Some(GraphSnapshot::arrange_hierarchy),
     draggable: false,

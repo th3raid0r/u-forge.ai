@@ -86,11 +86,7 @@ impl IconSizes<'_> {
     }
 }
 
-/// Prepare visible geometry from a graph snapshot and viewport.
-///
-/// - `selected_idx`: index into `snapshot.nodes` of the currently selected node, if any.
-/// - `font_scale`: multiplier applied to node label font size clamp bounds
-///   (`rem_size / 16.0` keeps labels proportional to the configured UI font size).
+#[cfg(test)]
 pub(super) fn prepare_scene(
     snapshot: &GraphSnapshot,
     viewport: &Viewport,
@@ -100,15 +96,40 @@ pub(super) fn prepare_scene(
     avatars: &crate::avatar::Images,
     by_connections: bool,
 ) -> PreparedScene {
-    let (world_min, world_max) = viewport.world_rect();
-    let lod = viewport.lod_level();
+    prepare_layout_scene(
+        IconSizes {
+            snapshot,
+            viewport,
+            lens,
+            by_connections,
+        },
+        super::layout::CUSTOM,
+        selected_idx,
+        font_scale,
+        avatars,
+    )
+}
 
-    let sizes = IconSizes {
+/// Prepare visible geometry from a graph snapshot and viewport.
+///
+/// - `selected_idx`: index into `snapshot.nodes` of the currently selected node, if any.
+/// - `font_scale`: multiplier applied to node label font size clamp bounds
+///   (`rem_size / 16.0` keeps labels proportional to the configured UI font size).
+pub(super) fn prepare_layout_scene(
+    sizes: IconSizes,
+    layout: super::layout::Layout,
+    selected_idx: Option<usize>,
+    font_scale: f32,
+    avatars: &crate::avatar::Images,
+) -> PreparedScene {
+    let IconSizes {
         snapshot,
         viewport,
         lens,
-        by_connections,
-    };
+        ..
+    } = sizes;
+    let (world_min, world_max) = viewport.world_rect();
+    let lod = viewport.lod_level();
     let margin = Vec2::splat(sizes.max_world_radius());
     let mut visible_indices = snapshot.nodes_in_viewport(world_min - margin, world_max + margin);
     visible_indices.retain(|&i| {
@@ -133,7 +154,7 @@ pub(super) fn prepare_scene(
         for &idx in &visible_indices {
             visible[idx] = true;
         }
-        out.edges = arrows::route(&sizes, &visible, |i| avatar(i).is_some());
+        out.edges = arrows::route(&sizes, layout, &visible, |i| avatar(i).is_some());
     }
 
     out.nodes.reserve(visible_indices.len());

@@ -2,7 +2,15 @@ use super::{GraphSnapshot, Vec2, arrows, build_spatial_index};
 use std::cmp::Reverse;
 use std::collections::VecDeque;
 
+const COLUMN_STEP: f32 = 184.;
+
 impl GraphSnapshot {
+    /// In Hierarchy a horizontal link longer than one step spans other siblings.
+    pub fn spans_hierarchy_siblings(&self, source: usize, target: usize) -> bool {
+        let span = self.nodes[target].position - self.nodes[source].position;
+        span.y == 0. && span.x.abs() > COLUMN_STEP
+    }
+
     /// Arrange the displayed relationships without changing any arrow or row index.
     pub fn arrange_hierarchy(&mut self) {
         let count = self.nodes.len();
@@ -53,7 +61,7 @@ impl GraphSnapshot {
                 }
                 for (column, &i) in row.iter().enumerate() {
                     self.nodes[i].position =
-                        Vec2::new((offset + column as f32) * 184., depth as f32 * 112.);
+                        Vec2::new((offset + column as f32) * COLUMN_STEP, depth as f32 * 112.);
                 }
             }
             left += width as f32 + 0.5;
