@@ -31,12 +31,17 @@ const CONCENTRIC: Layout = Layout {
     arrange: Some(GraphSnapshot::arrange_concentric),
     draggable: false,
 };
-const LAYOUTS: &[Layout] = &[CUSTOM, CIRCLE, GRID, CONCENTRIC];
+const HIERARCHY: Layout = Layout {
+    name: "Hierarchy",
+    arrange: Some(GraphSnapshot::arrange_hierarchy),
+    draggable: false,
+};
+const LAYOUTS: &[Layout] = &[CUSTOM, CIRCLE, GRID, CONCENTRIC, HIERARCHY];
 
 impl Layout {
     pub(super) fn fit_padding(self, size: Vec2) -> f32 {
-        if self.name == GRID.name {
-            // Grid fills the corners under Viewpoint and the legend. Leave
+        if self.name == GRID.name || self.name == HIERARCHY.name {
+            // Rows can fill the corners under Viewpoint and the legend. Leave
             // room for them, but keep half the span usable in smaller panes.
             (size.min_element() * 0.25).clamp(48., 144.)
         } else {

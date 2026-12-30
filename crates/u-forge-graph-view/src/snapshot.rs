@@ -9,6 +9,8 @@ use u_forge_core::{KnowledgeGraph, ObjectId};
 
 use crate::layout::force_directed_layout_with_fixed;
 
+mod hierarchy;
+
 const NEIGHBOUR_OFFSET: f32 = 60.0;
 
 /// Index by stable object ID rather than node order across snapshot rebuilds.
