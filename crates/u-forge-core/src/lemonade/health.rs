@@ -207,6 +207,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn parallel_capacity_uses_the_per_request_window_and_pool_overflow_behavior() {
+        let mut row = LoadedModelEntry {
+            recipe: "loom".into(),
+            recipe_options: serde_json::json!({"ctx_size":65536}),
+            ..Default::default()
+        };
+        assert_eq!(row.chat_capacity(), 1);
+        row.parallel = serde_json::json!({"context_tokens":8192,"requests":3,"kv":"shared","on_overflow":"error"});
+        assert_eq!(row.chat_context(), Some(8192));
+        assert_eq!(row.chat_capacity(), 1);
+        row.parallel["on_overflow"] = "queue".into();
+        assert_eq!(row.chat_capacity(), 3);
+        row.parallel["requests"] = 0.into();
+        assert_eq!(row.chat_capacity(), 1);
+    }
+
+    #[test]
     fn optional_capture_metadata_is_bounded_and_independent() {
         let parse = |telemetry| {
             serde_json::from_value::<LemonadeHealth>(serde_json::json!({

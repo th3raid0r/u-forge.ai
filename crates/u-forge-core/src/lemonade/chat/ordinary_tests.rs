@@ -317,6 +317,62 @@ async fn parallel_queued_streams_share_one_residency_and_drain_independently() {
 }
 
 #[tokio::test]
+async fn parallel_agent_tool_deltas_and_continuations_stay_with_their_own_run() {
+    let _serial = SHARED_OWNER_TEST.lock().await;
+    timeout(WAIT, async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let chat = provider(&listener);
+        let health = r#"{"status":"ok","all_models_loaded":[{"model_name":"model","recipe":"gufo","parallel":{"requests":2,"kv":"per_request","context_tokens":8192}}]}"#;
+        let start = || {
+            let connection = chat.runtime.connection().clone();
+            ChatRunContext {
+                profile: Some((chat.runtime.clone(), chat.profile.clone())),
+                cancellation: CancellationToken::new(),
+            }.start(move |mut sink| async move {
+                let agent = sink.agent_chat(connection, "model").await.unwrap();
+                let body = serde_json::json!({"model":"model","stream":true});
+                let stream = agent.stream(body.clone());
+                tokio::pin!(stream);
+                while let Some(chunk) = stream.next().await {
+                    let chunk = chunk.unwrap();
+                    if let Some(data) = chunk.strip_prefix(b"data: ")
+                        && let Ok(event) = serde_json::from_slice::<serde_json::Value>(data)
+                        && let Some(id) = event["choices"][0]["delta"]["tool_calls"][0]["id"].as_str()
+                    {
+                        sink.send(ChatEvent::TextDelta(id.to_owned())).await?;
+                    }
+                }
+                let continuation = agent.stream(body);
+                tokio::pin!(continuation);
+                while let Some(chunk) = continuation.next().await {
+                    chunk.unwrap();
+                }
+                Ok(None)
+            })
+        };
+        let tool = |id: &str| {
+            let call = serde_json::json!({"index":0,"id":id,"function":{"name":"lookup","arguments":"{}"}});
+            let event = serde_json::json!({"choices":[{"delta":{"tool_calls":[call]}}]});
+            format!("data: {event}\n\n")
+        };
+        let end = FINAL.replace("stop", "tool_calls");
+        let mut a = start();
+        let mut first = stream_on(&listener, health, &tool("bell"), &end).await;
+        assert_eq!(a.events.recv().await, Some(ChatEvent::TextDelta("bell".into())));
+        let mut b = start();
+        let mut second = stream_on(&listener, health, &tool("mill"), &end).await;
+        assert_eq!(b.events.recv().await, Some(ChatEvent::TextDelta("mill".into())));
+        a.cancellation.cancel();
+        assert!(matches!(a.completion.await, Err(ChatRunError::Interrupted(InferenceError::Cancelled))));
+        second.write_all(end.as_bytes()).await.unwrap();
+        let _reply = stream_on(&listener, health, FINAL, "").await;
+        b.completion.await.unwrap();
+        first.write_all(end.as_bytes()).await.unwrap();
+        chat.runtime.connection().wait_for_serving_drain().await.unwrap();
+    }).await.unwrap();
+}
+
+#[tokio::test]
 async fn cancelled_queued_first_token_wait_does_not_release_to_a_new_queue() {
     let _serial = SHARED_OWNER_TEST.lock().await;
     timeout(WAIT, async {
