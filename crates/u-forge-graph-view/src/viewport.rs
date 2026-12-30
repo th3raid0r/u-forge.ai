@@ -106,7 +106,7 @@ impl Viewport {
         let available = (size - Vec2::splat(padding.max(0.0) * 2.0)).max(Vec2::splat(1.0));
         let zoom = (available.x / extent.x)
             .min(available.y / extent.y)
-            .clamp(0.05, 8.0);
+            .min(8.0);
         Self::new((min + max) * 0.5, size, zoom)
     }
 

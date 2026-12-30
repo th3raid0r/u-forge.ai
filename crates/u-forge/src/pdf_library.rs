@@ -7,30 +7,27 @@ mod tests;
 use std::path::PathBuf;
 
 use gpui::{
-    Context, Entity, EventEmitter, FocusHandle, Focusable, Task, Window,
+    App, Context, EventEmitter, FocusHandle, Focusable, Task, Window,
     component::{
-        ActiveTheme, Disableable,
+        ActiveTheme, Disableable, Sizable,
         button::{Button, ButtonVariants},
-        dialog::{Dialog, DialogFooter},
+        scroll::ScrollableElement,
     },
     div,
     prelude::*,
-    px,
 };
 use tokio::{runtime::Handle, sync::watch};
 use u_forge_core::queue::{CancellationToken, InferenceQueue};
 use u_forge_documents::{CancelToken, Edition, Library, PassageMode, PdfImporter, Retrieval};
 
-use crate::{
-    editable::TextFieldView,
-    form_dialog::FormDialog,
-    path_picker::{BrowseRequest, PickerMode, path_row},
-};
 use import::{Request, complete, coverage, label};
 
-#[derive(Clone)]
-pub(crate) struct LibraryClosed;
-impl EventEmitter<LibraryClosed> for LibraryDialog {}
+pub(crate) struct PickPdf {
+    pub replace: Option<uuid::Uuid>,
+    pub title: String,
+}
+
+impl EventEmitter<PickPdf> for LibraryView {}
 
 enum Job {
     Import(CancelToken, Task<()>),
@@ -53,14 +50,10 @@ impl Job {
     }
 }
 
-pub(crate) struct LibraryDialog {
-    dialog: FormDialog,
-    caller: FocusHandle,
+pub(crate) struct LibraryView {
+    focus: FocusHandle,
     runtime: Handle,
     data_dir: PathBuf,
-    path: Entity<TextFieldView>,
-    browse: BrowseRequest,
-    replacing: Option<Edition>,
     search: Option<search::Search>,
     editions: Vec<Edition>,
     importer: Option<Box<PdfImporter>>,
@@ -69,21 +62,12 @@ pub(crate) struct LibraryDialog {
     status: String,
 }
 
-impl LibraryDialog {
-    pub(crate) fn new(
-        data_dir: PathBuf,
-        runtime: Handle,
-        caller: FocusHandle,
-        cx: &mut Context<Self>,
-    ) -> Self {
+impl LibraryView {
+    pub(crate) fn new(data_dir: PathBuf, runtime: Handle, cx: &mut Context<Self>) -> Self {
         let mut this = Self {
-            dialog: FormDialog::default(),
-            caller,
+            focus: cx.focus_handle(),
             runtime,
             data_dir,
-            path: cx.new(|cx| TextFieldView::new(false, "PDF path", cx)),
-            browse: BrowseRequest::default(),
-            replacing: None,
             search: None,
             editions: vec![],
             importer: None,
@@ -99,9 +83,8 @@ impl LibraryDialog {
         if self.job.is_some() {
             return;
         }
-        self.browse.invalidate();
         self.status = match &request {
-            Request::Refresh => "Opening library…",
+            Request::Refresh => "Opening Document Library…",
             Request::Retry(_) => "Loading saved PDF…",
             Request::File(..) => "Reading PDF…",
         }
@@ -160,7 +143,7 @@ impl LibraryDialog {
     }
 
     fn index(&mut self, edition: &Edition, cx: &mut Context<Self>) {
-        if self.job.is_some() || self.replacing.is_some() || !self.editions.contains(edition) {
+        if self.job.is_some() || !self.editions.contains(edition) {
             return;
         }
         let Some(queue) = self.standard.clone() else {
@@ -168,7 +151,6 @@ impl LibraryDialog {
             cx.notify();
             return;
         };
-        self.browse.invalidate();
         let data_dir = self.data_dir.clone();
         let source = edition.source.clone();
         let name = label(edition);
@@ -202,7 +184,6 @@ impl LibraryDialog {
 
     pub(crate) fn cancel_work(&mut self) {
         self.search = None;
-        self.browse.invalidate();
         if let Some(job) = self.job.take() {
             job.cancel();
             match job {
@@ -211,68 +192,18 @@ impl LibraryDialog {
         }
     }
 
-    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.dialog.close(window, cx) {
-            self.cancel_work();
-            self.caller.focus(window, cx);
-            cx.emit(LibraryClosed);
-        }
-    }
-
-    fn select_replacement(
+    pub(crate) fn import_file(
         &mut self,
-        target: Option<Edition>,
-        window: &mut Window,
+        path: PathBuf,
+        replace: Option<uuid::Uuid>,
         cx: &mut Context<Self>,
     ) {
-        self.replacing = target;
-        self.browse.invalidate();
-        self.path.update(cx, |field, cx| field.set_content("", cx));
-        self.path.focus_handle(cx).focus(window, cx);
-        self.status.clear();
-        cx.notify();
-    }
-
-    fn file_row(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let replacing = self.replacing.is_some();
-        let path = path_row(
-            self.path.clone(),
-            cx.listener(|this, _, _, cx| {
-                this.browse
-                    .start(PickerMode::File, this.path.clone(), cx, |s| &s.browse);
-            }),
-        );
-        let submit = Button::new("library-import")
-            .label(if replacing {
-                "Replace PDF"
-            } else {
-                "Import PDF"
-            })
-            .primary()
-            .disabled(self.job.is_some())
-            .on_click(cx.listener(|this, _, _, cx| {
-                let path = PathBuf::from(this.path.read(cx).value(cx).as_ref());
-                if path.as_os_str().is_empty() {
-                    this.status = "Choose a PDF file or enter its path.".into();
-                    cx.notify();
-                    return;
-                }
-                let target = this.replacing.take().map(|e| e.source.document_id);
-                this.start(Request::File(path, target), cx);
-            }));
-        div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .child(div().flex_1().min_w_0().child(path))
-            .when(replacing, |row| {
-                row.child(
-                    Button::new("library-keep").label("Back").on_click(
-                        cx.listener(|this, _, w, cx| this.select_replacement(None, w, cx)),
-                    ),
-                )
-            })
-            .child(submit)
+        if path.as_os_str().is_empty() {
+            self.status = "Choose a PDF file or enter its path.".into();
+            cx.notify();
+            return;
+        }
+        self.start(Request::File(path, replace), cx);
     }
 
     fn book(
@@ -281,7 +212,7 @@ impl LibraryDialog {
         edition: &Edition,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let disabled = self.job.is_some() || self.replacing.is_some();
+        let disabled = self.job.is_some();
         let actions = div()
             .flex()
             .gap_2()
@@ -332,13 +263,17 @@ impl LibraryDialog {
                 )
             })
             .when(edition.current, |row| {
-                let target = edition.clone();
+                let replace = Some(edition.source.document_id);
+                let title = format!("Replace {}", label(edition));
                 row.child(
                     Button::new(("library-replace", i))
                         .label("Replace…")
                         .disabled(disabled)
-                        .on_click(cx.listener(move |this, _, w, cx| {
-                            this.select_replacement(Some(target.clone()), w, cx)
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.emit(PickPdf {
+                                replace,
+                                title: title.clone(),
+                            })
                         })),
                 )
             });
@@ -360,32 +295,56 @@ impl LibraryDialog {
     fn books(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         div().flex().flex_col().gap_2()
             .child("Books are shared across universes. Words works offline. Index a book with Standard embeddings to search by meaning.")
-            .when_some(self.replacing.as_ref(), |d, e| {
-                d.child(format!("Replacing {}. Words keeps using this edition until the replacement is complete.", label(e)))
-            })
-            .child(self.file_row(cx))
             .child(div().flex().flex_wrap().gap_2()
+                .child(Button::new("library-import").label("Import PDF…").primary()
+                    .disabled(self.job.is_some())
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(PickPdf {
+                        replace: None,
+                        title: "Import PDF".into(),
+                    }))))
                 .child(Button::new("library-all").label("Words · All books")
                     .on_click(cx.listener(|this, _, w, cx| this.open_search(None, PassageMode::Words, w, cx))))
                 .child(Button::new("library-meaning-all").label("Meaning · All books")
                     .on_click(cx.listener(|this, _, w, cx| this.open_search(None, PassageMode::Semantic, w, cx)))))
-            .when(self.editions.is_empty() && self.job.is_none(), |d| d.child("No books in this library."))
+            .when(self.editions.is_empty() && self.job.is_none(), |d| d.child("No books in the Document Library."))
             .children(self.editions.iter().enumerate().map(|(i, e)| self.book(i, e, cx)))
     }
+}
 
-    fn build(&mut self, dialog: Dialog, _: &mut Window, cx: &mut Context<Self>) -> Dialog {
-        let footer = DialogFooter::new()
-            .when_some(self.search.as_ref(), |footer, search| {
-                footer.child(
+impl Drop for LibraryView {
+    fn drop(&mut self) {
+        self.cancel_work();
+    }
+}
+
+impl Focusable for LibraryView {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Render for LibraryView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let searching_during_job = self.search.is_some() && self.job.is_some();
+        let toolbar = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_2()
+            .when(searching_during_job, |bar| bar.flex_wrap().gap_y_0())
+            .when_some(self.search.as_ref(), |bar, search| {
+                bar.child(
                     Button::new("library-back")
                         .label(search.back_label())
+                        .when(searching_during_job, |button| button.xsmall())
                         .on_click(cx.listener(|this, _, w, cx| this.back(w, cx))),
                 )
             })
-            .when_some(self.job.as_ref(), |footer, job| {
-                footer.child(
+            .when_some(self.job.as_ref(), |bar, job| {
+                bar.child(
                     Button::new("library-cancel")
                         .label("Cancel")
+                        .when(searching_during_job, |button| button.xsmall())
                         .disabled(job.cancelled())
                         .on_click(cx.listener(|this, _, _, cx| {
                             if let Some(job) = &this.job {
@@ -402,37 +361,53 @@ impl LibraryDialog {
                         })),
                 )
             })
-            .child(
-                Button::new("library-close")
-                    .label("Close")
-                    .on_click(cx.listener(|this, _, w, cx| this.close(w, cx))),
-            );
-        dialog
-            .title("PDF Library")
-            .w(px(880.))
-            .close_button(false)
-            .when(
-                !self.status.is_empty() && (self.search.is_none() || self.job.is_some()),
-                |d| d.child(div().text_sm().child(self.status.clone())),
-            )
-            .child(match &self.search {
-                Some(search) => search.body(cx),
-                None => self.books(cx).into_any_element(),
+            .when(!self.status.is_empty(), |bar| {
+                // Keep the full error scrollable without displacing the book actions.
+                bar.child(
+                    div()
+                        .debug_selector(|| "library-status".into())
+                        .flex_1()
+                        .min_w_0()
+                        .when(searching_during_job, |status| {
+                            status.flex_basis(gpui::rems(8.))
+                        })
+                        .text_sm()
+                        .line_height(gpui::rems(1.25))
+                        .h_auto()
+                        .max_h(gpui::rems(2.5))
+                        .child(self.status.clone())
+                        .overflow_y_scrollbar(),
+                )
+            });
+        div()
+            .id("library-view")
+            .debug_selector(|| "library-view".into())
+            .track_focus(&self.focus)
+            .size_full()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .p_3()
+            .gap_2()
+            // Leave a full input row below the two-line progress readout.
+            .when(searching_during_job, |view| view.py_0p5().gap_1())
+            .when(self.search.is_some() || !self.status.is_empty(), |view| {
+                view.child(toolbar)
             })
-            .footer(footer)
-    }
-}
-
-impl Drop for LibraryDialog {
-    fn drop(&mut self) {
-        self.cancel_work();
-    }
-}
-
-impl Render for LibraryDialog {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.dialog
-            .mount(window, cx, |s| &mut s.dialog, Self::build, Self::close);
-        gpui::Empty
+            .child(
+                div()
+                    .min_h_0()
+                    .flex_1()
+                    .child(match &self.search {
+                        Some(search) => search.body(cx),
+                        None => self.books(cx).into_any_element(),
+                    })
+                    .overflow_y_scrollbar()
+                    .id(if self.search.is_some() {
+                        "library-results"
+                    } else {
+                        "library-books"
+                    }),
+            )
     }
 }

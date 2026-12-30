@@ -82,6 +82,7 @@ impl BrowseRequest {
 
 /// Which AppView operation the picker is driving.
 pub(crate) enum PathPickerKind {
+    Pdf { replace: Option<uuid::Uuid> },
     DataFile,
     SchemaDir,
     ExportDir,

@@ -63,6 +63,7 @@ pub enum WorldCanvasViewId {
     Connections,
     Settings,
     BackendSettings,
+    DocumentLibrary,
 }
 
 impl WorldCanvasViewId {
@@ -71,6 +72,7 @@ impl WorldCanvasViewId {
             Self::Connections => "Connections",
             Self::Settings => "Settings",
             Self::BackendSettings => "Backend Settings",
+            Self::DocumentLibrary => "Document Library",
         }
     }
 }
