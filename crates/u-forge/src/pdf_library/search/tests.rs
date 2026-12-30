@@ -90,6 +90,7 @@ fn submitted_words(
 #[gpui::test]
 fn library_tab_retains_book_query_results_and_background_index(cx: &mut TestAppContext) {
     use crate::panel_contracts::WorldCanvasViewId;
+    use gpui::{px, size};
     cx.background_executor.allow_parking();
     cx.update(UiTheme::init);
     let profile = tempfile::tempdir().unwrap();
@@ -103,7 +104,7 @@ fn library_tab_retains_book_query_results_and_background_index(cx: &mut TestAppC
         app.open_library_in(profile.path().into(), cx)
     });
     let (_, cx) = cx.add_window_view(|w, cx| gpui::component::Root::new(app.clone(), w, cx));
-    cx.simulate_resize(gpui::size(gpui::px(1600.), gpui::px(900.)));
+    cx.simulate_resize(size(px(1600.), px(900.)));
     settle(&tab, cx);
     let model = Arc::new(common::Model {
         pause: Some(Default::default()),
@@ -142,8 +143,41 @@ fn library_tab_retains_book_query_results_and_background_index(cx: &mut TestAppC
         app.read_with(cx, |a, _| a.active_world_canvas_view),
         WorldCanvasViewId::Connections
     );
+    // Return before the index finishes. Back and Cancel must not crowd out progress.
+    let (interface, font) = cx.update(|window, cx| {
+        let sizes = (UiTheme::get(cx).interface_size, window.rem_size());
+        UiTheme::set_sizes(cx, 28., 28.);
+        window.refresh();
+        sizes
+    });
+    cx.simulate_resize(size(px(646.), px(340.)));
+    cx.update(|window, cx| window.dispatch_action(Box::new(crate::OpenLibrary), cx));
+    cx.run_until_parked();
+    let view = cx.debug_bounds("library-view");
+    let status = cx.debug_bounds("library-status");
+    let retained = tab.read_with(cx, |t, cx| {
+        t.status.starts_with("Indexing")
+            && t.search.as_ref().is_some_and(|search| {
+                search.query.read(cx).value(cx) == "73"
+                    && search.results.as_ref().map(Entity::entity_id) == Some(snapshot)
+            })
+    });
+    cx.update(|window, cx| {
+        UiTheme::set_sizes(cx, interface, font.into());
+        window.refresh();
+    });
+    cx.simulate_resize(size(px(1600.), px(900.)));
+    cx.run_until_parked();
+    click_control(cx, "Connections");
     resume.notify_one();
     settle(&tab, cx);
+    let (view, status) = (view.unwrap(), status.unwrap());
+    assert!(retained);
+    assert_eq!(view.size.width, px(360.));
+    assert!(
+        view.intersect(&status) == status && status.size.width >= px(140.),
+        "progress: {status:?} in {view:?}"
+    );
     cx.update(|window, cx| app.update(cx, |app, cx| app.open_settings(window, cx)));
     cx.run_until_parked();
     cx.update(|window, cx| window.dispatch_action(Box::new(crate::OpenLibrary), cx));
@@ -168,7 +202,7 @@ fn library_tab_retains_book_query_results_and_background_index(cx: &mut TestAppC
     cx.run_until_parked();
     cx.update(|window, cx| window.dispatch_action(Box::new(crate::OpenLibrary), cx));
     cx.run_until_parked();
-    cx.simulate_resize(gpui::size(gpui::px(646.), gpui::px(700.)));
+    cx.simulate_resize(size(px(646.), px(700.)));
     cx.run_until_parked();
     cx.simulate_keystrokes("shift-tab shift-tab");
     assert_eq!(control(cx, "Document Library").focused(), Some(true));

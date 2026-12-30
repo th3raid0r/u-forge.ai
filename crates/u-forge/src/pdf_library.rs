@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use gpui::{
     App, Context, EventEmitter, FocusHandle, Focusable, Task, Window,
     component::{
-        ActiveTheme, Disableable,
+        ActiveTheme, Disableable, Sizable,
         button::{Button, ButtonVariants},
         scroll::ScrollableElement,
     },
@@ -325,15 +325,18 @@ impl Focusable for LibraryView {
 
 impl Render for LibraryView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let searching_during_job = self.search.is_some() && self.job.is_some();
         let toolbar = div()
             .flex()
             .flex_none()
             .items_center()
             .gap_2()
+            .when(searching_during_job, |bar| bar.flex_wrap().gap_y_0())
             .when_some(self.search.as_ref(), |bar, search| {
                 bar.child(
                     Button::new("library-back")
                         .label(search.back_label())
+                        .when(searching_during_job, |button| button.xsmall())
                         .on_click(cx.listener(|this, _, w, cx| this.back(w, cx))),
                 )
             })
@@ -341,6 +344,7 @@ impl Render for LibraryView {
                 bar.child(
                     Button::new("library-cancel")
                         .label("Cancel")
+                        .when(searching_during_job, |button| button.xsmall())
                         .disabled(job.cancelled())
                         .on_click(cx.listener(|this, _, _, cx| {
                             if let Some(job) = &this.job {
@@ -361,8 +365,12 @@ impl Render for LibraryView {
                 // Keep the full error scrollable without displacing the book actions.
                 bar.child(
                     div()
+                        .debug_selector(|| "library-status".into())
                         .flex_1()
                         .min_w_0()
+                        .when(searching_during_job, |status| {
+                            status.flex_basis(gpui::rems(8.))
+                        })
                         .text_sm()
                         .line_height(gpui::rems(1.25))
                         .h_auto()
@@ -373,6 +381,7 @@ impl Render for LibraryView {
             });
         div()
             .id("library-view")
+            .debug_selector(|| "library-view".into())
             .track_focus(&self.focus)
             .size_full()
             .flex()
@@ -380,6 +389,8 @@ impl Render for LibraryView {
             .overflow_hidden()
             .p_3()
             .gap_2()
+            // Leave a full input row below the two-line progress readout.
+            .when(searching_during_job, |view| view.py_0p5().gap_1())
             .when(self.search.is_some() || !self.status.is_empty(), |view| {
                 view.child(toolbar)
             })
