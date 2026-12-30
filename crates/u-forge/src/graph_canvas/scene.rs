@@ -427,15 +427,21 @@ impl PreparedScene {
         let icon = node.clearance();
         let half = size * 0.5;
         let gap = icon.half + half + Vec2::splat(2.);
-        // Just below a panel the badge can be taller than the icon. Align
-        // their tops before taking the space normally used by the name.
+        // If there's no room below, align a tall side badge with the icon's
+        // top so the name can sit above both. Otherwise prefer centering it,
+        // keeping top alignment as a fallback just below a panel.
         let shift = (half.y - icon.half.y).max(0.);
+        let (first, second) = if icon.center.y + gap.y + half.y > canvas.y {
+            (shift, 0.)
+        } else {
+            (0., shift)
+        };
         let sides = [
             -Vec2::Y * gap.y,
-            Vec2::X * gap.x,
-            -Vec2::X * gap.x,
-            Vec2::new(gap.x, shift),
-            Vec2::new(-gap.x, shift),
+            Vec2::new(gap.x, first),
+            Vec2::new(-gap.x, first),
+            Vec2::new(gap.x, second),
+            Vec2::new(-gap.x, second),
             Vec2::Y * gap.y,
         ];
         let corners = [
@@ -855,6 +861,46 @@ mod tests {
             );
             let gap = (badge.center - owner).abs() - badge.half;
             assert!(gap.max_element() <= isolate.radius + 2., "{owner}: {gap}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn side_badge_leaves_room_for_the_name_beside_the_actor_legend() -> anyhow::Result<()> {
+        let mut scene = single_link(Vec2::ZERO, Vec2::new(1000., 0.), 1.)?;
+        scene.edges.clear();
+        let canvas = Vec2::splat(800.);
+        let legend = LabelBox {
+            center: canvas - Vec2::new(88., 26.),
+            half: Vec2::new(80., 18.),
+        };
+        // Mara at the height of the single actor row, then nearer the bottom edge.
+        let name_size = Vec2::new(33., 17.);
+        let badge_size = Vec2::new(53., 34.) / 1.5; // Wayland capture at 150%
+        for inset in [Vec2::new(179., 26.), Vec2::new(178., 19.)] {
+            scene.nodes[0].center = canvas - inset;
+            scene.nodes[0].radius = 8.;
+            scene.nodes[0].hidden_connections = 0;
+            let mut placed = scene.label_obstacles();
+            placed.insert(legend);
+            scene
+                .place_label(0, name_size, canvas, &placed)
+                .expect("Mara fits without a badge");
+
+            scene.nodes[0].hidden_connections = 3;
+            let badge = scene.place_badge(
+                &scene.nodes[0],
+                badge_size,
+                canvas,
+                &placed,
+                &[Some(legend)],
+            );
+            assert!(badge.fits(canvas, &placed));
+            placed.insert(badge);
+            let name = scene
+                .place_label(0, name_size, canvas, &placed)
+                .expect("Mara must still fit beside the legend with the count of 3");
+            assert!(name.fits(canvas, &placed));
         }
         Ok(())
     }
