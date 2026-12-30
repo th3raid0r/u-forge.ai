@@ -1181,6 +1181,7 @@ impl AppView {
                 }
                 view.search_panel
                     .update(cx, |panel, _cx| panel.set_app_config(config_for_ui.clone()));
+                view.sync_document_search_config(cx);
                 let chat = view.apply_lemonade_metadata(metadata_for_ui, cx);
                 view.lemonade_init_state = LemonadeInitState::CapabilitiesLoading;
                 Some(chat)

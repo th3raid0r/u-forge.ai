@@ -275,6 +275,7 @@ impl AppView {
         self.profile_discovery_only = false;
         let config = self.live_config();
         self.state.apply_inference_config(config);
+        self.sync_document_search_config(cx);
         self.search_panel.update(cx, |panel, cx| {
             panel.managed_demand = self
                 .state
