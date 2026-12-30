@@ -68,6 +68,78 @@ fn saved_pdf_without_markdown_opens_an_unavailable_tab(cx: &mut TestAppContext) 
 
 #[gpui::test]
 #[ignore = "set DOCLING_LAYOUT_ONNX to the Docling int8 model"]
+fn desktop_pdf_document_search_compares_passages_and_rejects_a_retry(cx: &mut TestAppContext) {
+    cx.background_executor.allow_parking();
+    cx.update(UiTheme::init);
+    let profile = tempfile::tempdir().unwrap();
+    let mut db = Library::open_in(profile.path()).unwrap();
+    let bytes = include_bytes!("../../../../../benchmarks/documents/Ferry.pdf");
+    let source = db.stage("Blackwater", bytes).unwrap();
+    let cancel = CancelToken::new();
+    let mut import = PdfImporter::new()
+        .unwrap()
+        .import(source.document_id, bytes, &cancel, None, None)
+        .unwrap();
+    import.issues.push(u_forge_documents::Issue::TimedOut);
+    db.publish(&import, &cancel).unwrap();
+    let edition = db.editions().unwrap().remove(0);
+    let server = crate::startup_tests::FakeLemonade::fresh();
+    let app = server.desktop(&profile.path().join("app.toml"), cx);
+    let panel = app.update(cx, |app, cx| {
+        app.world_setup = None;
+        app.mount_document_search(profile.path().into(), cx)
+            .unwrap();
+        app.document_search.clone().unwrap()
+    });
+    let (_, cx) = cx.add_window_view(|w, cx| gpui::component::Root::new(app.clone(), w, cx));
+    cx.simulate_resize(size(px(1400.), px(1000.)));
+    click_control(cx, "Document Search");
+    click_control(cx, "Search PDF passages");
+    cx.simulate_input("ferry");
+    cx.simulate_keystrokes("enter");
+    settle(&panel, cx);
+
+    let select = |cx: &mut VisualTestContext, phrase: &str| {
+        let label = cx.update(|window, _| {
+            gpui::base::test_support::snapshots(window)
+                .into_iter()
+                .filter_map(|e| e.label().map(str::to_owned))
+                .find(|label| label.starts_with("Blackwater") && label.contains(phrase))
+                .unwrap()
+        });
+        click_control(cx, &label);
+        opened(&app, cx)
+    };
+    for phrase in ["three silver", "red flag"] {
+        // opened() also checks there is exactly one reader tab.
+        let reader = select(cx, phrase);
+        reader.read_with(cx, |r, cx| {
+            let hit = r.citation.as_ref().unwrap();
+            assert_eq!(r.edition, edition);
+            assert_eq!(search::pages(hit), [1]);
+            let location = db
+                .read_markdown(&edition, Some(hit))
+                .unwrap()
+                .unwrap()
+                .location
+                .unwrap();
+            let text = r.document.as_ref().unwrap().read(cx).rendered_text();
+            assert!(text.as_str()[text.range_for_source(location).unwrap()].contains(phrase));
+        });
+    }
+
+    // Same revision, quote and page, but no longer the cited publication.
+    import.issues.pop();
+    assert!(db.publish(&import, &cancel).unwrap().is_complete());
+    let stale = select(cx, "three silver");
+    stale.read_with(cx, |r, _| {
+        assert!(r.status.contains("unavailable") && r.document.is_none());
+        assert!(r.citation.as_ref().unwrap().text.contains("three silver"));
+    });
+}
+
+#[gpui::test]
+#[ignore = "set DOCLING_LAYOUT_ONNX to the Docling int8 model"]
 fn desktop_pdf_reader_opens_the_result_even_after_replacement(cx: &mut TestAppContext) {
     cx.background_executor.allow_parking();
     cx.update(UiTheme::init);

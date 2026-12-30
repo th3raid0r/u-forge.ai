@@ -65,6 +65,9 @@ pub struct LoadedModelEntry {
     pub checkpoint: String,
     #[serde(default)]
     pub recipe_options: serde_json::Value,
+    /// Optional per-request limits. Older routers omit the entire report.
+    #[serde(default)]
+    pub parallel: serde_json::Value,
     #[serde(default)]
     pub max_context_window: Option<usize>,
     #[serde(default)]
@@ -87,6 +90,25 @@ impl LoadedModelEntry {
     /// The original spelling remains available for discovery diagnostics.
     pub fn device_classes(&self) -> Option<DeviceClasses> {
         DeviceClasses::parse(&self.device)
+    }
+
+    pub(super) fn chat_context(&self) -> Option<usize> {
+        let configured = super::runtime::reported_context(&self.recipe_options);
+        let per_request = super::load::positive_context(&self.parallel["context_tokens"]);
+        configured.into_iter().chain(per_request).min()
+    }
+
+    pub(super) fn chat_capacity(&self) -> usize {
+        let p = &self.parallel;
+        if !matches!(self.recipe.as_str(), "gufo" | "llamacpp" | "loom")
+            || !(p["kv"] == "per_request" || p["on_overflow"] == "queue")
+            || super::load::positive_context(&p["context_tokens"]).is_none()
+        {
+            return 1;
+        }
+        super::load::positive_context(&p["requests"])
+            .unwrap_or(1)
+            .min(super::runtime::MAX_CHAT_REQUESTS)
     }
 
     pub(super) fn is_serving(&self) -> bool {
@@ -183,6 +205,23 @@ impl LemonadeHealth {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parallel_capacity_uses_the_per_request_window_and_pool_overflow_behavior() {
+        let mut row = LoadedModelEntry {
+            recipe: "loom".into(),
+            recipe_options: serde_json::json!({"ctx_size":65536}),
+            ..Default::default()
+        };
+        assert_eq!(row.chat_capacity(), 1);
+        row.parallel = serde_json::json!({"context_tokens":8192,"requests":3,"kv":"shared","on_overflow":"error"});
+        assert_eq!(row.chat_context(), Some(8192));
+        assert_eq!(row.chat_capacity(), 1);
+        row.parallel["on_overflow"] = "queue".into();
+        assert_eq!(row.chat_capacity(), 3);
+        row.parallel["requests"] = 0.into();
+        assert_eq!(row.chat_capacity(), 1);
+    }
 
     #[test]
     fn optional_capture_metadata_is_bounded_and_independent() {

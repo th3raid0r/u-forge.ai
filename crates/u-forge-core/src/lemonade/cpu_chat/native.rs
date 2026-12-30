@@ -16,7 +16,7 @@ use crate::lemonade::{
     chat::direct_admission::routing::OwnedChatRouting,
     embedded::{private_cache_root, private_telemetry},
     owned_native::cpu_members,
-    process_artifact::{LEMOND_2026_51_5_SHA256, digest_file},
+    process_artifact::{LEMOND_2026_52_0_SHA256, digest_file},
 };
 use crate::routing_activation::RoutingControl;
 
@@ -245,17 +245,17 @@ fn snapshot_inputs(
     copy_verified(
         &inputs.join("lemond"),
         &router,
-        LEMOND_2026_51_5_SHA256,
+        LEMOND_2026_52_0_SHA256,
         true,
     )?;
     for (name, hash) in [
         (
             "defaults.json",
-            "711d134c018ff193af14473caa293f51dd045ae47a5a7a5af7ce4cd1928c4640",
+            "fa962cccb2700018389bcbc6bc80fcbc3a78641843429e80f886a215acc8f095",
         ),
         (
             "backend_versions.json",
-            "44aa102a0fa47a6c0968888f4ebc9e7eb766cc474d7eedbd750507d0c4647142",
+            "18527b5c83339df5666d91647d568c99637619c9cc28521172005af0922c4989",
         ),
     ] {
         copy_verified(
@@ -278,15 +278,15 @@ fn snapshot_inputs(
         )?;
     }
     for (name, actual) in [
-        ("libggml-base.so.1", "libggml-base.so.1.1.1"),
-        ("libggml.so.1", "libggml.so.1.1.1"),
-        ("libllama-common.so.1", "libllama-common.so.1.1.0"),
-        ("libllama.so.1", "libllama.so.1.1.0"),
-        ("libmtmd.so.1", "libmtmd.so.1.1.0"),
+        ("libggml-base.so.1", "libggml-base.so.1.2.0"),
+        ("libggml.so.1", "libggml.so.1.2.0"),
+        ("libllama-common.so.1", "libllama-common.so.1.1.1"),
+        ("libllama.so.1", "libllama.so.1.1.1"),
+        ("libmtmd.so.1", "libmtmd.so.1.1.1"),
     ] {
         symlink(actual, cpu.join(name))?;
     }
-    fs::write(cpu.join("version.txt"), "b12973")?;
+    fs::write(cpu.join("version.txt"), "b13171")?;
     let checkpoint = data.join("local").join(format!("{MODEL}.gguf"));
     copy_verified(&inputs.join(GGUF), &checkpoint, MODEL_SHA, false)?;
     fs::write(

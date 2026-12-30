@@ -97,7 +97,7 @@ impl DockState {
         if snapshot.version != WORKSPACE_SNAPSHOT_VERSION {
             anyhow::bail!("unsupported workspace state version {}", snapshot.version);
         }
-        if !matches!(snapshot.active_left, PanelId::World | PanelId::Search) {
+        if snapshot.active_left.position() != DockPosition::Left {
             anyhow::bail!("invalid active left panel");
         }
 
@@ -204,6 +204,15 @@ impl DockState {
     /// Zed-style panel toggle: activating a different panel switches to it;
     /// invoking the already-visible panel closes its dock.
     pub(crate) fn toggle_panel(&mut self, panel: PanelId) -> DockFocusIntent {
+        // Reveal Document Search even if it was already selected behind
+        // a maximized Assistant or Details panel.
+        if panel == PanelId::DocumentSearch
+            && matches!(self.zoomed, Some(PanelId::Assistant | PanelId::Details))
+        {
+            self.zoomed = None;
+            self.activate_panel(panel);
+            return DockFocusIntent::Panel(panel);
+        }
         let slot = self.slot_mut(panel.position());
         if slot.open && slot.active == panel {
             slot.open = false;
@@ -214,6 +223,14 @@ impl DockState {
         } else {
             slot.active = panel;
             slot.open = true;
+            // A maximized dock follows its visible tab. Otherwise opening a
+            // document restores the previously zoomed tab over the results.
+            if self
+                .zoomed
+                .is_some_and(|old| old.position() == panel.position())
+            {
+                self.zoomed = Some(panel);
+            }
             DockFocusIntent::Panel(panel)
         }
     }
@@ -301,6 +318,25 @@ mod tests {
             DockFocusIntent::WorldCanvas
         );
         assert!(!state.is_open(DockPosition::Left));
+    }
+
+    #[test]
+    fn document_search_reveals_even_an_already_selected_tab_behind_another_dock() {
+        let mut state = DockState::default();
+        for other in [PanelId::Assistant, PanelId::Details] {
+            state.toggle_zoom(other);
+            assert_eq!(
+                state.toggle_panel(PanelId::DocumentSearch),
+                DockFocusIntent::Panel(PanelId::DocumentSearch)
+            );
+            assert!(state.is_panel_active(PanelId::DocumentSearch));
+            assert_eq!(state.zoomed_panel(), None);
+            assert!(state.is_panel_active(other));
+        }
+        assert_eq!(
+            state.toggle_panel(PanelId::DocumentSearch),
+            DockFocusIntent::WorldCanvas
+        );
     }
 
     #[test]

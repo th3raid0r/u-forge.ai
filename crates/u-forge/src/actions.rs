@@ -9,6 +9,7 @@ use gpui::{Action, App, KeyBinding, KeyBindingContextPredicate, Menu, MenuItem a
 use crate::ui::icons::IconName;
 
 gpui::actions!([
+    ToggleDocumentSearch,
     OpenLibrary,
     SaveActiveItem,
     SaveAllItems,
@@ -41,6 +42,7 @@ gpui::actions!([
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ActionId {
+    ToggleDocumentSearch,
     OpenLibrary,
     SaveActiveItem,
     SaveAllItems,
@@ -134,6 +136,7 @@ enum SelectedRule {
     Never,
     WorldOpen,
     SearchOpen,
+    DocumentSearchOpen,
     AssistantOpen,
     DetailsOpen,
     PerformanceVisible,
@@ -156,6 +159,7 @@ pub struct ActionContext {
     pub details_tab_count: usize,
     pub world_open: bool,
     pub search_open: bool,
+    pub document_search_open: bool,
     pub assistant_open: bool,
     pub details_open: bool,
     pub performance_visible: bool,
@@ -186,6 +190,7 @@ impl ActionDescriptor {
             ActionId::OpenSettings => Box::new(OpenSettings),
             ActionId::ToggleSidebar => Box::new(ToggleSidebar),
             ActionId::ToggleSearchPanel => Box::new(ToggleSearchPanel),
+            ActionId::ToggleDocumentSearch => Box::new(ToggleDocumentSearch),
             ActionId::ToggleRightPanel => Box::new(ToggleRightPanel),
             ActionId::ToggleDetailsPanel => Box::new(ToggleDetailsPanel),
             ActionId::ToggleFocusedPanelZoom => Box::new(ToggleFocusedPanelZoom),
@@ -232,6 +237,7 @@ impl ActionDescriptor {
             SelectedRule::Never => false,
             SelectedRule::WorldOpen => context.world_open,
             SelectedRule::SearchOpen => context.search_open,
+            SelectedRule::DocumentSearchOpen => context.document_search_open,
             SelectedRule::AssistantOpen => context.assistant_open,
             SelectedRule::DetailsOpen => context.details_open,
             SelectedRule::PerformanceVisible => context.performance_visible,
@@ -443,7 +449,7 @@ pub const ACTION_DESCRIPTORS: &[ActionDescriptor] = &[
             0,
             "status-world",
             "Universe",
-            Some(IconName::World),
+            Some(IconName::Universe),
             true
         ),
         false,
@@ -470,6 +476,26 @@ pub const ACTION_DESCRIPTORS: &[ActionDescriptor] = &[
         Normal,
         Always,
         SearchOpen
+    ),
+    descriptor!(
+        ToggleDocumentSearch,
+        "toggle-document-search-item",
+        "Document Search",
+        "Search this universe’s subscribed documents",
+        None,
+        menu(ActionMenu::View, 0),
+        status(
+            StatusSide::Left,
+            2,
+            "status-document-search",
+            "Document Search",
+            Some(IconName::DocumentSearch),
+            true
+        ),
+        false,
+        Normal,
+        Always,
+        DocumentSearchOpen
     ),
     descriptor!(
         ToggleRightPanel,

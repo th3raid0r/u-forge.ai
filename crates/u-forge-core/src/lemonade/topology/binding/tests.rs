@@ -32,6 +32,7 @@ fn claim(name: &str, recipe: &str, device: &str, placement: WorkerPlacement) -> 
         worker: placement.incarnation,
         backend_url: format!("http://{name}"),
         options: serde_json::Value::Null,
+        loaded_context: None,
         kind: "llm".into(),
         slots: 3,
         fabrics,

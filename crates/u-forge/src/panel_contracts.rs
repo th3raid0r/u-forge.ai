@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 pub enum PanelId {
     World,
     Search,
+    DocumentSearch,
     Assistant,
     Details,
 }
@@ -14,7 +15,7 @@ pub enum PanelId {
 impl PanelId {
     pub const fn position(self) -> DockPosition {
         match self {
-            Self::World | Self::Search => DockPosition::Left,
+            Self::World | Self::Search | Self::DocumentSearch => DockPosition::Left,
             Self::Assistant => DockPosition::Right,
             Self::Details => DockPosition::Bottom,
         }

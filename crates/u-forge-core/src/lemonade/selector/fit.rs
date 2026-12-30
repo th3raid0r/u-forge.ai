@@ -50,8 +50,39 @@ pub(crate) fn assess_fit(
     class: RouteClass,
     report: &TargetEligibility<'_>,
 ) -> Fit {
+    assess(catalog, row, capability, configured, class, report).0
+}
+
+/// Use the same conservative headroom as ranking. This only scales the
+/// optional parallelism request; a single conversation remains eligible.
+pub(super) fn chat_budget(
+    catalog: &LemonadeServerCatalog,
+    row: &CatalogModel,
+    backend: Option<&str>,
+) -> Option<usize> {
+    let (backend, class) = match row.recipe.as_str() {
+        "gufo" => ("rocm", RouteClass::GpuWithXdna),
+        "loom" => ("hrx", RouteClass::Gpu),
+        "llamacpp" if backend == Some("cpu") => ("cpu", RouteClass::Cpu),
+        "llamacpp" => (backend?, RouteClass::Gpu),
+        _ => return None,
+    };
+    let capability = Capability::TextGeneration;
+    let report = catalog.topology().assess(&row.id, capability, backend);
+    assess(catalog, row, capability, None, class, &report).1
+}
+
+fn assess(
+    catalog: &LemonadeServerCatalog,
+    row: &CatalogModel,
+    capability: Capability,
+    configured: Option<usize>,
+    class: RouteClass,
+    report: &TargetEligibility<'_>,
+) -> (Fit, Option<usize>) {
+    let mut context_budget = None;
     let Some(target) = &report.target else {
-        return Fit::WrongDevice;
+        return (Fit::WrongDevice, None);
     };
     let size = row.size_gb.filter(|v| positive(*v));
     let minimum = row
@@ -121,12 +152,14 @@ pub(crate) fn assess_fit(
                 budget_gib = budget,
                 "Artifact exceeds capacity budget before load; choose another model or device"
             );
-            return Fit::Insufficient;
+            return (Fit::Insufficient, Some(0));
         }
         let Some(size) = size else {
             result = Fit::Unknown;
             continue;
         };
+        let tokens = ((budget - size - 1.) * 4096.) as usize;
+        context_budget = Some(tokens.min(context_budget.unwrap_or(usize::MAX)));
         // Ranking only: discovery doesn't describe attention layers, KV
         // heads, cache precision or allocation strategy. Low headroom isn't
         // proof of insufficient memory, even for an explicit context.
@@ -136,5 +169,5 @@ pub(crate) fn assess_fit(
             result = Fit::Estimated;
         }
     }
-    result
+    (result, context_budget)
 }

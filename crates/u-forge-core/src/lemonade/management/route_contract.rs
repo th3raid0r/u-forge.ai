@@ -9,7 +9,7 @@ use super::LemonadeManagement;
 use crate::{
     lemonade::{
         EmbeddedLemonade,
-        process_artifact::{LEMOND_2026_51_5_SHA256, digest_file},
+        process_artifact::{LEMOND_2026_52_0_SHA256, digest_file},
     },
     queue::CancellationToken,
 };
@@ -17,14 +17,14 @@ use crate::{
 // Candidate pins are independent of application trust and packaging. Change
 // these only after checking the upstream archive, before advancing the app.
 const INPUTS: [(&str, &str); 3] = [
-    ("lemond", LEMOND_2026_51_5_SHA256),
+    ("lemond", LEMOND_2026_52_0_SHA256),
     (
         "resources/defaults.json",
-        "711d134c018ff193af14473caa293f51dd045ae47a5a7a5af7ce4cd1928c4640",
+        "fa962cccb2700018389bcbc6bc80fcbc3a78641843429e80f886a215acc8f095",
     ),
     (
         "resources/backend_versions.json",
-        "44aa102a0fa47a6c0968888f4ebc9e7eb766cc474d7eedbd750507d0c4647142",
+        "18527b5c83339df5666d91647d568c99637619c9cc28521172005af0922c4989",
     ),
 ];
 

@@ -25,6 +25,9 @@ use super::{
 #[cfg(target_os = "linux")]
 pub(super) mod direct_admission;
 
+/// Soft target for a single chat registration, across all consumers.
+pub(crate) const MAX_CHAT_REQUESTS: usize = 3;
+
 /// Smallest context ordinary Assistant Auto tries to provision when Lemonade reports less.
 pub const ASSISTANT_MIN_CONTEXT: usize = 65_536;
 
@@ -181,6 +184,7 @@ impl LemonadeRuntimeProfile {
             load_options: options.clone(),
             reasoning: reload_reasoning.then_some(self.reasoning),
         };
+        key.load_options.chat_context_budget = None;
         if self.recipe == "llamacpp" {
             key.load_options.llamacpp_args = llamacpp_args_for_load(&options, mode.is_assistant());
         }
@@ -200,9 +204,36 @@ pub struct LoadedProfileKey {
     pub reasoning: Option<ReasoningPolicy>,
 }
 
+/// Only ordinary sessions on the same connection can share an activation.
+/// Matching requested options is necessary, but each join also checks health.
+pub(crate) struct ChatAdmission {
+    gate: Arc<AsyncMutex<()>>,
+    key: LoadedProfileKey,
+    assistant_auto: bool,
+}
+
+/// Admission is directional: Auto Assistant needs a sufficiently large
+/// window, but ordinary chat can use the same window without resizing it.
+pub(crate) struct ChatOffer {
+    profile: Arc<ChatAdmission>,
+    pub(crate) capacity: usize,
+    context: Option<usize>,
+}
+
+impl ChatOffer {
+    pub(crate) fn accepts(&self, requested: &ChatAdmission) -> bool {
+        Arc::ptr_eq(&self.profile.gate, &requested.gate)
+            && self.profile.key == requested.key
+            && (!requested.assistant_auto
+                || self
+                    .context
+                    .is_some_and(|size| size >= ASSISTANT_MIN_CONTEXT))
+    }
+}
+
 /// RAII proof that one loaded-profile conflict domain is reserved.
 pub struct LemonadeRuntimeLease {
-    pub(super) profile_guard: OwnedMutexGuard<()>,
+    pub(super) profile_guard: Option<OwnedMutexGuard<()>>,
     pub(super) profile: LemonadeRuntimeProfile,
     pub(super) session: ServiceSession,
     pub reload_performed: bool,
@@ -211,6 +242,7 @@ pub struct LemonadeRuntimeLease {
 }
 
 pub(super) struct ProfileActivation {
+    capacity: usize,
     reloaded: bool,
     degraded_authority: Option<String>,
     pub(super) loaded_context: Option<usize>,
@@ -220,12 +252,14 @@ pub(super) struct ProfileActivation {
 struct ServingContext {
     effective: Option<usize>,
     maximum: Option<usize>,
+    capacity: usize,
 }
 
 impl From<&LoadedModelEntry> for ServingContext {
     fn from(row: &LoadedModelEntry) -> Self {
         Self {
-            effective: reported_context(&row.recipe_options),
+            effective: row.chat_context(),
+            capacity: row.chat_capacity(),
             maximum: row.max_context_window.filter(|&size| size > 0),
         }
     }
@@ -241,6 +275,8 @@ pub(super) fn reported_context(options: &serde_json::Value) -> Option<usize> {
 struct ActiveProfile {
     key: LoadedProfileKey,
     health_id: String,
+    // A picker alias is an admission hint, never a release address.
+    alias: Option<String>,
     // An acknowledged load owns the release slot even during cancellation
     // drain. Only observed effective state may be published as active.
     verified: bool,
@@ -256,6 +292,7 @@ impl From<LoadedProfileKey> for ActiveProfile {
     fn from(key: LoadedProfileKey) -> Self {
         Self {
             health_id: key.model_id.clone(),
+            alias: None,
             verified: true,
             key,
         }
@@ -318,16 +355,20 @@ impl LemonadeRuntime {
         // current run. Carry the one grant into the provider, not a reacquire.
         let guard = self.gate.clone().lock_owned().await;
         let mut serving = self.serving.clone();
-        if self.connection.placement.is_some()
-            && self
-                .active
-                .lock()
-                .expect("runtime state mutex poisoned")
-                .as_ref()
-                .is_none_or(|old| {
-                    old.health_id == profile.model_id || old.key.model_id == profile.model_id
-                })
-        {
+        // Switching slots may require an unload, even when another runtime
+        // already serves the target. Wait for an exclusive grant up front;
+        // never try to upgrade a shared ticket while a peer is streaming.
+        let switching = self
+            .active
+            .lock()
+            .expect("runtime state mutex poisoned")
+            .as_ref()
+            .is_some_and(|old| {
+                old.health_id != profile.model_id
+                    && old.key.model_id != profile.model_id
+                    && !(old.verified && old.alias.as_ref() == Some(&profile.model_id))
+            });
+        if self.connection.placement.is_some() && !switching {
             let client = LemonadeHttpClient::from_connection(self.connection.clone());
             let (key, _) = profile.key_and_options(mode)?;
             let claim = super::topology::FabricClaim::resident(
@@ -346,12 +387,48 @@ impl LemonadeRuntime {
                 serving = serving.with_claim(claim);
             }
         }
-        let session = ServiceSession::generation(&serving, cancellation).await?;
+        let shareable = self.connection.placement.is_none()
+            && matches!(profile.recipe.as_str(), "gufo" | "llamacpp" | "loom");
+        let chat = if shareable {
+            Some(Arc::new(ChatAdmission {
+                gate: self.gate.clone(),
+                key: profile.key_and_options(mode)?.0,
+                assistant_auto: mode.is_assistant() && profile.load_options.ctx_size.is_none(),
+            }))
+        } else {
+            None
+        };
+        let session = if let Some(chat) = &chat
+            && !switching
+        {
+            ServiceSession::new(
+                serving
+                    .owner()
+                    .admit_chat(serving.claim(), chat.clone(), cancellation)
+                    .await?,
+            )
+        } else {
+            ServiceSession::generation(&serving, cancellation).await?
+        };
         let activation = self
             .ensure_profile(profile, &session, cancellation, mode)
             .await?;
+        // Serialize setup, not streaming. The fabric ticket still protects
+        // the profile through every POST, including after caller cancellation.
+        let profile_guard = if let Some(chat) = chat {
+            session
+                .share_chat(ChatOffer {
+                    profile: chat,
+                    capacity: activation.capacity,
+                    context: activation.loaded_context,
+                })
+                .await?;
+            (activation.capacity == 1).then_some(guard)
+        } else {
+            Some(guard)
+        };
         Ok(LemonadeRuntimeLease {
-            profile_guard: guard,
+            profile_guard,
             profile: profile.clone(),
             session,
             reload_performed: activation.reloaded,
@@ -382,12 +459,10 @@ impl LemonadeRuntime {
             active.key.model_id = binding.registration().into();
             *self.active.lock().expect("runtime state mutex poisoned") = Some(active);
             return Ok(ProfileActivation {
+                capacity: 1,
                 reloaded: false,
                 degraded_authority: None,
-                loaded_context: mode
-                    .is_assistant()
-                    .then(|| binding.loaded_context())
-                    .flatten(),
+                loaded_context: binding.loaded_context(),
             });
         }
         let target =
@@ -407,6 +482,21 @@ impl LemonadeRuntime {
             reply_name = Some(model.wire);
             release = Some(model.release);
             key.model_id = model.public;
+        }
+        // An alias can move even when its checkpoint stays the same. Check
+        // before retiring an evicted slot or publishing a different resident.
+        let remapped = self
+            .active
+            .lock()
+            .expect("runtime state mutex poisoned")
+            .as_ref()
+            .is_some_and(|old| {
+                old.alias.as_ref() == Some(&profile.model_id)
+                    && (old.health_id != key.model_id
+                        || release.as_ref() != Some(&old.key.model_id))
+            });
+        if remapped {
+            session.require_exclusive_chat().await?;
         }
         let (resident, degraded_authority) = match live {
             Ok(health) => {
@@ -449,6 +539,9 @@ impl LemonadeRuntime {
 
         let mut slot = ActiveProfile::from(key);
         if let Some(release) = release {
+            if slot.health_id != profile.model_id && release != profile.model_id {
+                slot.alias = Some(profile.model_id.clone());
+            }
             slot.key.model_id = release;
         }
 
@@ -465,6 +558,16 @@ impl LemonadeRuntime {
             .filter(|active| active.health_id != slot.health_id)
             .map(|active| active.key.model_id.clone());
         let released = previous_model.is_some();
+        if released
+            || resident.is_none()
+            || (matches!(mode, ProfileMode::Assistant)
+                && profile.load_options.ctx_size.is_none()
+                && resident
+                    .and_then(|ctx| ctx.effective)
+                    .is_some_and(|n| n < ASSISTANT_MIN_CONTEXT))
+        {
+            session.require_exclusive_chat().await?;
+        }
         if let Some(previous_model) = previous_model {
             let unload_client = client.clone();
             let model = previous_model.clone();
@@ -495,8 +598,21 @@ impl LemonadeRuntime {
             slot.verified = false;
             session
                 .exchange(cancellation, &client, move |_| async move {
-                    let body =
+                    let mut body =
                         LoadRequest::for_profile(&model, &recipe, &options, mode.is_assistant());
+                    if load_client.connection().ownership() == super::LemonadeOwnership::Embedded
+                        && matches!(recipe.as_str(), "gufo" | "llamacpp" | "loom")
+                        && !explicit_parallel(options.llamacpp_args.as_deref().unwrap_or_default())
+                    {
+                        // Auto divides the available memory itself. An explicit
+                        // context allocates that many tokens for EVERY request.
+                        let count = options
+                            .ctx_size
+                            .filter(|&n| n > 0)
+                            .zip(options.chat_context_budget)
+                            .map_or(MAX_CHAT_REQUESTS, |(size, budget)| budget / size);
+                        body.parallel_requests = Some(count.clamp(1, MAX_CHAT_REQUESTS));
+                    }
                     match body
                         .post_ordinary(&load_client, &slot.key, reply_name.as_deref())
                         .await
@@ -639,13 +755,10 @@ impl LemonadeRuntime {
             }
         }
         Ok(ProfileActivation {
+            capacity: context.capacity,
             reloaded,
             degraded_authority,
-            loaded_context: if mode.is_assistant() {
-                context.effective
-            } else {
-                None
-            },
+            loaded_context: context.effective,
         })
     }
 
@@ -736,6 +849,11 @@ fn matching_model<'a>(
             DeviceClasses::parse(device)
                 .is_some_and(|required| loaded.device_classes() == Some(required))
         })
+        && key.load_options.ctx_size.is_none_or(|requested| {
+            loaded
+                .chat_context()
+                .is_none_or(|actual| actual >= requested)
+        })
         && option_matches(
             key.load_options.ctx_size,
             &loaded.recipe_options,
@@ -755,6 +873,17 @@ fn matching_model<'a>(
     .then_some(loaded)
 }
 
+fn explicit_parallel(args: &str) -> bool {
+    args.split_ascii_whitespace().any(|arg| {
+        let flag = arg
+            .split('=')
+            .next()
+            .unwrap_or_default()
+            .trim_matches(['\'', '"']);
+        matches!(flag, "--parallel" | "-np")
+    })
+}
+
 fn llamacpp_args_match(key: &LoadedProfileKey, options: &serde_json::Value) -> bool {
     let Some(expected) = key.load_options.llamacpp_args.as_deref() else {
         return true;
@@ -766,15 +895,7 @@ fn llamacpp_args_match(key: &LoadedProfileKey, options: &serde_json::Value) -> b
     // The pin appends one slot unless --parallel (alias -np) overrides it.
     // Keep the entire requested string intact, including quoted template JSON:
     // no subset matching, reordering, or stripping overrides from live args.
-    let explicit_parallel = expected.split_ascii_whitespace().any(|arg| {
-        let flag = arg
-            .split('=')
-            .next()
-            .unwrap_or_default()
-            .trim_matches(['\'', '"']);
-        matches!(flag, "--parallel" | "-np")
-    });
-    if key.recipe != "llamacpp" || explicit_parallel {
+    if key.recipe != "llamacpp" || explicit_parallel(expected) {
         return actual == expected;
     }
     let with_default = if expected.is_empty() {

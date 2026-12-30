@@ -304,6 +304,17 @@ impl ServiceSession {
         Ok(session)
     }
 
+    pub(in crate::lemonade) async fn require_exclusive_chat(&self) -> InferenceResult<()> {
+        self.attempt.lock().await.require_exclusive_chat()
+    }
+
+    pub(in crate::lemonade) async fn share_chat(
+        &self,
+        offer: crate::lemonade::runtime::ChatOffer,
+    ) -> InferenceResult<()> {
+        self.attempt.lock().await.share_chat(offer)
+    }
+
     pub(in crate::lemonade) fn search_parent(&self) -> crate::queue::admission::SearchParent {
         std::sync::Arc::downgrade(&self.attempt)
     }
