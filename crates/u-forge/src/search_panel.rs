@@ -107,7 +107,7 @@ impl SearchEvidence {
 
 // Prefer a matching field over the document header. A semantic-only match
 // can still identify its source even when no literal query term is present.
-fn evidence_excerpt(content: &str, query: &str) -> String {
+pub(crate) fn evidence_excerpt(content: &str, query: &str) -> String {
     let query = query.to_lowercase();
     let terms: Vec<_> = query.split_whitespace().collect();
     let line = content

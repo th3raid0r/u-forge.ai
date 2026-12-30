@@ -97,6 +97,17 @@ impl Search {
 }
 
 impl LibraryView {
+    pub(super) fn invalidate_scope(&mut self, cx: &mut Context<Self>) {
+        if let Some(search) = &mut self.search
+            && (search.job.is_some() || search.results.is_some())
+        {
+            search.job = None;
+            search.results = None;
+            search.status = "Document groups updated. Search again.".into();
+            cx.notify();
+        }
+    }
+
     pub(super) fn refresh_search(&mut self, cx: &mut Context<Self>) {
         let Some(search) = &mut self.search else {
             return;
@@ -378,6 +389,25 @@ pub(super) fn evidence(p: &Passage) -> String {
     lines.join("\n")
 }
 
+fn snippet(p: &Passage, query: &str) -> String {
+    let mut lines = p.headings.clone();
+    let body = if let Some(row) = &p.table {
+        if let Header::RepeatedFirstRow(labels) = &row.header {
+            lines.push(labels.join(" | "));
+        }
+        row.cells.join(" | ")
+    } else {
+        p.text.clone()
+    };
+    // Keep nearby sentences together even across extracted line breaks.
+    // Only the display is shortened; navigation uses the untouched passage.
+    lines.push(crate::search_panel::evidence_excerpt(
+        &body.replace('\n', " "),
+        query,
+    ));
+    lines.join("\n")
+}
+
 pub(super) fn pages(p: &Passage) -> Vec<usize> {
     let mut pages = p.regions.iter().map(|r| r.page_no).collect::<Vec<_>>();
     pages.sort_unstable();
@@ -586,24 +616,29 @@ impl Search {
                         for page in pages {
                             location.push_str(&format!(" · p. {page}"));
                         }
-                        return div()
-                            .id(("document-hit", i))
-                            .debug_selector(move || format!("document-hit-{i}"))
-                            .cursor_pointer()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
+                        let text = snippet(p, &self.submitted);
+                        return Button::new(format!("document-hit-{snapshot}-{i}"))
+                            .ghost()
+                            .w_full()
+                            .h_auto()
+                            .px_1()
                             .py_2()
-                            .border_t_1()
-                            .border_color(cx.theme().border)
-                            .hover(|row| row.bg(cx.theme().list_hover))
+                            .accessibility_label(format!("{location}: {text}"))
                             .child(
                                 div()
+                                    .w_full()
+                                    .whitespace_normal()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
                                     .text_sm()
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .child(location),
+                                    .child(
+                                        div()
+                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                            .child(location),
+                                    )
+                                    .child(text),
                             )
-                            .child(div().text_sm().child(evidence(p)))
                             .on_click(cx.listener(move |this, _, w, cx| open(this, w, cx)))
                             .into_any_element();
                     }
