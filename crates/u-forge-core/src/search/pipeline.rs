@@ -41,7 +41,7 @@ pub(super) struct SearchRequest<'a> {
     queue: &'a InferenceQueue,
     hq_queue: Option<&'a InferenceQueue>,
     query: &'a str,
-    config: NormalizedSearchConfig,
+    config: HybridSearchConfig,
     cancellation: CancellationToken,
     caller: SearchCaller,
 }
@@ -61,7 +61,10 @@ impl<'a> SearchRequest<'a> {
             queue,
             hq_queue,
             query,
-            config: NormalizedSearchConfig::from(config),
+            config: HybridSearchConfig {
+                alpha: config.alpha.clamp(0.0, 1.0),
+                ..*config
+            },
             cancellation,
             caller,
         }
@@ -73,31 +76,8 @@ impl<'a> SearchRequest<'a> {
     }
 }
 
-#[derive(Clone, Copy)]
-struct NormalizedSearchConfig {
-    alpha: f32,
-    fts_limit: usize,
-    semantic_limit: usize,
-    rerank: bool,
-    limit: usize,
-    hq_semantic_boost: f32,
-}
-
-impl From<&HybridSearchConfig> for NormalizedSearchConfig {
-    fn from(config: &HybridSearchConfig) -> Self {
-        Self {
-            alpha: config.alpha.clamp(0.0, 1.0),
-            fts_limit: config.fts_limit,
-            semantic_limit: config.semantic_limit,
-            rerank: config.rerank,
-            limit: config.limit,
-            hq_semantic_boost: config.hq_semantic_boost,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum RetrievalLane {
+pub enum RetrievalLane {
     Fts,
     StandardSemantic,
     HighQualitySemantic,
@@ -112,7 +92,8 @@ impl RetrievalLane {
         }
     }
 
-    fn contribution_weight(self, config: NormalizedSearchConfig) -> f32 {
+    /// Shared by graph chunks and document passages before either is grouped.
+    pub fn contribution_weight(self, config: HybridSearchConfig) -> f32 {
         match self {
             Self::Fts => 1.0 - config.alpha,
             Self::StandardSemantic => config.alpha,
@@ -628,7 +609,7 @@ impl ChunkMerge {
 /// Merge every ranked lane through one RRF insertion implementation.
 fn fuse_ranked_evidence(
     stages: [&RetrievalStageResult; 3],
-    config: NormalizedSearchConfig,
+    config: HybridSearchConfig,
 ) -> Vec<ChunkMerge> {
     // Reads can straddle an edit that preserves the chunk UUID. Fuse only
     // the same owner and exact text; equal-score revisions keep lane order.
@@ -1056,7 +1037,7 @@ async fn assemble(
 fn rank(
     graph: &KnowledgeGraph,
     query: &str,
-    config: NormalizedSearchConfig,
+    config: HybridSearchConfig,
     cancellation: &CancellationToken,
     [fts, standard, high_quality]: [RetrievalStageResult; 3],
 ) -> Result<SearchResponse> {
@@ -1212,7 +1193,7 @@ mod tests {
             )],
             20,
         );
-        let config = NormalizedSearchConfig {
+        let config = HybridSearchConfig {
             alpha: 0.5,
             fts_limit: 20,
             semantic_limit: 20,
@@ -1272,7 +1253,7 @@ mod tests {
         );
         let high_quality =
             RetrievalStageResult::applied(RetrievalLane::HighQualitySemantic, Vec::new(), 20);
-        let config = NormalizedSearchConfig {
+        let config = HybridSearchConfig {
             alpha: 0.5,
             fts_limit: 20,
             semantic_limit: 20,

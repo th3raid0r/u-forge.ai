@@ -66,6 +66,12 @@ impl HybridSearchConfig {
 }
 
 impl GraphSearchRequest {
+    /// Saved all-Meaning Best Match permits a separate Words pass on empty
+    /// retrieval. An explicit alpha of one does not.
+    pub fn allows_words_on_empty(self) -> bool {
+        self.fallback_to_words
+    }
+
     /// For display only: an empty but successful Meaning search led to Words.
     pub fn used_words_after_empty_meaning(self, outcomes: &super::SearchStageOutcomes) -> bool {
         self.fallback_to_words
@@ -108,7 +114,7 @@ impl GraphSearchRequest {
             caller,
         ))
         .await?;
-        if self.fallback_to_words && response.results.is_empty() {
+        if self.allows_words_on_empty() && response.results.is_empty() {
             let lexical = self
                 .config
                 .words(None)
