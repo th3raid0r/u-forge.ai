@@ -89,7 +89,7 @@ default_gpu_runtime = "vendor"
 "nomic-embed-text-v1-GGUF"          = { ctx_size = 2048, batch_size = 2048, ubatch_size = 2048 }
 "Qwen3-Embedding-4B-GGUF"           = { ctx_size = 16384, batch_size = 2048, ubatch_size = 2048 }
 "Qwen3-Embedding-8B-GGUF"           = { ctx_size = 32768, batch_size = 2048, ubatch_size = 2048 }
-"bge-reranker-v2-m3-GGUF"           = { ctx_size = 8192, batch_size = 2048, ubatch_size = 2048 }
+"bge-reranker-v2-m3-GGUF"           = { ctx_size = 8192, batch_size = 8192, ubatch_size = 8192 }
 
 [backend.power_saver]
 max_loaded_models = 2

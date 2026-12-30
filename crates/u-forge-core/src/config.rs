@@ -1949,7 +1949,15 @@ fn default_model_load_params() -> BTreeMap<String, ModelLoadParams> {
     for profile in [QwenProfile::DEFAULT, QwenProfile::LEGACY] {
         m.insert(profile.model.to_string(), ctx(profile.context));
     }
-    m.insert(factory::RERANKER.into(), ctx(8192));
+    // BGE must fit a whole query/document pair in one physical batch.
+    m.insert(
+        factory::RERANKER.into(),
+        ModelLoadParams {
+            batch_size: Some(8192),
+            ubatch_size: Some(8192),
+            ..ctx(8192)
+        },
+    );
     m
 }
 
