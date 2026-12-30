@@ -11,9 +11,11 @@
 //! reranker scores those nodes using metadata, edge evidence and matched text.
 //! Keep fused scores if reranking is unavailable or returns invalid results.
 
+mod chat;
 mod evidence;
 mod pipeline;
 mod request;
+pub use chat::{ChatContext, ChatExcerpt};
 pub use evidence::{GraphHit, GraphSearchEvidence, GraphSearchMode};
 pub use pipeline::{Reranking, RetrievalLane, admission_denied, rank_contribution, rerank};
 pub use request::GraphSearchRequest;

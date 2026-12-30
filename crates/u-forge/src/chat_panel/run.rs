@@ -12,6 +12,7 @@ use u_forge_core::{
 
 #[derive(Debug)]
 pub(super) enum ChatRunEvent {
+    ContextUsed(u_forge_core::search::ChatContext),
     ReasoningDelta(String),
     TextDelta(String),
     ToolCallStart {
@@ -80,6 +81,7 @@ impl ChatRunEvent {
 
     pub(super) fn from_producer(event: ChatEvent) -> Option<Self> {
         Some(match event {
+            ChatEvent::ContextUsed(context) => Self::ContextUsed(context),
             ChatEvent::ReasoningDelta(text) => Self::ReasoningDelta(text),
             ChatEvent::TextDelta(text) => Self::TextDelta(text),
             ChatEvent::ToolCallStart {
@@ -263,6 +265,24 @@ impl ChatPanel {
             return true;
         };
         match event {
+            ChatRunEvent::ContextUsed(context) => {
+                if self.run_reducer.turn_world == Some(context.world)
+                    && let Some(user) = self
+                        .messages
+                        .iter()
+                        .rev()
+                        .find(|row| row.read(cx).role.starts_turn())
+                {
+                    self.run_reducer.evidence.observe_context(&context);
+                    user.update(cx, |row, _| {
+                        if let Some(chat) = &mut row.chat {
+                            chat.context = Some(context);
+                        }
+                    });
+                    cx.notify();
+                }
+                false
+            }
             ChatRunEvent::ReasoningDelta(delta) => {
                 self.finish_last_answer(cx);
                 self.take_pending_assistant(false, cx);

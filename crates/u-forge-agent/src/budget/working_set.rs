@@ -218,7 +218,14 @@ impl ContextHook {
             text
         };
         let original_preamble = preamble(&records, false);
-        let mut overhead = estimate_tokens(&original_preamble);
+        let system_cost = |text: &str| {
+            if self.chat {
+                message_cost(&serde_json::json!({"role":"system","content":text}).to_string())
+            } else {
+                estimate_tokens(text)
+            }
+        };
+        let mut overhead = system_cost(&original_preamble);
         let original = input.plus(overhead);
         if original.tokens <= target {
             return Fit {
@@ -251,17 +258,13 @@ impl ContextHook {
                         self.ontology.object_names().len(),
                         self.ontology.edge_names().len(),
                     );
-                    if input
-                        .plus(estimate_tokens(&preamble(&notice, omitted)))
-                        .tokens
-                        <= limit
-                    {
+                    if input.plus(system_cost(&preamble(&notice, omitted))).tokens <= limit {
                         break;
                     }
                 }
                 let savings = costs[start..end].iter().map(|c| c.tokens).sum::<usize>();
                 if !omitted {
-                    overhead = estimate_tokens(&preamble(&records, true));
+                    overhead = system_cost(&preamble(&records, true));
                     omitted = true;
                 }
                 input.tokens = input.tokens.saturating_sub(savings);
@@ -287,9 +290,9 @@ impl ContextHook {
             }
         }
         if input.plus(overhead).tokens > target && !records.is_empty() {
-            let fixed = input.plus(estimate_tokens(&preamble("", omitted)));
+            let fixed = input.plus(system_cost(&preamble("", omitted)));
             let summary = schema(&messages, &serialized, target.saturating_sub(fixed.tokens));
-            let cost = estimate_tokens(&preamble(&summary, omitted));
+            let cost = system_cost(&preamble(&summary, omitted));
             if cost.tokens < overhead.tokens {
                 records = summary;
                 overhead = cost;
@@ -299,7 +302,7 @@ impl ContextHook {
                     self.ontology.object_names().len(),
                     self.ontology.edge_names().len(),
                 );
-                let cost = estimate_tokens(&preamble(&notice, omitted));
+                let cost = system_cost(&preamble(&notice, omitted));
                 if cost.tokens < overhead.tokens {
                     records = notice;
                     overhead = cost;
@@ -316,7 +319,7 @@ impl ContextHook {
                 .filter_map(|(message, cost)| message.is_none().then_some(cost.tokens))
                 .sum::<usize>();
             // Script and citation guidance can follow the history notice.
-            let restored = estimate_tokens(&preamble(&records, false));
+            let restored = system_cost(&preamble(&records, false));
             if restored.tokens.saturating_add(removed) <= overhead.tokens {
                 overhead = restored;
                 input.tokens = input.tokens.saturating_add(removed);

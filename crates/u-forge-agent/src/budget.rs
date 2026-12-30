@@ -1,5 +1,6 @@
 //! Per-request token accounting, bounded schema selection and repeat detection.
 
+mod chat;
 mod progress;
 mod working_set;
 pub(crate) use progress::Progress;
@@ -554,6 +555,7 @@ pub(crate) struct ContextHook {
     current_request: String,
     definitions: TokenEstimate,
     pub(crate) force_code_mode: bool,
+    chat: bool,
     generation_ceiling: usize,
 }
 
@@ -663,6 +665,7 @@ impl ContextHook {
             script_guidance: String::new(),
             current_request: current_request.into(),
             definitions,
+            chat: params.assistant_mode == u_forge_core::AssistantMode::Chat,
             force_code_mode: params.assistant_mode == u_forge_core::AssistantMode::Code,
             generation_ceiling: usize::try_from(params.max_tokens.unwrap_or_default())
                 .unwrap_or(usize::MAX),
@@ -935,7 +938,7 @@ pub(crate) fn stock_first_turn_limit(mode: u_forge_core::AssistantMode) -> usize
 
     let per_capability = u_forge_core::lemonade::ASSISTANT_MIN_CONTEXT / 16;
     match mode {
-        Tool | Code => per_capability,
+        u_forge_core::AssistantMode::Chat | Tool | Code => per_capability,
         Hybrid => 2 * per_capability,
     }
 }
@@ -1063,6 +1066,7 @@ mod tests {
                 Tool => ordinary,
                 Hybrid => ordinary.plus(script),
                 Code => script,
+                u_forge_core::AssistantMode::Chat => unreachable!(),
             };
             let limit = stock_first_turn_limit(assistant_mode);
             let prompt = [user("Hello")];

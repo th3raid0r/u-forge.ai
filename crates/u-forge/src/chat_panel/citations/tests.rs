@@ -1,3 +1,4 @@
+mod chat_mode;
 mod delivery;
 mod queued;
 mod retry;
@@ -227,6 +228,7 @@ fn legacy_pin(cx: &mut TestAppContext, locked: bool) {
             "Legacy",
             &[
                 StoredChatMessage {
+                    chat: None,
                     role: StoredRole::User,
                     mutation_run: Some(graph.begin_mutation_run(None, false).unwrap()),
                     citations: None,
@@ -234,6 +236,7 @@ fn legacy_pin(cx: &mut TestAppContext, locked: bool) {
                     tool_call: None,
                 },
                 StoredChatMessage {
+                    chat: None,
                     role: StoredRole::Assistant,
                     mutation_run: None,
                     citations: None,
@@ -338,6 +341,7 @@ fn legacy_only_attributes_the_bound_turn_and_pins_before_reuse(cx: &mut TestAppC
         ),
     ] {
         transcript.push(StoredChatMessage {
+            chat: None,
             role,
             mutation_run,
             citations: None,
@@ -345,6 +349,7 @@ fn legacy_only_attributes_the_bound_turn_and_pins_before_reuse(cx: &mut TestAppC
             tool_call: None,
         });
         transcript.push(StoredChatMessage {
+            chat: None,
             role: StoredRole::Assistant,
             mutation_run: None,
             citations: None,

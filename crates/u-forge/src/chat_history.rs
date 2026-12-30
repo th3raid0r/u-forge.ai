@@ -41,6 +41,7 @@ CREATE TABLE IF NOT EXISTS chat_messages (
     tool_result      TEXT,
     tool_internal_id TEXT,
     citations        TEXT,
+    chat_turn        TEXT,
     collapsed        INTEGER NOT NULL DEFAULT 1
 );
 
@@ -114,12 +115,21 @@ pub(crate) struct CitationBindings {
     pub handles: std::collections::HashMap<u_forge_core::ObjectId, String>,
 }
 
+/// On a user prompt, even when lookup failed or Stop preceded generation.
+/// The mode and universe survive independently of the current settings.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct ChatTurn {
+    pub world: Uuid,
+    pub context: Option<u_forge_core::search::ChatContext>,
+}
+
 /// A stored chat message — the persistence-layer source of truth.
 ///
 /// The UI layer (`ChatMessageView`) converts to/from this type at the
 /// persistence boundary only (`from_stored` / `to_stored`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct StoredChatMessage {
+    pub chat: Option<ChatTurn>,
     pub role: StoredRole,
     pub citations: Option<CitationBindings>,
     pub mutation_run: Option<u_forge_core::MutationRun>,
@@ -167,6 +177,12 @@ impl ChatHistoryStore {
             .exists([])?
         {
             tx.execute("ALTER TABLE chat_messages ADD COLUMN citations TEXT", [])?;
+        }
+        if !tx
+            .prepare("SELECT 1 FROM pragma_table_info('chat_messages') WHERE name='chat_turn'")?
+            .exists([])?
+        {
+            tx.execute("ALTER TABLE chat_messages ADD COLUMN chat_turn TEXT", [])?;
         }
         tx.commit()?;
         tracing::info!(
@@ -254,7 +270,7 @@ impl ChatHistoryStore {
     pub fn load_rows(&self, session_id: &str) -> Result<Vec<(i64, StoredChatMessage)>> {
         let conn = self.conn.lock();
         let mut stmt = conn.prepare(
-            "SELECT role, text, tool_args, tool_result, tool_internal_id, collapsed, id, citations \
+            "SELECT role, text, tool_args, tool_result, tool_internal_id, collapsed, id, citations, chat_turn \
              FROM chat_messages WHERE session_id = ?1 ORDER BY ordering",
         )?;
         let rows = stmt
@@ -296,6 +312,18 @@ impl ChatHistoryStore {
                 Ok((
                     row.get(6)?,
                     StoredChatMessage {
+                        chat: row
+                            .get::<_, Option<String>>(8)?
+                            .map(|json| {
+                                serde_json::from_str(&json).map_err(|error| {
+                                    rusqlite::Error::FromSqlConversionFailure(
+                                        8,
+                                        rusqlite::types::Type::Text,
+                                        Box::new(error),
+                                    )
+                                })
+                            })
+                            .transpose()?,
                         role,
                         citations,
                         mutation_run,
@@ -361,8 +389,8 @@ impl ChatHistoryStore {
         )?;
         let mut insert = transaction.prepare(
             "INSERT INTO chat_messages \
-             (session_id, ordering, role, text, tool_args, tool_result, tool_internal_id, collapsed, citations) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+             (session_id, ordering, role, text, tool_args, tool_result, tool_internal_id, collapsed, citations, chat_turn) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
         )?;
         for (i, msg) in messages.iter().enumerate() {
             let (tool_args, tool_result, tool_internal_id, collapsed) =
@@ -394,6 +422,7 @@ impl ChatHistoryStore {
                     .as_ref()
                     .map(serde_json::to_string)
                     .transpose()?,
+                msg.chat.as_ref().map(serde_json::to_string).transpose()?,
             ])?;
         }
         drop(insert);
@@ -427,6 +456,7 @@ mod tests {
         let session_id = store.create_session("First title", Some(origin)).unwrap();
         let messages = vec![
             StoredChatMessage {
+                chat: None,
                 role: StoredRole::User,
                 citations: None,
                 mutation_run: Some(graph.begin_mutation_run(None, true).unwrap()),
@@ -434,6 +464,7 @@ mod tests {
                 tool_call: None,
             },
             StoredChatMessage {
+                chat: None,
                 role: StoredRole::Thinking,
                 citations: None,
                 mutation_run: None,
@@ -441,6 +472,7 @@ mod tests {
                 tool_call: None,
             },
             StoredChatMessage {
+                chat: None,
                 role: StoredRole::ToolCall,
                 citations: None,
                 mutation_run: None,
@@ -453,6 +485,7 @@ mod tests {
                 }),
             },
             StoredChatMessage {
+                chat: None,
                 role: StoredRole::Assistant,
                 citations: None,
                 mutation_run: None,
@@ -551,6 +584,7 @@ mod tests {
                 &session_id,
                 "Temporary",
                 &[StoredChatMessage {
+                    chat: None,
                     role: StoredRole::Assistant,
                     citations: None,
                     mutation_run: None,
