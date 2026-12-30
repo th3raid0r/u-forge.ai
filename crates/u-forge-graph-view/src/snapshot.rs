@@ -93,6 +93,36 @@ pub struct GraphSnapshot {
     pending_placement: HashSet<ObjectId>,
 }
 
+/// Cooling state for a live display snapshot. Gesture and visibility changes
+/// wake it; idle canvases need no frames.
+#[derive(Default)]
+pub struct ForceMotion {
+    remaining: u32,
+}
+
+impl ForceMotion {
+    pub fn wake(&mut self) {
+        self.remaining = 150;
+    }
+
+    /// Advance only the visible nodes and plain edges. Report whether to
+    /// schedule another frame, keeping hit testing in sync with every step.
+    pub fn advance(&mut self, view: &mut GraphSnapshot, pinned: impl Fn(ObjectId) -> bool) -> bool {
+        if self.remaining == 0 {
+            return false;
+        }
+        let fixed: Vec<_> = view.nodes.iter().map(|n| pinned(n.id)).collect();
+        let heat = (f64::from(self.remaining) / 60.).min(1.);
+        if !crate::layout::advance(&mut view.nodes, &view.edges, &fixed, heat) {
+            self.remaining = 0;
+            return false;
+        }
+        view.spatial_index = build_spatial_index(&view.nodes);
+        self.remaining -= 1;
+        self.remaining > 0
+    }
+}
+
 /// Project each enabled arrow once, after combining all node filters. Item
 /// selectors distinguish arrows but their owners determine visibility.
 struct VisibleEndpoints {
@@ -806,6 +836,52 @@ mod tests {
         let a_pos = snap.nodes[edge.source_idx].position;
         let b_pos = snap.nodes[edge.target_idx].position;
         assert_ne!(a_pos, b_pos, "connected nodes should not overlap");
+    }
+
+    #[test]
+    fn force_follows_visible_springs_settles_and_wakes() -> Result<()> {
+        let (_dir, graph) = test_graph();
+        let add = |name: &str| ObjectBuilder::character(name.into()).add_to_graph(&graph);
+        let captain = add("Captain Marn")?;
+        let pilot = add("Tess")?;
+        let guard = add("Reed")?;
+        for id in [pilot, guard] {
+            graph.connect_objects_str(captain, id, "hires")?;
+        }
+        graph.save_layout(&[(captain, 520., 0.), (pilot, 0., 0.), (guard, -200., 0.)])?;
+        let mut view = build_snapshot(&graph)?;
+        let position = |v: &GraphSnapshot, id| v.nodes[v.id_to_idx[&id]].position;
+        let pinned = |id| id != pilot;
+        let mut motion = ForceMotion::default();
+        motion.wake();
+        assert!(motion.advance(&mut view, pinned));
+        let first = position(&view, pilot);
+        assert!(first.x > 0.);
+        assert_eq!(
+            view.node_at_position(first, 1.),
+            Some(view.id_to_idx[&pilot])
+        );
+        let settle = |motion: &mut ForceMotion, view: &mut GraphSnapshot| {
+            assert!((0..200).any(|_| !motion.advance(view, pinned)));
+        };
+        settle(&mut motion, &mut view);
+        let pulled = position(&view, pilot);
+        assert!(pulled.x > 300.);
+        assert_eq!(position(&view, captain).x, 520.);
+        assert_eq!(position(&view, guard).x, -200.);
+
+        for mut detached in [
+            view.filtered(|_| true, &HashSet::from(["hires".into()])),
+            view.filtered(|n| n.id != captain, &HashSet::new()),
+        ] {
+            assert!(!motion.advance(&mut detached, pinned));
+            assert_eq!(position(&detached, pilot), pulled);
+            motion.wake();
+            settle(&mut motion, &mut detached);
+            assert!(position(&detached, pilot).length() < 50.);
+            assert_eq!(position(&detached, guard).x, -200.);
+        }
+        Ok(())
     }
 
     #[test]
