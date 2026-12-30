@@ -72,6 +72,42 @@ fn desktop_generation_and_regeneration_are_ready_before_discovery() -> Result<()
 }
 
 #[test]
+fn previous_bge_factory_pair_keeps_first_discovery_pending() -> Result<()> {
+    let (_dir, path, app) = load(include_str!("../../../../defaults/config/u-forge.toml"));
+    let mut pair = app.backend_profiles();
+    // Before #678 the template set Performance batches, while desktop
+    // generation materialized only the Rust context default for Power Saver.
+    let models = &mut pair.performance.models;
+    let bge = models.load_params.get_mut(factory::RERANKER).unwrap();
+    bge.batch_size = Some(2048);
+    bge.ubatch_size = Some(2048);
+    let mut custom = app.persist_backend_profiles(&pair)?;
+    assert!(!custom.initialize_hardware_profile(&Default::default()));
+
+    let models = &mut pair.power_saver.models;
+    let bge = models.load_params.get_mut(factory::RERANKER).unwrap();
+    bge.batch_size = None;
+    bge.ubatch_size = None;
+    custom.persist_backend_profiles(&pair)?;
+    let saved = fs::read_to_string(&path)?;
+    let mut pending = AppConfig::load_desktop_profile(&path)?;
+    assert_eq!(fs::read_to_string(&path)?, saved);
+    assert!(!pending.custom_hardware_profile);
+    assert!(pending.initialize_hardware_profile(&Default::default()));
+    assert_eq!(
+        pending.models.load_params,
+        pair.performance.models.load_params
+    );
+    assert_eq!(pending.backend_profiles().power_saver, pair.power_saver);
+
+    pair.power_saver.embedding.standard.llamacpp_device = LlamaCppDevice::Disabled;
+    let mut edited = AppConfig::load_desktop_profile(&path)?.persist_backend_profiles(&pair)?;
+    assert!(!edited.initialize_hardware_profile(&Default::default()));
+    assert_eq!(edited.backend_profiles(), pair);
+    Ok(())
+}
+
+#[test]
 fn interrupted_flat_install_keeps_first_discovery_pending() -> Result<()> {
     let mut flat =
         AppConfig::parse_profile(include_str!("../../../../defaults/config/u-forge.toml"))?;

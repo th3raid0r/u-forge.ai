@@ -1384,7 +1384,7 @@ impl AppConfig {
             profiles.sampling.legacy.extend(legacy);
             let mut projected = profiles.project(&config);
             if versioned && !config.lemonade.hardware_profile_initialized {
-                projected.custom_hardware_profile = profiles != backend_file::factory_profiles()?;
+                projected.custom_hardware_profile = !backend_file::is_factory_pair(&profiles)?;
             }
             return Ok((projected, migrated));
         }

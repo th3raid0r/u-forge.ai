@@ -31,6 +31,25 @@ pub(super) fn factory_profiles() -> Result<BackendProfiles> {
     Ok(template.backend)
 }
 
+pub(super) fn is_factory_pair(profiles: &BackendProfiles) -> Result<bool> {
+    let mut template = factory_profiles()?;
+    if profiles == &template {
+        return Ok(true);
+    }
+    // Before #678 the desktop saved the template's explicit Performance
+    // batches and Rust's context-only Power Saver row. Compare the whole
+    // previous pair without changing either saved profile.
+    for (mode, batch) in [(Mode::Performance, Some(2048)), (Mode::PowerSaver, None)] {
+        let models = &mut template.get_mut(mode).models;
+        let Some(bge) = models.load_params.get_mut(factory::RERANKER) else {
+            return Ok(false);
+        };
+        bge.batch_size = batch;
+        bge.ubatch_size = batch;
+    }
+    Ok(profiles == &template)
+}
+
 // Older pairs wrote both limits. Validate their original types but keep
 // them out of the effective profiles, equality checks and all future saves.
 pub(super) fn discard_chat_limits(pair: &mut toml::Value) -> Result<()> {
