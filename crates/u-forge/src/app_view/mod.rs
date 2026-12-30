@@ -1562,7 +1562,7 @@ impl AppView {
         // release the root entity independently of this subscription.
         // Closing the last window can release AppView before the quit
         // observer fires. Its Drop reaps Lemonade while it still owns the
-        // panels: cancel PDF work and join chat while an App is available.
+        // panels: cancel document work and join chat while an App is available.
         cx.on_release(|this: &mut Self, app| this.stop_panels_for_exit(app))
             .detach();
         let app_quit_sub = cx.on_app_quit(|this, cx| {
@@ -2603,7 +2603,7 @@ impl AppView {
         let modal = cx.new(|cx| {
             let label = match kind {
                 PathPickerKind::SchemaDir => "Preview",
-                PathPickerKind::Pdf { replace: Some(_) } => "Replace PDF",
+                PathPickerKind::Pdf { replace: Some(_) } => "Replace document",
                 _ => title,
             };
             let mut picker =
@@ -2612,8 +2612,8 @@ impl AppView {
             picker.pdf_groups = pdf_groups;
             picker.description = match kind {
                 PathPickerKind::WorldExportDir => Some("Choose a folder. Export Universe saves the committed rules and facts, including secrets, in a new subfolder."),
-                PathPickerKind::Pdf { replace: Some(_) } => Some("Choose a PDF or paste its path. Words keeps using the current edition until the replacement is complete."),
-                PathPickerKind::Pdf { replace: None } => Some("Choose a PDF or paste its path. Only subscribed universes can search the group."),
+                PathPickerKind::Pdf { replace: Some(_) } => Some("Browse or paste a path (PDF, EPUB, MD, TXT, DOCX, ODT, RTF, HTML, CSV or XLSX). Words keeps using the current edition until the replacement is complete."),
+                PathPickerKind::Pdf { replace: None } => Some("Browse or paste a path (PDF, EPUB, MD, TXT, DOCX, ODT, RTF, HTML, CSV or XLSX). Only subscribed universes can search the group."),
                 _ => None,
             };
             picker

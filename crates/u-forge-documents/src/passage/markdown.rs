@@ -3,10 +3,11 @@
 //! locate a quote by searching for its text in the document.
 use std::ops::Range;
 
-use docling_core::{DoclingDocument, ImageMode, MarkdownStreamer, Node};
+use docling::InputFormat;
+use docling_core::{ContentLayer, DoclingDocument, ImageMode, MarkdownStreamer, Node};
 use serde_json::Value;
 
-use crate::{CancelToken, ImportError};
+use crate::{CancelToken, Format, ImportError};
 
 #[derive(Default)]
 pub(super) struct Markdown {
@@ -26,7 +27,12 @@ pub(super) struct Figure {
 
 // Docling emits caption, grid and notes as separate blocks. The grid has
 // one flattened header (possibly empty), one separator, then the body.
-fn figure(text: &str, block: &str, caption: bool, table: Option<&docling_core::Table>) -> Figure {
+pub(super) fn figure(
+    text: &str,
+    block: &str,
+    caption: bool,
+    table: Option<&docling_core::Table>,
+) -> Figure {
     let location = |s: &str| text.substr_range(s).map(Range::from);
     let mut parts = block.split("\n\n");
     let mut figure = Figure::default();
@@ -45,75 +51,41 @@ fn figure(text: &str, block: &str, caption: bool, table: Option<&docling_core::T
     figure
 }
 
-pub(super) fn export(doc: &DoclingDocument, cancel: &CancelToken) -> Result<Markdown, ImportError> {
-    let mut stream = MarkdownStreamer::new(
-        doc.strict_markdown,
-        ImageMode::Placeholder,
-        doc.compact_tables,
-    );
-    let mut markdown = Markdown::default();
-    let mut links = doc.links.as_slice();
-    render(doc.nodes(), &mut stream, &mut links, &mut markdown, cancel)?;
-    markdown.text.push_str(&stream.finish());
-    Ok(markdown)
+// Docling streams list runs as one block. Keep ordinary one-line choices
+// discrete, without splitting a multiline choice at an arbitrary line break.
+pub(super) fn list_items(block: &str, count: usize) -> Vec<&str> {
+    if count > 1 {
+        let lines = block.lines().filter(|s| !s.is_empty()).collect::<Vec<_>>();
+        if lines.len() == count {
+            return lines;
+        }
+    }
+    vec![block]
 }
 
-fn render(
-    nodes: &[Node],
-    stream: &mut MarkdownStreamer,
-    links: &mut &[(String, String)],
-    markdown: &mut Markdown,
-    cancel: &CancelToken,
-) -> Result<(), ImportError> {
-    // A list run is a single Markdown block, but the JSON has the original
-    // marker and location of each item. Keep those as discrete lookups.
-    for run in
-        nodes.chunk_by(|a, b| matches!((a, b), (Node::ListItem { .. }, Node::ListItem { .. })))
+pub(super) fn export(doc: &DoclingDocument, cancel: &CancelToken) -> Result<Markdown, ImportError> {
+    let (text, blocks) = render(doc, Format::PDF, cancel)?;
+    let mut markdown = Markdown {
+        text,
+        ..Markdown::default()
+    };
+    for Block {
+        node, range, count, ..
+    } in blocks
     {
-        if cancel.is_cancelled() {
-            return Err(ImportError::Cancelled);
-        }
-        let mut node = &run[0];
-        while let Node::Located { inner, .. }
-        | Node::Prov { inner, .. }
-        | Node::ScriptText { inner, .. } = node
-        {
-            node = inner;
-        }
-        if let Node::Group { children, .. } = node {
-            render(children, stream, links, markdown, cancel)?;
-            continue;
-        }
-        let start = markdown.text.len();
-        markdown
-            .text
-            .push_str(&stream.push(run, std::mem::take(links)));
-        // Placeholder mode holds a bare picture for lookahead until the
-        // next push. Close its block with an empty child list so its caption
-        // and marker don't become part of the next paragraph or heading.
-        if matches!(run[0], Node::Picture { .. }) {
-            markdown
-                .text
-                .push_str(&stream.push(&[Node::PictureChildren(Vec::new())], &[]));
-        }
-        let block = markdown.text[start..].trim();
+        let block = markdown.text[range.clone()].trim();
         match node {
             Node::ListItem { .. } => {
-                // PDF list items occupy one line each. Never let an unusual
-                // multiline run shift the locations of later lists.
-                let lines = block.lines().filter(|s| !s.is_empty()).collect::<Vec<_>>();
-                if run.len() == 1 {
-                    markdown
-                        .lists
-                        .push(markdown.text.substr_range(block).map(Range::from));
-                } else if lines.len() == run.len() {
+                let items = list_items(block, count);
+                if items.len() == count {
                     markdown.lists.extend(
-                        lines
+                        items
                             .into_iter()
                             .map(|s| markdown.text.substr_range(s).map(Range::from)),
                     );
                 } else {
-                    markdown.lists.extend(std::iter::repeat_n(None, run.len()));
+                    // Never let an unusual multiline run shift later PDF locations.
+                    markdown.lists.extend(std::iter::repeat_n(None, count));
                 }
             }
             Node::Table(t) => markdown.tables.push(figure(
@@ -140,8 +112,143 @@ fn render(
                 | Node::Formula { .. }
                 | Node::Caption { .. }
         ) {
-            markdown.blocks.push(start..markdown.text.len());
+            markdown.blocks.push(range);
         }
+    }
+    Ok(markdown)
+}
+
+/// Both projections consume the same streaming export. The PDF projection
+/// pairs these ranges with JSON geometry; other backends may lower a richer
+/// item tree to different nodes, so use those rendered nodes directly.
+pub(super) struct Block<'a> {
+    pub node: &'a Node,
+    pub range: Range<usize>,
+    pub count: usize,
+    pub sheet: Option<&'a str>,
+    pub top_left: Option<(usize, usize)>,
+}
+
+pub(super) fn render<'a>(
+    doc: &'a DoclingDocument,
+    format: Format,
+    cancel: &CancelToken,
+) -> Result<(String, Vec<Block<'a>>), ImportError> {
+    let mut writer = Writer {
+        stream: MarkdownStreamer::new(
+            doc.strict_markdown,
+            ImageMode::Placeholder,
+            doc.compact_tables,
+        ),
+        links: &doc.links,
+        preamble: matches!(format.0, InputFormat::Html | InputFormat::Epub),
+    };
+    let mut text = String::new();
+    let mut blocks = Vec::new();
+    render_nodes(
+        doc.nodes(),
+        None,
+        &mut writer,
+        &mut text,
+        &mut blocks,
+        cancel,
+    )?;
+    text.push_str(&writer.stream.finish());
+    Ok((text, blocks))
+}
+
+struct Writer<'a> {
+    stream: MarkdownStreamer,
+    links: &'a [(String, String)],
+    preamble: bool,
+}
+
+impl Writer<'_> {
+    // Docling infers furniture before the first HTML heading, including
+    // EPUB's joined spine. Render opening prose, not <title> or footers.
+    fn content<'a>(&mut self, run: &'a [Node]) -> &'a [Node] {
+        match &run[0] {
+            Node::Heading { .. } => self.preamble = false,
+            Node::Furniture {
+                layer: ContentLayer::Furniture,
+                inner,
+            } if self.preamble
+                && matches!(**inner, Node::Paragraph { .. } | Node::InlineGroup { .. }) =>
+            {
+                return std::slice::from_ref(inner);
+            }
+            _ => {}
+        }
+        run
+    }
+}
+
+fn render_nodes<'a>(
+    nodes: &'a [Node],
+    sheet: Option<&'a str>,
+    writer: &mut Writer<'a>,
+    text: &mut String,
+    blocks: &mut Vec<Block<'a>>,
+    cancel: &CancelToken,
+) -> Result<(), ImportError> {
+    for run in
+        nodes.chunk_by(|a, b| matches!((a, b), (Node::ListItem { .. }, Node::ListItem { .. })))
+    {
+        if cancel.is_cancelled() {
+            return Err(ImportError::Cancelled);
+        }
+        let run = writer.content(run);
+        let mut node = &run[0];
+        let mut top_left = None;
+        loop {
+            node = match node {
+                Node::Prov { inner, bbox, .. } => {
+                    if sheet.is_some() {
+                        top_left = Some((bbox[0] as usize, bbox[1] as usize));
+                    }
+                    inner
+                }
+                Node::Located { inner, .. }
+                | Node::ScriptText { inner, .. }
+                | Node::Commented { inner, .. } => inner,
+                _ => break,
+            };
+        }
+        if let Node::Group {
+            children,
+            label,
+            name,
+            layer,
+        } = node
+        {
+            if layer.is_none() {
+                let sheet = if label == "sheet" {
+                    name.as_deref()
+                } else {
+                    sheet
+                };
+                render_nodes(children, sheet, writer, text, blocks, cancel)?;
+            }
+            continue;
+        }
+        let start = text.len();
+        text.push_str(&writer.stream.push(run, std::mem::take(&mut writer.links)));
+        // Placeholder mode holds a bare picture for lookahead until the
+        // next push. Close it before measuring the next block.
+        if matches!(run[0], Node::Picture { .. }) {
+            text.push_str(
+                &writer
+                    .stream
+                    .push(&[Node::PictureChildren(Vec::new())], &[]),
+            );
+        }
+        blocks.push(Block {
+            node,
+            range: start..text.len(),
+            count: run.len(),
+            sheet,
+            top_left,
+        });
     }
     Ok(())
 }

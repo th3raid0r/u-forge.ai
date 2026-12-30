@@ -126,7 +126,11 @@ impl Section {
             chars: start..start + len,
             bytes: self.body.len() - markdown.len()..self.body.len(),
             location,
-            offsets: Offsets::new(markdown, len, source, source_len),
+            offsets: if regions.is_empty() {
+                Offsets::Direct
+            } else {
+                Offsets::new(markdown, len, source, source_len)
+            },
             item_ref,
             regions,
         });
@@ -196,6 +200,11 @@ impl Section {
                 Passage {
                     source: source.clone(),
                     item_ref,
+                    location: if first.regions.is_empty() {
+                        location.clone().map(super::Location::MarkdownBytes)
+                    } else {
+                        None
+                    },
                     regions,
                     headings: headings.clone(),
                     text: body.to_owned(),

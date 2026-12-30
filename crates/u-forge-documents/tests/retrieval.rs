@@ -16,6 +16,7 @@ use u_forge_documents::{
 fn partial(source: &Source, text: &str) -> Import {
     Import {
         conversion: None,
+        format: u_forge_documents::Format::PDF,
         source: source.clone(),
         pages_done: 1,
         pages_selected: 2,
@@ -26,6 +27,7 @@ fn partial(source: &Source, text: &str) -> Import {
             .map(|(i, text)| Passage {
                 source: source.clone(),
                 item_ref: format!("#/texts/{i}"),
+                location: None,
                 text: text.into(),
                 regions: vec![],
                 headings: vec!["Harbor".into()],

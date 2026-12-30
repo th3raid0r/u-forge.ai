@@ -128,14 +128,14 @@ schema_accessors!(passage_schema, passage_validator, super::documents::Search);
 pub(crate) static DOCUMENT_TOOLS: &[ToolSpec] = &[
     ToolSpec {
         name: SEARCH_DOCUMENTS,
-        description: "Search PDF passages. Omit document_id for all. Default fts; semantic falls back to Words if unavailable. Cite title, page and revision, not a graph marker. Check coverage.",
+        description: "Search passages. Omit document_id for all. Default fts; semantic may fall back to Words. Cite title, revision and page or location, not graph IDs. Check coverage.",
         mutates_graph: false,
         schema: passage_schema,
         validator: passage_validator,
     },
     ToolSpec {
         name: LIST_DOCUMENTS,
-        description: "List PDF editions and conversion coverage. document_id is not a graph ID.",
+        description: "List document editions and conversion coverage. document_id is not a graph ID.",
         mutates_graph: false,
         schema: list_schema,
         validator: list_validator,

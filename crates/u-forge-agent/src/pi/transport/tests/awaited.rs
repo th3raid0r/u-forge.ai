@@ -173,6 +173,7 @@ fn handbook(root: &std::path::Path) -> Result<(Retrieval, Source)> {
         .map(|(i, (heading, text))| Passage {
             source: source.clone(),
             item_ref: format!("#/texts/{i}"),
+            location: None,
             regions: vec![Region {
                 page_no: i + 1,
                 bbox: Bounds {
@@ -193,6 +194,7 @@ fn handbook(root: &std::path::Path) -> Result<(Retrieval, Source)> {
     library.publish(
         &Import {
             conversion: None,
+            format: u_forge_documents::Format::PDF,
             source: source.clone(),
             pages_done: 3,
             pages_selected: 3,

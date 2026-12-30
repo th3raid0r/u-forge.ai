@@ -159,7 +159,7 @@ impl GraphAgent {
         self
     }
 
-    /// PDF retrieval follows the active library profile, which
+    /// Document retrieval follows the active library profile, which
     /// can be replaced or retired independently of the graph/chat binding.
     pub fn set_document_standard(&mut self, queue: Option<Arc<InferenceQueue>>) {
         self.document_standard = queue;

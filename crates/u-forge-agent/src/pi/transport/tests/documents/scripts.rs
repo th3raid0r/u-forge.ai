@@ -247,11 +247,33 @@ async fn pdf_example_retains_zero_page_hit_but_reports_incomplete_coverage() -> 
     assert!(!coverage.is_complete());
     assert_eq!(coverage.passage_count, 1);
     assert!(coverage.issues.is_empty());
+    let token = CancelToken::new();
+    let csv = b"Roll d100,Customs delay\n73,Inspect the bilge\n74,Wave through\n";
+    let format = u_forge_documents::Format::from_path(std::path::Path::new("Customs.csv")).unwrap();
+    let customs = library.stage_with_cancellation(
+        None,
+        u_forge_documents::UNGROUPED,
+        "Customs",
+        format,
+        csv,
+        &token,
+    )?;
+    let edition = library
+        .editions()?
+        .into_iter()
+        .find(|e| e.source == customs)
+        .unwrap();
+    let import = edition.convert(csv.to_vec(), &mut None, &token, None)?;
+    assert!(library.publish(&import, &token)?.is_complete());
     let (_dir, graph) = crate::pi::world()?;
     let agent = Arc::new(GraphAgent::graph_only(graph)?.with_documents(profile.path()));
     let docs = saved(&agent, "return help('example.pdf');").await?;
     let report = saved(&agent, docs["example"].as_str().unwrap()).await?;
-    assert_eq!(report["hits"][0]["source"], json!(source));
+    let hits = report["hits"].as_array().unwrap();
+    assert!(hits.iter().any(|h| h["source"] == json!(source)));
+    let hit = hits.iter().find(|h| h["source"] == json!(customs)).unwrap();
+    assert_eq!(hit["location"]["record"], 2);
+    assert_eq!(hit["pages"], json!([]));
     assert_eq!(
         report["incomplete"],
         json!([{"title":"Salt","source":source}])

@@ -5,6 +5,8 @@ use std::{
 };
 
 mod common;
+#[path = "corpus/formats.rs"]
+mod formats;
 #[cfg(target_os = "linux")]
 #[path = "corpus/owned.rs"]
 mod owned;
@@ -151,7 +153,7 @@ fn packaged_import() {
         assert_eq!(scoped.hits.len(), 1);
         assert_eq!(&scoped.hits[0].passage, hit);
         assert_eq!(library.resolve(hit).unwrap().as_ref(), Some(hit));
-        assert_eq!(library.pdf(&source).unwrap().unwrap(), bytes);
+        assert_eq!(library.original(&source).unwrap().unwrap(), bytes);
         let combined = library.words("73", None, 10, &search).unwrap();
         assert!(!combined.truncated);
         assert_eq!(combined.hits.len(), if name == "Salt" { 1 } else { 2 });
@@ -189,7 +191,7 @@ fn packaged_import() {
                     .is_empty()
             );
             assert_eq!(library.resolve(first.as_ref().unwrap()).unwrap(), first);
-            assert_eq!(library.pdf(&salt).unwrap().unwrap(), SALT);
+            assert_eq!(library.original(&salt).unwrap().unwrap(), SALT);
             runtime.block_on(async {
                 let model = Arc::new(Model::default());
                 let queue = model.queue();
@@ -311,7 +313,7 @@ fn packaged_import() {
         before.editions[0].coverage.as_ref().unwrap().issues,
         [Issue::TimedOut]
     );
-    let bytes = library.pdf(&staged).unwrap().unwrap();
+    let bytes = library.original(&staged).unwrap().unwrap();
     let fresh = CancelToken::new();
     let retry = importer.import(id, &bytes, &fresh, None, None).unwrap();
     assert!(retry.is_complete());

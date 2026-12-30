@@ -1,4 +1,4 @@
-//! PDF sources and their revision-bound passages are not graph identities.
+//! Document sources and their revision-bound passages are not graph identities.
 use super::{ToolError, validation};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -71,7 +71,7 @@ pub(super) struct Search {
 fn failure(error: LibraryError) -> ToolError {
     ToolError::Input(match error {
         LibraryError::UnknownDocument(_) | LibraryError::EmptyQuery => error.to_string(),
-        _ => "PDF library operation failed.".into(),
+        _ => "Document library operation failed.".into(),
     })
 }
 

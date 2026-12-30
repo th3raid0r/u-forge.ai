@@ -10,7 +10,7 @@ use thiserror::Error;
 use u_forge_core::UserPaths;
 use uuid::Uuid;
 
-use crate::{CancelToken, Import, Issue, Passage, Source};
+use crate::{CancelToken, Format, Import, Issue, Passage, Source};
 
 #[derive(Debug, Error)]
 pub enum LibraryError {
@@ -26,6 +26,8 @@ pub enum LibraryError {
     Render(#[from] docling_pdf::PdfError),
     #[error("document evidence: {0}")]
     Evidence(#[from] serde_json::Error),
+    #[error("unknown stored document format: {0}")]
+    UnknownFormat(String),
     #[error("no such document: {0}")]
     UnknownDocument(Uuid),
     #[error("no such group: {0}")]
@@ -60,9 +62,10 @@ type Result<T> = std::result::Result<T, LibraryError>;
 pub struct Edition {
     pub source: Source,
     pub title: String,
+    pub format: Format,
     #[serde(skip)]
     pub group_id: i64,
-    /// A retry can change the conversion without changing the PDF revision.
+    /// A retry can change the conversion without changing the file revision.
     #[serde(skip)]
     pub publication: Option<Uuid>,
     pub current: bool,
@@ -78,6 +81,8 @@ pub struct Reading {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Coverage {
+    #[serde(default)]
+    pub unpaged: bool,
     pub pages_done: usize,
     pub pages_selected: usize,
     pub issues: Vec<Issue>,
@@ -87,6 +92,7 @@ pub struct Coverage {
 impl From<&Import> for Coverage {
     fn from(import: &Import) -> Self {
         Self {
+            unpaged: import.format != Format::PDF,
             pages_done: import.pages_done,
             pages_selected: import.pages_selected,
             issues: import.issues.clone(),
@@ -98,7 +104,7 @@ impl From<&Import> for Coverage {
 impl Coverage {
     pub fn is_complete(&self) -> bool {
         self.issues.is_empty()
-            && self.pages_done > 0
+            && (self.unpaged || self.pages_done > 0)
             && self.pages_done == self.pages_selected
             && self.passage_count > 0
     }
@@ -137,6 +143,7 @@ impl Library {
             M::up("ALTER TABLE semantic_editions ADD COLUMN generation TEXT;"),
             M::up(include_str!("groups.sql")),
             M::up(include_str!("conversions.sql")),
+            M::up(include_str!("formats.sql")),
         ])
         .to_latest(&mut db)?;
         Ok(Self(db))
@@ -145,13 +152,27 @@ impl Library {
     /// Keep a retryable byte snapshot before running the converter. Identical
     /// bytes recover their original UUID even when imported under a new name.
     pub fn stage(&mut self, title: &str, pdf: &[u8]) -> Result<Source> {
-        self.stage_with_cancellation(None, UNGROUPED, title, pdf, &CancelToken::new())
+        self.stage_with_cancellation(
+            None,
+            UNGROUPED,
+            title,
+            Format::PDF,
+            pdf,
+            &CancelToken::new(),
+        )
     }
 
     /// Only an explicit replacement can move an existing document to new bytes.
     /// Its previous edition remains current until a complete import commits.
     pub fn stage_replacement(&mut self, id: Uuid, title: &str, pdf: &[u8]) -> Result<Source> {
-        self.stage_with_cancellation(Some(id), UNGROUPED, title, pdf, &CancelToken::new())
+        self.stage_with_cancellation(
+            Some(id),
+            UNGROUPED,
+            title,
+            Format::PDF,
+            pdf,
+            &CancelToken::new(),
+        )
     }
 
     /// Stage an import or explicit replacement, rolling back any pending
@@ -162,11 +183,12 @@ impl Library {
         replace: Option<Uuid>,
         group_id: i64,
         title: &str,
-        pdf: &[u8],
+        format: Format,
+        bytes: &[u8],
         cancel: &CancelToken,
     ) -> Result<Source> {
         check_cancelled(cancel)?;
-        let source = Source::new(replace.unwrap_or_else(Uuid::new_v4), pdf);
+        let source = Source::new(replace.unwrap_or_else(Uuid::new_v4), bytes);
         // In rollback-journal mode IMMEDIATE can still wait for readers at
         // COMMIT, after the last cancellation check. Wait before staging instead.
         let tx = self
@@ -217,17 +239,18 @@ impl Library {
             "current"
         };
         tx.execute(
-            "INSERT INTO editions (document_id, revision, title, state) VALUES (?1, ?2, ?3, ?4)",
+            "INSERT INTO editions (document_id, revision, title, state, format) VALUES (?1, ?2, ?3, ?4, ?5)",
             params![
                 source.document_id.to_string(),
                 source.revision,
                 title,
-                state
+                state,
+                format.extension()
             ],
         )?;
         tx.execute(
-            "INSERT INTO snapshots (revision, pdf) VALUES (?1, ?2)",
-            params![source.revision, pdf],
+            "INSERT INTO snapshots (revision, bytes) VALUES (?1, ?2)",
+            params![source.revision, bytes],
         )?;
         check_cancelled(cancel)?;
         tx.commit()?;
@@ -235,11 +258,11 @@ impl Library {
     }
 
     /// Explicit full-source read for conversion or page inspection only.
-    pub fn pdf(&self, source: &Source) -> Result<Option<Vec<u8>>> {
+    pub fn original(&self, source: &Source) -> Result<Option<Vec<u8>>> {
         Ok(self
             .0
             .query_row(
-                "SELECT pdf FROM editions JOIN snapshots USING (revision)
+                "SELECT bytes FROM editions JOIN snapshots USING (revision)
                  WHERE document_id = ?1 AND revision = ?2",
                 params![source.document_id.to_string(), source.revision],
                 |row| row.get(0),
@@ -259,7 +282,7 @@ impl Library {
         {
             return Ok(None);
         }
-        let Some(bytes) = self.pdf(&citation.source)? else {
+        let Some(bytes) = self.original(&citation.source)? else {
             return Ok(None);
         };
         if Source::new(citation.source.document_id, &bytes) != citation.source {
@@ -354,7 +377,7 @@ impl Library {
         check_cancelled(cancel)?;
         let edition = editions(&tx, Scope::book(Some(source.document_id)))?
             .into_iter()
-            .find(|e| e.source == *source)
+            .find(|e| e.source == *source && e.format == import.format)
             .ok_or(LibraryError::SourceMismatch)?;
         let coverage = Coverage::from(import);
         if let Some(old) = edition.coverage
@@ -465,13 +488,15 @@ impl Scope {
 pub(crate) fn editions(db: &Connection, scope: Scope) -> Result<Vec<Edition>> {
     let mut statement = db.prepare(concat!(
         include_str!("scope.sql"),
-        "SELECT document_id, revision, title, state = 'current', coverage, group_id, publication
+        "SELECT document_id, revision, title, state = 'current', coverage, group_id, publication, format
          FROM scoped LEFT JOIN conversions USING (revision) ORDER BY document_id, state",
     ))?;
     let mut rows = statement.query(scope.bindings())?;
     let mut entries = Vec::new();
     while let Some(row) = rows.next()? {
+        let ext = row.get::<_, String>(7)?;
         entries.push(Edition {
+            format: Format::from_extension(&ext).ok_or(LibraryError::UnknownFormat(ext))?,
             source: Source {
                 document_id: row.get::<_, String>(0)?.parse()?,
                 revision: row.get(1)?,
