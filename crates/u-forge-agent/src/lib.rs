@@ -19,7 +19,7 @@ mod tools;
 pub use agent::{AgentParams, GraphAgent, HistoryMessage, select_history_window};
 pub use budget::{
     BoundedSchemaSummary, SchemaPriorityContext, TokenEstimate, bounded_schema_summary,
-    count_tokens, estimate_tokens,
+    count_tokens, estimate_tokens, fit_direct_history,
 };
 pub use stream::{AgentRunRequest, MutationDelivery, ScriptSources, script_sources};
 pub use tools::{

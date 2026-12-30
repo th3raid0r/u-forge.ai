@@ -918,6 +918,7 @@ fn warm_estimate(stage: admission::SearchStage, millis: u64) -> admission::WarmE
                 backend: rank.then(|| "vulkan".into()),
                 reasoning: None,
                 load_options: ModelLoadOptions {
+                    chat_context_budget: None,
                     ctx_size: Some(2048),
                     batch_size: Some(128),
                     ubatch_size: Some(16),

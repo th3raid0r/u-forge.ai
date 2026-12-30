@@ -8,10 +8,11 @@ our requests, not other clients of the server.
 
 ## Order and lifetime
 
-Acquire the chat profile gate **before** generation admission. Hold both
-through activation, streaming and the entire Pi tool loop. Pass the grant
-into the provider; don't acquire it again at a worker. Unprofiled providers
-acquire their own grant. Speech shares the table. Whispercpp tries once at
+Acquire the chat profile gate **before** generation admission. Serialize
+activation, then allow [compatible chats](#parallel-chat) through the gate.
+Hold each generation grant through streaming and the entire Pi tool loop.
+Pass it into the provider; don't acquire it again at a worker. Unprofiled
+providers acquire their own grant. Speech shares the table. Whispercpp tries once at
 provider entry and reports `FabricBusy`; other speech waits.
 
 [Conflicting waiters](../crates/u-forge-core/src/queue/admission.rs) normally
@@ -121,6 +122,27 @@ Coalesce committed mutation IDs for cancellable indexing after release;
 missed work remains recoverable through [projection tickets](../ARCHITECTURE.md#from-commit-to-search).
 
 ## When can requests overlap?
+
+### Parallel chat
+
+When loading a chat model on owned Gufo, llama.cpp or Loom, request up to three
+[simultaneous requests](https://github.com/lemonade-sdk/lemonade/blob/v2026.52.0/docs/guide/configuration/multi-model.md#parallel-requests)
+on one registration. For an explicit context, divide the estimated available
+KV budget by the requested window. Never shrink the window to fit more chats.
+Leave automatic memory sizing to Lemonade. Don't override an external server
+or explicit llama.cpp parallel arguments. Don't reload a matching resident
+just to increase capacity.
+
+A fresh matching health row must report per-request context and a request
+count, with separate KV or queueing on overflow. Otherwise use serial admission.
+The grant belongs to one run, including cancellation drain, not a conversation
+ID or a reserved cache slot. A matching connection and load profile can share
+that capacity across queues and the Assistant, including image parts on a
+compatible vision registration. Every run has a separate stream, tool state
+and cancellation token. A load or unload needs exclusive admission again.
+Cache reuse depends on matching prompt prefixes, not the number of requests.
+
+### Other workloads
 
 **Placement.** Stock discovery doesn't prove isolation. CPU, integrated GPU
 and XDNA can share host RAM; count staging and partial offload too. A trusted

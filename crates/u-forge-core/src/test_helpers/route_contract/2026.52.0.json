@@ -59,6 +59,15 @@
                 "device": {"type":"string"},
                 "checkpoint": {"type":"string"},
                 "recipe_options": {"type":"object"},
+                "parallel": {
+                  "type":"object",
+                  "properties":{
+                    "requests":{"type":"integer"},
+                    "context_tokens":{"type":"integer"},
+                    "kv":{"type":"string"},
+                    "on_overflow":{"type":"string"}
+                  }
+                },
                 "backend_url": {"type":"string"},
                 "pid": {"type":"integer"},
                 "pinned": {"type":"boolean"},
@@ -182,6 +191,7 @@
     "error_format": "OpenAi",
     "args": {
       "model_name": {"in":"JsonBody","required":true,"supported":"available","forwarded":false,"schema":{"type":"string"}},
+      "parallel_requests": {"in":"JsonBody","required":false,"supported":"available","forwarded":false,"schema":{"type":["integer","null"],"minimum":0,"maximum":8}},
       "ctx_size": {"in":"JsonBody","required":false,"supported":"available","forwarded":false,"schema":{"type":["integer","null"]}},
       "llamacpp_backend": {"in":"JsonBody","required":false,"supported":"available","forwarded":false,"schema":{"type":["string","null"]}},
       "llamacpp_args": {"in":"JsonBody","required":false,"supported":"available","forwarded":false,"schema":{"type":["string","null"]}}

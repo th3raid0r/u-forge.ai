@@ -315,6 +315,10 @@ impl<'a> ModelSelector<'a> {
         {
             for model in models.iter_mut().filter(|m| m.recipe == "llamacpp") {
                 model.backend = Some("cpu".into());
+                if let Some(row) = self.catalog.models.iter().find(|r| r.id == model.model_id) {
+                    model.load_opts.chat_context_budget =
+                        fit::chat_budget(self.catalog, row, Some("cpu"));
+                }
                 model.diagnostics.clear();
             }
         }
@@ -397,11 +401,12 @@ impl<'a> ModelSelector<'a> {
         quality_tier: QualityTier,
         diagnostics: Vec<String>,
     ) -> SelectedModel {
+        let load_opts = self.options_for_backend(model, backend.as_deref());
         SelectedModel {
             model_id: model.id.clone(),
             recipe: model.recipe.clone(),
             backend,
-            load_opts: self.load_options_for(model),
+            load_opts,
             quality_tier,
             checkpoint: model.checkpoint.clone(),
             max_context_window: model.max_context_window,
@@ -438,6 +443,18 @@ impl<'a> ModelSelector<'a> {
 
     /// Resolve configured load options without asking Lemonade to exceed the
     /// selected model's advertised capability.
+    pub(super) fn options_for_backend(
+        &self,
+        model: &CatalogModel,
+        backend: Option<&str>,
+    ) -> ModelLoadOptions {
+        let mut options = self.load_options_for(model);
+        if model.labels.contains("chat") {
+            options.chat_context_budget = fit::chat_budget(self.catalog, model, backend);
+        }
+        options
+    }
+
     pub(super) fn load_options_for(&self, model: &CatalogModel) -> ModelLoadOptions {
         let mut options = self.config.load_options_for(&model.id);
         if let (Some(configured), Some(maximum)) = (options.ctx_size, model.max_context_window) {
