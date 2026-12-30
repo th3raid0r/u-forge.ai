@@ -106,7 +106,7 @@ pub(super) fn complete(edition: &Edition) -> bool {
     edition.coverage.as_ref().is_some_and(|c| c.is_complete())
 }
 
-pub(super) fn label(edition: &Edition) -> String {
+pub(crate) fn label(edition: &Edition) -> String {
     format!(
         "{} · {}",
         edition.title,

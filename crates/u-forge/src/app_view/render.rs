@@ -817,7 +817,31 @@ impl Render for AppView {
                                     .when(self.backend_tab, |bar| bar.child(preferences_tab(true)))
                                     .when(self.pdf_library.is_some(), |bar| {
                                         bar.child(library_tab())
-                                    }),
+                                    })
+                                    .children(self.readers.iter().map(|reader| {
+                                        let id = reader.entity_id();
+                                        let edition = &reader.read(cx).edition;
+                                        let title = crate::pdf_library::label(edition);
+                                        Tab::new()
+                                            .label(edition.title.clone())
+                                            .aria_label(title.clone())
+                                            .suffix(
+                                                Button::new(format!("close-reader-{id}"))
+                                                    .ghost()
+                                                    .icon(crate::assets::TAB_CLOSE)
+                                                    .accessibility_label(format!("Close {title}"))
+                                                    .tooltip("Close reader")
+                                                    .on_click(cx.listener(
+                                                        move |view, _, window, cx| {
+                                                            cx.stop_propagation();
+                                                            view.close_reader(id, window, cx);
+                                                        },
+                                                    )),
+                                            )
+                                            .on_click(cx.listener(move |view, _, window, cx| {
+                                                view.focus_reader(id, window, cx)
+                                            }))
+                                    })),
                             )
                             // Use TabBar's own scroll handle for keyboard reveal. A
                             // scrollbar overlay here would intercept the close buttons.
@@ -853,6 +877,12 @@ impl Render for AppView {
                             WorldCanvasViewId::Settings | WorldCanvasViewId::BackendSettings => {
                                 self.settings_view.clone().map(AnyView::from)
                             }
+                            WorldCanvasViewId::DocumentReader(id) => self
+                                .readers
+                                .iter()
+                                .find(|reader| reader.entity_id() == id)
+                                .cloned()
+                                .map(AnyView::from),
                             WorldCanvasViewId::DocumentLibrary => self
                                 .pdf_library
                                 .as_ref()

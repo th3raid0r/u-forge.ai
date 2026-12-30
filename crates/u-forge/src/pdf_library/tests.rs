@@ -40,6 +40,7 @@ fn browse_and_replace_are_explicit_and_reopening_lists_saved_pdfs(cx: &mut TestA
     library
         .publish(
             &Import {
+                conversion: None,
                 source: source.clone(),
                 pages_done: 0,
                 pages_selected: 2,

@@ -3,7 +3,7 @@ use std::ops::Range;
 
 use u_forge_core::{MAX_CHUNK_TOKENS, text};
 
-use super::{CancelToken, ImportError, Passage, Region, Source};
+use super::{CancelToken, Extracted, ImportError, Passage, Region, Source};
 
 #[derive(Default)]
 pub(super) struct Section {
@@ -14,6 +14,8 @@ pub(super) struct Section {
 
 struct Span {
     chars: Range<usize>,
+    bytes: Range<usize>,
+    location: Option<Range<usize>>,
     item_ref: String,
     regions: Vec<Region>,
     offsets: Offsets,
@@ -109,6 +111,7 @@ impl Section {
         &mut self,
         item_ref: String,
         regions: Vec<Region>,
+        location: Option<Range<usize>>,
         markdown: &str,
         source: &str,
     ) {
@@ -121,6 +124,8 @@ impl Section {
         let source_len = regions.last().map_or(0, |r| r.charspan[1]);
         self.spans.push(Span {
             chars: start..start + len,
+            bytes: self.body.len() - markdown.len()..self.body.len(),
+            location,
             offsets: Offsets::new(markdown, len, source, source_len),
             item_ref,
             regions,
@@ -130,7 +135,7 @@ impl Section {
     pub(super) fn flush(
         &mut self,
         source: &Source,
-        passages: &mut Vec<Passage>,
+        passages: &mut Extracted,
         cancel: &CancelToken,
     ) -> Result<(), ImportError> {
         if self.spans.is_empty() {
@@ -165,17 +170,39 @@ impl Section {
                 item_ref.push_str(&format!("@{}", start - first.chars.start));
             }
             let mut regions = Vec::new();
+            let mut last = first;
             for span in spans.iter().take_while(|s| s.chars.start < end) {
+                last = span;
                 span.cite(start..end, &mut regions);
             }
-            passages.push(Passage {
-                source: source.clone(),
-                item_ref,
-                regions,
-                headings: headings.clone(),
-                text: body.to_owned(),
-                table: None,
-            });
+            // Splitter bytes address the section, not the original export:
+            // an uncited item or picture can sit between contributing spans.
+            let location = first
+                .location
+                .as_ref()
+                .zip(last.location.as_ref())
+                .map(|(a, b)| {
+                    let offset =
+                        part.byte_offset + part.chunk.len() - part.chunk.trim_start().len();
+                    // A grid annotation or list marker can differ from the
+                    // exported syntax. Mark its block rather than guessing offsets.
+                    if a.len() != first.bytes.len() || b.len() != last.bytes.len() {
+                        return a.start..b.end;
+                    }
+                    a.start + (offset - first.bytes.start)
+                        ..b.start + (offset + body.len() - last.bytes.start)
+                });
+            passages.push(
+                Passage {
+                    source: source.clone(),
+                    item_ref,
+                    regions,
+                    headings: headings.clone(),
+                    text: body.to_owned(),
+                    table: None,
+                },
+                location,
+            );
         }
         self.body.clear();
         self.spans.clear();

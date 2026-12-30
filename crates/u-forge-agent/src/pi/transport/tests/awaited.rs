@@ -192,6 +192,7 @@ fn handbook(root: &std::path::Path) -> Result<(Retrieval, Source)> {
     let token = CancelToken::new();
     library.publish(
         &Import {
+            conversion: None,
             source: source.clone(),
             pages_done: 3,
             pages_selected: 3,

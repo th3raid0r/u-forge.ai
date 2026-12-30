@@ -62,7 +62,10 @@ pub(super) fn harbor(repeat: bool) -> DoclingDocument {
 #[test]
 fn cites_local_grid_and_keeps_headerless_row_zero() {
     for repeat in [true, false] {
-        let import = project_pages(harbor(repeat), Completion::Complete);
+        let doc = harbor(repeat);
+        let markdown = doc.export_to_markdown();
+        let import = project_pages(doc, Completion::Complete);
+        assert_eq!(import.conversion.as_ref().unwrap().text, markdown);
         assert!(import.is_complete(), "{import:#?}");
         assert_eq!(import.pages_done, 2);
         let passage = import
@@ -75,6 +78,12 @@ fn cites_local_grid_and_keeps_headerless_row_zero() {
         assert_eq!(passage.headings, ["Dockside"]);
         assert_eq!(passage.regions[0].page_no, 2);
         let table = passage.table.as_ref().unwrap();
+        let conversion = import.conversion.as_ref().unwrap();
+        let line = &markdown[conversion.ranges[&passage.locator()].clone()];
+        assert!(
+            line.contains("73") && line.contains("Open the floodgate") && !line.contains('\n'),
+            "{line}"
+        );
         assert_eq!(table.cells, ["73", "Open the floodgate"]);
         assert_eq!(table.row, usize::from(repeat));
         assert_eq!(
@@ -117,15 +126,14 @@ fn cites_the_full_paragraph_when_inline_spans_share_a_reference() {
     assert_eq!(passage.headings, ["Watch orders"]);
 }
 
-#[test]
-fn cites_list_markers_and_distinguishes_identical_checkbox_labels() {
+fn consequences(item: &str) -> DoclingDocument {
     use docling_pdf::{PdfPage, TextCell, assemble, layout::Region};
 
     let mut cells = Vec::new();
     let mut regions = Vec::new();
     for (label, text, t) in [
         ("list_item", "73. Open the floodgate", 20.),
-        ("list_item", "(74) Wait *only* until dusk.", 50.),
+        ("list_item", item, 50.),
         ("checkbox_selected", "Wounded", 80.),
         ("checkbox_unselected", "Wounded", 110.),
     ] {
@@ -151,6 +159,56 @@ fn cites_list_markers_and_distinguishes_identical_checkbox_labels() {
     assemble::stamp_page_no(&mut nodes, 1);
     let mut doc = DoclingDocument::new("Consequences");
     doc.nodes_mut().extend(nodes);
+    doc
+}
+
+#[test]
+fn split_list_hit_marks_only_its_part_of_the_export() -> anyhow::Result<()> {
+    let exception = "Exception: the ferryman carries healers across for free.";
+    let item = format!(
+        "(74) Wait *only* until dusk. {}{exception}",
+        "The eastern pier charges one copper per passenger. ".repeat(240)
+    );
+    let document = consequences(&item);
+    let markdown = document.export_to_markdown();
+    let profile = tempfile::tempdir()?;
+    let mut library = Library::open_in(profile.path())?;
+    let source = library.stage("Consequences", b"Ferry rules")?;
+    let cancel = CancelToken::new();
+    let import = project(
+        source,
+        Converted {
+            document,
+            completion: Completion::Complete,
+        },
+        &cancel,
+    )?;
+    library.publish(&import, &cancel)?;
+    drop(library);
+
+    let library = Library::open_in(profile.path())?;
+    let found = library.words(
+        "healers",
+        None,
+        1,
+        &u_forge_core::queue::CancellationToken::new(),
+    )?;
+    let hit = &found.hits[0].passage;
+    assert!(hit.item_ref.starts_with("#/texts/1@"));
+    let reading = library
+        .read_markdown(&found.editions[0], Some(hit))?
+        .unwrap();
+    assert_eq!(reading.text, markdown);
+    let marked = &reading.text[reading.location.unwrap()];
+    assert!(marked.contains(exception));
+    assert!(!marked.contains("until dusk"));
+    assert_eq!(marked, hit.text);
+    Ok(())
+}
+
+#[test]
+fn cites_list_markers_and_distinguishes_identical_checkbox_labels() {
+    let doc = consequences("(74) Wait *only* until dusk.");
     let import = project_pages(doc, Completion::Complete);
     assert!(import.is_complete(), "{import:#?}");
     let texts: Vec<_> = import.passages.iter().map(|p| p.text.as_str()).collect();
@@ -164,6 +222,13 @@ fn cites_list_markers_and_distinguishes_identical_checkbox_labels() {
         ]
     );
     for (index, passage) in import.passages.iter().enumerate() {
+        let conversion = import.conversion.as_ref().unwrap();
+        let location = conversion.ranges[&passage.locator()].clone();
+        let line = &conversion.text[location];
+        assert!(
+            line.contains(["floodgate", "dusk", "[x]", "[ ]"][index]),
+            "{line}"
+        );
         assert_eq!(passage.item_ref, format!("#/texts/{index}"));
         assert_eq!(passage.regions[0].page_no, 1);
     }

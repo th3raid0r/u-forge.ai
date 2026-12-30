@@ -1,10 +1,13 @@
-use std::collections::HashSet;
+use std::{
+    collections::{HashMap, HashSet},
+    ops::Range,
+};
 
 use docling_core::DoclingDocument;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{CancelToken, ImportError, Issue, Source};
+use crate::{CancelToken, Conversion, ImportError, Issue, Source};
 
 mod markdown;
 mod section;
@@ -79,6 +82,29 @@ fn repeated_first_rows(export: &Value) -> HashSet<&str> {
     repeated
 }
 
+pub(super) type Ranges = HashMap<(String, Option<usize>), Range<usize>>;
+
+#[derive(Default)]
+struct Extracted {
+    passages: Vec<Passage>,
+    ranges: Ranges,
+}
+
+impl Passage {
+    pub(crate) fn locator(&self) -> (String, Option<usize>) {
+        (self.item_ref.clone(), self.table.as_ref().map(|t| t.row))
+    }
+}
+
+impl Extracted {
+    fn push(&mut self, passage: Passage, location: Option<Range<usize>>) {
+        if let Some(range) = location {
+            self.ranges.insert(passage.locator(), range);
+        }
+        self.passages.push(passage);
+    }
+}
+
 #[derive(Deserialize)]
 struct Cell {
     text: String,
@@ -89,7 +115,7 @@ pub(super) fn extract(
     source: &Source,
     issues: &mut Vec<Issue>,
     cancel: &CancelToken,
-) -> Result<Vec<Passage>, ImportError> {
+) -> Result<(Vec<Passage>, Conversion), ImportError> {
     let export = doc.export_to_json_value();
     let repeated = repeated_first_rows(&export);
     let markdown = markdown::export(doc, cancel)?;
@@ -99,7 +125,10 @@ pub(super) fn extract(
         .map(|range| &markdown.text[range.clone()]);
     let mut items = Vec::new();
     markdown::body(&export, &export["body"], &mut items);
-    let mut passages = Vec::new();
+    let mut passages = Extracted::default();
+    let mut lists = markdown.lists.into_iter();
+    let mut pictures = markdown.pictures.into_iter();
+    let mut tables = markdown.tables.into_iter();
     let mut section = section::Section::default();
     for item in items {
         if cancel.is_cancelled() {
@@ -110,6 +139,12 @@ pub(super) fn extract(
         // Row zero may itself be data. Use the original grid, not the
         // Markdown separator row or an inferred column name.
         if matches!(label, "table" | "document_index" | "picture") {
+            let figure = if label == "picture" {
+                pictures.next()
+            } else {
+                tables.next()
+            }
+            .unwrap_or_default();
             // A decorative image contributes no passage or section break.
             let annotations = |key: &str| {
                 markdown::references(&export, &item[key])
@@ -126,7 +161,7 @@ pub(super) fn extract(
             }
             section.flush(source, &mut passages, cancel)?;
             for (caption, text) in captions {
-                push_text(&mut section, caption, text, issues)?;
+                push_text(&mut section, caption, text, figure.caption.clone(), issues)?;
                 section.flush(source, &mut passages, cancel)?;
             }
             if label != "picture"
@@ -143,36 +178,57 @@ pub(super) fn extract(
                         header = Header::RepeatedFirstRow(cells.clone());
                     }
                     if cells.iter().any(|text| !text.trim().is_empty()) {
-                        passages.push(Passage {
-                            source: source.clone(),
-                            item_ref: item_ref.to_owned(),
-                            regions: regions.clone(),
-                            headings: section.path(),
-                            text: cells.join("\t"),
-                            table: Some(TableRow {
-                                row,
-                                cells,
-                                header: header.clone(),
-                            }),
-                        });
+                        passages.push(
+                            Passage {
+                                source: source.clone(),
+                                item_ref: item_ref.to_owned(),
+                                regions: regions.clone(),
+                                headings: section.path(),
+                                text: cells.join("\t"),
+                                table: Some(TableRow {
+                                    row,
+                                    cells,
+                                    header: header.clone(),
+                                }),
+                            },
+                            figure.rows.get(row).cloned(),
+                        );
                     }
                 }
             }
-            for (note, text) in notes {
-                push_text(&mut section, note, text, issues)?;
+            for (i, (note, text)) in notes.enumerate() {
+                push_text(
+                    &mut section,
+                    note,
+                    text,
+                    figure.notes.get(i).cloned(),
+                    issues,
+                )?;
                 section.flush(source, &mut passages, cancel)?;
             }
             continue;
         }
 
         let list_text;
-        let body = if label == "list_item" {
+        let (body, location) = if label == "list_item" {
             let marker = item["marker"].as_str().unwrap_or_default();
             let body = item["text"].as_str().unwrap_or_default();
             list_text = format!("{marker} {body}");
-            list_text.trim()
+            let text = list_text.trim();
+            let location = lists.next().flatten().map(|range| {
+                // Docling may prepend indentation or a bullet ("- (74) ").
+                // Align within this item, keeping the original retrieval text
+                // and the splitter's byte offsets even for repeated entries.
+                if markdown.text[range.clone()].ends_with(text) {
+                    range.end - text.len()..range.end
+                } else {
+                    range
+                }
+            });
+            (text, location)
         } else {
-            blocks.next().ok_or(ImportError::MarkdownMismatch)?.trim()
+            let text = blocks.next().ok_or(ImportError::MarkdownMismatch)?.trim();
+            (text, markdown.text.substr_range(text).map(Range::from))
         };
         if matches!(label, "title" | "section_header") {
             section.flush(source, &mut passages, cancel)?;
@@ -188,7 +244,7 @@ pub(super) fn extract(
         if discrete {
             section.flush(source, &mut passages, cancel)?;
         }
-        push_text(&mut section, item, body, issues)?;
+        push_text(&mut section, item, body, location, issues)?;
         if discrete {
             section.flush(source, &mut passages, cancel)?;
         }
@@ -197,7 +253,13 @@ pub(super) fn extract(
         return Err(ImportError::MarkdownMismatch);
     }
     section.flush(source, &mut passages, cancel)?;
-    Ok(passages)
+    Ok((
+        passages.passages,
+        Conversion {
+            ranges: passages.ranges,
+            text: markdown.text,
+        },
+    ))
 }
 
 fn regions(item: &Value, issues: &mut Vec<Issue>) -> Result<Option<Vec<Region>>, ImportError> {
@@ -216,6 +278,7 @@ fn push_text(
     section: &mut section::Section,
     item: &Value,
     text: &str,
+    location: Option<Range<usize>>,
     issues: &mut Vec<Issue>,
 ) -> Result<(), ImportError> {
     if !text.is_empty()
@@ -224,6 +287,7 @@ fn push_text(
         section.push(
             item["self_ref"].as_str().unwrap_or_default().to_owned(),
             regions,
+            location,
             text,
             item["text"].as_str().unwrap_or_default(),
         );

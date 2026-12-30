@@ -44,6 +44,7 @@ fn publish(library: &mut Library, source: Source, text: &str, pages_done: usize)
     let coverage = library
         .publish(
             &Import {
+                conversion: None,
                 source,
                 pages_done,
                 pages_selected: 2,
@@ -475,13 +476,17 @@ fn tab_reveals_book_and_result_actions(cx: &mut TestAppContext) {
         };
         assert!(!control(cx, "Show p. 2").visible());
         cx.simulate_keystrokes("tab tab tab");
+        focus(cx, "Read passage");
+        cx.simulate_keystrokes("tab");
         focus(cx, "Show p. 2");
-        cx.simulate_keystrokes("shift-tab shift-tab shift-tab");
+        cx.simulate_keystrokes("shift-tab shift-tab shift-tab shift-tab");
         focus(cx, "Search PDF passages");
         click_control(cx, "Back to books");
         let words = dialog.read_with(cx, |d, _| format!("Words in {}", label(&d.editions[0])));
         assert!(!control(cx, &words).visible());
         cx.simulate_keystrokes("tab tab tab tab tab tab tab");
+        focus(cx, &words.replace("Words in ", "Read "));
+        cx.simulate_keystrokes("tab");
         focus(cx, &words);
     });
 }
