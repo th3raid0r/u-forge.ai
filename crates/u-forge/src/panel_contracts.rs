@@ -64,6 +64,7 @@ pub enum WorldCanvasViewId {
     Settings,
     BackendSettings,
     DocumentLibrary,
+    DocumentReader(gpui::EntityId),
 }
 
 impl WorldCanvasViewId {
@@ -73,6 +74,7 @@ impl WorldCanvasViewId {
             Self::Settings => "Settings",
             Self::BackendSettings => "Backend Settings",
             Self::DocumentLibrary => "Document Library",
+            Self::DocumentReader(_) => "Document Reader",
         }
     }
 }

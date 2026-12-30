@@ -42,7 +42,8 @@ cancelled conversion. Closing the library tab during import requests
 cancellation too. It may take a page to stop.
 
 Use **Words** on a book or **Words · All books**. Type `Roll d100 73` and
-press Enter. **Show p. 2** displays the matched revision's stored PDF page.
+press Enter. Click a snippet or **Read passage** to open the indexed Markdown
+with the match highlighted. **Show p. 2** still displays just the stored PDF page.
 Compare the evidence with the page: [Salt](../../benchmarks/documents/Salt.pdf)
 opens the floodgate, [Iron](../../benchmarks/documents/Iron.pdf) seals the
 vault. **Replace…** on Salt, choose [Broken](../../benchmarks/documents/Broken.pdf)
@@ -71,7 +72,7 @@ from the repository root (deterministic embeddings, not a live model), run
 
 ```sh
 DOCLING_RS_PDF_WORKERS=1 DOCLING_LAYOUT_ONNX="$PWD/target/debug/.models/layout_heron_int8.onnx" \
-  make test-backend-settings TEST_FILTER='desktop_pdf_corpus --ignored' V=1
+  make test-backend-settings TEST_FILTER='desktop_pdf_ --ignored' V=1
 ```
 
 ## Import, retry and replace
@@ -109,8 +110,33 @@ column names.
 
 Words and Meaning share these published passages. **Index for Meaning**
 embeds the stored passages, not a new conversion. It doesn't regroup older
-immutable imports. The database stores the PDF and passage evidence, not
-a complete copy of the intermediate Markdown.
+immutable imports.
+
+## Read the indexed conversion
+
+Choose **Read** on a book to open its full Docling Markdown in a read-only
+workspace tab. The title and revision stay above the text. Opening a snippet
+also shows the cited PDF pages. Scroll past the highlight to compare nearby
+rules, then switch to **Document Library** to return to the same search.
+Opening another hit in that edition reuses its tab. Closing the reader never
+edits the book.
+
+The reader loads the Markdown produced during extraction, not a new conversion
+or a reconstruction from quotes. If the library lacks that conversion (including
+older imports), the reader says so. Search and the PDF page preview still work.
+
+For a search integration, keep the `PassageEvidence` snapshot with the results.
+Pass its matching `Edition` and `Passage` to the desktop's
+`AppView::open_document`; for an unmarked book pass no passage.
+`Library::read_markdown` checks both the revision and publication and returns
+the corresponding UTF-8 byte range in the saved source. Map it through Kit's
+`RenderedText::range_for_source`, not a search for the displayed quote.
+Retiring a file revision preserves its Markdown and locations. There is one
+snapshot per revision: an accepted retry of a partial import replaces the
+snapshot and passages in the same transaction. Earlier hits keep their snippet
+and page references but report the old conversion unavailable, even if an
+identical quote survived the retry. The search owner retains its query, results
+and scroll handle; selecting a reader tab does not submit another search.
 
 ## Read a citation
 

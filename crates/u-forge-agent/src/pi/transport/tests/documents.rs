@@ -15,6 +15,7 @@ fn book(library: &mut Library, title: &str, action: &str, pages: usize) -> Resul
     };
     library.publish(
         &Import {
+            conversion: None,
             source: source.clone(),
             pages_done: pages,
             pages_selected: pages,

@@ -62,8 +62,18 @@ pub struct Edition {
     pub title: String,
     #[serde(skip)]
     pub group_id: i64,
+    /// A retry can change the conversion without changing the PDF revision.
+    #[serde(skip)]
+    pub publication: Option<Uuid>,
     pub current: bool,
     pub coverage: Option<Coverage>,
+}
+
+#[derive(Debug)]
+pub struct Reading {
+    pub text: String,
+    /// UTF-8 byte range within this exact export, if opening a mapped passage.
+    pub location: Option<std::ops::Range<usize>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -126,6 +136,7 @@ impl Library {
             // Existing indexes have no generation until their next publication.
             M::up("ALTER TABLE semantic_editions ADD COLUMN generation TEXT;"),
             M::up(include_str!("groups.sql")),
+            M::up(include_str!("conversions.sql")),
         ])
         .to_latest(&mut db)?;
         Ok(Self(db))
@@ -261,6 +272,71 @@ impl Library {
         )
     }
 
+    /// Check a cached reader without fetching or parsing the Markdown again.
+    /// Historical revisions are still readable even when absent from the catalog.
+    pub fn has_conversion(&self, edition: &Edition) -> Result<bool> {
+        let Some(publication) = edition.publication else {
+            return Ok(false);
+        };
+        Ok(self
+            .0
+            .prepare(
+                "SELECT 1 FROM conversions JOIN editions USING (revision)
+             WHERE document_id = ?1 AND revision = ?2 AND publication = ?3",
+            )?
+            .exists(params![
+                edition.source.document_id.to_string(),
+                edition.source.revision,
+                publication.to_string()
+            ])?)
+    }
+
+    /// Load the conversion selected in the catalog or search snapshot, including
+    /// a retired edition. Match evidence and offsets in the same read snapshot.
+    pub fn read_markdown(
+        &self,
+        edition: &Edition,
+        citation: Option<&Passage>,
+    ) -> Result<Option<Reading>> {
+        let Some(publication) = edition.publication else {
+            return Ok(None);
+        };
+        let source = &edition.source;
+        let tx = self.0.unchecked_transaction()?;
+        let mut location = None;
+        if let Some(p) = citation {
+            if p.source != *source || self.resolve(p)?.is_none() {
+                return Ok(None);
+            }
+            location = tx.query_row(
+                "SELECT markdown_start, markdown_end FROM passages
+                 WHERE revision = ?1 AND item_ref = ?2 AND grid_row = ?3",
+                params![source.revision, p.item_ref, grid_row(p)],
+                |row| {
+                    Ok(row
+                        .get::<_, Option<i64>>(0)?
+                        .zip(row.get::<_, Option<i64>>(1)?)
+                        .map(|(start, end)| start as usize..end as usize))
+                },
+            )?;
+        }
+        let text: Option<String> = tx
+            .query_row(
+                "SELECT markdown FROM conversions JOIN editions USING (revision)
+             WHERE document_id = ?1 AND revision = ?2 AND publication = ?3",
+                params![
+                    source.document_id.to_string(),
+                    source.revision,
+                    publication.to_string()
+                ],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(text
+            .filter(|s| !s.trim().is_empty())
+            .map(|text| Reading { text, location }))
+    }
+
     pub fn editions(&self) -> Result<Vec<Edition>> {
         editions(&self.0, Scope::default())
     }
@@ -309,21 +385,37 @@ impl Library {
             "DELETE FROM passages WHERE revision = ?1",
             params![source.revision],
         )?;
+        tx.execute(
+            "DELETE FROM conversions WHERE revision = ?1",
+            params![source.revision],
+        )?;
+        if let Some(conversion) = &import.conversion {
+            tx.execute(
+                "INSERT INTO conversions (revision, publication, markdown) VALUES (?1, ?2, ?3)",
+                params![source.revision, Uuid::new_v4().to_string(), conversion.text],
+            )?;
+        }
         {
             let mut insert = tx.prepare(
-                "INSERT INTO passages (revision, item_ref, grid_row, evidence)
-                 VALUES (?1, ?2, ?3, ?4)",
+                "INSERT INTO passages (revision, item_ref, grid_row, evidence, markdown_start, markdown_end)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             )?;
             for passage in &import.passages {
                 check_cancelled(cancel)?;
                 if passage.source != *source {
                     return Err(LibraryError::SourceMismatch);
                 }
+                let range = import
+                    .conversion
+                    .as_ref()
+                    .and_then(|c| c.ranges.get(&passage.locator()));
                 insert.execute(params![
                     source.revision,
                     passage.item_ref,
                     grid_row(passage),
-                    serde_json::to_string(passage)?
+                    serde_json::to_string(passage)?,
+                    range.map(|r| r.start as i64),
+                    range.map(|r| r.end as i64),
                 ])?;
             }
         }
@@ -373,8 +465,8 @@ impl Scope {
 pub(crate) fn editions(db: &Connection, scope: Scope) -> Result<Vec<Edition>> {
     let mut statement = db.prepare(concat!(
         include_str!("scope.sql"),
-        "SELECT document_id, revision, title, state = 'current', coverage, group_id
-         FROM scoped ORDER BY document_id, state",
+        "SELECT document_id, revision, title, state = 'current', coverage, group_id, publication
+         FROM scoped LEFT JOIN conversions USING (revision) ORDER BY document_id, state",
     ))?;
     let mut rows = statement.query(scope.bindings())?;
     let mut entries = Vec::new();
@@ -386,6 +478,10 @@ pub(crate) fn editions(db: &Connection, scope: Scope) -> Result<Vec<Edition>> {
             },
             title: row.get(2)?,
             group_id: row.get(5)?,
+            publication: row
+                .get::<_, Option<String>>(6)?
+                .map(|id| id.parse())
+                .transpose()?,
             current: row.get(3)?,
             coverage: row
                 .get::<_, Option<String>>(4)?

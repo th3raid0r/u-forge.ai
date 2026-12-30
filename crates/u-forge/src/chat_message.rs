@@ -25,7 +25,7 @@ mod markdown;
 mod references;
 
 use markdown::Answer;
-pub(crate) use markdown::{InlineLink, InlineLinks};
+pub(crate) use markdown::{InlineLink, InlineLinks, placeholder};
 
 use body::MessageBody;
 

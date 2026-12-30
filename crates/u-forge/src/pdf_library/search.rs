@@ -68,6 +68,7 @@ impl LibraryView {
             }
         });
         query.focus_handle(cx).focus(window, cx);
+        self.scroll = gpui::ScrollHandle::default();
         self.search = Some(Search {
             scope,
             mode,
@@ -226,6 +227,7 @@ impl LibraryView {
             })
             .ok();
         });
+        self.scroll = gpui::ScrollHandle::default();
         search.preview = Some(Preview {
             hit,
             page_no,
@@ -238,6 +240,7 @@ impl LibraryView {
     }
 
     pub(super) fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.scroll = gpui::ScrollHandle::default();
         if let Some(search) = &mut self.search
             && search.preview.take().is_some()
         {
@@ -341,7 +344,7 @@ fn summary(result: &PassageEvidence) -> String {
     lines.join("\n")
 }
 
-fn evidence(p: &Passage) -> String {
+pub(super) fn evidence(p: &Passage) -> String {
     let mut lines = p.headings.clone();
     if let Some(row) = &p.table {
         lines.push(format!(
@@ -359,6 +362,13 @@ fn evidence(p: &Passage) -> String {
         lines.push(p.text.clone());
     }
     lines.join("\n")
+}
+
+pub(super) fn pages(p: &Passage) -> Vec<usize> {
+    let mut pages = p.regions.iter().map(|r| r.page_no).collect::<Vec<_>>();
+    pages.sort_unstable();
+    pages.dedup();
+    pages
 }
 
 fn title(evidence_set: &PassageEvidence, p: &Passage) -> String {
@@ -493,13 +503,35 @@ impl Search {
                 let evidence_set = results.read(cx);
                 d.children(evidence_set.hits.iter().enumerate().map(|(i, hit)| {
                     let p = &hit.passage;
-                    let mut pages = p.regions.iter().map(|r| r.page_no).collect::<Vec<_>>();
-                    pages.sort_unstable();
-                    pages.dedup();
+                    let pages = pages(p);
+                    let open = move |this: &mut LibraryView,
+                                     w: &mut Window,
+                                     cx: &mut Context<LibraryView>| {
+                        let Some(results) = this
+                            .search
+                            .as_ref()
+                            .and_then(|s| s.results.as_ref())
+                            .filter(|r| r.entity_id() == snapshot)
+                        else {
+                            return;
+                        };
+                        let evidence = results.read(cx);
+                        let hit = &evidence.hits[i].passage;
+                        if let Some(edition) =
+                            evidence.editions.iter().find(|e| e.source == hit.source)
+                        {
+                            this.read(edition.clone(), Some(hit.clone()), w, cx);
+                        }
+                    };
                     let buttons = div()
                         .flex()
                         .flex_wrap()
                         .gap_2()
+                        .child(
+                            Button::new(format!("read-passage-{snapshot}-{i}"))
+                                .label("Read passage")
+                                .on_click(cx.listener(move |this, _, w, cx| open(this, w, cx))),
+                        )
                         .children(pages.into_iter().map(|page| {
                             Button::new(format!("library-page-{snapshot}-{i}-{page}"))
                                 .label(format!("Show p. {page}"))
@@ -515,7 +547,14 @@ impl Search {
                         .border_t_1()
                         .border_color(cx.theme().border)
                         .child(title(evidence_set, p))
-                        .child(div().text_sm().child(evidence(p)))
+                        .child(
+                            div()
+                                .id(("library-snippet", i))
+                                .cursor_pointer()
+                                .text_sm()
+                                .child(evidence(p))
+                                .on_click(cx.listener(move |this, _, w, cx| open(this, w, cx))),
+                        )
                         .child(buttons)
                 }))
             })
