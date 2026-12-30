@@ -63,6 +63,9 @@ pub struct ResidentBinding {
     worker: String,
     backend_url: String,
     options: serde_json::Value,
+    // Include the effective window in warm-only revalidation, even when
+    // recipe options are unchanged and only the parallel report moves.
+    loaded_context: Option<usize>,
     kind: String,
     slots: usize,
     fabrics: BTreeSet<PhysicalFabricId>,
@@ -84,7 +87,7 @@ impl ResidentBinding {
     }
 
     pub(in crate::lemonade) fn loaded_context(&self) -> Option<usize> {
-        crate::lemonade::runtime::reported_context(&self.options)
+        self.loaded_context
     }
 
     pub fn registration(&self) -> &str {
@@ -201,6 +204,11 @@ impl ResidentBinding {
             worker: placement.incarnation,
             backend_url: row.backend_url.clone(),
             options: row.recipe_options.clone(),
+            loaded_context: if operation == Capability::TextGeneration {
+                row.chat_context()
+            } else {
+                None
+            },
             kind: kind.into(),
             slots,
             fabrics,
