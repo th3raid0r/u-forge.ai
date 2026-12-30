@@ -38,7 +38,10 @@ use crate::{
     WorldActivateRow, WorldDeleteRow, WorldNextRow, WorldOpenContextMenu, WorldPreviousRow,
 };
 
-pub(crate) struct CreateNodeRequest(pub String);
+pub(crate) struct CreateNodeRequest {
+    pub(crate) object_type: String,
+    pub(crate) group: Option<String>,
+}
 #[cfg_attr(test, derive(Clone))]
 pub(crate) struct DeleteNodeRequest(pub ObjectId);
 
@@ -54,24 +57,28 @@ enum Sections {
 }
 
 #[derive(Clone, PartialEq, Eq, Hash)]
+struct TypeHeading {
+    group: Option<String>,
+    name: String,
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
 enum Heading {
     Group(String),
-    Type {
-        group: Option<String>,
-        name: String,
-    },
+    Type(TypeHeading),
     Affiliation {
         group: Option<String>,
         faction: Option<ObjectId>,
     },
 }
 
+#[cfg(test)]
 impl Heading {
     fn normal(name: &str) -> Self {
-        Self::Type {
+        Self::Type(TypeHeading {
             group: None,
             name: name.to_owned(),
-        }
+        })
     }
 }
 
@@ -93,7 +100,7 @@ enum WorldRow {
 
 #[derive(Clone)]
 enum WorldContextTarget {
-    Group(String),
+    Type(TypeHeading),
     Item(ObjectId),
 }
 
@@ -225,7 +232,7 @@ impl NodePanel {
             cx.emit(self.visibility.clone());
         }
         self.collapsed.retain(|heading| match heading {
-            Heading::Type { name, .. } => groups.iter().any(|s| &s.heading == name),
+            Heading::Type(target) => groups.iter().any(|s| s.heading == target.name),
             Heading::Group(_) => true,
             Heading::Affiliation { faction, .. } => {
                 faction.is_none_or(|id| self.snapshot.read().id_to_idx.contains_key(&id))
@@ -310,10 +317,10 @@ impl NodePanel {
         };
         let append_types = |rows: &mut Vec<WorldRow>, group: Option<&str>, types: &[Section]| {
             for section in types {
-                let heading = Heading::Type {
+                let heading = Heading::Type(TypeHeading {
                     group: group.map(str::to_owned),
                     name: section.heading.clone(),
-                };
+                });
                 if push_header(rows, heading, section.entries.len()) {
                     self.append_entries(rows, group, section);
                 }
@@ -415,15 +422,28 @@ impl NodePanel {
         }
     }
 
+    fn request_create(&mut self, target: TypeHeading, cx: &mut Context<Self>) {
+        if let Some(name) = &target.group {
+            self.collapsed.remove(&Heading::Group(name.clone()));
+        }
+        self.collapsed.remove(&Heading::Type(target.clone()));
+        self.rebuild_visible_rows();
+        cx.emit(CreateNodeRequest {
+            object_type: target.name,
+            group: target.group.filter(|name| name != groups::DEFAULT),
+        });
+        cx.notify();
+    }
+
     fn open_cursor_context_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(index) = self.cursor_index else {
             return;
         };
         let target = match self.visible_rows.get(index) {
             Some(WorldRow::Header {
-                heading: Heading::Type { group: None, name },
+                heading: Heading::Type(target),
                 ..
-            }) => WorldContextTarget::Group(name.clone()),
+            }) => WorldContextTarget::Type(target.clone()),
             Some(WorldRow::Header { .. }) => return,
             Some(WorldRow::Item { node_id, .. }) => WorldContextTarget::Item(*node_id),
             None => return,
@@ -440,7 +460,7 @@ impl NodePanel {
     ) {
         let scope = match target {
             WorldContextTarget::Item(_) => ContextScope::WorldItem,
-            WorldContextTarget::Group(_) => ContextScope::WorldGroup,
+            WorldContextTarget::Type(_) => ContextScope::WorldGroup,
         };
         let owner = cx.weak_entity();
         self.context_menu = Some(Popup::open(
@@ -460,17 +480,13 @@ impl NodePanel {
                             .update(cx, |panel, cx| {
                                 match (&target, action) {
                                     (
-                                        WorldContextTarget::Group(name),
+                                        WorldContextTarget::Type(target),
                                         ContextActionId::ToggleWorldGroup,
-                                    ) => panel.toggle_group(Heading::normal(name)),
+                                    ) => panel.toggle_group(Heading::Type(target.clone())),
                                     (
-                                        WorldContextTarget::Group(name),
+                                        WorldContextTarget::Type(target),
                                         ContextActionId::NewWorldItem,
-                                    ) => {
-                                        panel.collapsed.remove(&Heading::normal(name));
-                                        panel.rebuild_visible_rows();
-                                        cx.emit(CreateNodeRequest(name.clone()));
-                                    }
+                                    ) => panel.request_create(target.clone(), cx),
                                     (
                                         WorldContextTarget::Item(id),
                                         ContextActionId::OpenDetails,
@@ -523,33 +539,29 @@ impl Render for NodePanel {
                         collapsed,
                     } => panel.group_header(&list_entity, index, name, count, collapsed),
                     WorldRow::Header {
-                        heading:
-                            Heading::Type {
-                                group,
-                                name: heading,
-                            },
+                        heading: Heading::Type(target),
                         count,
                         collapsed,
                     } => {
-                        let nested = group.is_some();
+                        let heading = &target.name;
                         let title = format!("{heading} ({count})");
-                        let label = match &group {
-                            Some(group) => format!("{group}: {title}"),
-                            None => title.clone(),
+                        let (label, add_label) = match &target.group {
+                            Some(group) => (
+                                format!("{group}: {title}"),
+                                format!("Add {heading} to {group}"),
+                            ),
+                            None => (title.clone(), format!("Add {heading}")),
                         };
                         let toggle_entity = list_entity.clone();
-                        let toggle_name = Heading::Type {
-                            group,
-                            name: heading.clone(),
-                        };
+                        let toggle_name = Heading::Type(target.clone());
                         let toggle_tooltip = if collapsed {
                             format!("Expand {heading}")
                         } else {
                             format!("Collapse {heading}")
                         };
                         let snapshot = panel.snapshot.read();
-                        let marker = snapshot.type_marker(&heading);
-                        let icon = snapshot.legend_icons.get(&heading).cloned();
+                        let marker = snapshot.type_marker(heading);
+                        let icon = snapshot.legend_icons.get(heading).cloned();
                         let symbol = gpui::canvas(
                             |_, _, _| (),
                             move |bounds, _, window, _| {
@@ -589,28 +601,22 @@ impl Render for NodePanel {
                             .accessibility_label(label)
                             .secondary_selected(cursor_index == Some(index))
                             .h(px(24.0))
-                            .px_2();
-                        if nested {
-                            return dock_list_row(row.pl(px(20.)).child(toggle.min_w_0()));
-                        }
+                            .px_2()
+                            .when(target.group.is_some(), |row| row.pl(px(20.)));
                         let add_entity = list_entity.clone();
-                        let add_name = heading.clone();
+                        let add_target = target.clone();
                         let cursor_entity = list_entity.clone();
                         let context_entity = list_entity.clone();
-                        let context_name = heading.clone();
                         row.child(row_with_action(
                             toggle,
                             Button::new(("world-group-add", index))
                                 .ghost()
                                 .xsmall()
-                                .tooltip(format!("Add {heading}"))
+                                .tooltip(add_label)
                                 .icon(IconName::Plus)
                                 .on_click(move |_, _, cx| {
                                     add_entity.update(cx, |panel, cx| {
-                                        panel.collapsed.remove(&Heading::normal(&add_name));
-                                        panel.rebuild_visible_rows();
-                                        cx.emit(CreateNodeRequest(add_name.clone()));
-                                        cx.notify();
+                                        panel.request_create(add_target.clone(), cx);
                                     });
                                 }),
                         ))
@@ -629,7 +635,7 @@ impl Render for NodePanel {
                                     panel.cursor_index = Some(index);
                                     panel.focus.focus(window, cx);
                                     panel.open_menu(
-                                        WorldContextTarget::Group(context_name.clone()),
+                                        WorldContextTarget::Type(target.clone()),
                                         event.position,
                                         window,
                                         cx,

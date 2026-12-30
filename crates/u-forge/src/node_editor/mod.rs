@@ -109,6 +109,7 @@ impl EditorSaveFailure {
 #[derive(Debug, Default)]
 pub(crate) struct EditorSaveResult {
     pub(crate) saved_ids: Vec<ObjectId>,
+    pub(crate) group_assignments: Vec<(ObjectId, String)>,
     failures: Vec<EditorSaveFailure>,
 }
 
@@ -231,7 +232,7 @@ impl NodeEditorPanel {
         }
 
         match self.graph.begin_patch(node_id) {
-            Ok(edit) => self.open_edit(edit, cx),
+            Ok(edit) => self.open_edit(edit, None, cx),
             Err(error) => tracing::warn!(%node_id, %error, "Cannot open Details"),
         }
     }
@@ -258,8 +259,13 @@ impl NodeEditorPanel {
         window.focus(&self.focus, cx);
     }
 
-    pub(crate) fn open_new_draft(&mut self, meta: ObjectMetadata, cx: &mut Context<Self>) {
-        self.open_edit(self.graph.begin_create(meta), cx);
+    pub(crate) fn open_new_draft(
+        &mut self,
+        meta: ObjectMetadata,
+        group: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_edit(self.graph.begin_create(meta), group, cx);
     }
 
     fn make_tab(
@@ -358,9 +364,10 @@ impl NodeEditorPanel {
         new_tab
     }
 
-    fn open_edit(&mut self, edit: GraphEdit, cx: &mut Context<Self>) {
+    fn open_edit(&mut self, edit: GraphEdit, group: Option<String>, cx: &mut Context<Self>) {
         self.tab_context_menu = None;
-        let new_tab = Self::make_tab(edit, &self.build_node_name_map(), None, cx);
+        let mut new_tab = Self::make_tab(edit, &self.build_node_name_map(), None, cx);
+        new_tab.draft_group = group;
 
         // Replace the first unpinned non-dirty tab, or append.
         if let Some(idx) = self.tabs.iter().position(|t| !t.pinned && !t.dirty) {
@@ -569,6 +576,9 @@ impl NodeEditorPanel {
                             .filter(|id| *id != tab.node_id),
                     );
                     result.saved_ids.push(tab.node_id);
+                    if let Some(group) = tab.draft_group.take() {
+                        result.group_assignments.push((tab.node_id, group));
+                    }
                     let names = names.get_or_insert_with(|| {
                         self.snapshot
                             .read()

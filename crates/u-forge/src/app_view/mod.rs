@@ -1315,7 +1315,7 @@ impl AppView {
         let node_sub_create = cx.subscribe(
             &node_panel,
             |this: &mut Self, _panel, event: &CreateNodeRequest, cx| {
-                this.create_node(&event.0, cx);
+                this.create_node(event, cx);
             },
         );
         let node_sub_delete = cx.subscribe(
@@ -2460,7 +2460,14 @@ impl AppView {
     }
 
     fn finish_editor_save(&mut self, result: EditorSaveResult, cx: &mut Context<Self>) {
-        if let Some(diagnostic) = result.user_diagnostic() {
+        if let Some(mut diagnostic) = result.user_diagnostic() {
+            if !result.group_assignments.is_empty()
+                && !self.node_panel.update(cx, |panel, cx| {
+                    panel.assign_saved_groups(&result.group_assignments, cx)
+                })
+            {
+                diagnostic.insert_str(0, "Could not save group membership · ");
+            }
             self.state.data_status = Some(diagnostic);
         }
 
@@ -2527,10 +2534,11 @@ impl AppView {
     // ── Node create / delete (driven by node panel events) ────────────────
 
     /// Create an in-memory Details draft. Storage is not touched until Save.
-    fn create_node(&mut self, object_type: &str, cx: &mut Context<Self>) {
-        let meta = ObjectMetadata::new(object_type.to_string(), String::new());
-        self.node_editor
-            .update(cx, |editor, cx| editor.open_new_draft(meta, cx));
+    fn create_node(&mut self, request: &CreateNodeRequest, cx: &mut Context<Self>) {
+        let meta = ObjectMetadata::new(request.object_type.clone(), String::new());
+        self.node_editor.update(cx, |editor, cx| {
+            editor.open_new_draft(meta, request.group.clone(), cx)
+        });
         self.dock_state.activate_panel(PanelId::World);
         self.dock_state.activate_panel(PanelId::Details);
         self.schedule_workspace_persist(cx);
