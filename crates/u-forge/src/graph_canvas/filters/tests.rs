@@ -918,6 +918,113 @@ fn hierarchy_tracks_filtered_orders_and_keeps_custom_on_reopen(cx: &mut gpui::Te
 }
 
 #[gpui::test]
+fn force_pins_survive_filtering_but_never_reach_custom(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let graph = Arc::new(KnowledgeGraph::new(dir.path()).unwrap());
+    let pier = add(&graph, "place", "Salt Pier");
+    let pilot = add(&graph, "actor", "Tess");
+    let crew = add(&graph, "faction", "Ferrymen");
+    graph.connect_objects_str(pilot, pier, "guards").unwrap();
+    graph.connect_objects_str(crew, pier, "leases").unwrap();
+    graph
+        .save_layout(&[(pier, 700., 20.), (pilot, -50., 10.)])
+        .unwrap();
+    let saved = graph.load_layout().unwrap();
+    let (canvas, cx) = open_canvas(graph, cx);
+    click_control(cx, "Layout: Custom");
+    click_control(cx, "Force");
+    let center = canvas.update(cx, |c, cx| {
+        c.zoom = 1.;
+        c.camera = Vec2::ZERO;
+        cx.notify();
+        c.canvas_bounds.get().center()
+    });
+    cx.run_until_parked();
+    let mods = gpui::Modifiers::none();
+    let pos = |cx: &mut gpui::VisualTestContext, id| {
+        canvas.read_with(cx, |c, _| c.displayed_position(id).unwrap())
+    };
+    let screen = |v: Vec2| center + point(px(v.x), px(v.y));
+    let settle = |cx: &mut gpui::VisualTestContext| {
+        canvas.update(cx, |c, _| assert!((0..200).any(|_| !c.advance_force())));
+    };
+    let drag = |cx: &mut gpui::VisualTestContext, id, to| {
+        let from = screen(pos(cx, id));
+        cx.simulate_mouse_down(from, MouseButton::Left, mods);
+        cx.simulate_mouse_move(screen(to), Some(MouseButton::Left), mods);
+        assert!(pos(cx, id).abs_diff_eq(to, 0.01));
+    };
+    settle(cx);
+    let west = Vec2::new(-350., 0.);
+    drag(cx, pilot, west);
+    cx.simulate_mouse_up(screen(west), MouseButton::Left, mods);
+    settle(cx);
+    let before = pos(cx, crew);
+    let east = Vec2::new(380., 0.);
+    drag(cx, pier, east);
+    settle(cx); // still holding down the left button
+    let pulled = pos(cx, crew);
+    assert!(pulled.x > before.x + 100.);
+    assert!(pos(cx, pilot).abs_diff_eq(west, 0.01));
+    cx.simulate_mouse_up(screen(east), MouseButton::Left, mods);
+    click_control(cx, "Edge labels");
+    assert_eq!(pos(cx, crew), pulled);
+    click_control(cx, "Graph type filters");
+    click_control(cx, "Links: leases");
+    settle(cx);
+    assert!(pos(cx, crew).length() < 40.);
+    click_control(cx, "Nodes: place");
+    click_control(cx, "Links: All");
+    settle(cx);
+    assert!(pos(cx, crew).length() < 40.);
+    click_control(cx, "Nodes: All");
+    click_control(cx, "Graph type filters");
+    settle(cx);
+    assert!(pos(cx, pier).abs_diff_eq(east, 0.01));
+    assert!(pos(cx, crew).x > 150.);
+    let moved = Vec2::new(280., 130.);
+    drag(cx, pier, moved);
+    cx.simulate_mouse_up(screen(moved), MouseButton::Left, mods);
+    settle(cx);
+    assert!(pos(cx, pier).abs_diff_eq(moved, 0.01));
+    canvas.read_with(cx, |c, _| c.save_layout());
+    cx.simulate_mouse_down(screen(moved), MouseButton::Right, mods);
+    cx.simulate_mouse_up(screen(moved), MouseButton::Right, mods);
+    settle(cx);
+    assert!(pos(cx, pier).distance(moved) > 100.);
+    assert!(pos(cx, pilot).abs_diff_eq(west, 0.01));
+    click_control(cx, "Layout: Force");
+    click_control(cx, "Grid");
+    canvas.update(cx, |c, _| assert!(!c.advance_force()));
+    click_control(cx, "Layout: Grid");
+    click_control(cx, "Custom");
+    assert_eq!(pos(cx, pier), Vec2::new(700., 20.));
+    assert_eq!(
+        KnowledgeGraph::open_existing(dir.path())
+            .unwrap()
+            .load_layout()
+            .unwrap(),
+        saved
+    );
+}
+
+#[test]
+fn force_ignores_display_only_item_links() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let graph = KnowledgeGraph::new(dir.path())?;
+    let link = super::super::viewpoint_fixture::anchored_only(&graph)?;
+    graph.save_layout(&[(link.from, 500., 0.), (link.to, 0., 0.)])?;
+    let mut view = build_snapshot(&graph)?;
+    assert_eq!(view.item_links.len(), 1);
+    let mut motion = u_forge_graph_view::ForceMotion::default();
+    motion.wake();
+    // The distant owner cannot pull the other one away from the origin.
+    assert!(!motion.advance(&mut view, |id| id == link.from));
+    assert_eq!(view.nodes[view.id_to_idx[&link.to]].position, Vec2::ZERO);
+    Ok(())
+}
+
+#[gpui::test]
 fn large_circle_fits_after_restore_and_zooms_around_a_pick(cx: &mut gpui::TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let graph = Arc::new(KnowledgeGraph::new(dir.path()).unwrap());

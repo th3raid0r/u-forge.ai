@@ -90,7 +90,7 @@ pub fn force_directed_layout_with_fixed(
     fixed: &[bool],
 ) -> LayoutMetrics {
     let mut work = LayoutWork::default();
-    let metrics = relax(nodes, edges, fixed, &mut work);
+    let metrics = relax(nodes, edges, fixed, Pass::Snapshot, &mut work);
     tracing::debug!(
         repulsion_candidates = work.repulsion_candidates,
         repulsion_evaluations = work.repulsion_evaluations,
@@ -101,10 +101,38 @@ pub fn force_directed_layout_with_fixed(
     metrics
 }
 
+/// A snapshot runs to completion, then recenters if it can. A live frame
+/// advances a few small steps around a stable origin, even with pins.
+#[derive(Clone, Copy)]
+enum Pass {
+    Snapshot,
+    Frame(f64),
+}
+
+pub(crate) fn advance(
+    nodes: &mut [NodeView],
+    edges: &[EdgeView],
+    fixed: &[bool],
+    heat: f64,
+) -> bool {
+    let metrics = relax(
+        nodes,
+        edges,
+        fixed,
+        Pass::Frame(heat),
+        &mut LayoutWork::default(),
+    );
+    metrics
+        .iterations
+        .iter()
+        .any(|step| step.max_displacement > 0.)
+}
+
 fn relax(
     nodes: &mut [NodeView],
     edges: &[EdgeView],
     fixed: &[bool],
+    pass: Pass,
     work: &mut LayoutWork,
 ) -> LayoutMetrics {
     let n = nodes.len();
@@ -134,17 +162,22 @@ fn relax(
         .filter(|&(source, target)| !fixed[source] || !fixed[target])
         .collect();
     let mut displacements = vec![DVec2::ZERO; n];
+    let (iterations, attraction, gravity, limit, gain) = match pass {
+        Pass::Snapshot => (ITERATIONS, ATTRACTION, 0., MAX_DISPLACEMENT, 1.),
+        // Make a pull visible within a frame, without snapping to equilibrium.
+        Pass::Frame(heat) => (5, 0.025, 0.005, 5., heat),
+    };
     let mut temperature = 1.0f32;
     let mut metrics = LayoutMetrics {
-        iterations: Vec::with_capacity(ITERATIONS),
+        iterations: Vec::with_capacity(iterations),
     };
 
-    for iteration in 0..ITERATIONS {
+    for iteration in 0..iterations {
         // ── Repulsion via grid-cell bucketing ────────────────────────────
         let mut grid = Grid::new();
         for &i in &movable {
             grid.entry(cell_for(nodes[i].position)).or_default().push(i);
-            displacements[i] = DVec2::ZERO;
+            displacements[i] = -nodes[i].position.as_dvec2() * gravity;
         }
 
         // Start only from movable cells, so no anchor-to-anchor pairs are visited.
@@ -156,7 +189,7 @@ fn relax(
                         for &i in cell_nodes {
                             for &j in anchor_nodes {
                                 if let Some(force) =
-                                    repulsion(nodes[i].position, nodes[j].position, work)
+                                    repulsion(nodes[i].position, nodes[j].position, pass, work)
                                 {
                                     displacements[i] += force;
                                 }
@@ -174,7 +207,7 @@ fn relax(
                             let start = if neighbor == cell { offset + 1 } else { 0 };
                             for &j in &neighbor_nodes[start..] {
                                 if let Some(force) =
-                                    repulsion(nodes[i].position, nodes[j].position, work)
+                                    repulsion(nodes[i].position, nodes[j].position, pass, work)
                                 {
                                     displacements[i] += force;
                                     displacements[j] -= force;
@@ -195,7 +228,7 @@ fn relax(
                 continue;
             }
             work.spring_evaluations += 1;
-            let force = delta / dist * (f64::from(ATTRACTION) * (dist - f64::from(IDEAL_LENGTH)));
+            let force = delta / dist * (f64::from(attraction) * (dist - f64::from(IDEAL_LENGTH)));
             if !fixed[source] {
                 displacements[source] += force;
             }
@@ -205,12 +238,12 @@ fn relax(
         }
 
         // ── Apply displacements with temperature clamping ────────────────
-        let max_disp = f64::from(MAX_DISPLACEMENT * temperature);
+        let max_disp = f64::from(limit * temperature);
         let mut applied_max = 0.0_f32;
         let mut applied_total = 0.0_f32;
         for &i in &movable {
             let node = &mut nodes[i];
-            let d = displacements[i];
+            let d = displacements[i] * gain;
             let mag = d.length();
             if mag > 0.01 {
                 let clamped = if mag > max_disp {
@@ -236,7 +269,7 @@ fn relax(
     }
 
     // Center the layout around the origin
-    if anchors.is_empty() {
+    if matches!(pass, Pass::Snapshot) && anchors.is_empty() {
         let center = nodes
             .iter()
             .map(|node| DVec2::new(f64::from(node.position.x), f64::from(node.position.y)))
@@ -263,11 +296,16 @@ fn cell_for(position: Vec2) -> (i64, i64) {
     (position.x.floor() as i64, position.y.floor() as i64)
 }
 
-fn repulsion(a: Vec2, b: Vec2, work: &mut LayoutWork) -> Option<DVec2> {
+fn repulsion(a: Vec2, b: Vec2, pass: Pass, work: &mut LayoutWork) -> Option<DVec2> {
     work.repulsion_candidates += 1;
     let delta = a.as_dvec2() - b.as_dvec2();
     let dist_sq = delta.length_squared();
     let max_sq = f64::from(MAX_REPULSION_DIST).powi(2);
+    // A drag or a newly visible seed can land exactly on another node.
+    // Choose a separation axis when there is no direction to normalize.
+    if dist_sq < 0.01 && matches!(pass, Pass::Frame(_)) {
+        return Some(DVec2::X * f64::from(MAX_DISPLACEMENT));
+    }
     if dist_sq > max_sq || dist_sq < 0.01 {
         return None;
     }
@@ -367,6 +405,14 @@ mod tests {
     }
 
     #[test]
+    fn live_pull_separates_a_free_node_from_a_coincident_pin() {
+        let mut nodes = nodes_at(&[(0., 0.), (0., 0.)]);
+        assert!(advance(&mut nodes, &[], &[true, false], 1.));
+        assert_eq!(nodes[0].position, Vec2::ZERO);
+        assert!(nodes[1].position.length() > 1.);
+    }
+
+    #[test]
     fn dense_anchors_only_visit_candidates_with_a_movable_endpoint() {
         let positions: Vec<_> = (0..100)
             .map(|i| (10.0 + 5.0 * (i % 10) as f32, 10.0 + 5.0 * (i / 10) as f32))
@@ -381,7 +427,7 @@ mod tests {
             .collect();
 
         let mut work = LayoutWork::default();
-        let metrics = relax(&mut nodes, &edges, &fixed, &mut work);
+        let metrics = relax(&mut nodes, &edges, &fixed, Pass::Snapshot, &mut work);
         // Bound fixed-pair work without pinning cutoff hits or solver trajectories.
         assert!(work.repulsion_candidates <= 100 * metrics.iterations.len());
         assert!(work.spring_candidates <= metrics.iterations.len());

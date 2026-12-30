@@ -60,6 +60,7 @@ impl GraphCanvas {
             self.lens = Lens::default();
             self.filters = Default::default();
             self.layout = layout::CUSTOM;
+            self.force = None;
             self.layout_menu = None;
             self.view = None;
             self.dragging_node = None;
