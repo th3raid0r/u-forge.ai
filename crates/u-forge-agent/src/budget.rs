@@ -442,7 +442,7 @@ pub(crate) fn select_history_window(
     current_message: &str,
     tool_definition_tokens: usize,
     context_tokens: usize,
-) -> Vec<HistoryMessage> {
+) -> (Vec<HistoryMessage>, usize) {
     let wire = |role: &str, content: &str| {
         let role = match role {
             "assistant" | "system" => role,
@@ -459,46 +459,71 @@ pub(crate) fn select_history_window(
         .saturating_add(REQUEST_ENVELOPE_TOKENS);
     let available = context_tokens.saturating_sub(fixed);
     let select = |budget: usize| {
-        let mut selected = Vec::new();
+        let mut start = history.len();
         let mut used = 0usize;
-        for message in history.iter().rev() {
+        let mut retained = 0;
+        for (index, message) in history.iter().enumerate().rev() {
             let cost = count_tokens(&wire(&message.role, &message.content))
                 .saturating_add(TOKENS_PER_MESSAGE);
             if used.saturating_add(cost) > budget {
                 break;
             }
             used += cost;
-            selected.push(message.clone());
+            if message.role != "assistant" {
+                start = index;
+                retained = used;
+            }
         }
-        selected.reverse();
-        while selected
-            .first()
-            .is_some_and(|message| message.role == "assistant")
-        {
-            selected.remove(0);
-        }
-        selected
+        (start, retained)
     };
 
-    let selected = select(available);
-    if selected.len() == history.len() {
-        return selected;
+    let (start, used) = select(available);
+    if start == 0 {
+        return (history.to_vec(), fixed.saturating_add(used));
     }
 
     let notice_cost =
         count_tokens(&wire("system", HISTORY_OMISSION_NOTICE)).saturating_add(TOKENS_PER_MESSAGE);
     if notice_cost > available {
-        return Vec::new();
+        return (Vec::new(), fixed);
     }
-    let mut selected = select(available - notice_cost);
-    selected.insert(
-        0,
-        HistoryMessage {
-            role: "system".into(),
-            content: HISTORY_OMISSION_NOTICE.into(),
-        },
-    );
-    selected
+    let (start, used) = select(available - notice_cost);
+    let mut selected = vec![HistoryMessage {
+        role: "system".into(),
+        content: HISTORY_OMISSION_NOTICE.into(),
+    }];
+    selected.extend_from_slice(&history[start..]);
+    (selected, fixed + notice_cost + used)
+}
+
+/// Refit a direct turn after activation. Preserve the current message and
+/// system prompt, even if that means no history or a smaller reply.
+pub fn fit_direct_history(
+    history: &[HistoryMessage],
+    system: &str,
+    current: &str,
+    context: usize,
+    ceiling: u32,
+) -> Result<(Vec<HistoryMessage>, u32), u_forge_core::lemonade::ChatRunError> {
+    let ceiling = ceiling as usize;
+    let reserve = working_set::fitting_reserve(ceiling, context);
+    let (selected, input) =
+        select_history_window(history, system, current, 0, context.saturating_sub(reserve));
+    if input >= context {
+        return Err(u_forge_core::lemonade::ChatRunError::ContextOverflow {
+            reason: format!(
+                "The current message and system prompt need about {input} tokens, leaving no reply space in the {context}-token context. Shorten the message or increase the context size."
+            ),
+            diagnostics: AgentBudgetDiagnostics {
+                request_tokens: input,
+                ..Default::default()
+            },
+        });
+    }
+    Ok((
+        selected,
+        working_set::generation_reserve(ceiling, context, input) as u32,
+    ))
 }
 
 pub(crate) fn estimate_tool_definitions(definitions: &[String]) -> TokenEstimate {
@@ -1894,6 +1919,29 @@ mod tests {
     }
 
     #[test]
+    fn direct_history_preserves_the_current_turn_and_budgets_the_reply() {
+        let history = vec![HistoryMessage {
+            role: "user".into(),
+            content: "Who commands the night watch?".into(),
+        }];
+        let current = "How can I get past the watch?";
+        let (retained, generation) =
+            fit_direct_history(&history, "At the gates", current, 8192, 131072).unwrap();
+        assert_eq!(retained[0].content, history[0].content);
+        assert!((1..8192).contains(&generation));
+
+        let large = " payment".repeat(8000);
+        let (retained, generation) =
+            fit_direct_history(&history, "At the gates", &large, 8192, 1024).unwrap();
+        assert!(retained.is_empty());
+        assert!((1..192).contains(&generation));
+        assert!(matches!(
+            fit_direct_history(&history, &large, &large, 8192, 1024),
+            Err(u_forge_core::lemonade::ChatRunError::ContextOverflow { .. })
+        ));
+    }
+
+    #[test]
     fn selected_history_keeps_the_final_request_inside_context() {
         let history = (0..20)
             .map(|index| HistoryMessage {
@@ -1905,7 +1953,8 @@ mod tests {
         let preamble = "system prompt and schema";
         let current = "current request";
         let tool_tokens = 40;
-        let selected = select_history_window(&history, preamble, current, tool_tokens, context);
+        let (selected, _) =
+            select_history_window(&history, preamble, current, tool_tokens, context);
         let mut messages = crate::pi::transport::wire_history(&selected);
         messages.push(user(current));
         let mut budget = controller(None, context);

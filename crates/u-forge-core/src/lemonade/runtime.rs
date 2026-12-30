@@ -457,10 +457,7 @@ impl LemonadeRuntime {
                 capacity: 1,
                 reloaded: false,
                 degraded_authority: None,
-                loaded_context: mode
-                    .is_assistant()
-                    .then(|| binding.loaded_context())
-                    .flatten(),
+                loaded_context: binding.loaded_context(),
             });
         }
         let target =

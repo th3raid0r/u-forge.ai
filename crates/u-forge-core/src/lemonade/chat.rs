@@ -579,9 +579,20 @@ impl LemonadeChatProvider {
     /// Direct chat uses the same ordered events and joined completion as Rig,
     /// without routing either producer through the other's protocol.
     pub fn start_run(&self, req: ChatRequest, context: ChatRunContext) -> ChatRunHandle {
+        self.start_run_with(context, move |_| Ok(req))
+    }
+
+    /// Build a direct request under its generation lease, once the actual
+    /// per-request context is known. Never acquire a second lease to send it.
+    pub fn start_run_with(
+        &self,
+        context: ChatRunContext,
+        build: impl FnOnce(Option<usize>) -> Result<ChatRequest, ChatRunError> + Send + 'static,
+    ) -> ChatRunHandle {
         let provider = self.clone();
         let cancellation = context.cancellation.clone();
         context.start(move |sink| async move {
+            let req = build(sink.loaded_context())?;
             let session = sink.session.clone();
             let profile = sink.profile.clone();
             provider

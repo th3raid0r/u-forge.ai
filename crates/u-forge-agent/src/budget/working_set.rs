@@ -103,33 +103,37 @@ pub(super) struct Fit<M> {
     pub estimate: TokenEstimate,
 }
 
-impl ContextHook {
-    // A whole-window ceiling means "as much as fits", not "discard all
-    // input". Leave a headroom-sized share for output during compaction;
-    // after fitting, give generation the spare space below pressure.
-    fn fitting_reserve(&self, context: usize) -> usize {
-        if self.generation_ceiling >= context && context != usize::MAX {
-            (context / 10).max(1)
-        } else {
-            self.generation_ceiling
-        }
+// A whole-window ceiling means "as much as fits", not "discard all
+// input". Leave a headroom-sized share for output during compaction;
+// after fitting, give generation the spare space below pressure.
+pub(super) fn fitting_reserve(ceiling: usize, context: usize) -> usize {
+    if ceiling >= context && context != usize::MAX {
+        (context / 10).max(1)
+    } else {
+        ceiling
     }
+}
 
+pub(super) fn generation_reserve(ceiling: usize, context: usize, input: usize) -> usize {
+    if context == usize::MAX || ceiling == 0 {
+        return ceiling;
+    }
+    let desired = if ceiling >= context {
+        pressure(context)
+            .saturating_sub(1)
+            .saturating_sub(input)
+            .max(fitting_reserve(ceiling, context))
+    } else {
+        ceiling
+    };
+    // Never send zero to mean unlimited. Admission rejects a request
+    // without space for even one generated token.
+    desired.min(context.saturating_sub(input).max(1))
+}
+
+impl ContextHook {
     pub(super) fn generation_reserve(&self, context: usize, input: usize) -> usize {
-        if context == usize::MAX || self.generation_ceiling == 0 {
-            return self.generation_ceiling;
-        }
-        let desired = if self.generation_ceiling >= context {
-            pressure(context)
-                .saturating_sub(1)
-                .saturating_sub(input)
-                .max(self.fitting_reserve(context))
-        } else {
-            self.generation_ceiling
-        };
-        // Never send zero to mean unlimited. Admission rejects a request
-        // without space for even one generated token.
-        desired.min(context.saturating_sub(input).max(1))
+        generation_reserve(self.generation_ceiling, context, input)
     }
 
     pub(super) fn fit_serialized<M: ArchiveMessage>(
@@ -139,7 +143,7 @@ impl ContextHook {
         context: usize,
         citing: bool,
     ) -> Fit<M> {
-        let reserve = self.fitting_reserve(context);
+        let reserve = fitting_reserve(self.generation_ceiling, context);
         let target = pressure(context).saturating_sub(1).saturating_sub(reserve);
         let limit = context.saturating_sub(reserve);
         let mut input = message_cost(&prompt_json).plus(self.definitions);
