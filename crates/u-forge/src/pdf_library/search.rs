@@ -68,6 +68,7 @@ impl LibraryView {
             }
         });
         query.focus_handle(cx).focus(window, cx);
+        self.scroll = gpui::ScrollHandle::default();
         self.search = Some(Search {
             scope,
             mode,
@@ -226,6 +227,7 @@ impl LibraryView {
             })
             .ok();
         });
+        self.scroll = gpui::ScrollHandle::default();
         search.preview = Some(Preview {
             hit,
             page_no,
@@ -238,6 +240,7 @@ impl LibraryView {
     }
 
     pub(super) fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.scroll = gpui::ScrollHandle::default();
         if let Some(search) = &mut self.search
             && search.preview.take().is_some()
         {

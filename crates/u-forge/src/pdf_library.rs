@@ -54,6 +54,7 @@ impl Job {
 }
 
 pub(crate) struct LibraryView {
+    scroll: gpui::ScrollHandle,
     focus: FocusHandle,
     runtime: Handle,
     data_dir: PathBuf,
@@ -78,6 +79,7 @@ impl LibraryView {
         cx: &mut Context<Self>,
     ) -> Self {
         let mut this = Self {
+            scroll: gpui::ScrollHandle::default(),
             focus: cx.focus_handle(),
             runtime,
             data_dir,
@@ -451,18 +453,21 @@ impl Render for LibraryView {
             })
             .child(
                 div()
-                    .min_h_0()
-                    .flex_1()
-                    .child(match &self.search {
-                        Some(search) => search.body(cx),
-                        None => self.books(cx).into_any_element(),
-                    })
-                    .overflow_y_scrollbar()
                     .id(if self.search.is_some() {
                         "library-results"
                     } else {
                         "library-books"
-                    }),
+                    })
+                    .min_h_0()
+                    .flex_1()
+                    .relative()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .child(match &self.search {
+                        Some(search) => search.body(cx),
+                        None => self.books(cx).into_any_element(),
+                    })
+                    .vertical_scrollbar(&self.scroll),
             )
     }
 }
