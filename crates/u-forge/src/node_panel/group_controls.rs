@@ -29,7 +29,6 @@ impl NodePanel {
                 // A grouped draft can be saved after returning to the types view.
                 if self.by_group() {
                     self.sections = self.named_sections(Self::build_groups(&self.snapshot.read()));
-                    self.cursor_index = None;
                     self.rebuild_visible_rows();
                 }
                 if !self.visibility.all_visible() {

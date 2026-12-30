@@ -1141,6 +1141,24 @@ fn save_all_persists_surviving_anchor_before_delete_refresh(cx: &mut TestAppCont
     });
 }
 
+fn ferry_strike_panel<'a>(
+    view: &Entity<AppView>,
+    cx: &'a mut TestAppContext,
+) -> (Entity<NodePanel>, &'a mut gpui::VisualTestContext) {
+    use crate::ui::click_control;
+
+    cx.update(|cx| cx.bind_keys(crate::actions::action_key_bindings(cx)));
+    let panel = view.read_with(cx, |app, _| app.node_panel.clone());
+    let (_, cx) =
+        cx.add_window_view(|window, cx| gpui::component::Root::new(panel.clone(), window, cx));
+    cx.run_until_parked();
+    click_control(cx, "Groups");
+    click_control(cx, "New group name");
+    cx.simulate_input("Ferry strike");
+    click_control(cx, "Create group");
+    (panel, cx)
+}
+
 #[gpui::test]
 fn grouped_drafts_keep_their_destination_across_save_all_and_retry(cx: &mut TestAppContext) {
     use crate::node_panel::GroupVisibility;
@@ -1151,14 +1169,7 @@ fn grouped_drafts_keep_their_destination_across_save_all_and_retry(cx: &mut Test
     let pier = ObjectMetadata::new("place".into(), "Salt Pier".into());
     graph.add_object(pier.clone()).unwrap();
     let view = fixture.start(build_snapshot(graph).unwrap(), cx);
-    let panel = view.read_with(cx, |app, _| app.node_panel.clone());
-    let (_, cx) =
-        cx.add_window_view(|window, cx| gpui::component::Root::new(panel.clone(), window, cx));
-    cx.run_until_parked();
-    click_control(cx, "Groups");
-    click_control(cx, "New group name");
-    cx.simulate_input("Ferry strike");
-    click_control(cx, "Create group");
+    let (panel, cx) = ferry_strike_panel(&view, cx);
     click_control(cx, "Add node to Ferry strike");
     click_control(cx, "place");
     click_control(cx, "Add place to Default");
@@ -1210,6 +1221,45 @@ fn grouped_drafts_keep_their_destination_across_save_all_and_retry(cx: &mut Test
     assert!(!groups.visible(named));
     assert!(groups.visible(default) && groups.visible(pier.id));
     click_control(cx, "Ferry strike: place (2)");
+}
+
+#[gpui::test]
+fn grouped_save_all_keeps_keyboard_target_after_rows_shift(cx: &mut TestAppContext) {
+    use crate::ui::click_control;
+
+    let fixture = Fixture::new();
+    let county = ObjectMetadata::new("place".into(), "Salt County".into());
+    fixture.graph.add_object(county.clone()).unwrap();
+    let view = fixture.start(build_snapshot(&fixture.graph).unwrap(), cx);
+    let (panel, cx) = ferry_strike_panel(&view, cx);
+    click_control(cx, "Add node to Ferry strike");
+    click_control(cx, "place");
+    view.update(cx, |app, cx| {
+        app.node_editor.update(cx, |editor, _| {
+            editor.tabs[0]
+                .edited_values
+                .insert("name".into(), json!("Reed Landing"));
+        });
+    });
+    click_control(cx, "Salt County");
+    view.update(cx, |app, cx| app.do_save_all(cx));
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_millis(300));
+    cx.run_until_parked();
+    // Ferry strike now has a type heading and a row above the Default group.
+    assert!(cx.update(|window, _| {
+        gpui::base::test_support::snapshots(window)
+            .iter()
+            .any(|el| el.label() == Some("Ferry strike: place (1)"))
+    }));
+    let mut requests = cx.events::<DeleteNodeRequest, _>(&panel);
+    cx.simulate_keystrokes("shift-f10");
+    cx.run_until_parked();
+    click_control(cx, "Delete…");
+    assert_eq!(requests.try_recv().unwrap().0, county.id);
+    cx.simulate_keystrokes("delete");
+    cx.run_until_parked();
+    assert_eq!(requests.try_recv().unwrap().0, county.id);
 }
 
 #[gpui::test]
