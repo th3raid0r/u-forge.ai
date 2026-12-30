@@ -302,6 +302,7 @@ fn upgrade_separates_snapshots_without_changing_citations_or_words() -> anyhow::
     let result = library.words("73", None, 5, &CancellationToken::new())?;
     assert_eq!(result.hits.len(), 1);
     assert_eq!(result.hits[0].passage, citations[1]);
+    assert_eq!(result.editions[0].group_id, UNGROUPED);
     assert_eq!(
         result.editions[0].coverage.as_ref().unwrap().passage_count,
         1
@@ -437,8 +438,13 @@ fn check_cancelled_staging(begin: &str, bytes: &[u8]) -> anyhow::Result<()> {
     library.stage_replacement(salt.document_id, "Iron", b"Iron")?;
     let before = library.editions()?;
     let stop = cancel_on_contention(&library, profile.path(), begin)?;
-    let result =
-        library.stage_with_cancellation(Some(salt.document_id), "Second choice", bytes, &stop);
+    let result = library.stage_with_cancellation(
+        Some(salt.document_id),
+        UNGROUPED,
+        "Second choice",
+        bytes,
+        &stop,
+    );
     assert!(stop.is_cancelled());
     assert_eq!(
         Library::open_in(profile.path())?.editions()?,
@@ -521,6 +527,44 @@ fn reselecting_current_supersedes_pending_but_ordinary_duplicates_do_not() -> an
     assert_eq!(result.hits.len(), 1);
     assert_eq!(result.hits[0].passage, citation);
     assert_eq!(library.resolve(&citation)?, Some(citation));
+    Ok(())
+}
+
+#[test]
+fn membership_follows_the_document_and_subscriptions_follow_the_world() -> anyhow::Result<()> {
+    let profile = tempfile::tempdir()?;
+    let mut library = Library::open_in(profile.path())?;
+    let (harbor, inland) = (Uuid::new_v4(), Uuid::new_v4());
+    let coast = library.create_group("Harbor")?;
+    let token = CancelToken::new();
+    let salt = library.stage_with_cancellation(None, coast, "Salt", b"Salt", &token)?;
+    assert_eq!(library.stage("Duplicate", b"Salt")?, salt);
+    let iron = library.stage_replacement(salt.document_id, "Iron", b"Iron")?;
+    assert!(library.editions()?.iter().all(|e| e.group_id == coast));
+    library.rename_group(coast, "Salt Coast")?;
+    library.set_subscription(harbor, coast, true)?;
+    library.set_subscription(inland, UNGROUPED, false)?;
+    drop(library);
+
+    let mut library = Library::open_in(profile.path())?;
+    let groups = library.groups(harbor)?;
+    assert_eq!(groups[1].name, "Salt Coast");
+    assert!(groups.iter().all(|g| g.subscribed));
+    assert!(library.groups(inland)?.iter().all(|g| !g.subscribed));
+    assert_eq!(
+        library
+            .groups(Uuid::new_v4())?
+            .iter()
+            .map(|g| g.subscribed)
+            .collect::<Vec<_>>(),
+        [true, false]
+    );
+    library.move_document(salt.document_id, UNGROUPED)?;
+    assert!(library.editions()?.iter().all(|e| e.group_id == UNGROUPED));
+    library.publish(&extraction(&iron), &token)?;
+    let current = library.editions()?;
+    assert_eq!(current[0].source, iron);
+    assert_eq!(current[0].group_id, UNGROUPED);
     Ok(())
 }
 

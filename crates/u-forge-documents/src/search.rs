@@ -14,6 +14,7 @@ use uuid::Uuid;
 use crate::{
     Edition, LibraryError, Passage, Retrieval, Source,
     index::encode,
+    library::Scope,
     words::{scoped_editions, word_hits},
 };
 
@@ -89,8 +90,12 @@ struct QueryVector {
 impl Retrieval {
     /// Inspect current and pending editions without reading passage or PDF data.
     pub async fn editions(&self, cancel: &CancellationToken) -> Result<Vec<Edition>> {
-        self.storage(cancel, |library, token| {
-            library.interruptible(token, |db| scoped_editions(db, None))
+        let scope = Scope {
+            world: self.world,
+            document: None,
+        };
+        self.storage(cancel, move |library, token| {
+            library.interruptible(token, |db| scoped_editions(db, scope))
         })
         .await
     }
@@ -113,6 +118,10 @@ impl Retrieval {
             PassageMode::Semantic
         };
         let generation_slot_fallback = matches!(route, PassageSearch::SemanticDuringGeneration);
+        let scope = Scope {
+            world: self.world,
+            document: document_id,
+        };
         let vector = match route {
             PassageSearch::Words => QueryAttempt::NotRun(Stage::skipped("Words only")),
             PassageSearch::SemanticDuringGeneration => {
@@ -124,7 +133,7 @@ impl Retrieval {
             PassageSearch::UserSemantic(Some(queue)) | PassageSearch::Semantic(Some(queue)) => {
                 self.query_vector(
                     query,
-                    document_id,
+                    scope,
                     queue,
                     matches!(route, PassageSearch::UserSemantic(_)),
                     cancel,
@@ -136,7 +145,7 @@ impl Retrieval {
         let response = self
             .storage(cancel, move |library, token| {
                 library.interruptible(token, |db| {
-                    let editions = scoped_editions(db, document_id)?;
+                    let editions = scoped_editions(db, scope)?;
                     let mut evidence = PassageEvidence {
                         query_id: Uuid::new_v4(),
                         query,
@@ -158,7 +167,7 @@ impl Retrieval {
                     };
                     evidence.outcomes.standard_semantic = match vector {
                         QueryAttempt::Ready(vector) => evidence
-                            .semantic(db, limit, vector)
+                            .semantic(db, scope, limit, vector)
                             .unwrap_or_else(|_| Stage::failed("passage vector lookup failed")),
                         QueryAttempt::NotRun(outcome) => outcome,
                         QueryAttempt::Failed(error) => {
@@ -175,7 +184,7 @@ impl Retrieval {
                     };
                     token.check_cancelled()?;
                     if evidence.standard_semantic.is_none() {
-                        evidence.words(db, limit)?;
+                        evidence.words(db, scope, limit)?;
                     }
                     Ok(evidence)
                 })
@@ -188,7 +197,7 @@ impl Retrieval {
     async fn query_vector(
         &self,
         query: &str,
-        scope: Option<Uuid>,
+        scope: Scope,
         queue: &InferenceQueue,
         user_search: bool,
         cancel: &CancellationToken,
@@ -202,15 +211,21 @@ impl Retrieval {
         let expected = binding.clone();
         // Avoid a provider request for an unindexed or incompatible scope.
         // This is only a hint: recheck the binding in the final read snapshot.
-        let ready = self.storage(cancel, move |library, token| {
-            library.interruptible(token, |db| {
-                Ok(db.prepare(
-                    "SELECT 1 FROM semantic_editions s JOIN editions e USING (revision)
+        let ready = self
+            .storage(cancel, move |library, token| {
+                library.interruptible(token, |db| {
+                    let [world, document] = scope.bindings();
+                    Ok(db
+                        .prepare(concat!(
+                            include_str!("scope.sql"),
+                            "SELECT 1 FROM semantic_editions s JOIN scoped e USING (revision)
                      JOIN passages p USING (revision) JOIN passage_vectors v ON v.passage_id = p.id
-                     WHERE e.state = 'current' AND s.space = ?1 AND (?2 IS NULL OR e.document_id = ?2)",
-                )?.exists(params![expected, scope.map(|id| id.to_string())])?)
+                     WHERE e.state = 'current' AND s.space = ?3",
+                        ))?
+                        .exists(params![world, document, expected])?)
+                })
             })
-        }).await;
+            .await;
         cancel.check_cancelled()?;
         match ready {
             Ok(true) => (),
@@ -244,8 +259,8 @@ impl Retrieval {
 }
 
 impl PassageEvidence {
-    fn words(&mut self, db: &Connection, limit: usize) -> Result<()> {
-        match word_hits(db, &self.query, self.document_id, limit) {
+    fn words(&mut self, db: &Connection, scope: Scope, limit: usize) -> Result<()> {
+        match word_hits(db, &self.query, scope, limit) {
             Ok(mut hits) => {
                 self.fts = Some(SearchWindow::take(&mut hits, limit));
                 self.hits = hits
@@ -273,7 +288,13 @@ impl PassageEvidence {
         Ok(())
     }
 
-    fn semantic(&mut self, db: &Connection, limit: usize, vector: QueryVector) -> Result<Stage> {
+    fn semantic(
+        &mut self,
+        db: &Connection,
+        scope: Scope,
+        limit: usize,
+        vector: QueryVector,
+    ) -> Result<Stage> {
         let mut count = db.prepare(
             "SELECT count(*) FROM passages p JOIN semantic_editions s USING (revision)
              JOIN passage_vectors v ON v.passage_id = p.id WHERE p.revision = ?1 AND s.space = ?2",
@@ -296,20 +317,23 @@ impl PassageEvidence {
         }
         // Exact sqlite-vec cosine over eligible rows. Apply scope and space
         // before LIMIT, and only fetch passage JSON for the nearest rows.
-        let mut statement = db.prepare(
-            "WITH nearest AS MATERIALIZED (
-                 SELECT p.id, vec_distance_cosine(v.embedding, ?1) AS distance
-                 FROM editions e JOIN semantic_editions s USING (revision)
+        let mut statement = db.prepare(concat!(
+            include_str!("scope.sql"),
+            ", nearest AS MATERIALIZED (
+                 SELECT p.id, vec_distance_cosine(v.embedding, ?3) AS distance
+                 FROM scoped e JOIN semantic_editions s USING (revision)
                  JOIN passages p USING (revision) JOIN passage_vectors v ON v.passage_id = p.id
-                 WHERE e.state = 'current' AND s.space = ?2 AND (?3 IS NULL OR e.document_id = ?3)
-                 ORDER BY distance, p.id LIMIT ?4
+                 WHERE e.state = 'current' AND s.space = ?4
+                 ORDER BY distance, p.id LIMIT ?5
              ) SELECT p.evidence, n.distance FROM nearest n JOIN passages p USING (id)
                ORDER BY n.distance, n.id",
-        )?;
+        ))?;
+        let [world, document] = scope.bindings();
         let mut rows = statement.query(params![
+            world,
+            document,
             vector.bytes,
             vector.binding,
-            self.document_id.map(|id| id.to_string()),
             i64::try_from(limit.saturating_add(1)).unwrap_or(i64::MAX)
         ])?;
         let mut hits = Vec::new();

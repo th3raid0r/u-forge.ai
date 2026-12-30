@@ -148,12 +148,13 @@ impl GraphAgent {
         )
     }
 
-    /// Bind the user's global library, independently of the active world.
+    /// Bind the global library with this graph's subscriptions.
     /// No book metadata or passages are included in the prompt.
     pub fn with_documents(mut self, data_dir: impl Into<std::path::PathBuf>) -> Self {
         self.document_standard = Some(self.queue.clone());
         self.documents = Some(Arc::new(crate::tools::documents::LibraryHandle::new(
             data_dir.into(),
+            self.graph.clone(),
         )));
         self
     }

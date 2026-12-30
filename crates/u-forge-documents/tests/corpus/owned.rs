@@ -48,8 +48,17 @@ async fn document_evidence_via_provider_factory() -> Result<()> {
     }
     drop(writer);
     let root = profile.path().to_owned();
-    let reader =
-        tokio::task::spawn_blocking(move || Library::open_in(&root).map(Retrieval::from)).await??;
+    let salt = citations[0].source.document_id;
+    let reader = tokio::task::spawn_blocking(move || -> Result<_> {
+        let world = uuid::Uuid::new_v4();
+        let library = Library::open_in(&root)?;
+        let coast = library.create_group("Salt Coast")?;
+        library.move_document(salt, coast)?;
+        library.set_subscription(world, coast, true)?;
+        drop(library);
+        Ok(Retrieval::for_world(Library::open_in(&root)?, world))
+    })
+    .await??;
     let citations = [&citations[0], &citations[1]];
     let requests = queries(citations);
     let mut baselines = Vec::new();
