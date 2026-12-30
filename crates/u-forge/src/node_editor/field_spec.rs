@@ -160,6 +160,8 @@ impl EditableEdge {
 /// A single editor tab representing one node being edited.
 pub(crate) struct EditorTab {
     pub(crate) node_id: ObjectId,
+    /// Workspace destination for this draft's first successful save only.
+    pub(super) draft_group: Option<String>,
     pub(crate) name: String,
     pub(crate) object_type: String,
     pub(crate) pinned: bool,
@@ -223,6 +225,7 @@ impl EditorTab {
         }
         Self {
             node_id: meta.id,
+            draft_group: None,
             name: meta.name.clone(),
             object_type: meta.object_type.clone(),
             pinned: is_new,
