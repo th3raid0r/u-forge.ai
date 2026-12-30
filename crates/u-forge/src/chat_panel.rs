@@ -1283,6 +1283,16 @@ impl ChatPanel {
         } else {
             self.assistant_mode
         };
+        // Saving the replacement prompt rewrites the entire session, including
+        // prior saves and their citation pins, even for a read-only Chat retry.
+        for (report, citations) in self.run_reducer.evidence.retry(earlier) {
+            let row = cx.new(|cx| {
+                let mut row = ChatMessageView::new_recovery(report, cx);
+                row.citations = citations;
+                row
+            });
+            self.append_message(row, cx);
+        }
         if script.is_none() && assistant_mode == AssistantMode::Chat {
             let Some(world) = self
                 .workspace
@@ -1305,14 +1315,6 @@ impl ChatPanel {
                 })
             });
             self.save_current_session(cx);
-        }
-        for (report, citations) in self.run_reducer.evidence.retry(earlier) {
-            let row = cx.new(|cx| {
-                let mut row = ChatMessageView::new_recovery(report, cx);
-                row.citations = citations;
-                row
-            });
-            self.append_message(row, cx);
         }
         let binding = match binding {
             Ok(binding) => binding,
