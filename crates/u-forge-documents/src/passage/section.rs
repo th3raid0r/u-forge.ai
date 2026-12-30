@@ -16,24 +16,67 @@ struct Span {
     chars: Range<usize>,
     item_ref: String,
     regions: Vec<Region>,
+    offsets: Offsets,
+}
+
+enum Offsets {
+    Direct,
+    // Rendered character boundary for each source character boundary.
+    Escaped(Vec<usize>),
+    Unknown,
+}
+
+impl Offsets {
+    fn new(markdown: &str, len: usize, source: &str, source_len: usize) -> Self {
+        if len == source_len {
+            return Self::Direct;
+        }
+        // Docling's PDF prose is already escaped in Markdown, but JSON
+        // provenance counts unescaped Unicode characters. Verify the whole
+        // correspondence; don't guess at other markup such as code fences.
+        let mut rest = markdown;
+        let mut boundaries = vec![0];
+        let mut offset = 0;
+        for ch in source.chars() {
+            let mut buf = [0; 4];
+            let rendered = match ch {
+                '&' => "&amp;",
+                '<' => "&lt;",
+                '>' => "&gt;",
+                '_' => "\\_",
+                _ => ch.encode_utf8(&mut buf),
+            };
+            let Some(tail) = rest.strip_prefix(rendered) else {
+                return Self::Unknown;
+            };
+            rest = tail;
+            offset += rendered.chars().count();
+            boundaries.push(offset);
+        }
+        if rest.is_empty() && boundaries.len() - 1 == source_len {
+            Self::Escaped(boundaries)
+        } else {
+            Self::Unknown
+        }
+    }
 }
 
 impl Span {
     fn cite(&self, chunk: Range<usize>, out: &mut Vec<Region>) {
-        // Docling can join one paragraph across several PDF pages. Intersect
-        // item-local character spans, never byte offsets. If Markdown added
-        // markup (e.g. code fences), keep the original item boxes rather than
-        // claim a character mapping we don't have.
-        if self
-            .regions
-            .last()
-            .is_none_or(|r| r.charspan[1] != self.chars.len())
-        {
-            out.extend_from_slice(&self.regions);
-            return;
-        }
         let start = chunk.start.saturating_sub(self.chars.start);
-        let end = chunk.end - self.chars.start;
+        let end = chunk.end.min(self.chars.end) - self.chars.start;
+        let (start, end) = match &self.offsets {
+            Offsets::Direct => (start, end),
+            // Round outwards if a split lands inside a single escape.
+            Offsets::Escaped(boundaries) => (
+                boundaries.partition_point(|&i| i <= start) - 1,
+                boundaries.partition_point(|&i| i < end),
+            ),
+            Offsets::Unknown => {
+                out.extend_from_slice(&self.regions);
+                return;
+            }
+        };
         for r in &self.regions {
             let left = start.max(r.charspan[0]);
             let right = end.min(r.charspan[1]);
@@ -62,14 +105,23 @@ impl Section {
         self.headings.iter().map(|(_, h)| h.clone()).collect()
     }
 
-    pub(super) fn push(&mut self, item_ref: String, regions: Vec<Region>, markdown: &str) {
+    pub(super) fn push(
+        &mut self,
+        item_ref: String,
+        regions: Vec<Region>,
+        markdown: &str,
+        source: &str,
+    ) {
         if !self.body.is_empty() {
             self.body.push_str("\n\n");
         }
         let start = self.spans.last().map_or(0, |s| s.chars.end + 2);
         self.body.push_str(markdown);
+        let len = markdown.chars().count();
+        let source_len = regions.last().map_or(0, |r| r.charspan[1]);
         self.spans.push(Span {
-            chars: start..start + markdown.chars().count(),
+            chars: start..start + len,
+            offsets: Offsets::new(markdown, len, source, source_len),
             item_ref,
             regions,
         });

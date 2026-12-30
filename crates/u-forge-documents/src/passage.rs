@@ -221,6 +221,7 @@ fn push_text(
             item["self_ref"].as_str().unwrap_or_default().to_owned(),
             regions,
             text,
+            item["text"].as_str().unwrap_or_default(),
         );
     }
     Ok(())

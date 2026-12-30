@@ -87,6 +87,15 @@ fn adjacent_paragraphs_share_pages_but_not_the_next_heading() {
 
 #[tokio::test]
 async fn oversized_item_splits_with_unique_locations_and_heading_budget() -> anyhow::Result<()> {
+    check_split(&"é銀".repeat(1200)).await
+}
+
+#[tokio::test]
+async fn escaped_prose_cites_only_the_contributing_pages() -> anyhow::Result<()> {
+    check_split(&format!("D&amp;D\\_&lt;銀&gt;{}", "é銀".repeat(1200))).await
+}
+
+async fn check_split(page_text: &str) -> anyhow::Result<()> {
     use crate::{Library, Retrieval, tests::common::Model};
     use std::sync::Arc;
     use u_forge_core::queue::CancellationToken;
@@ -95,18 +104,21 @@ async fn oversized_item_splits_with_unique_locations_and_heading_budget() -> any
     page(&mut doc, 1);
     doc.add_heading(1, "Crossings");
     doc.add_heading(2, "Fares");
-    let long = "é銀".repeat(2400);
+    let page_len = docling_core::text_char_len(page_text);
+    let long = page_text.repeat(2);
     paragraph(&mut doc, &long);
     doc.push(Node::ProvContinuation {
         location: [10, 5, 420, 60],
-        prev_end: 2400,
-        span: [2400, 4800],
+        prev_end: page_len,
+        span: [page_len, 2 * page_len],
         page_skip: 1,
         exact: None,
     });
     page(&mut doc, 2);
     doc.add_heading(1, "The ridge");
     paragraph(&mut doc, "Camp above the trail.");
+    let boxes = Vec::<Region>::deserialize(&doc.export_to_json_value()["texts"][2]["prov"])?;
+    assert_ne!(boxes[0].bbox, boxes[1].bbox);
     let root = tempfile::tempdir()?;
     let mut library = Library::open_in(root.path())?;
     let source = library.stage("Ferry", b"Crossing the Blackwater")?;
@@ -149,15 +161,24 @@ async fn oversized_item_splits_with_unique_locations_and_heading_budget() -> any
     let tail = found.last().unwrap();
     assert_eq!(tail.regions.len(), 1);
     assert_eq!(tail.regions[0].page_no, 2);
-    assert_eq!(tail.regions[0].charspan[1], 4800);
+    assert_eq!(tail.regions[0].charspan[1], 2 * page_len);
+    let mut offset = 0;
     for (p, input) in found.iter().zip(inputs.iter()) {
         assert_eq!(library.resolve(p)?.as_ref(), Some(p));
         assert_eq!(p.headings, ["Crossings", "Fares"]);
         assert_eq!(input, &format!("Crossings Fares\n{}", p.text));
         assert!(count_tokens(input) <= u_forge_core::MAX_CHUNK_TOKENS);
-        let [start, _] = p.regions[0].charspan;
-        let [_, end] = p.regions.last().unwrap().charspan;
-        assert_eq!(p.text.chars().count(), end - start);
+        let end = offset + docling_core::text_char_len(&p.text);
+        let expected = boxes
+            .iter()
+            .filter(|r| offset < r.charspan[1] && end > r.charspan[0])
+            .map(|r| Region {
+                charspan: [offset.max(r.charspan[0]), end.min(r.charspan[1])],
+                ..r.clone()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(p.regions, expected);
+        offset = end;
     }
     Ok(())
 }
