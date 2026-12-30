@@ -2235,14 +2235,19 @@ impl AppView {
                 reader
             }
             None => {
-                let reader = cx.new(|cx| crate::pdf_library::Reader::new(data_dir, edition, cx));
+                let reader = cx.new(|cx| {
+                    crate::pdf_library::Reader::new(
+                        data_dir,
+                        edition,
+                        self.state.tokio_rt.handle().clone(),
+                        cx,
+                    )
+                });
                 self.readers.push(reader.clone());
                 reader
             }
         };
-        reader.update(cx, |r, cx| {
-            r.open(citation, self.state.tokio_rt.handle(), cx)
-        });
+        reader.update(cx, |r, cx| r.open(citation, cx));
         self.focus_reader(reader.entity_id(), window, cx);
     }
 
@@ -2250,7 +2255,7 @@ impl AppView {
         let Some(reader) = self.readers.iter().find(|r| r.entity_id() == id) else {
             return;
         };
-        reader.update(cx, |r, cx| r.revalidate(self.state.tokio_rt.handle(), cx));
+        reader.update(cx, |r, cx| r.revalidate(cx));
         self.remember_current_region_focus(window, cx);
         self.restore_docks(cx);
         self.active_world_canvas_view = WorldCanvasViewId::DocumentReader(id);

@@ -126,6 +126,25 @@ fn desktop_pdf_document_search_compares_passages_and_rejects_a_retry(cx: &mut Te
             let text = r.document.as_ref().unwrap().read(cx).rendered_text();
             assert!(text.as_str()[text.range_for_source(location).unwrap()].contains(phrase));
         });
+        click_control(cx, "Show p. 1");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            cx.run_until_parked();
+            if reader.read_with(cx, |r, _| r.preview.as_ref().unwrap().task.is_none()) {
+                break;
+            }
+            assert!(Instant::now() < deadline, "page preview did not settle");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        reader.read_with(cx, |r, _| {
+            let preview = r.preview.as_ref().unwrap();
+            assert!(preview.image.is_some(), "{}", preview.status);
+            assert_eq!(preview.page_no, 1);
+        });
+        click_control(cx, "Back to passage");
+        reader.read_with(cx, |r, _| {
+            assert!(r.preview.is_none() && r.document.is_some())
+        });
     }
 
     // Same revision, quote and page, but no longer the cited publication.
