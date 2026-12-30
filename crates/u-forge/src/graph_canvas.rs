@@ -155,6 +155,17 @@ impl GraphCanvas {
         )
     }
 
+    fn advance_force(&mut self) -> bool {
+        let (Some(force), Some(view)) = (&mut self.force, &self.view) else {
+            return false;
+        };
+        // Hold still between press and drag so the pick cannot slip away.
+        (self.dragging_node.is_none() || self.moved_node)
+            && force
+                .motion
+                .advance(&mut view.write(), |id| force.pins.contains_key(&id))
+    }
+
     fn pointer_world(&self, position: Point<Pixels>) -> Option<Vec2> {
         let (size, origin) = self.canvas_metrics();
         let local = Vec2::new(position.x.into(), position.y.into()) - origin;
@@ -425,13 +436,7 @@ fn shape_label(
 
 impl Render for GraphCanvas {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // Hold still between press and drag so the pick cannot slip away.
-        if let (Some(force), Some(view)) = (&mut self.force, &self.view)
-            && (self.dragging_node.is_none() || self.moved_node)
-            && force
-                .motion
-                .advance(&mut view.write(), |id| force.pins.contains_key(&id))
-        {
+        if self.advance_force() {
             window.request_animation_frame();
         }
         let zoom = self.zoom;
