@@ -57,6 +57,30 @@ fn publish(library: &mut Library, source: Source, text: &str, pages_done: usize)
     assert_eq!(coverage.is_complete(), pages_done == 2);
 }
 
+#[test]
+fn document_snippets_show_the_matched_word_not_an_earlier_substring() {
+    let profile = tempfile::tempdir().unwrap();
+    let mut library = Library::open_in(profile.path()).unwrap();
+    let source = library.stage("Straits", b"Storm rescue").unwrap();
+    let rule = "The crew is paid a silver piece for every passenger brought ashore. Each sailor \
+                must tie off a safety line before going over the side. When a wave breaks over \
+                the bow, roll a DC 14 Strength check to keep hold of the line. On a failure, \
+                drop your pack or go under. A friend can give aid by bracing the rope, granting \
+                a reroll. The rope has AC 11 and breaks after five damage.";
+    publish(&mut library, source, rule, 2);
+    for (query, expected) in [("aid", "aid by bracing the rope"), ("ac", "AC 11")] {
+        let words = library
+            .words(query, None, 1, &CancellationToken::new())
+            .unwrap();
+        let passage = &words.hits[0].passage;
+        let excerpt = snippet(passage, query);
+        assert!(excerpt.contains(expected), "{query}: {excerpt}");
+        assert!(excerpt.chars().count() <= 240);
+        // Meaning can surface this passage without a literal match.
+        assert!(snippet(passage, "shipwreck").starts_with("The crew is paid"));
+    }
+}
+
 fn book(name: &str) -> Vec<u8> {
     std::fs::read(
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))

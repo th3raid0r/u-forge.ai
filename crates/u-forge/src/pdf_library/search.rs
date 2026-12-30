@@ -401,11 +401,43 @@ fn snippet(p: &Passage, query: &str) -> String {
     };
     // Keep nearby sentences together even across extracted line breaks.
     // Only the display is shortened; navigation uses the untouched passage.
-    lines.push(crate::search_panel::evidence_excerpt(
-        &body.replace('\n', " "),
-        query,
-    ));
+    lines.push(passage_excerpt(&body.replace('\n', " "), query));
     lines.join("\n")
+}
+
+fn passage_excerpt(body: &str, query: &str) -> String {
+    const LIMIT: usize = 240;
+    if body.chars().count() <= LIMIT {
+        return body.to_owned();
+    }
+
+    // Use Words' query terms, not substrings like “aid” in “paid”. Keep
+    // offsets in the original text: lowercasing can change byte lengths.
+    let terms = u_forge_core::search::fts5_sanitize(query)
+        .unwrap_or_default()
+        .to_lowercase();
+    let terms: std::collections::HashSet<_> = terms.split_whitespace().collect();
+    let hit = body
+        .split(|c: char| !c.is_alphanumeric())
+        .find(|word| terms.contains(word.to_lowercase().as_str()))
+        .and_then(|word| body.substr_range(word))
+        .map_or(0, |range| range.start);
+
+    // Keep one continuous passage around the rule. Meaning-only and
+    // heading-only matches start at the beginning of the body.
+    let mut excerpt = String::new();
+    let mut window = body;
+    if let Some((start, _)) = body[..hit].char_indices().rev().nth(96) {
+        let skip = body[start..hit].find(char::is_whitespace).unwrap_or(0);
+        window = body[start + skip..].trim_start();
+        excerpt.push('…');
+    }
+    let mut chars = window.chars();
+    excerpt.extend(chars.by_ref().take(LIMIT - excerpt.chars().count() - 1));
+    if chars.next().is_some() {
+        excerpt.push('…');
+    }
+    excerpt
 }
 
 pub(super) fn pages(p: &Passage) -> Vec<usize> {
