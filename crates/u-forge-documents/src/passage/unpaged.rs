@@ -12,7 +12,7 @@ pub(crate) fn extract(
     format: Format,
     cancel: &CancelToken,
 ) -> Result<(Vec<Passage>, Conversion), ImportError> {
-    let (text, blocks) = markdown::render(doc, cancel)?;
+    let (text, blocks) = markdown::render(doc, format, cancel)?;
     let mut out = Extracted::default();
     let mut section = Section::default();
     let mut sheet = None;

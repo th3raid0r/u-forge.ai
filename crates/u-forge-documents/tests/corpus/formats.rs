@@ -80,6 +80,38 @@ fn prose_search_reopens_the_exact_markdown_for_every_format() -> Result<()> {
 }
 
 #[test]
+fn introductions_precede_the_first_heading_in_search_and_reader() -> Result<()> {
+    let profile = tempfile::tempdir()?;
+    let mut library = Library::open_in(profile.path())?;
+    for (name, query, introduction, heading) in [
+        (
+            "Ferry.html",
+            "kingfisher",
+            "The password is kingfisher.",
+            "The ferry strike",
+        ),
+        (
+            "Tides.epub",
+            "pennant",
+            "At low water, watch for the black pennant.",
+            "Chapter One: Flood",
+        ),
+    ] {
+        let edition = import(&mut library, name)?;
+        let words = library.words(query, None, 5, &CancellationToken::new())?;
+        assert_eq!(words.hits.len(), 1, "{name}");
+        let hit = &words.hits[0].passage;
+        assert!(hit.headings.is_empty());
+        assert_eq!(hit.text, introduction);
+        let reading = library.read_markdown(&edition, Some(hit))?.unwrap();
+        let range = reading.location.unwrap();
+        assert_eq!(&reading.text[range.clone()], introduction);
+        assert!(reading.text[range.end..].contains(heading));
+    }
+    Ok(())
+}
+
+#[test]
 fn epub_spine_and_chapter_disambiguate_the_same_signal() -> Result<()> {
     let profile = tempfile::tempdir()?;
     let mut library = Library::open_in(profile.path())?;

@@ -3,10 +3,11 @@
 //! locate a quote by searching for its text in the document.
 use std::ops::Range;
 
-use docling_core::{DoclingDocument, ImageMode, MarkdownStreamer, Node};
+use docling::InputFormat;
+use docling_core::{ContentLayer, DoclingDocument, ImageMode, MarkdownStreamer, Node};
 use serde_json::Value;
 
-use crate::{CancelToken, ImportError};
+use crate::{CancelToken, Format, ImportError};
 
 #[derive(Default)]
 pub(super) struct Markdown {
@@ -63,7 +64,7 @@ pub(super) fn list_items(block: &str, count: usize) -> Vec<&str> {
 }
 
 pub(super) fn export(doc: &DoclingDocument, cancel: &CancelToken) -> Result<Markdown, ImportError> {
-    let (text, blocks) = render(doc, cancel)?;
+    let (text, blocks) = render(doc, Format::PDF, cancel)?;
     let mut markdown = Markdown {
         text,
         ..Markdown::default()
@@ -130,34 +131,62 @@ pub(super) struct Block<'a> {
 
 pub(super) fn render<'a>(
     doc: &'a DoclingDocument,
+    format: Format,
     cancel: &CancelToken,
 ) -> Result<(String, Vec<Block<'a>>), ImportError> {
-    let mut stream = MarkdownStreamer::new(
-        doc.strict_markdown,
-        ImageMode::Placeholder,
-        doc.compact_tables,
-    );
+    let mut writer = Writer {
+        stream: MarkdownStreamer::new(
+            doc.strict_markdown,
+            ImageMode::Placeholder,
+            doc.compact_tables,
+        ),
+        links: &doc.links,
+        preamble: matches!(format.0, InputFormat::Html | InputFormat::Epub),
+    };
     let mut text = String::new();
     let mut blocks = Vec::new();
-    let mut links = doc.links.as_slice();
     render_nodes(
         doc.nodes(),
         None,
-        &mut stream,
-        &mut links,
+        &mut writer,
         &mut text,
         &mut blocks,
         cancel,
     )?;
-    text.push_str(&stream.finish());
+    text.push_str(&writer.stream.finish());
     Ok((text, blocks))
+}
+
+struct Writer<'a> {
+    stream: MarkdownStreamer,
+    links: &'a [(String, String)],
+    preamble: bool,
+}
+
+impl Writer<'_> {
+    // Docling infers furniture before the first HTML heading, including
+    // EPUB's joined spine. Render opening prose, not <title> or footers.
+    fn content<'a>(&mut self, run: &'a [Node]) -> &'a [Node] {
+        match &run[0] {
+            Node::Heading { .. } => self.preamble = false,
+            Node::Furniture {
+                layer: ContentLayer::Furniture,
+                inner,
+            } if self.preamble
+                && matches!(**inner, Node::Paragraph { .. } | Node::InlineGroup { .. }) =>
+            {
+                return std::slice::from_ref(inner);
+            }
+            _ => {}
+        }
+        run
+    }
 }
 
 fn render_nodes<'a>(
     nodes: &'a [Node],
     sheet: Option<&'a str>,
-    stream: &mut MarkdownStreamer,
-    links: &mut &[(String, String)],
+    writer: &mut Writer<'a>,
     text: &mut String,
     blocks: &mut Vec<Block<'a>>,
     cancel: &CancelToken,
@@ -168,6 +197,7 @@ fn render_nodes<'a>(
         if cancel.is_cancelled() {
             return Err(ImportError::Cancelled);
         }
+        let run = writer.content(run);
         let mut node = &run[0];
         let mut top_left = None;
         loop {
@@ -197,16 +227,20 @@ fn render_nodes<'a>(
                 } else {
                     sheet
                 };
-                render_nodes(children, sheet, stream, links, text, blocks, cancel)?;
+                render_nodes(children, sheet, writer, text, blocks, cancel)?;
             }
             continue;
         }
         let start = text.len();
-        text.push_str(&stream.push(run, std::mem::take(links)));
+        text.push_str(&writer.stream.push(run, std::mem::take(&mut writer.links)));
         // Placeholder mode holds a bare picture for lookahead until the
         // next push. Close it before measuring the next block.
         if matches!(run[0], Node::Picture { .. }) {
-            text.push_str(&stream.push(&[Node::PictureChildren(Vec::new())], &[]));
+            text.push_str(
+                &writer
+                    .stream
+                    .push(&[Node::PictureChildren(Vec::new())], &[]),
+            );
         }
         blocks.push(Block {
             node,
