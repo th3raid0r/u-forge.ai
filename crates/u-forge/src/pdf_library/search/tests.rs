@@ -161,6 +161,63 @@ fn manage_and_search(
 }
 
 #[gpui::test]
+fn missing_file_retains_scoped_search(cx: &mut TestAppContext) {
+    check_unchanged_import(cx, "missing.pdf", "Reading");
+}
+
+#[gpui::test]
+fn duplicate_retains_scoped_search(cx: &mut TestAppContext) {
+    check_unchanged_import(cx, "Salt.pdf", "Already imported");
+}
+
+fn check_unchanged_import(cx: &mut TestAppContext, file: &str, status: &str) {
+    manage_and_search(cx, |tab, panel, cx| {
+        let salt = tab.read_with(cx, |t, _| t.editions[0].clone());
+        choose(panel, cx, &label(&salt));
+        click_control(cx, "Search Meaning");
+        settle_search(panel, cx);
+        let snapshot = panel.read_with(cx, |s, _| s.results.as_ref().unwrap().entity_id());
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../benchmarks/documents")
+            .join(file);
+        tab.update(cx, |t, cx| t.import_file(path, None, UNGROUPED, cx));
+        settle(tab, cx);
+        tab.read_with(cx, |t, _| {
+            assert!(t.status.contains(status), "{}", t.status)
+        });
+        settle_search(panel, cx);
+        panel.read_with(cx, |s, cx| {
+            assert_eq!(s.scope.as_ref(), Some(&salt));
+            assert_eq!(s.snapshot(cx).requested, PassageMode::Semantic);
+            assert_eq!(s.results.as_ref().unwrap().entity_id(), snapshot);
+        });
+    });
+}
+
+#[gpui::test]
+fn failed_conversion_still_refreshes_the_staged_book(cx: &mut TestAppContext) {
+    manage_and_search(cx, |tab, panel, cx| {
+        tab.update(cx, |t, cx| {
+            let path = t.data_dir.join("Damaged.epub");
+            std::fs::write(&path, b"not an EPUB archive").unwrap();
+            t.import_file(path, None, UNGROUPED, cx);
+        });
+        settle(tab, cx);
+        settle_search(panel, cx);
+        panel.read_with(cx, |s, cx| {
+            let result = s.snapshot(cx);
+            assert_eq!(result.editions.len(), 2);
+            assert_eq!(result.hits.len(), 1);
+            assert!(
+                s.books
+                    .iter()
+                    .any(|e| e.title == "Damaged" && e.coverage.is_none())
+            );
+        });
+    });
+}
+
+#[gpui::test]
 fn library_management_is_global_but_search_follows_the_open_universe(cx: &mut TestAppContext) {
     cx.background_executor.allow_parking();
     cx.update(UiTheme::init);

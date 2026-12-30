@@ -107,7 +107,6 @@ impl LibraryView {
         if self.busy() {
             return;
         }
-        let changed = !matches!(request, Request::Refresh);
         let owner = self.owner.clone();
         let world = self.world;
         self.status = match &request {
@@ -123,14 +122,17 @@ impl LibraryView {
         let (progress, mut updates) = watch::channel(self.status.clone());
         let worker = self.runtime.spawn_blocking(move || {
             let mut library = Library::open_in(&data_dir)?;
+            let before = (!matches!(request, Request::Refresh))
+                .then(|| library.editions())
+                .transpose()?;
             let result = import::run(&mut library, &mut importer, request, &stop, progress);
-            // Staging may have succeeded even if conversion failed or was cancelled.
-            anyhow::Ok((
-                importer,
-                result,
-                library.editions()?,
-                library.groups(world)?,
-            ))
+            // Staging can commit before cancellation or conversion failure. Compare
+            // complete editions (including publication IDs), not import status.
+            let editions = library.editions();
+            let changed = before.is_some() && editions.as_ref().ok() != before.as_ref();
+            let update = editions
+                .and_then(|editions| Ok((importer, result, editions, library.groups(world)?)));
+            anyhow::Ok((changed, update))
         });
         let task = cx.spawn(async move |this, cx| {
             while updates.changed().await.is_ok() {
@@ -144,9 +146,10 @@ impl LibraryView {
                 .ok();
             }
             let result = worker.await.map_err(anyhow::Error::from).and_then(|r| r);
-            // Closing management detaches the import; staging may already have
-            // committed, even after cancellation. Opening the tab isn't an edit.
-            if changed && let Some(owner) = owner {
+            // Closing management detaches the import, not its sidebar update.
+            if let Ok((true, ..)) = &result
+                && let Some(owner) = owner
+            {
                 owner
                     .update(cx, |app, cx| {
                         if let Some(panel) = &app.document_search {
@@ -160,7 +163,7 @@ impl LibraryView {
             }
             this.update(cx, |this, cx| {
                 this.job = None;
-                match result {
+                match result.and_then(|(_, update)| Ok(update?)) {
                     Ok((importer, result, editions, groups)) => {
                         this.groups = groups;
                         this.importer = importer;
