@@ -52,6 +52,7 @@ pub struct Import {
 #[derive(Debug)]
 pub struct Conversion {
     pub text: String,
+    ranges: passage::Ranges,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

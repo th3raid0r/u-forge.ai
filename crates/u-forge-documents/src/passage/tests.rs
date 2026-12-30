@@ -119,7 +119,7 @@ async fn check_split(page_text: &str) -> anyhow::Result<()> {
     let boxes = Vec::<Region>::deserialize(&doc.export_to_json_value()["texts"][2]["prov"])?;
     assert_ne!(boxes[0].bbox, boxes[1].bbox);
     let root = tempfile::tempdir()?;
-    let (mut found, inputs) = index_and_reopen(doc, root.path()).await?;
+    let (mut found, inputs) = index_and_reopen(doc.clone(), root.path()).await?;
     assert_eq!(inputs.last().unwrap(), "The ridge\nCamp above the trail.");
     assert_eq!(found.pop().unwrap().headings, ["The ridge"]);
     assert!(found.len() > 1);
@@ -141,8 +141,13 @@ async fn check_split(page_text: &str) -> anyhow::Result<()> {
     assert_eq!(tail.regions.len(), 1);
     assert_eq!(tail.regions[0].page_no, 2);
     assert_eq!(tail.regions[0].charspan[1], 2 * page_len);
+    let (_, conversion) = extract(&doc, &found[0].source, &mut Vec::new(), &CancelToken::new())?;
     let mut offset = 0;
     for (p, input) in found.iter().zip(inputs.iter()) {
+        assert_eq!(
+            &conversion.text[conversion.ranges[&p.locator()].clone()],
+            p.text
+        );
         assert_eq!(p.headings, ["Crossings", "Fares"]);
         assert_eq!(input, &format!("Crossings Fares\n{}", p.text));
         assert!(count_tokens(input) <= u_forge_core::MAX_CHUNK_TOKENS);

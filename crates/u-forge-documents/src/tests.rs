@@ -78,6 +78,12 @@ fn cites_local_grid_and_keeps_headerless_row_zero() {
         assert_eq!(passage.headings, ["Dockside"]);
         assert_eq!(passage.regions[0].page_no, 2);
         let table = passage.table.as_ref().unwrap();
+        let conversion = import.conversion.as_ref().unwrap();
+        let line = &markdown[conversion.ranges[&passage.locator()].clone()];
+        assert!(
+            line.contains("73") && line.contains("Open the floodgate") && !line.contains('\n'),
+            "{line}"
+        );
         assert_eq!(table.cells, ["73", "Open the floodgate"]);
         assert_eq!(table.row, usize::from(repeat));
         assert_eq!(
@@ -167,6 +173,13 @@ fn cites_list_markers_and_distinguishes_identical_checkbox_labels() {
         ]
     );
     for (index, passage) in import.passages.iter().enumerate() {
+        let conversion = import.conversion.as_ref().unwrap();
+        let location = conversion.ranges[&passage.locator()].clone();
+        let line = &conversion.text[location];
+        assert!(
+            line.contains(["floodgate", "dusk", "[x]", "[ ]"][index]),
+            "{line}"
+        );
         assert_eq!(passage.item_ref, format!("#/texts/{index}"));
         assert_eq!(passage.regions[0].page_no, 1);
     }
