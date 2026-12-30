@@ -133,6 +133,10 @@ const ASSETS: &[(&str, &[u8])] = &[
         include_bytes!("../../../assets/icons/trash.svg"),
     ),
     (
+        "icons/universe.svg",
+        include_bytes!("../../../assets/icons/universe.svg"),
+    ),
+    (
         "icons/user.svg",
         include_bytes!("../../../assets/icons/user.svg"),
     ),
@@ -155,10 +159,6 @@ const ASSETS: &[(&str, &[u8])] = &[
     (
         "icons/window-restore.svg",
         include_bytes!("../../../assets/icons/window-restore.svg"),
-    ),
-    (
-        "icons/world.svg",
-        include_bytes!("../../../assets/icons/world.svg"),
     ),
     (
         "icons/zoom-in.svg",

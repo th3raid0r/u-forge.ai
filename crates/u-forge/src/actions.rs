@@ -443,7 +443,7 @@ pub const ACTION_DESCRIPTORS: &[ActionDescriptor] = &[
             0,
             "status-world",
             "Universe",
-            Some(IconName::World),
+            Some(IconName::Universe),
             true
         ),
         false,
