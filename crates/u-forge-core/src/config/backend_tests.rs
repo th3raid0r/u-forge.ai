@@ -272,6 +272,30 @@ fn packaged_models_keep_factory_preferences_and_shared_contexts() {
 }
 
 #[test]
+fn bge_load_params_match_context_unless_explicitly_configured() -> Result<()> {
+    let (_dir, path, app) = load(include_str!("../../../../defaults/config/u-forge.toml"));
+    let mut pair = app.backend_profiles();
+    for mode in [Performance, PowerSaver] {
+        let opts = pair.get(mode).models.load_options_for(factory::RERANKER);
+        assert_eq!(opts.ctx_size, Some(8192));
+        assert_eq!(opts.batch_size, opts.ctx_size);
+        assert_eq!(opts.ubatch_size, opts.ctx_size);
+    }
+
+    let models = &mut pair.performance.models;
+    models.reranker_model_preferences = vec!["custom-ranker".into()];
+    let bge = models.load_params.get_mut(factory::RERANKER).unwrap();
+    bge.batch_size = Some(2048);
+    bge.ubatch_size = Some(2048);
+    app.persist_backend_profiles(&pair)?;
+    let saved = fs::read_to_string(&path)?;
+    let reopened = AppConfig::load_desktop_profile(&path)?;
+    assert_eq!(reopened.models, pair.performance.models);
+    assert_eq!(fs::read_to_string(path)?, saved);
+    Ok(())
+}
+
+#[test]
 fn only_new_profiles_get_automatic_retrieval_placement() {
     use LlamaCppDevice::{Auto, Cpu, Disabled, Gpu};
     let factory = include_str!("../../../../defaults/config/u-forge.toml");
