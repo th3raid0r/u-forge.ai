@@ -26,7 +26,12 @@ const GRID: Layout = Layout {
     arrange: Some(GraphSnapshot::arrange_grid),
     draggable: false,
 };
-const LAYOUTS: &[Layout] = &[CUSTOM, CIRCLE, GRID];
+const CONCENTRIC: Layout = Layout {
+    name: "Concentric",
+    arrange: Some(GraphSnapshot::arrange_concentric),
+    draggable: false,
+};
+const LAYOUTS: &[Layout] = &[CUSTOM, CIRCLE, GRID, CONCENTRIC];
 
 impl Layout {
     pub(super) fn fit_padding(self, size: Vec2) -> f32 {
