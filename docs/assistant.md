@@ -114,14 +114,14 @@ for the full join, pagination and how to return `sourceIds`.
 ## Ask about a PDF
 
 [Import a PDF](../crates/u-forge-documents/README.md#check-a-source-on-the-desktop)
-in **File → Ebook Library**. For an exact lookup, try the Salt and Iron samples
+in **File → Document Library**. For an exact lookup, try the Salt and Iron samples
 and ask in **Tool** mode:
 
 > Compare roll 73 in Salt and Iron. Search the PDFs for “Roll d100 73”.
 > Quote each row with its book, revision and page. Don't edit the universe.
 
 Expect “Open the floodgate” in Salt and “Seal the vault” in Iron, both on
-page 2. Check the cited book and page in **Ebook Library**. A PDF reference
+page 2. Check the cited book and page in **Document Library**. A PDF reference
 isn't a link to a universe record. In **Code** or **Hybrid**, ask for
 `return help('example.pdf');` and run the example to compare books one at
 a time. Check `incomplete` before drawing conclusions.

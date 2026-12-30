@@ -83,7 +83,7 @@ impl LibraryView {
             return;
         }
         self.status = match &request {
-            Request::Refresh => "Opening library…",
+            Request::Refresh => "Opening Document Library…",
             Request::Retry(_) => "Loading saved PDF…",
             Request::File(..) => "Reading PDF…",
         }
@@ -305,7 +305,7 @@ impl LibraryView {
                     .on_click(cx.listener(|this, _, w, cx| this.open_search(None, PassageMode::Words, w, cx))))
                 .child(Button::new("library-meaning-all").label("Meaning · All books")
                     .on_click(cx.listener(|this, _, w, cx| this.open_search(None, PassageMode::Semantic, w, cx)))))
-            .when(self.editions.is_empty() && self.job.is_none(), |d| d.child("No books in this library."))
+            .when(self.editions.is_empty() && self.job.is_none(), |d| d.child("No books in the Document Library."))
             .children(self.editions.iter().enumerate().map(|(i, e)| self.book(i, e, cx)))
     }
 }

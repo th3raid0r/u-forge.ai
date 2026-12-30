@@ -98,7 +98,7 @@ pub(super) fn message(error: &anyhow::Error) -> String {
         {
             "Import cancelled.".into()
         }
-        _ => format!("Ebook Library: {error:#}"),
+        _ => format!("Document Library: {error:#}"),
     }
 }
 

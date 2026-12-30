@@ -9,9 +9,9 @@ blocking worker; conversion runs outside the database transaction.
 
 ## Check a source on the desktop
 
-Open **File → Ebook Library** and choose **Import PDF…**. Paste a path or
+Open **File → Document Library** and choose **Import PDF…**. Paste a path or
 browse for a file, then click **Import PDF**. Switch to **Connections** while
-the book converts. Returning to the tab or choosing **File → Ebook Library**
+the book converts. Returning to the tab or choosing **File → Document Library**
 again shows the current progress and preserves any open search.
 
 Conversion uses the bundled [Docling layout model](#exercise-the-converter-and-library),

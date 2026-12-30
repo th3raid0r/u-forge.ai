@@ -771,7 +771,7 @@ impl Render for AppView {
                         })
                 };
                 let library_tab = || {
-                    let title = WorldCanvasViewId::EbookLibrary.title();
+                    let title = WorldCanvasViewId::DocumentLibrary.title();
                     Tab::new()
                         .label(title)
                         .aria_label(title)
@@ -779,8 +779,8 @@ impl Render for AppView {
                             Button::new("library-tab-close")
                                 .ghost()
                                 .icon(crate::assets::TAB_CLOSE)
-                                .accessibility_label("Close Ebook Library")
-                                .tooltip("Close Ebook Library")
+                                .accessibility_label("Close Document Library")
+                                .tooltip("Close Document Library")
                                 .on_click(cx.listener(|view, _, window, cx| {
                                     cx.stop_propagation();
                                     view.close_library(window, cx);
@@ -844,7 +844,7 @@ impl Render for AppView {
                             WorldCanvasViewId::Settings | WorldCanvasViewId::BackendSettings => {
                                 self.settings_view.clone().map(AnyView::from)
                             }
-                            WorldCanvasViewId::EbookLibrary => self
+                            WorldCanvasViewId::DocumentLibrary => self
                                 .pdf_library
                                 .as_ref()
                                 .map(|(library, _)| AnyView::from(library.clone())),

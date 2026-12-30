@@ -433,9 +433,16 @@ impl Search {
         };
         let query = div()
             .flex()
+            .flex_wrap()
             .items_center()
             .gap_2()
-            .child(div().min_w_0().flex_1().child(self.query.clone()))
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .flex_basis(gpui::rems(8.))
+                    .child(self.query.clone()),
+            )
             .child(
                 Button::new("library-search")
                     .label("Search")

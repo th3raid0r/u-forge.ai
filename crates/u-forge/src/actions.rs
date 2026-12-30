@@ -330,7 +330,7 @@ pub const ACTION_DESCRIPTORS: &[ActionDescriptor] = &[
     descriptor!(
         OpenLibrary,
         "pdf-library-item",
-        "Ebook Library",
+        "Document Library",
         "Import and search PDFs across all universes",
         None,
         menu(ActionMenu::File, 1),

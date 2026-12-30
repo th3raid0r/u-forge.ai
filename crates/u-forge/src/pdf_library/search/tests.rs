@@ -77,7 +77,7 @@ fn submitted_words(
     publish(&mut library, salt, "73", pages_done);
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let dialog = cx.new(|cx| LibraryView::new(profile.path().into(), runtime.handle().clone(), cx));
-    let (_, cx) = cx.add_window_view(|w, cx| gpui::base::Root::new(dialog.clone(), w, cx));
+    let (_, cx) = cx.add_window_view(|w, cx| gpui::component::Root::new(dialog.clone(), w, cx));
     cx.update(|window, _| window.refresh());
     settle(&dialog, cx);
     click_control(cx, "Words · All books");
@@ -151,7 +151,7 @@ fn library_tab_retains_book_query_results_and_background_index(cx: &mut TestAppC
     cx.update(|window, cx| {
         assert_eq!(
             app.read(cx).active_world_canvas_view,
-            WorldCanvasViewId::EbookLibrary
+            WorldCanvasViewId::DocumentLibrary
         );
         let t = tab.read(cx);
         assert!(t.focus.contains_focused(window, cx));
@@ -166,7 +166,7 @@ fn library_tab_retains_book_query_results_and_background_index(cx: &mut TestAppC
     // the strip needs to scroll to keep the active close button reachable.
     cx.simulate_resize(gpui::size(gpui::px(646.), gpui::px(700.)));
     cx.run_until_parked();
-    click_control(cx, "Close Ebook Library");
+    click_control(cx, "Close Document Library");
     assert_eq!(
         app.read_with(cx, |a, _| a.active_world_canvas_view),
         WorldCanvasViewId::Connections
@@ -297,6 +297,60 @@ fn check_exit(cx: &mut TestAppContext, quit: bool) {
         ((true, true), SearchStageStatus::Applied)
     );
     assert_eq!(found.hits[0].passage.source, salt);
+}
+
+fn control(cx: &mut VisualTestContext, name: &str) -> gpui::base::test_support::ElementSnapshot {
+    cx.update(|window, _| {
+        gpui::base::test_support::snapshots(window)
+            .into_iter()
+            .find(|el| el.label() == Some(name))
+            .unwrap_or_else(|| panic!("Missing {name}"))
+    })
+}
+
+#[gpui::test]
+fn narrow_search_keeps_query_and_running_actions_reachable(cx: &mut TestAppContext) {
+    use gpui::{px, size};
+
+    submitted_words(cx, 2, |dialog, _, cx| {
+        cx.update(|window, cx| {
+            UiTheme::set_sizes(cx, 28., 28.);
+            window.refresh();
+        });
+        cx.simulate_resize(size(px(360.), px(600.)));
+        cx.run_until_parked();
+        let check = |cx: &mut VisualTestContext, name: &str| {
+            let control = control(cx, name);
+            let bounds = control.bounds();
+            assert!(
+                control.visible() && bounds.left() >= px(0.) && bounds.right() <= px(360.),
+                "{name}: {bounds:?}"
+            );
+            if name == "Search PDF passages" {
+                assert!(bounds.size.width >= px(140.), "{bounds:?}");
+            }
+        };
+        assert_eq!(cx.update(|window, _| window.rem_size()), px(28.));
+        check(cx, "Search PDF passages");
+        click_control(cx, "Search PDF passages");
+        cx.simulate_input("harbor");
+        let field = control(cx, "Search PDF passages");
+        assert!(field.value().unwrap().contains("harbor"));
+        // Hold the read briefly so Stop cannot race a fast local query.
+        let reader = dialog.read_with(cx, |t, _| {
+            rusqlite::Connection::open(t.data_dir.join("documents/library.db")).unwrap()
+        });
+        reader.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        click_control(cx, "Search");
+        for name in ["Search PDF passages", "Search", "Search Meaning", "Stop"] {
+            check(cx, name);
+        }
+        click_control(cx, "Stop");
+        reader.execute_batch("ROLLBACK").unwrap();
+        assert!(dialog.read_with(cx, |t, _| {
+            t.search.as_ref().unwrap().status.contains("cancelled")
+        }));
+    });
 }
 
 #[gpui::test]

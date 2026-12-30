@@ -469,7 +469,7 @@ impl AppView {
                     .expect("open preferences tab")
                     .read(cx)
                     .focus_handle(cx),
-                WorldCanvasViewId::EbookLibrary => self
+                WorldCanvasViewId::DocumentLibrary => self
                     .pdf_library
                     .as_ref()
                     .expect("open library tab")
@@ -650,7 +650,7 @@ impl AppView {
             WorldCanvasViewId::Connections => 0,
             WorldCanvasViewId::Settings => 1,
             WorldCanvasViewId::BackendSettings => 1 + usize::from(self.application_tab),
-            WorldCanvasViewId::EbookLibrary => {
+            WorldCanvasViewId::DocumentLibrary => {
                 1 + usize::from(self.application_tab) + usize::from(self.backend_tab)
             }
         }
@@ -2074,7 +2074,8 @@ impl AppView {
             let paths = match u_forge_core::UserPaths::discover() {
                 Ok(paths) => paths,
                 Err(error) => {
-                    self.state.data_status = Some(format!("Could not open Ebook Library: {error}"));
+                    self.state.data_status =
+                        Some(format!("Could not open Document Library: {error}"));
                     cx.notify();
                     return;
                 }
@@ -2082,7 +2083,7 @@ impl AppView {
             self.open_library_in(paths.data_dir, cx);
         }
         self.restore_docks(cx);
-        self.active_world_canvas_view = WorldCanvasViewId::EbookLibrary;
+        self.active_world_canvas_view = WorldCanvasViewId::DocumentLibrary;
         self.canvas_tab_scroll
             .scroll_to_item(self.canvas_tab_index());
         let focus = self.region_focus_handle(FocusRegion::WorldCanvas, cx);
@@ -2094,7 +2095,7 @@ impl AppView {
         if let Some((library, _)) = self.pdf_library.take() {
             library.update(cx, |library, _| library.cancel_work());
         }
-        if self.active_world_canvas_view == WorldCanvasViewId::EbookLibrary {
+        if self.active_world_canvas_view == WorldCanvasViewId::DocumentLibrary {
             self.show_connections(window, cx);
         }
         cx.notify();
@@ -2131,7 +2132,7 @@ impl AppView {
             },
         );
         self.pdf_library = Some((library.clone(), pick));
-        self.active_world_canvas_view = WorldCanvasViewId::EbookLibrary;
+        self.active_world_canvas_view = WorldCanvasViewId::DocumentLibrary;
         cx.notify();
         library
     }
